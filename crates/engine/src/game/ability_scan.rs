@@ -98,20 +98,20 @@ use crate::types::ability::EventOccurrence;
 use crate::types::ability::LifeGainBasis;
 use crate::types::ability::TurnOrderAnchor;
 use crate::types::ability::{
-    AbilityCondition, AbilityCost, AbilityDefinition, AdditionalCost, AttachCardinality,
-    AttachSelection, AttachmentReferent, AttackSubject, AttackersDeclaredCountSubject,
-    CardTypeSetSource, CastManaSpentMetric, CastPermissionConstraint, CastingPermission,
-    CastingRestriction, ChoiceType, CoinFlipRun, ConjureSource, ContinuousModification,
-    ControllerRef, CopiableValues, CopyRecipient, CostReduction, CountScope, CounterSourceRider,
-    DamageSource, DelayedTriggerCondition, DieRollModifier, Duration, EachDamageRecipient, Effect,
-    EffectScope, ExiledSpellRider, FaceDownProfile, FilterProp, ForEachCategoryAction,
-    GuessSubject, KeeperConstraint, LibraryInstructionActor, LibraryPosition, ManaProduction,
-    ModalChoice, ModalSelectionCondition, ModalSelectionConstraint, MultiTargetSpec,
-    NameStickerSet, ObjectScope, ParsedCondition, PendingEntersModifications,
-    PerpetualGrantModification, PerpetualModification, PlayerFilter, PlayerScope, PtValue,
-    QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation, ReplacementCondition,
-    ReplacementRecipient, ResolutionCastCleanup, ResolutionCastSuccessAction, ResolvedAbility,
-    SearchSelectionConstraint, SolveCondition, SpellCastingOption,
+    AbilityCondition, AbilityCost, AbilityDefinition, AbilityUseTally, AdditionalCost,
+    AttachCardinality, AttachSelection, AttachmentReferent, AttackSubject,
+    AttackersDeclaredCountSubject, CardTypeSetSource, CastManaSpentMetric,
+    CastPermissionConstraint, CastingPermission, CastingRestriction, ChoiceType, CoinFlipRun,
+    ConjureSource, ContinuousModification, ControllerRef, CopiableValues, CopyRecipient,
+    CostReduction, CountScope, CounterSourceRider, DamageSource, DelayedTriggerCondition,
+    DieRollModifier, Duration, EachDamageRecipient, Effect, EffectScope, ExiledSpellRider,
+    FaceDownProfile, FilterProp, ForEachCategoryAction, GuessSubject, KeeperConstraint,
+    LibraryInstructionActor, LibraryPosition, ManaProduction, ModalChoice, ModalSelectionCondition,
+    ModalSelectionConstraint, MultiTargetSpec, NameStickerSet, ObjectScope, ParsedCondition,
+    PendingEntersModifications, PerpetualGrantModification, PerpetualModification, PlayerFilter,
+    PlayerScope, PtValue, QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation,
+    ReplacementCondition, ReplacementRecipient, ResolutionCastCleanup, ResolutionCastSuccessAction,
+    ResolvedAbility, SearchSelectionConstraint, SolveCondition, SpellCastingOption,
     SpellStackToGraveyardReplacement, StaticCondition, TargetFilter, TokenAttackDestination,
     TrackedAnaphorSource, TriggerCondition, TriggerConstraint, TriggerDefinition,
     TriggerLimitSpend, TurnWindow, TypedFilter, UnlessPayModifier, UnlessPayScaling,
@@ -123,7 +123,7 @@ use crate::types::ability::{
     GameRestriction, PlayWindow, ProhibitedActivity, RestrictionPlayerScope,
 };
 use crate::types::card::{CardFace, CleaveVariant};
-use crate::types::game_state::TargetSelectionConstraint;
+use crate::types::game_state::{AbilityUsageKey, TargetSelectionConstraint};
 use crate::types::keywords::{
     BestowCost, BlitzCost, BuybackCost, CyclingCost, DisguiseCost, EchoCost, EmbalmCost,
     EntwineCost, EscapeCost, EternalizeCost, EvokeCost, FlashbackCost, Keyword, MorphCost,
@@ -135,6 +135,39 @@ use crate::types::object_data::BackFaceData;
 use crate::types::statics::{CastFrequency, StaticMode, TriggerCause};
 use crate::types::token_spec::{TokenCharacteristics, TokenSpec};
 use crate::types::triggers::{AttackTargetFilter, TriggerMode};
+
+/// CR 608.2c: instructions inherit the ability's slot and announced key at hand-off.
+pub(crate) fn for_each_resolution_count_reader(
+    ability: &ResolvedAbility,
+    mut visit: impl FnMut(Option<usize>, Option<&AbilityUsageKey>, u32),
+) {
+    fn walk(
+        node: &ResolvedAbility,
+        parent_index: Option<usize>,
+        parent_key: Option<&AbilityUsageKey>,
+        visit: &mut impl FnMut(Option<usize>, Option<&AbilityUsageKey>, u32),
+    ) {
+        let index = node.ability_index.or(parent_index);
+        let key = node.announced_usage_key.as_deref().or(parent_key);
+        for n in node
+            .condition
+            .as_ref()
+            .and_then(|c| c.max_ability_use_threshold(AbilityUseTally::Resolved))
+            .into_iter()
+            .chain(
+                node.mode_abilities
+                    .iter()
+                    .filter_map(|mode| mode.max_ability_use_threshold(AbilityUseTally::Resolved)),
+            )
+        {
+            visit(index, key, n);
+        }
+        for (_, child) in node.child_links() {
+            walk(child, index, key, visit);
+        }
+    }
+    walk(ability, None, None, &mut visit);
+}
 
 /// The three independent classification axes, accumulated over one AST walk.
 /// `true` on an axis means "reads (or may read) that dimension"; the fail-safe
@@ -12749,6 +12782,7 @@ fn parsed_condition_comparators(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::restrictions::ability_usage_key_for_definition;
     use crate::game::scenario::{GameScenario, P0};
     use crate::game::scenario_db::GameScenarioDbExt;
     use crate::types::ability::TurnWindow;
@@ -12756,8 +12790,9 @@ mod tests {
         AbilityKind, AggregateFunction, CastManaObjectScope, CastManaSpentMetric,
         CombatHistoryScope, Comparator, CostDerivation, DamageKindFilter, DelayedTriggerLifetime,
         DestinationConstraint, ManaContribution, OriginConstraint, ReciprocalZoneChoiceRole,
-        ReplacementDefinition, StaticDefinition, TurnGate, WheneverEventExpiry, ZoneChangeClause,
-        ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner,
+        ReplacementDefinition, ResolvedCoinBranches, StaticDefinition, TurnGate,
+        WheneverEventExpiry, ZoneChangeClause, ZoneChoiceCandidateSource, ZoneChoiceChooser,
+        ZoneOwner,
     };
     use crate::types::counter::CounterType;
     use crate::types::events::ActivatedAbilityKind;
@@ -12769,6 +12804,69 @@ mod tests {
     use crate::types::statics::StaticMode;
     use crate::types::triggers::TriggerMode;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn resolution_readers_inherit_only_missing_identity_fields() {
+        let nth = AbilityCondition::nth_resolution_this_turn;
+        let mut root = fixed_drain();
+        root.ability_index = Some(1);
+        root.condition = Some(AbilityCondition::AbilityUseCountThisTurn {
+            tally: AbilityUseTally::Activated,
+            comparator: Comparator::EQ,
+            n: 9,
+        });
+        let mut coin = fixed_drain();
+        coin.condition = Some(AbilityCondition::ConditionInstead {
+            inner: Box::new(AbilityCondition::And {
+                conditions: vec![AbilityCondition::Or {
+                    conditions: vec![AbilityCondition::Not {
+                        condition: Box::new(nth(2)),
+                    }],
+                }],
+            }),
+        });
+        root.coin_branches = Some(Box::new(ResolvedCoinBranches {
+            won: Some(coin),
+            lost: None,
+        }));
+        let mut sub = fixed_drain();
+        sub.ability_index = Some(4);
+        let mode = AbilityDefinition::new(AbilityKind::Activated, Effect::NoOp).condition(nth(3));
+        let key = ability_usage_key_for_definition(root.source_id, &mode);
+        sub.mode_abilities.push(mode);
+        root.sub_ability = Some(Box::new(sub));
+        let mut other = fixed_drain();
+        other.condition = Some(nth(5));
+        other.announced_usage_key = Some(Box::new(key.clone()));
+        root.else_ability = Some(Box::new(other));
+
+        let scan = |ability: &ResolvedAbility| {
+            let mut reads = Vec::new();
+            for_each_resolution_count_reader(ability, |index, key, n| {
+                reads.push((index, key.map(|k| k.source), n));
+            });
+            reads
+        };
+        assert_eq!(
+            scan(&root),
+            [
+                (Some(1), None, 2),
+                (Some(4), None, 3),
+                (Some(1), Some(key.source), 5),
+            ]
+        );
+        let mut parent = key;
+        parent.source = ObjectId(2);
+        root.announced_usage_key = Some(Box::new(parent));
+        assert_eq!(
+            scan(&root),
+            [
+                (Some(1), Some(ObjectId(2)), 2),
+                (Some(4), Some(ObjectId(2)), 3),
+                (Some(1), Some(root.source_id), 5),
+            ]
+        );
+    }
 
     #[test]
     fn current_phase_does_not_read_projected_turn_history() {

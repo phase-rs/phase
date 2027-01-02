@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Resolution state wire version 37: a departed permanent's resolution counts are stored apart (departed_ability_resolutions_this_turn, ResolvedTurnTally::AbilityResolved.departed_incarnation). A previous-version peer refuses the version-37 state."
+}

@@ -44232,21 +44232,24 @@ impl AbilityDefinition {
     /// `SequentialSibling` holding `CreateDelayedTrigger`, Soulbright Seeker's
     /// mana sub), and a modal ability's modes are ways it resolves.
     pub fn reads_ability_use_count(&self, tally: AbilityUseTally) -> bool {
+        self.max_ability_use_threshold(tally).is_some()
+    }
+
+    /// Largest count compared by any branch reading this tally.
+    pub fn max_ability_use_threshold(&self, tally: AbilityUseTally) -> Option<u32> {
         self.condition
             .as_ref()
-            .is_some_and(|condition| condition.reads_ability_use_count(tally))
-            || self
-                .sub_ability
-                .as_deref()
-                .is_some_and(|sub| sub.reads_ability_use_count(tally))
-            || self
-                .else_ability
-                .as_deref()
-                .is_some_and(|other| other.reads_ability_use_count(tally))
-            || self
-                .mode_abilities
-                .iter()
-                .any(|mode| mode.reads_ability_use_count(tally))
+            .and_then(|c| c.max_ability_use_threshold(tally))
+            .into_iter()
+            .chain(
+                self.sub_ability
+                    .iter()
+                    .chain(&self.else_ability)
+                    .map(Box::as_ref)
+                    .chain(&self.mode_abilities)
+                    .filter_map(|a| a.max_ability_use_threshold(tally)),
+            )
+            .max()
     }
 }
 
@@ -45664,25 +45667,89 @@ impl AbilityCondition {
     /// `Not` / `ConditionInstead`.
     ///
     /// Two readers rely on it. The loop firewall (`analysis::resource`) retains
-    /// a count any condition reads. The CR 106.7 walker (`game::could_produce`)
-    /// projects the use ledgers through one hypothetical resolution only for an
-    /// ability that reads one. Every other condition answers `false`, the
-    /// fail-closed direction for both: a missed reader keeps the firewall's
-    /// count and leaves the walker reading the gate both ways (the live
-    /// ledger), never deciding it against a ledger that was not projected.
+    /// a count for the conditions that read it, so a missed reader can drop one
+    /// and let two unequal positions compare equal. The CR 106.7 walker
+    /// (`game::could_produce`) projects the use ledgers through one hypothetical
+    /// resolution only for an ability that reads one; a missed reader leaves it
+    /// reading the gate both ways (the live ledger).
     pub fn reads_ability_use_count(&self, tally: AbilityUseTally) -> bool {
+        self.max_ability_use_threshold(tally).is_some()
+    }
+
+    /// Largest count compared by any branch reading this tally. Exhaustive, no
+    /// wildcard arm, so a new condition must say whether it holds one.
+    pub fn max_ability_use_threshold(&self, tally: AbilityUseTally) -> Option<u32> {
         match self {
-            AbilityCondition::AbilityUseCountThisTurn { tally: read, .. } => *read == tally,
+            AbilityCondition::AbilityUseCountThisTurn { tally: read, n, .. } if *read == tally => {
+                Some(*n)
+            }
             AbilityCondition::And { conditions } | AbilityCondition::Or { conditions } => {
                 conditions
                     .iter()
-                    .any(|condition| condition.reads_ability_use_count(tally))
+                    .filter_map(|c| c.max_ability_use_threshold(tally))
+                    .max()
             }
             AbilityCondition::Not { condition }
             | AbilityCondition::ConditionInstead { inner: condition } => {
-                condition.reads_ability_use_count(tally)
+                condition.max_ability_use_threshold(tally)
             }
-            _ => false,
+            AbilityCondition::QuantityCheck { .. }
+            | AbilityCondition::QuantityQuality { .. }
+            | AbilityCondition::PreviousEffectAmount { .. }
+            | AbilityCondition::TriggerEventTargetDamagedBySourceThisTurn
+            | AbilityCondition::TriggerEventTargetExploitedBySource
+            | AbilityCondition::AdditionalCostPaidInstead
+            | AbilityCondition::AlternativeManaCostPaid
+            | AbilityCondition::EventOutcomeWon
+            | AbilityCondition::WhenYouDo
+            | AbilityCondition::SourceEnteredThisTurn
+            | AbilityCondition::HasMaxSpeed
+            | AbilityCondition::IsMonarch
+            | AbilityCondition::IsInitiative
+            | AbilityCondition::HasCityBlessing
+            | AbilityCondition::HasEnduringStory
+            | AbilityCondition::IsRingBearer
+            | AbilityCondition::HasObjectTarget
+            | AbilityCondition::IsYourTurn
+            | AbilityCondition::FirstCombatPhaseOfTurn
+            | AbilityCondition::FirstEndStepOfTurn
+            | AbilityCondition::SourceIsTapped
+            | AbilityCondition::SourceAttachedToCreature
+            | AbilityCondition::DayNightIsNeither
+            | AbilityCondition::AdditionalCostPaid { .. }
+            | AbilityCondition::EffectOutcome { .. }
+            | AbilityCondition::CoinFlipOutcome { .. }
+            | AbilityCondition::ChosenLabelIs { .. }
+            | AbilityCondition::WasCast { .. }
+            | AbilityCondition::CastDuringPhase { .. }
+            | AbilityCondition::CurrentPhaseIs { .. }
+            | AbilityCondition::CastTimingPermission { .. }
+            | AbilityCondition::ManaColorSpent { .. }
+            | AbilityCondition::RevealedHasCardType { .. }
+            | AbilityCondition::ObjectsShareQuality { .. }
+            | AbilityCondition::TargetSharesNameWithOtherExiledThisWay { .. }
+            | AbilityCondition::CastVariantPaid { .. }
+            | AbilityCondition::CastVariantPaidInstead { .. }
+            | AbilityCondition::ControlsCommander { .. }
+            | AbilityCondition::DiscardedCardMatchesFilter { .. }
+            | AbilityCondition::CompletedDungeon { .. }
+            | AbilityCondition::TargetHasKeywordInstead { .. }
+            | AbilityCondition::TargetMatchesFilter { .. }
+            | AbilityCondition::TriggeringSpellTargetsFilter { .. }
+            | AbilityCondition::SourceMatchesFilter { .. }
+            | AbilityCondition::PostReplacementDamageSourceMatchesFilter { .. }
+            | AbilityCondition::ZoneChangeObjectMatchesFilter { .. }
+            | AbilityCondition::ControllerControlsMatching { .. }
+            | AbilityCondition::ControllerControlledMatchingAsCast { .. }
+            | AbilityCondition::WasStartingPlayer { .. }
+            | AbilityCondition::SpellCastWithVariantThisTurn { .. }
+            | AbilityCondition::ZoneChangedThisWay { .. }
+            | AbilityCondition::CostPaidObjectMatchesFilter { .. }
+            | AbilityCondition::DayNightIs { .. }
+            | AbilityCondition::AbilityUseCountThisTurn { .. }
+            | AbilityCondition::SourceLacksKeyword { .. }
+            | AbilityCondition::ScopedPlayerMatches { .. }
+            | AbilityCondition::PlayerAttackedPlayer { .. } => None,
         }
     }
 

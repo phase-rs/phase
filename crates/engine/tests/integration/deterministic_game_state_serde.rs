@@ -499,12 +499,17 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         (
             "departed_activated_abilities_this_turn",
             "im::HashMap",
-            "with=\"departed_activation_tally_map\"",
+            "with=\"departed_tally_map\"",
         ),
         (
             "departed_activated_abilities_this_game",
             "im::HashMap",
-            "with=\"departed_activation_tally_map\"",
+            "with=\"departed_tally_map\"",
+        ),
+        (
+            "departed_ability_resolutions_this_turn",
+            "im::HashMap",
+            "with=\"departed_tally_map\"",
         ),
         (
             "ability_resolutions_this_turn",

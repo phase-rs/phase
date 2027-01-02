@@ -1313,3 +1313,123 @@ mod zz_ashling_humility_fixture_gen {
         );
     }
 }
+
+================================================================================
+Frozen unedited v0.145.0 save for PR #13241. Never regenerate with a newer engine.
+Generating tag and commit: v0.145.0, e45d94074c707dedbc6b871e57d946d2fec2ca7d
+Toolchain: rustc 1.102.0-nightly (65ce8611f 2026-11-18), nightly-2026-11-19.
+
+The released writer (resolution-state wire version 25) kept one "this ability has
+resolved this turn" count per source and ability slot, and recorded no counted
+resolution in the journal. Bloodghast's landfall in slot 0 resolved in the graveyard
+and returned it as a copy of player 1's Scythecat Cub (Mystic Reflection), whose own
+landfall is in slot 0 too. The slot 0 count of 1 belongs to Bloodghast alone.
+
+GameScenario with public actions and the tag's integration database. No engine changes
+or edits to the serialized state. The writer captures the RNG position and serializes
+PersistedGameState::capture. Two generator runs wrote byte-identical JSON.
+
+Commands (Linux, from the repository root, with RUST_MIN_STACK unset)
+  mkdir ../v145 ../save145
+  git archive v0.145.0 | tar x -C ../v145
+  # Put the source below in ../v145/crates/engine/examples/export_145.rs
+  cd ../v145
+  cargo run --locked -p phase-engine --example export_145 -- ../save145
+  gzip -9nc ../save145/<name>.json > <name>.json.gz
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_145_0/bloodghast_returned_as_scythecat_cub.json.gz
+  gzip size: 10409 bytes
+  gzip SHA-256: ee6a641c814dde7f06e9ca1933d8cfebad4aa500cf85e473a8669f72b153b729
+  uncompressed JSON: 134623 bytes, SHA-256
+    8cbcf73916538f38d1c658475b5ac6cbaf92da1845b354959d8ba13ec5534bb7
+
+Generator source
+
+use engine::database::card_db::CardDatabase;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::actions::GameAction;
+use engine::types::game_state::{PersistedGameState, WaitingFor};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+fn pass_both(r: &mut GameRunner) {
+    for _ in 0..2 {
+        r.act(GameAction::PassPriority).unwrap();
+    }
+}
+
+fn main() {
+    let db = &CardDatabase::from_integration_fixture_cached().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    for p in [P0, P1] {
+        for _ in 0..8 {
+            s.add_real_card(p, "Island", Zone::Library, db);
+        }
+    }
+    for _ in 0..2 {
+        s.add_real_card(P0, "Island", Zone::Battlefield, db);
+    }
+    let bloodghast = s.add_real_card(P0, "Bloodghast", Zone::Graveyard, db);
+    let wilds = s.add_real_card(P0, "Evolving Wilds", Zone::Hand, db);
+    let reflection = s.add_real_card(P0, "Mystic Reflection", Zone::Hand, db);
+    let cub = s.add_real_card(P1, "Scythecat Cub", Zone::Battlefield, db);
+    let mut r = s.build();
+    engine::game::rehydrate_game_from_card_db(r.state_mut(), db);
+
+    r.act(GameAction::PlayLand {
+        object_id: wilds,
+        card_id: r.state().objects[&wilds].card_id,
+    })
+    .unwrap();
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].source_id, bloodghast);
+    r.cast(reflection).target_object(cub).commit();
+    assert_eq!(r.state().stack.len(), 2);
+    assert_eq!(r.state().stack[1].source_id, reflection);
+    pass_both(&mut r);
+    assert_eq!(r.state().objects[&reflection].zone, Zone::Graveyard);
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].source_id, bloodghast);
+    pass_both(&mut r);
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == bloodghast
+    ));
+    r.act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+
+    let state = r.state_mut();
+    assert!(state.stack.is_empty());
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(state.battlefield.contains(&wilds));
+    assert!(!state.objects[&wilds].tapped);
+    assert!(state.battlefield.contains(&bloodghast));
+    let copy = &state.objects[&bloodghast];
+    assert_eq!(copy.controller, P0);
+    assert_eq!(copy.name, "Scythecat Cub");
+    assert!(copy.counters.is_empty());
+    assert_eq!(
+        state.ability_resolutions_this_turn.get(&(bloodghast, 0)),
+        Some(&1)
+    );
+    assert!(state.zone_changes_this_turn.iter().any(|row| {
+        row.object_id == bloodghast
+            && row.from_zone == Some(Zone::Graveyard)
+            && row.to_zone == Zone::Battlefield
+            && row.name == "Bloodghast"
+    }));
+
+    state.capture_rng_word_pos();
+    let json = serde_json::to_string(&PersistedGameState::capture(state.clone())).unwrap();
+    let out = std::env::args().nth(1).unwrap();
+    std::fs::write(
+        format!("{out}/bloodghast_returned_as_scythecat_cub.json"),
+        json,
+    )
+    .unwrap();
+}

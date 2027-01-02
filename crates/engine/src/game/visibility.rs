@@ -1715,6 +1715,7 @@ fn redact_activation_records(filtered: &mut GameState) {
     // journal class as the live journals (trusted save/restore retains them;
     // only the projection clears them).
     filtered.departed_activated_abilities_this_turn.clear();
+    filtered.departed_ability_resolutions_this_turn.clear();
     filtered.departed_activated_abilities_this_game.clear();
     // Activated entries are keyed by usage keys, engine authority like the journals above.
     filtered

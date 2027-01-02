@@ -1,0 +1,124 @@
+Frozen unedited v0.152.0 save for PR #13241. Never regenerate with a newer engine.
+Generating tag and commit: v0.152.0, 229df7d6247f387b645da95862ecddd4572f6f89
+Toolchain: rustc 1.102.0-nightly (65ce8611f 2026-11-18), nightly-2026-11-19.
+
+The released writer (resolution-state wire version 31) kept one "this ability has
+resolved this turn" count per source and ability slot, shared by activated and
+triggered abilities and by every incarnation of the source.
+Omnath, Locus of Creation is object 17, Presence of Gond 18, Viridian Longbow 19,
+Evolving Wilds 20 and 21, Cloudshift 22, Stifle 23. Both attachments start on Omnath,
+so slot 1 holds Longbow's granted ability and Omnath's landfall. The granted ability
+resolved (player 1 is at 19 life), Cloudshift returned Omnath without its attachments,
+its enter trigger drew, and Stifle countered the returned Omnath's landfall. The
+slot 1 count of 1 belongs to the activated ability alone.
+
+GameScenario with public actions and the tag's integration database; only the starting
+attachments are placed directly. No engine changes or edits to the serialized state.
+The writer captures the RNG position and serializes PersistedGameState::capture. Two
+generator runs wrote byte-identical JSON.
+
+Commands (Linux, from the repository root, with RUST_MIN_STACK unset)
+  mkdir ../v152 ../save152
+  git archive v0.152.0 | tar x -C ../v152
+  # Put the source below in ../v152/crates/engine/examples/export_152.rs
+  cd ../v152
+  cargo run --locked -p phase-engine --example export_152 -- ../save152
+  gzip -9nc ../save152/<name>.json > <name>.json.gz
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_152_0/omnath_longbow_slot_shared_with_stifled_landfall.json.gz
+  gzip size: 26992 bytes
+  gzip SHA-256: c057349fdd584c9f717c925e0569bffe8dfd0e4c8340e6b58f76c609c9fdbc0f
+  uncompressed JSON: 491749 bytes, SHA-256
+    a4be194bad345e242d42be6b50038882a0c6f9923a9fe29c7c962e2059aed7e1
+
+Generator source
+
+use engine::database::card_db::CardDatabase;
+use engine::game::effects::attach::attach_to;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::actions::GameAction;
+use engine::types::game_state::{CastPaymentMode, PersistedGameState, WaitingFor};
+use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+fn save(r: &mut GameRunner, name: &str) {
+    let state = r.state_mut();
+    state.capture_rng_word_pos();
+    let json = serde_json::to_string(&PersistedGameState::capture(state.clone())).unwrap();
+    let out = std::env::args().nth(1).unwrap();
+    std::fs::write(format!("{out}/{name}.json"), json).unwrap();
+}
+
+/// Viridian Longbow's granted ability and Omnath's landfall are both in slot 1. The first
+/// Omnath resolves the granted ability; Stifle counters the returned Omnath's landfall.
+fn main() {
+    let db = &CardDatabase::from_integration_fixture_cached().unwrap();
+    let name = "omnath_longbow_slot_shared_with_stifled_landfall";
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    for p in [P0, P1] {
+        for _ in 0..8 {
+            s.add_real_card(p, "Island", Zone::Library, db);
+        }
+    }
+    let omnath = s.add_real_card(P0, "Omnath, Locus of Creation", Zone::Battlefield, db);
+    let gond = s.add_real_card(P0, "Presence of Gond", Zone::Battlefield, db);
+    let longbow = s.add_real_card(P0, "Viridian Longbow", Zone::Battlefield, db);
+    let wilds = [(); 2].map(|()| s.add_real_card(P0, "Evolving Wilds", Zone::Battlefield, db));
+    let cloudshift = s.add_real_card(P0, "Cloudshift", Zone::Hand, db);
+    let stifle = s.add_real_card(P0, "Stifle", Zone::Hand, db);
+    let mana = |color| ManaUnit::new(color, omnath, false, vec![]);
+    s.with_mana_pool(P0, vec![mana(ManaType::White), mana(ManaType::Blue)]);
+    let mut r = s.build();
+    engine::game::rehydrate_game_from_card_db(r.state_mut(), db);
+    attach_to(r.state_mut(), gond, omnath);
+    attach_to(r.state_mut(), longbow, omnath);
+    engine::game::layers::evaluate_layers(r.state_mut());
+    assert_eq!(r.state().objects[&omnath].abilities.len(), 2);
+
+    r.activate(omnath, 1).target_player(P1).resolve();
+    assert_eq!(r.life(P1), 19);
+    assert!(r.state().stack.is_empty());
+
+    let before = r.state().objects[&omnath].incarnation;
+    r.cast(cloudshift).target_object(omnath).commit();
+    r.pass_both_players();
+    assert!(r.state().battlefield.contains(&omnath));
+    assert_ne!(r.state().objects[&omnath].incarnation, before);
+    r.pass_both_players();
+    assert!(r.state().stack.is_empty());
+    assert!(r.state().objects[&omnath].abilities.is_empty());
+
+    r.act(GameAction::ActivateAbility {
+        source_id: wilds[0],
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    r.pass_both_players();
+    let WaitingFor::SearchChoice { cards, .. } = &r.state().waiting_for else {
+        panic!("{}", r.waiting_for_kind());
+    };
+    let card = cards[0];
+    r.act(GameAction::SelectCards { cards: vec![card] })
+        .unwrap();
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].source_id, omnath);
+    let trigger = r.state().stack[0].id;
+    r.cast(stifle).target_object(trigger).commit();
+    r.pass_both_players();
+    assert!(r.state().stack.is_empty());
+    assert_eq!(r.life(P0), 20);
+
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    println!(
+        "GEN {name}: omnath={omnath:?} gond={gond:?} longbow={longbow:?} wilds={wilds:?} cloudshift={cloudshift:?} stifle={stifle:?} counts={:?}",
+        r.state().ability_resolutions_this_turn
+    );
+    save(&mut r, name);
+}

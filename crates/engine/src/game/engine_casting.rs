@@ -1441,6 +1441,7 @@ fn storage_shared_members(before: &GameState, after: &GameState) -> BTreeSet<&'s
         departed_activated_abilities_this_turn,
         departed_activated_abilities_this_game,
         ability_resolutions_this_turn,
+        departed_ability_resolutions_this_turn,
         created_tokens_this_turn,
         counter_added_this_turn,
         sacrificed_permanents_this_turn,

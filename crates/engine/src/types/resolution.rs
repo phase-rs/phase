@@ -17,6 +17,10 @@ pub use frame_vec::ChildStackDepth;
 use frame_vec::{FrameSlot, FrameVec};
 
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::restrictions::{
+    object_reads_resolution_count, resolution_identity, resolution_tally_for_source,
+    saved_resolution_count_readers,
+};
 use crate::types::ability::{
     AbilityDefinition, ChosenGroupId, CoinFlipCall, CoinFlipResult, ContinuousEffectOnset,
     CostPaidObjectSnapshot, DieResultBranch, DieRollIgnoreRule, DieRollModifier,
@@ -27,16 +31,16 @@ use crate::types::ability::{
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    AbilityOnsetRecord, BatchDeliveryStage, ChangeZoneMemberEntry, CostResume, DrainStatus,
-    DrawSequenceStack, GameState, GameStateDecode, GameStateDecodeMode, LogicalZoneChangeGroup,
-    LogicalZoneChangeTerminalOutcome, ParentTargetOccurrences, PayCostKind, PendingBatchDeliveries,
-    PendingChangeZoneIteration, PendingChooseOneOf, PendingComponentDeliveryParent,
-    PendingConniveReentry, PendingContinuation, PendingCopyTokenResolution,
-    PendingCounterAdditionQueue, PendingCounterMoveQueue, PendingCounterPostAction,
-    PendingCounterRemoval, PendingCounterRemovalQueue, PendingDebugCardEntries,
-    PendingEachPlayerCopyChosen, PendingLifeTotalAssignment, PendingMultiDraw,
-    PendingPerCategoryZoneChoice, PendingPerPlayerZoneChoice, PendingRepeatIteration,
-    PendingRepeatUntil, PendingSpellResolution, PendingVoteBallotIteration,
+    AbilityOnsetRecord, AbilityResolutionKey, BatchDeliveryStage, ChangeZoneMemberEntry,
+    CostResume, DrainStatus, DrawSequenceStack, GameState, GameStateDecode, GameStateDecodeMode,
+    LogicalZoneChangeGroup, LogicalZoneChangeTerminalOutcome, ParentTargetOccurrences, PayCostKind,
+    PendingBatchDeliveries, PendingChangeZoneIteration, PendingChooseOneOf,
+    PendingComponentDeliveryParent, PendingConniveReentry, PendingContinuation,
+    PendingCopyTokenResolution, PendingCounterAdditionQueue, PendingCounterMoveQueue,
+    PendingCounterPostAction, PendingCounterRemoval, PendingCounterRemovalQueue,
+    PendingDebugCardEntries, PendingEachPlayerCopyChosen, PendingLifeTotalAssignment,
+    PendingMultiDraw, PendingPerCategoryZoneChoice, PendingPerPlayerZoneChoice,
+    PendingRepeatIteration, PendingRepeatUntil, PendingSpellResolution, PendingVoteBallotIteration,
     PendingZoneChangeDelivery, PostReplacementDrain, PostReplacementDrainDispatch,
     PostReplacementDrainStack, PostReplacementFrameId, RepeatIterationChoice, ResidentDrainPolicy,
     ResolvingTriggerContext, StagedBatchMemberState, WaitingFor, ABILITY_ONSET_RECORD_FIELD,
@@ -46,6 +50,10 @@ use crate::types::identifiers::{
 };
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
+use crate::types::resolved_commands::{
+    ResolvedLedgerEdit, ResolvedPromptTransition, ResolvedRulesCommand, ResolvedTallyChange,
+    ResolvedTurnTally,
+};
 use crate::types::zones::{EtbTapState, Zone};
 
 /// The complete shipped draw authority carried by one `MultiDraw` frame.
@@ -7070,7 +7078,13 @@ impl ResolutionStack {
 /// Version 36 parks a mana ability whose mana was added while a later instruction waits
 /// (`ManaAbilityActivationStage::Produced`), which an older reader cannot decode; earlier
 /// writers never record it.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 36;
+/// Version 37 keeps a departed permanent's resolution counts apart from those of the permanent
+/// that returned; earlier counts are split by source or refused if ambiguous and readable
+/// (`migrate_shared_resolution_counts`).
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 37;
+
+/// The last writer sharing a resolution count across source incarnations.
+const LEGACY_SHARED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION: u64 = 36;
 
 /// The last writer whose `PhaseOut`/`PhaseIn` records omitted `scope` for both
 /// single and mass populations.
@@ -8672,6 +8686,7 @@ impl ResolutionStateWire {
             | LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION
             | LEGACY_UNSCOPED_PHASE_EFFECT_RESOLUTION_STATE_WIRE_VERSION
             | 35
+            | LEGACY_SHARED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -9166,6 +9181,9 @@ impl ResolutionStateWire {
                 {
                     refuse_legacy_slot_keyed_activated_resolution_counts(&wire.state)?;
                 }
+                if version <= LEGACY_SHARED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION {
+                    migrate_shared_resolution_counts(&mut wire.state, terminal)?;
+                }
                 if version <= LEGACY_UNRECORDED_DEPARTED_TRIGGER_RESOLUTION_STATE_WIRE_VERSION
                     && !terminal
                 {
@@ -9257,12 +9275,144 @@ fn refuse_legacy_tracked_set_return(state: &GameState) -> Result<(), String> {
     Ok(())
 }
 
+const LEGACY_SHARED_RESOLUTION_COUNT_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_SHARED_RESOLUTION_COUNT: This saved game was made by an earlier version, which kept one count for a permanent that left and came back. The save does not show how many times its ability resolved before and after it left this turn, so an ability that counts its resolutions would count wrongly. Load a save from before it left or start a new game.";
+
+/// CR 400.7 + CR 113.7a: each resolution belongs to the source that put the
+/// ability on the stack, even when it left before the ability resolved.
+fn migrate_shared_resolution_counts(state: &mut GameState, terminal: bool) -> Result<(), String> {
+    if state.ability_resolutions_this_turn.is_empty() {
+        return Ok(());
+    }
+    let mut departed = state.departed_ability_resolutions_this_turn.clone();
+    if terminal {
+        state.for_each_saved_ability(|source, ability| {
+            if let Some(ResolvedTurnTally::AbilityResolved {
+                key,
+                departed_incarnation: Some(epoch),
+            }) = resolution_tally_for_source(state, source, ability)
+            {
+                if let Some(&count) = state.ability_resolutions_this_turn.get(&key) {
+                    departed.insert((key, epoch), count);
+                }
+            }
+        });
+        state.departed_ability_resolutions_this_turn = departed;
+        return Ok(());
+    }
+
+    let journal = &state.resolved_rules_journal;
+    let mut owners = HashMap::new();
+    // A shortcut can retire recorded commands, leaving gaps in the ordinals.
+    if journal.entries().len() as u64 == journal.next_command_ordinal().0 {
+        let mut last = None;
+        for record in journal.entries() {
+            let command = match &record.command {
+                None => continue,
+                Some(ResolvedRulesCommand::PromptTransition(prompt))
+                    if matches!(
+                        prompt.transition,
+                        ResolvedPromptTransition::TopLevelResolutionBegins
+                            | ResolvedPromptTransition::EffectAmounts {
+                                expected_old: (None, None),
+                                resulting: (Some(_), None),
+                            }
+                    ) =>
+                {
+                    continue
+                }
+                Some(ResolvedRulesCommand::StackRemoval(removal)) => {
+                    last = removal.entry.ability().and_then(|ability| {
+                        let source = ability.source_id;
+                        let (key, epoch) = resolution_identity(source, ability)?;
+                        let slot = AbilityResolutionKey::Indexed {
+                            source,
+                            ability_index: ability.ability_index?,
+                        };
+                        Some(((key, epoch?), slot))
+                    });
+                    continue;
+                }
+                Some(command) => command,
+            };
+            // CR 605.4a: a later mana trigger resolves without a stack removal.
+            let candidate = last.take();
+            let ResolvedRulesCommand::LedgerEdit(ledger) = command else {
+                continue;
+            };
+            let ResolvedLedgerEdit::TurnTally {
+                tally: ResolvedTurnTally::AbilityResolved { key, .. },
+                change: ResolvedTallyChange::Increase,
+                by,
+                ..
+            } = &ledger.edit
+            else {
+                continue;
+            };
+            // Older writers charged activations to their slot. An unknown
+            // owner or excess edit invalidates the whole saved key.
+            let split = owners.entry(key).or_insert_with(|| {
+                state
+                    .ability_resolutions_this_turn
+                    .get(key)
+                    .map(|&n| (n, HashMap::new()))
+            });
+            *split = split.take().and_then(|(remaining, mut counts)| {
+                let (owner, _) = candidate.filter(|((id, _), slot)| key == id || key == slot)?;
+                let remaining = remaining.checked_sub(*by)?;
+                *counts.entry(owner).or_insert(0u32) += by;
+                Some((remaining, counts))
+            });
+        }
+    }
+
+    // A slot and an identity can both contribute to the same count.
+    let mut live = im::HashMap::new();
+    let mut pending = None;
+    for (key, &count) in &state.ability_resolutions_this_turn {
+        if let Some((0, split)) = owners.remove(key).flatten() {
+            for ((id, epoch), n) in split {
+                let total = if state
+                    .objects
+                    .get(&id.source())
+                    .is_some_and(|obj| obj.incarnation == epoch)
+                {
+                    live.entry(id).or_insert(0u32)
+                } else {
+                    departed.entry((id, epoch)).or_default()
+                };
+                *total = total.saturating_add(n);
+            }
+        } else if count != 0
+            && state.zone_changes_this_turn.iter().any(|row| {
+                row.object_id == key.source()
+                    && row.from_zone.is_some_and(|zone| {
+                        // CR 707.5: entering as a copy can replace the ability in this slot.
+                        zone == Zone::Battlefield
+                            || state
+                                .objects
+                                .get(&row.object_id)
+                                .is_some_and(|obj| obj.name != row.name)
+                    })
+            })
+        {
+            let readers = pending.get_or_insert_with(|| saved_resolution_count_readers(state));
+            if readers.contains(key) || object_reads_resolution_count(state, key) {
+                return Err(LEGACY_SHARED_RESOLUTION_COUNT_RESTORE_ERROR.to_string());
+            }
+        } else {
+            let total = live.entry(key.clone()).or_default();
+            *total = count.saturating_add(*total);
+        }
+    }
+    state.ability_resolutions_this_turn = live;
+    state.departed_ability_resolutions_this_turn = departed;
+    Ok(())
+}
+
 const LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_SLOT_KEYED_RESOLUTION_COUNT: This saved game was made by an earlier version, which counted an activated ability's resolutions this turn in a form this version cannot attribute to that ability. An ability that counts how many times it has resolved this turn would count wrongly.";
 
 /// CR 611.3b: refuse an older writer's slot-keyed count while the saved game stores, anywhere, an activated ability that reads its own resolution count, since an effect hides that ability only until the effect ends.
 fn refuse_legacy_slot_keyed_activated_resolution_counts(state: &GameState) -> Result<(), String> {
-    use crate::types::game_state::AbilityResolutionKey;
-
     // A `Resolved` reader serializes without `tally`, on a sub-ability below the root that carries `"kind": "Activated"`.
     fn holds_activated_reader(value: &Value, in_activated: bool) -> bool {
         match value {
@@ -16385,7 +16535,7 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 36);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 37);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
@@ -16411,6 +16561,7 @@ mod tests {
             LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION,
             LEGACY_UNSCOPED_PHASE_EFFECT_RESOLUTION_STATE_WIRE_VERSION,
             35,
+            LEGACY_SHARED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION,
         ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
@@ -16898,7 +17049,7 @@ mod tests {
 
     #[test]
     fn decode_mode_for_version_admits_recent_predecessors_as_v4_and_refuses_the_next_version() {
-        for version in 17..=35 {
+        for version in 17..=36 {
             assert!(matches!(
                 ResolutionStateWire::decode_mode_for_version(
                     version,
@@ -16925,6 +17076,7 @@ mod tests {
         assert!(ResolutionStateWire::decode_mode_for_version(34, 33).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(35, 34).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(36, 35).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(37, 36).is_err());
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,

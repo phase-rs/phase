@@ -756,36 +756,58 @@ mod ability_usage_key_map {
     }
 }
 
-/// CR 400.7: string codec for the departed-incarnation tally maps
-/// (`departed_activated_abilities_this_turn` /
-/// `departed_activated_abilities_this_game`). The departing incarnation rides
-/// its own `#`-free numeric segment ahead of the standard usage-key
-/// encoding, so decoding splits once on the first `#` and reuses
-/// [`ability_usage_key_map`] untouched.
-mod departed_activation_tally_map {
-    use super::ability_usage_key_map;
-    use super::AbilityUsageKey;
+/// CR 400.7: prefix the live tally key with the departing incarnation.
+mod departed_tally_map {
+    use super::{
+        ability_resolution_key_map, ability_usage_key_map, AbilityResolutionKey, AbilityUsageKey,
+    };
     use serde::{de, ser::SerializeMap, Deserializer, Serializer};
     use std::fmt;
 
-    pub(super) fn encode_key(key: &(AbilityUsageKey, u64)) -> String {
-        format!("{}#{}", key.1, ability_usage_key_map::encode_key(&key.0))
+    pub(super) trait TallyKey: Ord + Sized {
+        fn encode(&self) -> String;
+        fn decode(raw: &str) -> Result<Self, String>;
     }
 
-    fn decode_key(raw: &str) -> Result<(AbilityUsageKey, u64), String> {
+    impl TallyKey for AbilityUsageKey {
+        fn encode(&self) -> String {
+            ability_usage_key_map::encode_key(self)
+        }
+        fn decode(raw: &str) -> Result<Self, String> {
+            ability_usage_key_map::decode_key(raw)
+        }
+    }
+
+    impl TallyKey for AbilityResolutionKey {
+        fn encode(&self) -> String {
+            ability_resolution_key_map::encode_key(self)
+        }
+        fn decode(raw: &str) -> Result<Self, String> {
+            ability_resolution_key_map::decode_key(raw)
+        }
+    }
+
+    fn encode_key<K: TallyKey>(key: &(K, u64)) -> String {
+        format!("{}#{}", key.1, K::encode(&key.0))
+    }
+
+    fn decode_key<K: TallyKey>(raw: &str) -> Result<(K, u64), String> {
         let (incarnation, rest) = raw
             .split_once('#')
-            .ok_or_else(|| format!("invalid departed activation tally key: {raw}"))?;
+            .ok_or_else(|| format!("invalid departed tally key: {raw}"))?;
         let incarnation = incarnation
             .parse::<u64>()
-            .map_err(|_| format!("invalid departed activation tally key: {raw}"))?;
-        let key = ability_usage_key_map::decode_key(rest)?;
+            .map_err(|_| format!("invalid departed tally key: {raw}"))?;
+        let key = K::decode(rest)?;
         Ok((key, incarnation))
     }
 
-    pub fn serialize<'a, M, S>(map: &'a M, serializer: S) -> Result<S::Ok, S::Error>
+    pub fn serialize<'a, K: TallyKey + 'a, M, S>(
+        map: &'a M,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
     where
-        &'a M: IntoIterator<Item = (&'a (AbilityUsageKey, u64), &'a u32)>,
+        &'a M: IntoIterator<Item = (&'a (K, u64), &'a u32)>,
         S: Serializer,
     {
         let mut entries: Vec<_> = map.into_iter().collect();
@@ -798,20 +820,20 @@ mod departed_activation_tally_map {
         ser_map.end()
     }
 
-    pub fn deserialize<'de, D, M>(deserializer: D) -> Result<M, D::Error>
+    pub fn deserialize<'de, K: TallyKey, D, M>(deserializer: D) -> Result<M, D::Error>
     where
         D: Deserializer<'de>,
-        M: Default + Extend<((AbilityUsageKey, u64), u32)>,
+        M: Default + Extend<((K, u64), u32)>,
     {
-        struct DepartedTallyVisitor<T>(std::marker::PhantomData<T>);
+        struct DepartedTallyVisitor<K, T>(std::marker::PhantomData<(K, T)>);
 
-        impl<'de, T: Default + Extend<((AbilityUsageKey, u64), u32)>> de::Visitor<'de>
-            for DepartedTallyVisitor<T>
+        impl<'de, K: TallyKey, T: Default + Extend<((K, u64), u32)>> de::Visitor<'de>
+            for DepartedTallyVisitor<K, T>
         {
             type Value = T;
 
             fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("a map with encoded departed activation tally keys")
+                formatter.write_str("a map with encoded departed tally keys")
             }
 
             fn visit_map<M>(self, mut access: M) -> Result<Self::Value, M::Error>
@@ -827,7 +849,7 @@ mod departed_activation_tally_map {
             }
         }
 
-        deserializer.deserialize_map(DepartedTallyVisitor(std::marker::PhantomData))
+        deserializer.deserialize_map(DepartedTallyVisitor::<K, M>(std::marker::PhantomData))
     }
 }
 
@@ -849,7 +871,7 @@ mod ability_resolution_key_map {
         }
     }
 
-    fn decode_key(raw: &str) -> Result<AbilityResolutionKey, String> {
+    pub(super) fn decode_key(raw: &str) -> Result<AbilityResolutionKey, String> {
         if raw.contains('#') {
             return ability_usage_key_map::decode_key(raw)
                 .map(|key| AbilityResolutionKey::Activated(Box::new(key)));
@@ -2542,6 +2564,15 @@ pub enum AbilityResolutionKey {
         source: ObjectId,
         ability_index: usize,
     },
+}
+
+impl AbilityResolutionKey {
+    pub(crate) fn source(&self) -> ObjectId {
+        match self {
+            Self::Activated(key) => key.source,
+            Self::Indexed { source, .. } => *source,
+        }
+    }
 }
 
 fn battlefield_zone() -> Zone {
@@ -41799,7 +41830,7 @@ declare_game_state! {
     #[serde(
         default,
         skip_serializing_if = "im::HashMap::is_empty",
-        with = "departed_activation_tally_map"
+        with = "departed_tally_map"
     )]
     pub departed_activated_abilities_this_turn: im::HashMap<(AbilityUsageKey, u64), u32>,
     /// CR 400.7: the per-game twin of the departed per-turn table. Migrated
@@ -41808,7 +41839,7 @@ declare_game_state! {
     #[serde(
         default,
         skip_serializing_if = "im::HashMap::is_empty",
-        with = "departed_activation_tally_map"
+        with = "departed_tally_map"
     )]
     pub departed_activated_abilities_this_game: im::HashMap<(AbilityUsageKey, u64), u32>,
     /// CR 602.5b + CR 702.122: Vehicles whose crew ability has been activated this
@@ -41944,6 +41975,13 @@ declare_game_state! {
         with = "ability_resolution_key_map"
     )]
     pub ability_resolutions_this_turn: im::HashMap<AbilityResolutionKey, u32>,
+    /// CR 400.7 + CR 113.7a: pending abilities retain their old object's count.
+    #[serde(
+        default,
+        skip_serializing_if = "omit_client_unread_or_empty_im_hash_map",
+        with = "departed_tally_map"
+    )]
+    pub departed_ability_resolutions_this_turn: im::HashMap<(AbilityResolutionKey, u64), u32>,
     /// CR 601.2a: Tracks which graveyard-cast permission sources have been
     /// used this turn. Keyed by the granting permanent's ObjectId.
     /// CR 400.7: a source's entry also ends when that source leaves the
@@ -44025,6 +44063,9 @@ fn history_map_entries_unshared(original: &GameState, copy: &GameState) -> u64 {
         + original
             .ability_resolutions_this_turn
             .unshared(&copy.ability_resolutions_this_turn)
+        + original
+            .departed_ability_resolutions_this_turn
+            .unshared(&copy.departed_ability_resolutions_this_turn)
         + original
             .activated_abilities_this_turn
             .unshared(&copy.activated_abilities_this_turn)
@@ -55136,6 +55177,7 @@ impl GameState {
             object_counter_placement_count_this_turn: std::collections::HashMap::new(),
             pending_attack_trigger_events: Vec::new(),
             ability_resolutions_this_turn: im::HashMap::new(),
+            departed_ability_resolutions_this_turn: im::HashMap::new(),
             graveyard_cast_permissions_used: HashSet::new(),
             graveyard_cast_permissions_used_per_type: HashSet::new(),
             pending_permanent_type_slot: None,
@@ -57982,7 +58024,8 @@ impl GameState {
     /// resolve captured (`ResolvedAbility::for_each_loop_pin_mut`, whose doc
     /// lists them, the attachment pins inside the snapshots
     /// `ResolvedAbility::for_each_loop_lki_snapshot_mut` visits, and the
-    /// creation lookback event each keeps), the turn and combat block-history pairs
+    /// creation lookback event each keeps), departed resolution counts and
+    /// the pins of retained departed abilities, the turn and combat block-history pairs
     /// (CR 509.1g), the kept fight entries (CR 701.14a), the live incarnation
     /// of every object those or a tracked-set origin (CR 608.2c) name, and the
     /// attachment incarnation pins the
@@ -58013,6 +58056,24 @@ impl GameState {
     /// routing one pool's value through the other's `above` panics, so
     /// `record_incarnations` takes both.
     pub(crate) fn canonicalize_lki_incarnations_for_loop(&mut self) {
+        // CR 707.10b: a copy can still read the departed ability's count.
+        fn departed_ability_pins(state: &mut GameState, f: &mut impl FnMut(ObjectId, &mut u64)) {
+            for (_, entry) in state
+                .departed_activated_abilities
+                .iter_mut()
+                .chain(state.departed_triggered_abilities.iter_mut())
+            {
+                let source = entry.source_id;
+                if let Some(ability) = entry.ability_mut() {
+                    ability.for_each_loop_pin_mut(source, f);
+                    if let Some(context) = &mut ability.trigger_source {
+                        let pin = &mut context.identity.reference;
+                        f(pin.object_id, &mut pin.incarnation);
+                    }
+                }
+            }
+        }
+
         /// Every incarnation a trigger event names OUTSIDE the records
         /// `event_record_incarnations` walks. Those records' own pins belong to
         /// `record_incarnations`: visiting them here too would re-rank an
@@ -59151,6 +59212,12 @@ impl GameState {
                 });
             });
         });
+        for (key, epoch) in self.departed_ability_resolutions_this_turn.keys() {
+            present.entry(key.source()).or_default().push(*epoch);
+        }
+        departed_ability_pins(self, &mut |id, epoch| {
+            present.entry(id).or_default().push(*epoch);
+        });
         self.visit_loop_keyword_pins_mut(
             |source| {
                 carrier_read.insert(source);
@@ -59749,6 +59816,17 @@ impl GameState {
                 });
             });
         });
+        departed_ability_pins(self, &mut |id, epoch| {
+            *epoch = canonical(id, *epoch);
+        });
+        self.departed_ability_resolutions_this_turn =
+            std::mem::take(&mut self.departed_ability_resolutions_this_turn)
+                .into_iter()
+                .map(|((key, mut epoch), count)| {
+                    epoch = canonical(key.source(), epoch);
+                    ((key, epoch), count)
+                })
+                .collect();
         // CR 613.1f + CR 104.4b: a grant generation, relative to the recipient's current grants, is position too.
         may_trigger_origins(self, &mut |definition_ref| {
             definition_ref.for_each_incarnation_mut(&mut |object_id, incarnation| {
@@ -59834,6 +59912,7 @@ impl GameState {
             triggers_fired_this_game: _,
             trigger_indicated_actions_this_turn: _,
             triggered_abilities_added_mana_this_turn: _,
+            departed_ability_resolutions_this_turn: _,
             return_result_frames: _,
             tracked_set_member_origins: _,
             // RANKED THROUGH A CARRIER — these hold the events, abilities and records
@@ -59860,8 +59939,8 @@ impl GameState {
             resolution_stack: _,
             // Departed stack records (CR 400.7) are pruned to the ones a retained
             // carrier names. A stamped cast ranks its spell's departed record
-            // keys with the event pin. Legacy-only keys and the records' own
-            // abilities retain their existing raw comparison.
+            // keys with the event pin. Departed abilities rank their pins
+            // with resolution counts but keep their stack entry ids.
             departed_stack_spells: _,
             departed_activated_abilities: _,
             departed_triggered_abilities: _,
@@ -60575,6 +60654,14 @@ impl GameState {
         &self,
         f: &mut impl FnMut(ObjectId, &ResolvedAbility),
     ) {
+        self.for_each_stack_and_trigger_ability(self.pending_triggered_mana_resume.as_deref(), f);
+    }
+
+    fn for_each_stack_and_trigger_ability(
+        &self,
+        mana_resume: Option<&TriggeredManaResume>,
+        f: &mut impl FnMut(ObjectId, &ResolvedAbility),
+    ) {
         for entry in self.stack.iter().chain(self.resolving_stack_entry.iter()) {
             if let Some(ability) = entry.ability() {
                 f(entry.source_id, ability);
@@ -60586,9 +60673,7 @@ impl GameState {
             .flat_map(|order| order.groups.iter())
             .flat_map(|group| group.triggers.iter())
             .map(|context| &context.pending);
-        let mana_resume = self
-            .pending_triggered_mana_resume
-            .as_deref()
+        let mana_resume = mana_resume
             .into_iter()
             .flat_map(|resume| {
                 std::iter::once(&*resume.current)
@@ -60618,6 +60703,98 @@ impl GameState {
         for trigger in self.delayed_triggers.iter() {
             f(trigger.source_id, &trigger.ability);
         }
+    }
+
+    /// Loop projection only. The projected state chooses which departed entries survive.
+    pub(crate) fn for_each_resolution_count_reader(
+        &self,
+        retained: &Self,
+        mut visit: impl FnMut(ObjectId, &ResolvedAbility),
+    ) {
+        self.for_each_loop_ability_carrier(&mut visit);
+        retained.for_each_departed_ability(&mut visit);
+    }
+
+    /// CR 707.10b: a copy of a departed ability reads the same resolution count.
+    fn for_each_departed_ability(&self, visit: &mut impl FnMut(ObjectId, &ResolvedAbility)) {
+        for entry in self
+            .departed_activated_abilities
+            .values()
+            .chain(self.departed_triggered_abilities.values())
+        {
+            if let Some(ability) = entry.ability() {
+                visit(entry.source_id, ability);
+            }
+        }
+    }
+
+    /// CR 113.7a + CR 608.2c: saved work includes instructions parked mid-resolution.
+    pub(crate) fn for_each_saved_ability(&self, mut visit: impl FnMut(ObjectId, &ResolvedAbility)) {
+        // Triggered mana resumes already belong to visit_suspended_chains.
+        self.for_each_stack_and_trigger_ability(None, &mut visit);
+        self.for_each_departed_ability(&mut visit);
+        for entry in self.persisted_staged_copy_entries() {
+            if let Some(ability) = entry.ability() {
+                visit(entry.source_id, ability);
+            }
+        }
+        for entry in &self.deferred_entry_events {
+            for trigger in &entry.held_triggers {
+                visit(trigger.pending.source_id, &trigger.pending.ability);
+            }
+        }
+        if let Some(choice) = &self.pending_player_scope_choice {
+            visit(choice.ability.source_id, &choice.ability);
+        }
+        for frame in self.resolution_stack.iter() {
+            match frame {
+                ResolutionFrame::AbilityContinuation(frame) => {
+                    if let Some(choice) = &frame.pending.attachment_choice {
+                        visit(choice.operation.source_id, &choice.operation);
+                    }
+                }
+                ResolutionFrame::CoinFlip(frame) => {
+                    for branch in frame.win_effect.iter().chain(&frame.lose_effect) {
+                        visit(frame.source_id, branch);
+                    }
+                }
+                // Covered by visit_suspended_chains or hold no ability that counts resolutions.
+                ResolutionFrame::OptionalEffect(_)
+                | ResolutionFrame::RepeatFor(_)
+                | ResolutionFrame::RepeatUntil(_)
+                | ResolutionFrame::RepeatedOptionalPayment(_)
+                | ResolutionFrame::PerPlayerZoneChoice(_)
+                | ResolutionFrame::PerCategoryZoneChoice(_)
+                | ResolutionFrame::ChooseOneOf(_)
+                | ResolutionFrame::BatchDelivery(_)
+                | ResolutionFrame::ChangeZone(_)
+                | ResolutionFrame::CounterMoves(_)
+                | ResolutionFrame::CounterRemovals(_)
+                | ResolutionFrame::CounterAdditions(_)
+                | ResolutionFrame::CopyToken(_)
+                | ResolutionFrame::DebugCardEntries(_)
+                | ResolutionFrame::EachPlayerCopyChosen(_)
+                | ResolutionFrame::VoteBallot(_)
+                | ResolutionFrame::DieRoll(_)
+                | ResolutionFrame::Proliferate(_)
+                | ResolutionFrame::MultiDraw(_)
+                | ResolutionFrame::Discard(_)
+                | ResolutionFrame::ConniveReentry(_)
+                | ResolutionFrame::LifeTotalAssignment(_)
+                | ResolutionFrame::SpellResolution(_)
+                | ResolutionFrame::UnlessCompletion(_)
+                | ResolutionFrame::MutateMerge(_)
+                | ResolutionFrame::CipherEncode(_)
+                | ResolutionFrame::EntryAttackSeat(_)
+                | ResolutionFrame::PostReplacement(_) => {}
+            }
+        }
+        visit_suspended_chains(self, &mut |node, _| {
+            let ability = node.ability();
+            visit(ability.source_id, ability);
+            Ok(())
+        })
+        .expect("a visitor that returns Ok cannot fail");
     }
 
     /// CR 400.7 + CR 601.2h: per loop ability carrier, the ranked incarnations its
@@ -61650,6 +61827,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         object_counter_placement_count_this_turn: _,
         pending_attack_trigger_events: _,
         ability_resolutions_this_turn: _,
+        departed_ability_resolutions_this_turn: _,
         graveyard_cast_permissions_used: _,
         graveyard_cast_permissions_used_per_type: _,
         pending_permanent_type_slot: _,
@@ -62417,6 +62595,7 @@ impl PartialEq for GameState {
                 == other.loyalty_abilities_activated_this_turn
             && self.extra_loyalty_activations_this_turn == other.extra_loyalty_activations_this_turn
             && self.ability_resolutions_this_turn == other.ability_resolutions_this_turn
+            && self.departed_ability_resolutions_this_turn == other.departed_ability_resolutions_this_turn
             && self.graveyard_cast_permissions_used == other.graveyard_cast_permissions_used
             && self.graveyard_cast_permissions_used_per_type
                 == other.graveyard_cast_permissions_used_per_type
@@ -64195,6 +64374,7 @@ mod drain_stack_reentrancy_tests {
 mod tests {
     use super::*;
     use crate::game::printed_cards::intrinsic_copiable_values;
+    use crate::game::restrictions::{ability_resolution_key, saved_resolution_count_readers};
     use crate::game::triggers::{PendingTrigger, PendingTriggerContext};
     use crate::game::zones::create_object;
     use crate::parser::oracle::parse_oracle_text;
@@ -64212,7 +64392,8 @@ mod tests {
         LEGACY_INCARNATION,
     };
     use crate::types::phase::PhaseGroup;
-    use crate::types::resolved_commands::ResolvedDelayedTriggerCommand;
+    use crate::types::resolution::PendingCoinFlipKind;
+    use crate::types::resolved_commands::{ResolvedDelayedTriggerCommand, SettlementNodeOrdinal};
     use crate::types::triggers::TriggerMode;
     use EpicIngress::{BareGameState, PersistedRaw, TrustedEnvelope};
 
@@ -69071,6 +69252,159 @@ mod tests {
             )),
             turn_number,
         )
+    }
+
+    #[test]
+    fn saved_resolution_readers_include_each_parked_owner() {
+        #[track_caller]
+        fn check(key: &AbilityResolutionKey, park: impl FnOnce(&mut GameState)) {
+            let mut state = GameState::new_two_player(42);
+            park(&mut state);
+            assert_eq!(
+                saved_resolution_count_readers(&state),
+                HashSet::from([key.clone()])
+            );
+        }
+
+        let bytes = include_bytes!("../../tests/fixtures/legacy_saves/v0_154_0/omnath_murdered_with_landfall_waiting.json.gz");
+        let save: PersistedGameState =
+            serde_json::from_reader(flate2::read::GzDecoder::new(&bytes[..])).unwrap();
+        let entry = save.into_game_state().unwrap().stack.pop_back().unwrap();
+        let source = entry.source_id;
+        let player = entry.controller;
+        let ability = entry.ability().unwrap();
+        let key = ability_resolution_key(ability).unwrap();
+        let reader = || Box::new(ability.clone());
+        let inert = || Box::new(ResolvedAbility::new(Effect::NoOp, vec![], source, player));
+        let pending = || PendingTrigger::ordinary(source, player, None, reader(), 1);
+        let context = || PendingTriggerContext::single(pending());
+
+        check(&key, |s| s.stack.push_back(entry.clone()));
+        check(&key, |s| s.resolving_stack_entry = Some(entry.clone()));
+        check(&key, |s| s.pending_trigger = Some(Box::new(pending())));
+        check(&key, |s| {
+            s.deferred_triggers.projection_mut().push(context())
+        });
+        check(&key, |s| {
+            s.pending_triggered_mana_resume = Some(Box::new(TriggeredManaResume {
+                current: Box::new(context()),
+                current_override: None,
+                rules_execution_node: RulesExecutionNodeRef::TriggeredMana(SettlementNodeOrdinal(
+                    5,
+                )),
+                accepted_tail: vec![],
+                collected_batches: vec![],
+                outer_resume: ManaTriggerFixedPointResume::Parent,
+                stage: TriggeredManaStage::ChoosingModes,
+            }));
+        });
+        check(&key, |s| {
+            s.pending_trigger_order = Some(PendingTriggerOrder {
+                groups: vec![TriggerOrderGroup {
+                    controller: player,
+                    triggers: vec![context()],
+                    ordered: false,
+                }],
+                resume_after_ordering: None,
+            });
+        });
+        check(&key, |s| {
+            let mut parked = ParkedEntry::occurred(GameEvent::PhaseChanged { phase: Phase::End });
+            parked.held_triggers.push(context());
+            s.deferred_entry_events.push(parked);
+        });
+        check(&key, |s| {
+            s.delayed_triggers.push(DelayedTrigger::new(
+                DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+                reader(),
+                player,
+                source,
+                true,
+            ));
+        });
+        check(&key, |s| {
+            s.departed_triggered_abilities
+                .insert(entry.id, entry.clone());
+        });
+        check(&key, |s| {
+            s.park_ability_continuation(PendingContinuation::new(reader(), s))
+        });
+        check(&key, |s| {
+            let mut pending = PendingContinuation::new(inert(), s);
+            pending.attachment_choice = Some(PendingAttachmentChoice {
+                operation: reader(),
+            });
+            s.park_ability_continuation(pending);
+        });
+        check(&key, |s| {
+            s.push_repeat_for(PendingRepeatIteration {
+                ability: inert(),
+                tracked_members: vec![entry.id],
+                iterated_counter_kinds: vec![],
+                next_iteration: 1,
+                total_iterations: 1,
+                order_fixed: Some(1),
+                staged_copies: Some(vec![StagedSpellCopy {
+                    entry: entry.clone(),
+                    object: None,
+                    original_id: entry.id,
+                    copied_trigger_firing: None,
+                    trigger_event_batch: None,
+                }]),
+                spell_copy_sources: vec![],
+                spell_copy_base_counts: None,
+                created_tokens: None,
+            });
+        });
+        for (win_effect, lose_effect) in [(Some(reader()), None), (None, Some(reader()))] {
+            check(&key, |s| {
+                s.push_coin_flip_frame(PendingCoinFlip {
+                    source_id: source,
+                    controller: player,
+                    flipper: player,
+                    win_effect,
+                    lose_effect,
+                    kind: PendingCoinFlipKind::Exactly { remaining: 0 },
+                    chain_root_targets: vec![],
+                    branch_context: Default::default(),
+                    trigger_context: None,
+                })
+            });
+        }
+        check(&key, |s| {
+            s.pending_player_scope_choice = Some(PendingPlayerScopeChoice {
+                ability: reader(),
+                remaining_players: vec![player],
+                selections: vec![],
+                announced_discarders: Default::default(),
+            });
+        });
+        check(&key, |s| {
+            s.waiting_for = WaitingFor::UnlessPayment {
+                player,
+                repeat: None,
+                cost: AbilityCost::Tap,
+                pending_effect: reader().into(),
+                trigger_event: None,
+                effect_description: None,
+                remaining: vec![],
+                affected_object: None,
+            };
+        });
+        check(&key, |s| {
+            s.pending_cast = Some(Box::new(activation_root(ability.clone(), source)))
+        });
+        check(&key, |s| {
+            s.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
+                wire_version: resolution_payment_transaction_wire_version(),
+                owner: player,
+                root: PaymentTransactionRoot::Resolution(reader()),
+                transcript: vec![],
+                base_waiting_for: s.waiting_for.clone(),
+                resolving_trigger_context: None,
+                recovered: None,
+            }));
+        });
     }
 
     fn normal_trigger_firing_fixture() -> GameState {
@@ -97637,6 +97971,7 @@ mod client_unread_journal_tests {
         "object_counter_placement_count_this_turn",
         "object_tap_count_this_turn",
         "ability_resolutions_this_turn",
+        "departed_ability_resolutions_this_turn",
         "attacker_declarations_this_turn",
         "creature_attacked_defenders_this_turn",
         "creature_blocked_attackers_this_turn",
@@ -97729,13 +98064,16 @@ mod client_unread_journal_tests {
                 ability: Box::new(ResolvedAbility::new(Effect::NoOp, Vec::new(), id, P0)),
             },
         };
-        state.ability_resolutions_this_turn.insert(
-            AbilityResolutionKey::Indexed {
-                source: id,
-                ability_index: 0,
-            },
-            1,
-        );
+        let resolution = AbilityResolutionKey::Indexed {
+            source: id,
+            ability_index: 0,
+        };
+        state
+            .ability_resolutions_this_turn
+            .insert(resolution.clone(), 1);
+        state
+            .departed_ability_resolutions_this_turn
+            .insert((resolution, 1), 1);
         state
             .attacker_declarations_this_turn
             .push(AttackDeclarationRecord {
