@@ -36,6 +36,10 @@ const perName = vi.fn(async (name: string) => eligible.has(name));
 const companionQuery = vi.fn(
   async (_request?: { main_deck?: string[]; companion?: string[] }) => [] as string[],
 );
+const formatGate = vi.fn(
+  async (_deck?: { main: DeckEntry[]; commander?: unknown[] }) =>
+    ({ compatible: true, reasons: [] as string[] }),
+);
 const signatureQuery = vi.fn(async (): Promise<import("../../../services/engineRuntime").SignatureSpellSelectionPolicy> => ({ type: "None" }));
 
 function deferred<T>() {
@@ -72,6 +76,8 @@ vi.mock("../../../hooks/useDecks", () => ({
 
 vi.mock("../../../services/deckCompatibility", () => ({
   evaluateDeckCompatibility: vi.fn(async () => null),
+  evaluateDeckFormatGate: (...args: unknown[]) =>
+    (formatGate as (...a: unknown[]) => Promise<unknown>)(...args),
 }));
 
 vi.mock("../../../adapter/wasm-adapter", () => ({
@@ -418,6 +424,55 @@ describe("useDeckBuilder — CR 903.3 designation accounting", () => {
     await act(async () => result.current.handleSetAsCompanion(obosh, "main"));
     expect(result.current.deck.companion).toBe(umori.name);
     expect(result.current.deck.main).toEqual([{ count: 1, name: korvold }, obosh]);
+  });
+
+  it("refuses a maybeboard companion swap that would oversize the starting deck to 101", async () => {
+    const { result } = setup();
+    const muldrotha = "Muldrotha, the Gravetide";
+    const gyruda = "Gyruda, Doom of Depths";
+    const keruga = "Keruga, the Macrosage";
+    // Keruga's companion condition is satisfied; only the 101-card starting
+    // deck (CR 903.5a) blocks the swap: promoting Keruga from the maybeboard
+    // returns Gyruda to main without removing a card.
+    companionQuery.mockResolvedValue([keruga]);
+    formatGate.mockImplementation(async (deck?: { main: DeckEntry[]; commander?: unknown[] }) => {
+      const mainCount = (deck?.main ?? []).reduce((n, e) => n + e.count, 0);
+      const starting = mainCount + (deck?.commander?.length ?? 0);
+      return starting > 100
+        ? { compatible: false, reasons: [`starting deck has ${starting} cards, expected 100`] }
+        : { compatible: true, reasons: [] as string[] };
+    });
+    act(() => result.current.handleImport({
+      main: [{ count: 99, name: "Forest" }],
+      sideboard: [{ count: 1, name: keruga }],
+      commander: [muldrotha],
+      companion: gyruda,
+    }));
+    await waitFor(() => expect(result.current.companionCandidateNames).toEqual([keruga]));
+    // Wait until the sideboard swap check (Gyruda returned to main) has
+    // actually run so the negative assertion cannot pass vacuously while pending.
+    await waitFor(() =>
+      expect(formatGate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          main: expect.arrayContaining([expect.objectContaining({ name: gyruda })]),
+          companion: keruga,
+        }),
+        expect.anything(),
+      ),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // 99 Forest + Gyruda returned to main + Muldrotha is 101 starting cards.
+    expect(result.current.isCompanionEligible(keruga, "sideboard")).toBe(false);
+
+    await act(async () => result.current.handleSetAsCompanion({ count: 1, name: keruga }, "sideboard"));
+    expect(result.current.deck.companion).toBe(gyruda);
+    expect(result.current.deck.main).toEqual([{ count: 99, name: "Forest" }]);
+    expect(result.current.deck.sideboard).toEqual([{ count: 1, name: keruga }]);
+
+    companionQuery.mockResolvedValue([]);
+    formatGate.mockImplementation(async () => ({ compatible: true, reasons: [] as string[] }));
   });
 
   it("decrements the main-deck copy count rather than removing every copy", async () => {
