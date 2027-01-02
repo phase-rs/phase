@@ -16693,6 +16693,24 @@ impl PendingCostMoveResume {
             _ => None,
         }
     }
+
+    fn departure_snapshots_mut(&mut self) -> Option<&mut Vec<DepartureCombatSnapshot>> {
+        match self {
+            Self::Cast {
+                departure_snapshots,
+                ..
+            }
+            | Self::SacrificeForCost {
+                departure_snapshots,
+                ..
+            }
+            | Self::TurnFaceUpCostMove {
+                departure_snapshots,
+                ..
+            } => Some(departure_snapshots),
+            _ => None,
+        }
+    }
 }
 
 /// CR 702.37e: The kind of cost move being performed to turn a permanent face up.
@@ -27607,14 +27625,122 @@ impl GameState {
         }
     }
 
-    /// CR 707.2: the values that the token copies of a paused creation will still copy.
-    pub(crate) fn unfinished_token_copies_mut(
+    /// The events that an open replacement choice, or the payment of one's cost, holds back.
+    fn held_back_events_mut(&mut self) -> impl Iterator<Item = &mut ProposedEvent> {
+        let paying_life = match self.pending_deferred_life_cost_resume.as_mut() {
+            Some(DeferredLifeCostResume::PayAmount { pending_entry, .. }) => {
+                pending_entry.as_mut().map(|entry| &mut entry.proposed)
+            }
+            _ => None,
+        };
+        let paying_cost = match self.pending_cost_move_resume.as_mut() {
+            Some(PendingCostMoveResume::ReplacementMayCost {
+                outer_replacement: Some(outer),
+                ..
+            })
+            | Some(PendingCostMoveResume::ReplacementMayCostInnerChoice {
+                outer_replacement: outer,
+            }) => Some(&mut outer.proposed),
+            _ => None,
+        };
+        self.pending_replacement
+            .as_mut()
+            .map(|pending| &mut pending.proposed)
+            .into_iter()
+            .chain(paying_life)
+            .chain(paying_cost)
+    }
+
+    /// The spells that can still be copied, or are copies still to be put on the stack, although
+    /// they aren't on it (CR 707.10 + CR 608.2h).
+    pub(crate) fn spells_held_for_copying_mut(&mut self) -> impl Iterator<Item = &mut GameObject> {
+        let departed = self
+            .departed_stack_spells
+            .iter_mut()
+            .flat_map(|(_, records)| records.iter_mut())
+            .map(|(_, record)| &mut *record.object);
+        self.resolution_stack
+            .held_spell_copies_mut()
+            .chain(departed)
+    }
+
+    /// CR 707.2: change the triggers in every saved set of copied values that a token can
+    /// still get, where `reread` returns new ones. These are the copies still to be made
+    /// (waiting, entering, or offered to a replacement effect) and the last known values of
+    /// a permanent that left, or that is leaving in an unfinished event (CR 608.2h). Returns
+    /// whether any set changed.
+    ///
+    /// Not read again: a card's own `ZoneChange::enter_as_copy`. The parked delivery compares
+    /// that event exactly with the one it expects.
+    pub(crate) fn reread_copied_triggers(
         &mut self,
-    ) -> impl Iterator<Item = &mut CopyTokenSpec> {
-        self.liminal_entries
-            .values_mut()
-            .filter_map(|entry| entry.copy_resume.as_deref_mut())
-            .chain(self.resolution_stack.unfinished_token_copies_mut())
+        reread: impl Fn(&CopiableValues) -> Option<Arc<Vec<TriggerDefinition>>>,
+    ) -> bool {
+        let mut changed = false;
+        let mut repair = |values: &mut CopiableValues| {
+            if let Some(triggers) = reread(values) {
+                values.trigger_definitions = triggers;
+                changed = true;
+            }
+        };
+        for entry in self.liminal_entries.values_mut() {
+            if let Some(copy) = &mut entry.copy_resume {
+                repair(&mut copy.values);
+            }
+            if let Some(settlement) = &mut entry.copy_settlement {
+                repair(&mut settlement.copy_values);
+            }
+        }
+        for copy in self.resolution_stack.unfinished_token_copies_mut() {
+            repair(&mut copy.values);
+        }
+        for event in self.held_back_events_mut() {
+            if let ProposedEvent::CreateToken { copy, appended, .. } = event {
+                let added = appended.iter_mut().map(|batch| &mut batch.copy);
+                for copy in std::iter::once(copy).chain(added).flatten() {
+                    repair(&mut copy.values);
+                }
+            }
+        }
+        for (_, values) in self.lki_copiable_values.iter_mut() {
+            repair(values);
+        }
+        for (_, history) in self.lki_copiable_values_by_incarnation.iter_mut() {
+            for (_, values) in history.iter_mut() {
+                repair(values);
+            }
+        }
+        let departed = self
+            .zone_changes_this_turn
+            .iter_mut()
+            .map(|record| &mut record.departure_copy);
+        let sacrificed = self
+            .pending_player_scope_sacrifice_choice
+            .iter_mut()
+            .flat_map(|choice| &mut choice.completion.departure_snapshots);
+        let paid = self
+            .pending_cost_move_resume
+            .iter_mut()
+            .filter_map(PendingCostMoveResume::departure_snapshots_mut)
+            .flatten();
+        let departing = self
+            .resolution_stack
+            .departure_snapshots_mut()
+            .chain(sacrificed)
+            .chain(paid)
+            .map(|snapshot| &mut snapshot.departure_copy);
+        for observation in departed.chain(departing) {
+            let departed = observation
+                .as_mut()
+                .and_then(|observation| observation.source.as_mut());
+            if let Some((departed, triggers)) = departed
+                .and_then(|departed| reread(&departed.values).map(|triggers| (departed, triggers)))
+            {
+                Arc::make_mut(departed).values.trigger_definitions = triggers;
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// CR 509.4 + CR 614.6 load migration: copy a pre-rewrite token event's
@@ -27668,26 +27794,7 @@ impl GameState {
             }
         }
 
-        if let Some(pending) = self.pending_replacement.as_mut() {
-            repair_event(&mut pending.proposed);
-        }
-        if let Some(DeferredLifeCostResume::PayAmount {
-            pending_entry: Some(entry),
-            ..
-        }) = self.pending_deferred_life_cost_resume.as_mut()
-        {
-            repair_event(&mut entry.proposed);
-        }
-        match self.pending_cost_move_resume.as_mut() {
-            Some(PendingCostMoveResume::ReplacementMayCost {
-                outer_replacement: Some(outer),
-                ..
-            })
-            | Some(PendingCostMoveResume::ReplacementMayCostInnerChoice {
-                outer_replacement: outer,
-            }) => repair_event(&mut outer.proposed),
-            _ => {}
-        }
+        self.held_back_events_mut().for_each(repair_event);
         for queue in self.resolution_stack.counter_additions_mut() {
             let Some(completion) = queue.completion.as_mut() else {
                 continue;

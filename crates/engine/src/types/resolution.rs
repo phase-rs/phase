@@ -16,6 +16,7 @@ use serde_json::{Map, Value};
 pub use frame_vec::ChildStackDepth;
 use frame_vec::{FrameSlot, FrameVec};
 
+use crate::game::game_object::GameObject;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     AbilityDefinition, ChosenGroupId, CoinFlipCall, CoinFlipResult, ContinuousEffectOnset,
@@ -27,16 +28,16 @@ use crate::types::ability::{
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    AbilityOnsetRecord, BatchDeliveryStage, ChangeZoneMemberEntry, CostResume, DrainStatus,
-    DrawSequenceStack, GameState, GameStateDecode, GameStateDecodeMode, LogicalZoneChangeGroup,
-    LogicalZoneChangeTerminalOutcome, ParentTargetOccurrences, PayCostKind, PendingBatchDeliveries,
-    PendingChangeZoneIteration, PendingChooseOneOf, PendingComponentDeliveryParent,
-    PendingConniveReentry, PendingContinuation, PendingCopyTokenResolution,
-    PendingCounterAdditionQueue, PendingCounterMoveQueue, PendingCounterPostAction,
-    PendingCounterRemoval, PendingCounterRemovalQueue, PendingDebugCardEntries,
-    PendingEachPlayerCopyChosen, PendingLifeTotalAssignment, PendingMultiDraw,
-    PendingPerCategoryZoneChoice, PendingPerPlayerZoneChoice, PendingRepeatIteration,
-    PendingRepeatUntil, PendingSpellResolution, PendingVoteBallotIteration,
+    AbilityOnsetRecord, BatchDeliveryStage, ChangeZoneMemberEntry, CostResume,
+    DepartureCombatSnapshot, DrainStatus, DrawSequenceStack, GameState, GameStateDecode,
+    GameStateDecodeMode, LogicalZoneChangeGroup, LogicalZoneChangeTerminalOutcome,
+    ParentTargetOccurrences, PayCostKind, PendingBatchDeliveries, PendingChangeZoneIteration,
+    PendingChooseOneOf, PendingComponentDeliveryParent, PendingConniveReentry, PendingContinuation,
+    PendingCopyTokenResolution, PendingCounterAdditionQueue, PendingCounterMoveQueue,
+    PendingCounterPostAction, PendingCounterRemoval, PendingCounterRemovalQueue,
+    PendingDebugCardEntries, PendingEachPlayerCopyChosen, PendingLifeTotalAssignment,
+    PendingMultiDraw, PendingPerCategoryZoneChoice, PendingPerPlayerZoneChoice,
+    PendingRepeatIteration, PendingRepeatUntil, PendingSpellResolution, PendingVoteBallotIteration,
     PendingZoneChangeDelivery, PostReplacementDrain, PostReplacementDrainDispatch,
     PostReplacementDrainStack, PostReplacementFrameId, RepeatIterationChoice, ResidentDrainPolicy,
     ResolvingTriggerContext, StagedBatchMemberState, WaitingFor, ABILITY_ONSET_RECORD_FIELD,
@@ -3890,14 +3891,58 @@ impl ResolutionStack {
                         .iter_mut()
                         .filter_map(|positioned| positioned.batch.copy.as_deref_mut())
                         .collect(),
-                    PendingCounterPostAction::ContinueLiminalCopyTokenBatch { copy, .. } => {
+                    PendingCounterPostAction::ContinueLiminalCopyTokenBatch { copy, .. }
+                    | PendingCounterPostAction::ContinueCopyTokenCreation { copy, .. } => {
                         vec![&mut **copy]
                     }
+                    PendingCounterPostAction::ContinueCopyTokenEntryAfterAuraHost {
+                        tail, ..
+                    }
+                    | PendingCounterPostAction::ContinueNonLiminalCopyTokenAfterEntryPayment {
+                        tail,
+                        ..
+                    } => vec![&mut *tail.copy],
                     _ => Vec::new(),
                 })
                 .collect(),
             _ => Vec::new(),
         })
+    }
+
+    /// The spells that an unfinished copy instruction holds: copies still to be put on the
+    /// stack and the originals they were read from, for load migrations.
+    pub(crate) fn held_spell_copies_mut(&mut self) -> impl Iterator<Item = &mut GameObject> {
+        self.frames
+            .iter_mut()
+            .filter_map(|frame| match frame {
+                ResolutionFrame::RepeatFor(repeat) => Some(repeat),
+                _ => None,
+            })
+            .flat_map(|repeat| {
+                let staged = repeat.staged_copies.iter_mut().flatten();
+                let sources = repeat.spell_copy_sources.iter_mut();
+                staged
+                    .filter_map(|copy| copy.object.as_deref_mut())
+                    .chain(sources.map(|source| &mut *source.object))
+            })
+    }
+
+    /// What every parked simultaneous zone change observed of its departing members, for load
+    /// migrations.
+    pub(crate) fn departure_snapshots_mut(
+        &mut self,
+    ) -> impl Iterator<Item = &mut DepartureCombatSnapshot> {
+        self.frames
+            .iter_mut()
+            .filter_map(|frame| match frame {
+                ResolutionFrame::BatchDelivery(batch) => Some(&mut batch.logical_zone_change_group),
+                ResolutionFrame::ChangeZone(frame) => frame
+                    .pending
+                    .as_mut()
+                    .map(|pending| &mut pending.logical_zone_change_group),
+                _ => None,
+            })
+            .flat_map(|group| &mut group.departure_combat)
     }
 
     /// Mutable top-only access to the active CounterAdditions queue.

@@ -18,7 +18,8 @@ use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{
-    GameState, PersistedGameState, PersistedRestoreFinalization, ReplacementChoiceKind, WaitingFor,
+    CastPaymentMode, GameState, PersistedGameState, PersistedRestoreFinalization,
+    ReplacementChoiceKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
@@ -146,19 +147,23 @@ fn cast_in_response(runner: &mut GameRunner, spell: ObjectId, target: ObjectId) 
     runner.pass_both_players();
 }
 
-/// The permanent whose sacrifice prompt is open, with the permanents it offers.
+/// The permanent whose sacrifice prompt is open for P0, with the permanents it offers.
 fn sacrifice_prompt(runner: &GameRunner) -> (ObjectId, &[ObjectId]) {
+    sacrifice_prompt_of(runner, P0)
+}
+
+fn sacrifice_prompt_of(runner: &GameRunner, chooser: PlayerId) -> (ObjectId, &[ObjectId]) {
     match &runner.state().waiting_for {
         WaitingFor::EffectZoneChoice {
-            player: P0,
+            player,
             cards,
             source_id,
             up_to: true,
             min_count: 0,
             effect_kind: EffectKind::Sacrifice,
             ..
-        } => (*source_id, cards),
-        other => panic!("expected P0's as-enters sacrifice choice, got {other:?}"),
+        } if *player == chooser => (*source_id, cards),
+        other => panic!("expected {chooser:?}'s as-enters sacrifice choice, got {other:?}"),
     }
 }
 
@@ -171,7 +176,16 @@ fn goblins_offered(runner: &GameRunner) -> (ObjectId, Vec<ObjectId>) {
 
 /// Answer the open as-enters sacrifice choice of `source` with `victims`.
 fn sacrifice(runner: &mut GameRunner, source: ObjectId, victims: &[ObjectId]) {
-    let (prompted, offered) = sacrifice_prompt(runner);
+    sacrifice_for(runner, P0, source, victims);
+}
+
+fn sacrifice_for(
+    runner: &mut GameRunner,
+    chooser: PlayerId,
+    source: ObjectId,
+    victims: &[ObjectId],
+) {
+    let (prompted, offered) = sacrifice_prompt_of(runner, chooser);
     assert_eq!(prompted, source);
     assert!(
         victims.iter().all(|victim| offered.contains(victim)),
@@ -771,6 +785,337 @@ fn a_v0_153_0_save_counts_what_another_entrant_already_devoured() {
         sacrifice(&mut runner, second, &[last]);
         dragons_deal_damage(runner, [(first, devoured), (second, &[last])]);
     }
+}
+
+/// Decline every optional replacement effect that is offered in a row.
+fn decline_replacements(runner: &mut GameRunner) {
+    while matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ) {
+        let (_, kind, candidates) = replacement_prompt(runner);
+        assert_eq!(kind, ReplacementChoiceKind::OptionalBranch);
+        let decline = candidates
+            .iter()
+            .position(|candidate| candidate == "Jinnie Fay, Jetmir's Second: Decline")
+            .unwrap_or_else(|| panic!("{candidates:?}"));
+        runner
+            .act(GameAction::ChooseReplacement { index: decline })
+            .expect("Jinnie Fay is declined");
+    }
+}
+
+/// CR 707.2 + CR 608.2h: a Voracious Dragon of a v0.153.0 save is copied after loading, and the
+/// copy devours a Goblin. That version could not read the Dragon's trigger. The save holds it
+/// in the token event that Jinnie Fay may replace, in the copy effect that made a Clone that
+/// Dragon, in the last known values of a Dragon that died with Nightmare Shepherd's trigger
+/// on the stack, or in the countered Dragon spell that Volo, Guide to Monsters will copy.
+#[test]
+fn a_dragon_copied_after_loading_a_v0_153_0_save_deals_damage() {
+    type Resume = fn(&mut GameRunner);
+    let decline_jinnie_fay: Resume = |runner| {
+        let (player, _, candidates) = replacement_prompt(runner);
+        assert_eq!((player, candidates.len()), (P0, 2));
+        decline_replacements(runner);
+    };
+    let copy_the_clone: Resume = |runner| {
+        let (kiki_jiki, clone) = (ObjectId(6), ObjectId(7));
+        assert_eq!(runner.state().objects[&clone].name, "Voracious Dragon");
+        copy_with_kiki_jiki(runner, kiki_jiki, clone);
+    };
+    let exile_the_dead_dragon: Resume = |runner| {
+        assert_eq!(zone(runner, ObjectId(5)), Zone::Graveyard);
+        assert_triggers_on_stack(runner, 1);
+        pass_until_prompt(runner);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ));
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("the Dragon is exiled");
+        pass_until_prompt(runner);
+        assert_eq!(zone(runner, ObjectId(5)), Zone::Exile);
+    };
+    let copy_the_countered_dragon: Resume = |runner| {
+        let dragon = ObjectId(5);
+        assert_eq!(zone(runner, dragon), Zone::Graveyard);
+        assert_triggers_on_stack(runner, 1);
+        let printed = &runner.state().objects[&dragon].base_trigger_definitions;
+        let last_known = &runner.state().lki_copiable_values_by_incarnation[&dragon];
+        assert!(last_known
+            .values()
+            .all(|values| values.trigger_definitions == *printed));
+        pass_until_prompt(runner);
+    };
+    for (save, resume, goblin) in [
+        (
+            &include_bytes!(
+                "../fixtures/legacy_saves/v0_153_0/voracious_dragon_kiki_jiki_jinnie_fay.json.gz"
+            )[..],
+            decline_jinnie_fay,
+            // Kiki-Jiki, Mirror Breaker itself.
+            ObjectId(6),
+        ),
+        (
+            &include_bytes!(
+                "../fixtures/legacy_saves/v0_153_0/voracious_dragon_clone.json.gz"
+            )[..],
+            copy_the_clone,
+            ObjectId(6),
+        ),
+        (
+            &include_bytes!(
+                "../fixtures/legacy_saves/v0_153_0/departed_voracious_dragon_nightmare_shepherd.json.gz"
+            )[..],
+            exile_the_dead_dragon,
+            ObjectId(7),
+        ),
+        (
+            &include_bytes!(
+                "../fixtures/legacy_saves/v0_153_0/countered_voracious_dragon_volo.json.gz"
+            )[..],
+            copy_the_countered_dragon,
+            ObjectId(7),
+        ),
+    ] {
+        let mut runner = restore_v0_153_0(save);
+        resume(&mut runner);
+        copied_dragon_deals_damage(runner, P0, P1, goblin);
+    }
+}
+
+/// `controller` is asked what the token copy of Voracious Dragon devours, and `goblin` is enough
+/// for two damage to `opponent`.
+fn copied_dragon_deals_damage(
+    mut runner: GameRunner,
+    controller: PlayerId,
+    opponent: PlayerId,
+    goblin: ObjectId,
+) {
+    let copy = sacrifice_prompt_of(&runner, controller).0;
+    sacrifice_for(&mut runner, controller, copy, &[goblin]);
+    assert!(runner.state().objects[&copy].is_token);
+    assert_eq!(devoured_ids(&runner, copy), [goblin]);
+    let life = runner.life(opponent);
+    // Nightmare Shepherd also sees the devoured Goblin die.
+    let shepherd = matches!(runner.state().waiting_for, WaitingFor::OrderTriggers { .. });
+    if shepherd {
+        runner
+            .act(GameAction::OrderTriggers { order: vec![0, 1] })
+            .expect("the controller orders the two triggers");
+    }
+    target_player(&mut runner, opponent);
+    assert_triggers_on_stack(&runner, 1 + usize::from(shepherd));
+    if shepherd {
+        pass_until_prompt(&mut runner);
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: false })
+            .expect("the Goblin stays in the graveyard");
+    }
+    finish(&mut runner);
+    assert_eq!(runner.life(opponent), life - 2);
+}
+
+/// CR 608.2h + CR 707.2: in a v0.153.0 save, Voracious Dragon leaves in the same event as a
+/// Goblin whose Zombie Jinnie Fay may replace first. Nightmare Shepherd then copies the Dragon as
+/// it last existed on the battlefield.
+#[test]
+fn a_dragon_leaving_in_an_unfinished_event_of_a_v0_153_0_save_is_copied() {
+    for save in [
+        &include_bytes!(
+            "../fixtures/legacy_saves/v0_153_0/departing_voracious_dragon_innocent_blood.json.gz"
+        )[..],
+        &include_bytes!(
+            "../fixtures/legacy_saves/v0_153_0/departing_voracious_dragon_reckless_spite.json.gz"
+        )[..],
+    ] {
+        let mut runner = restore_v0_153_0(save);
+        let dragon = on_battlefield(&runner, "Voracious Dragon");
+        let goblin = on_battlefield(&runner, "Raging Goblin");
+        assert_eq!(replacement_prompt(&runner).0, P1);
+        decline_replacements(&mut runner);
+        pass_until_prompt(&mut runner);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P1, .. }
+        ));
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("the Dragon is exiled");
+        assert_eq!(zone(&runner, dragon), Zone::Exile);
+        decline_replacements(&mut runner);
+        copied_dragon_deals_damage(runner, P1, P0, goblin);
+    }
+}
+
+/// CR 608.2h: the same question is asked while P0 sacrifices a Goblin and Voracious Dragon for
+/// Bankrupt in Blood. What the game remembers of the Dragon is its printed trigger.
+#[test]
+fn a_dragon_leaving_for_a_cost_of_a_v0_153_0_save_is_remembered_whole() {
+    let mut runner = restore_v0_153_0(include_bytes!(
+        "../fixtures/legacy_saves/v0_153_0/departing_voracious_dragon_bankrupt_in_blood.json.gz"
+    ));
+    let dragon = on_battlefield(&runner, "Voracious Dragon");
+    assert_eq!(replacement_prompt(&runner).0, P1);
+    decline_replacements(&mut runner);
+    assert_eq!(zone(&runner, dragon), Zone::Exile);
+    let state = runner.state();
+    let last_known = &state.lki_copiable_values[&dragon].trigger_definitions;
+    assert_eq!(last_known.len(), 1);
+    assert_eq!(*last_known, state.objects[&dragon].base_trigger_definitions);
+}
+
+/// CR 707.10: Ulalek, Fused Atrocity copies Voracious Dragon first, and that copy of a v0.153.0
+/// save waits until the copy of Kozilek's Command has its targets.
+#[test]
+fn a_copied_dragon_spell_of_a_v0_153_0_save_deals_damage() {
+    let mut runner = restore_v0_153_0(include_bytes!(
+        "../fixtures/legacy_saves/v0_153_0/copied_voracious_dragon_ulalek.json.gz"
+    ));
+    let goblin = on_battlefield(&runner, "Raging Goblin");
+    // The save also keeps the spell that was cast, in case its owner leaves the game meanwhile.
+    let cast_dragon = &runner.state().objects[&ObjectId(5)];
+    let save = PersistedGameState::capture(runner.state().clone());
+    let save = serde_json::to_value(&save).expect("the game is saved again");
+    assert_eq!(
+        save["state"]["resolution_frames"]["frames"][1]["data"]["spell_copy_sources"][0]["object"]
+            ["base_trigger_definitions"],
+        serde_json::to_value(&cast_dragon.base_trigger_definitions).expect("and its triggers"),
+    );
+    runner
+        .act(GameAction::KeepAllCopyTargets)
+        .expect("the copy keeps its targets");
+    pass_until_prompt(&mut runner);
+    let copy = sacrifice_prompt(&runner).0;
+    sacrifice(&mut runner, copy, &[goblin]);
+    assert!(runner.state().objects[&copy].is_token);
+    target_player(&mut runner, P1);
+    let life = runner.life(P1);
+    // The Dragon that was cast is still on the stack, below the copy.
+    pass_until_prompt(&mut runner);
+    assert_ne!(sacrifice_prompt(&runner).0, copy);
+    assert_eq!(runner.life(P1), life - 2);
+}
+
+/// CR 613.2a: Mirrorweave made two Voracious Dragons of a v0.153.0 save, a card and a token,
+/// copies of a Raging Goblin until end of turn.
+#[test]
+fn a_dragon_under_a_copy_effect_of_a_v0_153_0_save_keeps_its_own_trigger() {
+    let save =
+        include_bytes!("../fixtures/legacy_saves/v0_153_0/mirrorwoven_voracious_dragons.json.gz");
+    let (dragon, goblin, kiki_jiki, cloudshift) =
+        (ObjectId(5), ObjectId(6), ObjectId(7), ObjectId(10));
+
+    // The card returns as a Dragon right away.
+    let mut runner = restore_v0_153_0(save);
+    assert_eq!(runner.state().objects[&dragon].name, "Raging Goblin");
+    cast(&mut runner, cloudshift, &[dragon]);
+    let life = runner.life(P1);
+    sacrifice(&mut runner, dragon, &[goblin]);
+    target_player(&mut runner, P1);
+    finish(&mut runner);
+    assert_eq!(runner.life(P1), life - 2);
+
+    // The token is a Dragon again in the next turn, when Kiki-Jiki copies it.
+    let mut runner = restore_v0_153_0(save);
+    runner.advance_to_combat();
+    runner.declare_attackers(&[]).expect("nobody has to attack");
+    runner.advance_to_upkeep();
+    let state = runner.state();
+    let token = *state
+        .battlefield
+        .iter()
+        .find(|id| state.objects[id].is_token)
+        .expect("the token is still there");
+    assert_eq!(state.objects[&token].name, "Voracious Dragon");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 does nothing in their upkeep");
+    copy_with_kiki_jiki(&mut runner, kiki_jiki, token);
+    copied_dragon_deals_damage(runner, P0, P1, goblin);
+}
+
+/// CR 708.2a: Cyber Conversion turned the Voracious Dragon of a v0.153.0 save face down. Its
+/// trigger is kept with the rest of its face, and it returns face up.
+#[test]
+fn a_face_down_dragon_of_a_v0_153_0_save_keeps_its_own_trigger() {
+    let mut runner = restore_v0_153_0(include_bytes!(
+        "../fixtures/legacy_saves/v0_153_0/face_down_voracious_dragon.json.gz"
+    ));
+    let (dragon, goblin, cloudshift) = (ObjectId(5), ObjectId(7), ObjectId(8));
+    assert!(runner.state().objects[&dragon].face_down);
+    cast(&mut runner, cloudshift, &[dragon]);
+    let life = runner.life(P1);
+    sacrifice(&mut runner, dragon, &[goblin]);
+    assert!(!runner.state().objects[&dragon].face_down);
+    target_player(&mut runner, P1);
+    finish(&mut runner);
+    assert_eq!(runner.life(P1), life - 2);
+}
+
+fn on_battlefield(runner: &GameRunner, name: &str) -> ObjectId {
+    let state = runner.state();
+    *state
+        .battlefield
+        .iter()
+        .find(|id| state.objects[id].name == name)
+        .unwrap_or_else(|| panic!("{name} is on the battlefield"))
+}
+
+fn copy_with_kiki_jiki(runner: &mut GameRunner, kiki_jiki: ObjectId, target: ObjectId) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: kiki_jiki,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Kiki-Jiki is untapped");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        })
+        .expect("a nonlegendary creature P0 controls");
+    pass_until_prompt(runner);
+}
+
+/// CR 608.2h: Mystic Reflection chose a token copy of Voracious Dragon that is gone. The two
+/// tokens of Krenko's Command still enter as that Dragon, and the first devours Kiki-Jiki.
+#[test]
+fn tokens_entering_as_a_departed_dragon_of_a_v0_153_0_save_deal_damage() {
+    let mut runner = restore_v0_153_0(include_bytes!(
+        "../fixtures/legacy_saves/v0_153_0/departed_voracious_dragon_mystic_reflection.json.gz"
+    ));
+    let (kiki_jiki, chosen, krenkos_command) = (ObjectId(6), ObjectId(11), ObjectId(9));
+    assert!(!runner.state().objects.contains_key(&chosen));
+    drop(runner.cast(krenkos_command).commit());
+    pass_until_prompt(&mut runner);
+    let (first, _) = goblins_offered(&runner);
+    sacrifice(&mut runner, first, &[kiki_jiki]);
+    let second = sacrifice_prompt(&runner).0;
+    assert_ne!(first, second);
+    sacrifice(&mut runner, second, &[]);
+    dragons_deal_damage(runner, [(first, &[kiki_jiki]), (second, &[])]);
+}
+
+/// The two copies of Twinflame wait together in the event that Jinnie Fay may replace, and
+/// each devours one Goblin.
+#[test]
+fn a_v0_153_0_save_at_the_replacement_of_two_copies_counts_both_devours() {
+    let mut runner = restore_v0_153_0(include_bytes!(
+        "../fixtures/legacy_saves/v0_153_0/voracious_dragon_twinflame_jinnie_fay.json.gz"
+    ));
+    assert_eq!(replacement_prompt(&runner).0, P0);
+    decline_replacements(&mut runner);
+    let (first, goblins) = goblins_offered(&runner);
+    let [one, two] = goblins[..] else {
+        panic!("two Raging Goblins to devour: {goblins:?}");
+    };
+    sacrifice(&mut runner, first, &[one]);
+    let second = sacrifice_prompt(&runner).0;
+    assert_ne!(first, second);
+    sacrifice(&mut runner, second, &[two]);
+    dragons_deal_damage(runner, [(first, &[one]), (second, &[two])]);
 }
 
 /// Each of two Voracious Dragons devoured the given Goblins, and its enters trigger deals

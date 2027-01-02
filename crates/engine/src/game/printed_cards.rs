@@ -2779,17 +2779,21 @@ fn objects_under_a_copy_effect(state: &GameState) -> HashSet<ObjectId> {
 }
 
 /// CR 707.2: a copy keeps the copied card's rules text, so a trigger that the version writing
-/// the save could not read is taken again from the card that prints it. `None` when nothing
-/// changes.
+/// the save could not read is taken again from the card that prints it, if this version can
+/// read it. `None` when nothing changes.
 fn reread_copied_triggers(
     triggers: &[TriggerDefinition],
     origins: &[Option<TriggerPrintedOrigin>],
     db: &CardDatabase,
 ) -> Option<Arc<Vec<TriggerDefinition>>> {
+    let unread = crate::game::coverage::trigger_has_unimplemented_parts;
+    if !triggers.iter().any(unread) {
+        return None;
+    }
     let mut reread = triggers.to_vec();
     let mut changed = false;
     for (trigger, origin) in reread.iter_mut().zip(origins) {
-        if !crate::game::coverage::trigger_has_unimplemented_parts(trigger) {
+        if !unread(trigger) {
             continue;
         }
         let printed = origin.as_ref().and_then(|origin| {
@@ -2797,47 +2801,100 @@ fn reread_copied_triggers(
                 .triggers
                 .get(origin.printed_occurrence)
         });
-        if let Some(printed) = printed.filter(|printed| printed.description == trigger.description)
-        {
-            *trigger = printed.clone();
+        let readable = printed
+            .filter(|printed| printed.description == trigger.description && !unread(printed));
+        if let Some(printed) = readable {
+            // CR 709.5b: which half of a Room a trigger is in is copied too, and no card's
+            // printed trigger says it.
+            *trigger = TriggerDefinition {
+                room_door: trigger.room_door,
+                ..printed.clone()
+            };
             changed = true;
         }
     }
     changed.then(|| Arc::new(reread))
 }
 
-fn reread_token_triggers(
-    token: &GameObject,
+fn reread_base_triggers(
+    object: &GameObject,
     db: &CardDatabase,
 ) -> Option<Arc<Vec<TriggerDefinition>>> {
     reread_copied_triggers(
-        &token.base_trigger_definitions,
-        &base_trigger_printed_origins(token),
+        &object.base_trigger_definitions,
+        &base_trigger_printed_origins(object),
         db,
     )
 }
 
+/// CR 708.2a: the same for a stored face, such as the real one of a face-down permanent.
+/// Returns whether it changed.
+fn reread_stored_face_triggers(face: &mut BackFaceData, db: &CardDatabase) -> bool {
+    let printed_origins: Vec<_> = if face.trigger_printed_origins.is_empty() {
+        (0..face.trigger_definitions.len())
+            .map(|printed_occurrence| {
+                Some(crate::types::ability::TriggerPrintedOrigin {
+                    printed_ref: face.printed_ref.clone()?,
+                    printed_occurrence,
+                })
+            })
+            .collect()
+    } else {
+        face.trigger_printed_origins.clone()
+    };
+    let reread = reread_copied_triggers(&face.trigger_definitions.0, &printed_origins, db);
+    let changed = reread.is_some();
+    if let Some(triggers) = reread {
+        face.trigger_definitions = triggers.into();
+    }
+    changed
+}
+
 /// CR 614.12: a token whose entry waits on a choice is not on the battlefield yet, so its
-/// copied triggers are read again here, with the values that the tokens after it will copy.
-fn reread_entering_token_triggers(state: &mut GameState, db: &CardDatabase) -> bool {
+/// copied triggers are read again here, with the values that later tokens will copy and the
+/// spells that a copy is still to be made of.
+fn reread_triggers_of_future_tokens(state: &mut GameState, db: &CardDatabase) -> bool {
     let mut changed = false;
     for entry in state.liminal_entries.values_mut() {
         if let LiminalEntrant::Token(token) = &mut entry.object {
-            if let Some(triggers) = reread_token_triggers(token.projected(), db) {
+            if let Some(triggers) = reread_base_triggers(token.projected(), db) {
                 token.set_base_trigger_definitions(triggers);
                 changed = true;
             }
         }
     }
-    for copy in state.unfinished_token_copies_mut() {
-        let values = &mut copy.values;
-        if let Some(triggers) = reread_copied_triggers(
-            &values.trigger_definitions,
-            &values.trigger_printed_origins,
-            db,
-        ) {
-            values.trigger_definitions = triggers;
+    for spell in state.spells_held_for_copying_mut() {
+        if let Some(triggers) = reread_base_triggers(spell, db) {
+            spell.set_base_trigger_definitions(triggers);
             changed = true;
+        }
+    }
+    changed
+        | state.reread_copied_triggers(|values| {
+            reread_copied_triggers(
+                &values.trigger_definitions,
+                &values.trigger_printed_origins,
+                db,
+            )
+        })
+}
+
+/// CR 613.2a: the same for a permanent that became a copy, whose copied text is in the effect.
+fn reread_triggers_of_copy_effects(state: &mut GameState, db: &CardDatabase) -> bool {
+    let mut changed = false;
+    for effect in state.transient_continuous_effects.iter_mut() {
+        for modification in effect.modifications.iter_mut() {
+            let ContinuousModification::CopyValues { values, .. } = modification else {
+                continue;
+            };
+            if let Some(triggers) = reread_copied_triggers(
+                &values.trigger_definitions,
+                &values.trigger_printed_origins,
+                db,
+            ) {
+                values.trigger_definitions = triggers;
+                changed = true;
+            }
         }
     }
     changed
@@ -2853,6 +2910,13 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
     let copied_ids = objects_under_a_copy_effect(state);
 
     for object_id in object_ids {
+        let stored_face = state
+            .objects
+            .get_mut(&object_id)
+            .and_then(|object| object.back_face.as_mut());
+        if let Some(face) = stored_face {
+            changed_any |= reread_stored_face_triggers(face, db);
+        }
         let Some(object) = state.objects.get(&object_id) else {
             continue;
         };
@@ -2873,6 +2937,16 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
                                 .is_some_and(|shown| shown.face_name != object.base_name)))))
         {
             changed_battlefield |= zone == Zone::Battlefield;
+            // CR 613.2a: its own triggers come back when the copy effect ends.
+            if let Some(triggers) = reread_base_triggers(object, db) {
+                if let Some(object) = state.objects.get_mut(&object_id) {
+                    object.base_trigger_definitions = triggers;
+                    changed_any = true;
+                }
+            }
+            let Some(object) = state.objects.get(&object_id) else {
+                continue;
+            };
             // CR 111.3: token art does not identify the token's stored faces.
             if !object.component_is_represented_by_a_card() {
                 continue;
@@ -2971,7 +3045,7 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
                 // the legend rule (CR 704.5j) on load. Restore only the display
                 // pointer the DB lookup confirmed; leave game characteristics
                 // untouched, except a copied trigger the save could not read.
-                if let Some(triggers) = reread_token_triggers(obj, db) {
+                if let Some(triggers) = reread_base_triggers(obj, db) {
                     obj.set_base_trigger_definitions(triggers);
                 }
                 obj.printed_ref = printed_ref_from_face(&card_face);
@@ -3086,7 +3160,11 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
     // characteristics of a prototyped spell or the permanent it becomes; the
     // batch holds only objects inside that lifetime (CR 719.4).
     super::layers::apply_prototype_characteristics(state, refreshed_ids);
-    changed_any |= reread_entering_token_triggers(state, db);
+    changed_any |= reread_triggers_of_future_tokens(state, db);
+    if reread_triggers_of_copy_effects(state, db) {
+        changed_any = true;
+        changed_battlefield = true;
+    }
     (changed_any, changed_battlefield)
 }
 
@@ -6426,6 +6504,37 @@ mod tests {
         }
         let json = serde_json::Value::Object(map).to_string();
         CardDatabase::from_json_str(&json).expect("export db should parse")
+    }
+
+    /// CR 707.2 + CR 709.5b: an unread copied trigger is replaced by the printed one and stays in
+    /// its half of a Room. One that this version can't read either is left alone.
+    #[test]
+    fn rereading_a_copied_trigger_keeps_its_room_door() {
+        let mut face = crate::test_support::shared_card_db()
+            .get_face_by_name("Voracious Dragon")
+            .expect("integration card fixture")
+            .clone();
+        let origin = [Some(crate::types::ability::TriggerPrintedOrigin {
+            printed_ref: printed_ref_from_face(&face).expect("a printed card"),
+            printed_occurrence: 0,
+        })];
+        let in_right_half = |trigger: &TriggerDefinition| TriggerDefinition {
+            room_door: Some(crate::game::game_object::RoomDoor::Right),
+            ..trigger.clone()
+        };
+        let printed = face.triggers[0].clone();
+        let mut unread = printed.clone();
+        *unread.execute.as_mut().expect("it deals damage").effect =
+            Effect::unimplemented("deal", "damage");
+        let copied = [in_right_half(&unread)];
+
+        let db = db_from_faces(std::slice::from_ref(&face));
+        let reread = reread_copied_triggers(&copied, &origin, &db).expect("it is read now");
+        assert_eq!(*reread, [in_right_half(&printed)]);
+        assert!(reread_copied_triggers(&reread, &origin, &db).is_none());
+
+        face.triggers = vec![unread];
+        assert!(reread_copied_triggers(&copied, &origin, &db_from_faces(&[face])).is_none());
     }
 
     #[test]
