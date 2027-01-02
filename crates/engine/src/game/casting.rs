@@ -4165,7 +4165,11 @@ pub(super) fn build_spell_meta(
         crate::types::mana::KickerStatus::NotKicked
     };
     Some(SpellMeta {
-        types: object_type_names(obj),
+        types: mana_restriction_type_names(
+            &obj.card_types.supertypes,
+            &obj.card_types.core_types,
+            &obj.spell_colors(),
+        ),
         subtypes: obj.card_types.subtypes.clone(),
         keyword_kinds,
         cast_origin: spell_cast_provenance(state, object_id),
@@ -4359,22 +4363,41 @@ pub(crate) fn pending_phyrexian_route_is_payable_for(
         .unwrap_or_default();
     let mut preview = state.clone();
     let mut preview_events = Vec::new();
-    super::casting_costs::auto_tap_mana_sources_with_context_excluding(
+    let reread = activate_mana_reading_the_payer_object(
         &mut preview,
         player,
-        &tap_cost,
-        &mut preview_events,
         Some(spell_object),
         payment_context.as_ref(),
-        &excluded_sources,
+        &mut preview_events,
+        |preview, current, preview_events| {
+            let activated_from = preview_events.len();
+            super::casting_costs::auto_tap_mana_sources_with_context_excluding(
+                preview,
+                player,
+                &tap_cost,
+                preview_events,
+                Some(spell_object),
+                current,
+                &excluded_sources,
+            );
+            // CR 605.3b + CR 616.1: A costed mana source can pause while a
+            // replacement choice is answered. The route remains potentially
+            // payable; live finalization will surface and resume that choice.
+            if mana_ability_cost_payment_is_paused(preview) {
+                return Err(());
+            }
+            super::triggers::resolve_tap_mana_triggers_inline(
+                preview,
+                preview_events,
+                activated_from,
+            );
+            Ok(())
+        },
     );
-    // CR 605.3b + CR 616.1: A costed mana source can pause while a
-    // replacement choice is answered. The route remains potentially payable;
-    // live finalization will surface and resume that choice.
-    if mana_ability_cost_payment_is_paused(&preview) {
+    let Ok(reread) = reread else {
         return true;
-    }
-    super::triggers::resolve_tap_mana_triggers_inline(&mut preview, &mut preview_events, 0);
+    };
+    let reread_context = reread.context(payment_context.as_ref());
     // CR 605.4a + CR 107.4f: count the choice-free bonuses the live payment
     // settles before the spend, as the affordability preview does;
     // choice-owing bonuses are not counted here.
@@ -4390,7 +4413,7 @@ pub(crate) fn pending_phyrexian_route_is_payable_for(
         &mut pool,
         cost,
         Some(&hand_demand),
-        payment_context.as_ref(),
+        reread_context.as_ref(),
         mana_spend_permission,
         Some(choices),
         permissions.life_colors,
@@ -4417,6 +4440,9 @@ fn mana_restriction_type_names(
         .map(|st| st.to_string())
         .chain(core_types.iter().map(|ct| ct.to_string()))
         .collect::<Vec<_>>();
+    // CR 105.2 + CR 106.6: a spend restriction may name a color ("blue
+    // creature spells") or colorlessness alongside types.
+    names.extend(colors.iter().map(|color| color.color_word().to_string()));
     if colors.is_empty() {
         names.push("Colorless".to_string());
     }
@@ -29632,35 +29658,58 @@ fn can_pay_mana_cost_after_auto_tap_with_context_and_cache(
         ),
     };
     let mut tap_events: Vec<crate::types::events::GameEvent> = Vec::new();
-    super::casting_costs::auto_tap_mana_sources_with_context_excluding_cached(
+    let mut source_cache = options.source_cache;
+    let reread = activate_mana_reading_the_payer_object(
         simulated,
         player,
-        cost,
-        &mut tap_events,
         source_id,
         ctx,
-        excluded_sources,
-        options.source_cache,
+        &mut tap_events,
+        |simulated, current, tap_events| {
+            let activated_from = tap_events.len();
+            super::casting_costs::auto_tap_mana_sources_with_context_excluding_cached(
+                simulated,
+                player,
+                cost,
+                tap_events,
+                source_id,
+                current,
+                excluded_sources,
+                // The cache describes the sources before anything was tapped.
+                source_cache.take(),
+            );
+
+            // CR 601.2g + CR 605.3b + CR 616.1: A costed mana source may stop the
+            // preview at a replacement choice. That is an in-progress, payable mana
+            // payment when the live flow serializes the cursor and resumes it after
+            // the choice; a rootless live payment cannot suspend, so for it the pause
+            // means the payment cannot complete.
+            if mana_ability_cost_payment_is_paused(simulated) {
+                return Err(matches!(options.paused, PausedManaPayment::Resumable));
+            }
+
+            // CR 605.4a: A `TapsForMana` triggered mana ability (Leyline of Abundance /
+            // Fertile Ground / Wild Growth / Utopia Sprawl class) resolves inline,
+            // adding bonus mana to the pool, when a source is tapped for mana. The
+            // auto-tap helper emits the `ManaAdded` events but does not resolve those
+            // triggers; this affordability preview and the real cost-payment path share
+            // `resolve_tap_mana_triggers_inline` as the single authority so they cannot
+            // diverge (a divergence was the original bug — the preview said a spell was
+            // castable while the real cast failed "Cannot pay mana cost").
+            super::triggers::resolve_tap_mana_triggers_inline(
+                simulated,
+                tap_events,
+                activated_from,
+            );
+            Ok(())
+        },
     );
-
-    // CR 601.2g + CR 605.3b + CR 616.1: A costed mana source may stop the
-    // preview at a replacement choice. That is an in-progress, payable mana
-    // payment when the live flow serializes the cursor and resumes it after
-    // the choice; a rootless live payment cannot suspend, so for it the pause
-    // means the payment cannot complete.
-    if mana_ability_cost_payment_is_paused(simulated) {
-        return matches!(options.paused, PausedManaPayment::Resumable);
-    }
-
-    // CR 605.4a: A `TapsForMana` triggered mana ability (Leyline of Abundance /
-    // Fertile Ground / Wild Growth / Utopia Sprawl class) resolves inline,
-    // adding bonus mana to the pool, when a source is tapped for mana. The
-    // auto-tap helper emits the `ManaAdded` events but does not resolve those
-    // triggers; this affordability preview and the real cost-payment path share
-    // `resolve_tap_mana_triggers_inline` as the single authority so they cannot
-    // diverge (a divergence was the original bug — the preview said a spell was
-    // castable while the real cast failed "Cannot pay mana cost").
-    super::triggers::resolve_tap_mana_triggers_inline(simulated, &mut tap_events, 0);
+    let reread = match reread {
+        Ok(reread) => reread,
+        Err(paused_is_payable) => return paused_is_payable,
+    };
+    let ctx = reread.context(ctx);
+    let ctx = ctx.as_ref();
 
     let mana_spend_permission =
         player_mana_spend_permission_for_payment(simulated, player, source_id, ctx);
@@ -33409,6 +33458,193 @@ fn pay_non_cast_mana_cost(
     })
 }
 
+/// Where an object is: its zone and which incarnation of it that is.
+fn object_place(state: &GameState, object_id: ObjectId) -> Option<(Zone, u64)> {
+    state
+        .objects
+        .get(&object_id)
+        .map(|object| (object.zone, object.incarnation))
+}
+
+/// CR 601.2g-h + CR 602.2b + CR 106.6: mana abilities are activated before costs are paid,
+/// and a spend restriction reads the spell, or the ability's source, as it is when the mana
+/// is spent. A mana ability can change that (Painter's Servant sacrificed for mana stops
+/// making a spell blue, CR 611.3b), so the automatic payer reads it again after them.
+pub(super) enum PaidObjectReread {
+    Unchanged,
+    Spell(Box<SpellMeta>),
+    AbilitySource {
+        types: Vec<String>,
+        subtypes: Vec<String>,
+    },
+}
+
+impl PaidObjectReread {
+    /// What differs from `before` now. `place` is where `source_id` was before the mana
+    /// abilities: an object that has moved since keeps what was read of it.
+    fn after_mana_abilities(
+        state: &mut GameState,
+        player: PlayerId,
+        source_id: ObjectId,
+        place: Option<(Zone, u64)>,
+        before: Option<&PaymentContext<'_>>,
+    ) -> Self {
+        super::layers::flush_layers(state);
+        if object_place(state, source_id) != place {
+            return Self::Unchanged;
+        }
+        match before {
+            Some(PaymentContext::Spell(read)) => build_spell_meta(state, player, source_id)
+                .filter(|meta| meta != *read)
+                .map_or(Self::Unchanged, |meta| Self::Spell(Box::new(meta))),
+            Some(PaymentContext::Activation {
+                source_types,
+                source_subtypes,
+                ..
+            }) => state
+                .objects
+                .get(&source_id)
+                .map(|source| {
+                    (
+                        object_type_names(source),
+                        source.card_types.subtypes.clone(),
+                    )
+                })
+                .filter(|(types, subtypes)| {
+                    types.as_slice() != *source_types || subtypes.as_slice() != *source_subtypes
+                })
+                .map_or(Self::Unchanged, |(types, subtypes)| Self::AbilitySource {
+                    types,
+                    subtypes,
+                }),
+            // CR 106.6: these restrictions read nothing of the object.
+            Some(PaymentContext::Effect | PaymentContext::SpecialAction { .. }) | None => {
+                Self::Unchanged
+            }
+        }
+    }
+
+    /// `before` with what was read again in place of what it held.
+    pub(super) fn context<'a>(
+        &'a self,
+        before: Option<&PaymentContext<'a>>,
+    ) -> Option<PaymentContext<'a>> {
+        match (self, before.copied()) {
+            (Self::Spell(meta), Some(PaymentContext::Spell(_))) => {
+                Some(PaymentContext::Spell(meta))
+            }
+            (
+                Self::AbilitySource { types, subtypes },
+                Some(PaymentContext::Activation {
+                    ability_tag,
+                    mana_color_constraint,
+                    granted_mana_spending,
+                    ..
+                }),
+            ) => Some(PaymentContext::Activation {
+                source_types: types,
+                source_subtypes: subtypes,
+                ability_tag,
+                mana_color_constraint,
+                granted_mana_spending,
+            }),
+            (_, before) => before,
+        }
+    }
+}
+
+/// CR 601.2g: Runs `activate`, one round of a payment's automatic mana abilities under the
+/// context it is given, and runs it again while that round changes what the payment reads of
+/// `source_id`, which can leave more owed. Returns what was last read. The live payment, its
+/// affordability preview and the Phyrexian preview share this, so they tap the same sources.
+pub(super) fn activate_mana_reading_the_payer_object<E>(
+    state: &mut GameState,
+    player: PlayerId,
+    source_id: Option<ObjectId>,
+    ctx: Option<&PaymentContext<'_>>,
+    events: &mut Vec<GameEvent>,
+    mut activate: impl FnMut(
+        &mut GameState,
+        Option<&PaymentContext<'_>>,
+        &mut Vec<GameEvent>,
+    ) -> Result<(), E>,
+) -> Result<PaidObjectReread, E> {
+    let place = source_id.and_then(|source_id| object_place(state, source_id));
+    let mut reread = PaidObjectReread::Unchanged;
+    loop {
+        let activated_from = events.len();
+        let current = reread.context(ctx);
+        activate(state, current.as_ref(), events)?;
+        let Some(source_id) = source_id.filter(|_| events.len() > activated_from) else {
+            return Ok(reread);
+        };
+        match PaidObjectReread::after_mana_abilities(
+            state,
+            player,
+            source_id,
+            place,
+            current.as_ref(),
+        ) {
+            PaidObjectReread::Unchanged => return Ok(reread),
+            changed => reread = changed,
+        }
+    }
+}
+
+/// One round of a payment's automatic mana abilities, with the triggered mana they owe.
+#[allow(clippy::too_many_arguments)]
+fn activate_mana_for_payment(
+    state: &mut GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    tap_cost: &ManaCost,
+    ctx: Option<&PaymentContext<'_>>,
+    events: &mut Vec<GameEvent>,
+    excluded_sources: &HashSet<ObjectId>,
+    resume: Option<&ManaAbilityResume>,
+    parent: Option<&ManaAbilityCostParent>,
+    suspending: bool,
+) -> Result<(), EngineError> {
+    let events_before = events.len();
+    // The finalizer takes the pending root before selecting Auto sources.
+    if suspending {
+        state.players[player.0 as usize]
+            .probe_held_cards
+            .push(source_id);
+    }
+    super::casting_costs::auto_tap_mana_sources_with_context_excluding_and_resume(
+        state,
+        player,
+        tap_cost,
+        events,
+        Some(source_id),
+        ctx,
+        excluded_sources,
+        None,
+        resume,
+        parent,
+    );
+    if suspending {
+        state.players[player.0 as usize].probe_held_cards.pop();
+    }
+    if mana_ability_cost_payment_is_paused(state) {
+        return Err(EngineError::InvalidAction(
+            "Mana payment is awaiting a replacement choice".to_string(),
+        ));
+    }
+    // CR 605.4a: Resolve coupled `TapsForMana` triggered mana abilities inline
+    // so their bonus mana is in the pool before the affordability check (and
+    // before the spend). The post-action trigger scan skips what is resolved
+    // here via the `FromTapTriggersResolved` marker — no double-fire.
+    super::triggers::resolve_tap_mana_triggers_inline(state, events, events_before);
+
+    // CR 605.4a + CR 608.2d + CR 601.2g-h: a skipped multi-type mana-echo owes
+    // exactly one chosen bonus BEFORE the spend. The shared authority roots the
+    // suspension in the exact outer payment, or in this activation's own
+    // suspended cost cursor when the payment is a nested mana sub-cost.
+    settle_pre_spend_echoes(state, player, events, events_before, resume, parent)
+}
+
 /// Shared mana-payment core: auto-taps sources, validates affordability,
 /// executes the spend with the given payment context, and processes any
 /// Phyrexian life payments. Returns the spent units so spell-specific callers
@@ -33455,7 +33691,6 @@ fn auto_tap_and_pay_cost_excluding(
     parent: Option<&ManaAbilityCostParent>,
     pool_only: bool,
 ) -> Result<ManaCostPayment<Vec<crate::types::mana::ManaUnit>>, EngineError> {
-    let events_before = events.len();
     let suspended = matches!(
         ctx,
         Some(PaymentContext::SpecialAction {
@@ -33475,46 +33710,33 @@ fn auto_tap_and_pay_cost_excluding(
             mana_payment::mana_cost_for_phyrexian_choices(cost, choices, life_colors)
         }
     };
-    // The finalizer takes the pending root before selecting Auto sources.
-    if suspended.is_some() {
-        state.players[player.0 as usize]
-            .probe_held_cards
-            .push(source_id);
-    }
-    super::casting_costs::auto_tap_mana_sources_with_context_excluding_and_resume(
+    let reread = activate_mana_reading_the_payer_object(
         state,
         player,
-        &tap_cost,
-        events,
         Some(source_id),
         ctx,
-        excluded_sources,
-        None,
-        resume,
-        parent,
-    );
-    if suspended.is_some() {
-        state.players[player.0 as usize].probe_held_cards.pop();
-    }
-    if mana_ability_cost_payment_is_paused(state) {
-        return Err(EngineError::InvalidAction(
-            "Mana payment is awaiting a replacement choice".to_string(),
-        ));
-    }
-    // CR 605.4a: Resolve coupled `TapsForMana` triggered mana abilities inline
-    // so their bonus mana is in the pool before the affordability check (and
-    // before the spend). The post-action trigger scan skips what is resolved
-    // here via the `FromTapTriggersResolved` marker — no double-fire.
-    super::triggers::resolve_tap_mana_triggers_inline(state, events, events_before);
-
-    // CR 605.4a + CR 608.2d + CR 601.2g-h: a skipped multi-type mana-echo owes
-    // exactly one chosen bonus BEFORE the spend. The shared authority roots the
-    // suspension in the exact outer payment, or in this activation's own
-    // suspended cost cursor when the payment is a nested mana sub-cost.
-    settle_pre_spend_echoes(state, player, events, events_before, resume, parent)?;
-    if suspended.is_some_and(|source| !suspend_source_is_live(state, player, source)) {
-        return Err(casting_costs::abandoned_cast_finalization_error());
-    }
+        events,
+        |state, current, events| {
+            activate_mana_for_payment(
+                state,
+                player,
+                source_id,
+                &tap_cost,
+                current,
+                events,
+                excluded_sources,
+                resume,
+                parent,
+                suspended.is_some(),
+            )?;
+            if suspended.is_some_and(|source| !suspend_source_is_live(state, player, source)) {
+                return Err(casting_costs::abandoned_cast_finalization_error());
+            }
+            Ok(())
+        },
+    )?;
+    let ctx = reread.context(ctx);
+    let ctx = ctx.as_ref();
 
     // CR 107.4f + CR 118.1 + CR 118.3 + CR 119.8: Bundle payment-time permissions
     // (`mana_spend_permission`, `max_life`, `life_colors`) once for the cast — K'rrik-style

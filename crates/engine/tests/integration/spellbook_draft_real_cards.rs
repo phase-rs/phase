@@ -91,7 +91,7 @@
 //! exile riders are read literally (CR 608.2c, instructions in the order
 //! written): the card is drafted into hand, then exiled from hand.
 
-use engine::game::casting::can_activate_ability_now;
+use engine::game::casting::{can_activate_ability_now, can_cast_object_now};
 use engine::game::layers::evaluate_layers;
 use engine::game::merge::MergeSide;
 use engine::game::object_reads::Reader;
@@ -119,10 +119,12 @@ use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     CastPaymentMode, CastingVariant, ExileLink, ExileLinkKind, GameState, ManaChoice, PayCostKind,
     PendingLiminalEntryResume, PersistedGameState, PersistedRestoreError,
-    PersistedRestoreFinalization, ReplacementChoiceKind, StackEntryKind, WaitingFor,
+    PersistedRestoreFinalization, ReplacementChoiceKind, ShardChoice, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{
+    ManaColor, ManaCost, ManaCostShard, ManaRestriction, ManaType, ManaUnit,
+};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::proposed_event::ProposedEvent;
@@ -2250,6 +2252,676 @@ fn oyaminartok_keeps_its_own_spellbook_after_becoming_key_to_the_archive() {
         oyaminartok_drafts_after_true_polymorph(copier, KEY);
     }
 }
+
+fn unrestricted(kind: ManaType) -> ManaUnit {
+    ManaUnit::new(kind, ObjectId(0), false, vec![])
+}
+
+/// The type and spend restrictions of each mana in P0's pool.
+fn pool_mana(runner: &GameRunner) -> Vec<(ManaType, Vec<ManaRestriction>)> {
+    runner.state().players[0]
+        .mana_pool
+        .units()
+        .map(|mana| (mana.color, mana.restrictions))
+        .collect()
+}
+
+/// What Oyaminartok's {U}{U}{U} looks like when only `phrase` spells may be cast with it.
+fn oyaminartok_mana(phrase: &str) -> Vec<(ManaType, Vec<ManaRestriction>)> {
+    let restriction = ManaRestriction::OnlyForSpellType(phrase.to_string());
+    vec![(ManaType::Blue, vec![restriction]); 3]
+}
+
+/// Casts `goose` for its Food, then pays {U} and that Food to draft with Oyaminartok.
+fn cast_goose_and_draft_with_oyaminartok(runner: &mut GameRunner, goose: ObjectId, bear: ObjectId) {
+    runner
+        .cast(goose)
+        .resolve()
+        .assert_zone(&[goose], Zone::Battlefield);
+    let food = object_named(runner.state(), "Food");
+    let ability_index = runner.state().objects[&bear]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.effect.as_ref(), Effect::DraftFromSpellbook { .. }))
+        .expect("Oyaminartok has the draft ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: bear,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    runner
+        .act(GameAction::SelectCards { cards: vec![food] })
+        .unwrap();
+    drive_until(runner, at_draft);
+    let (_, _, options) = pending_draft(runner.state());
+    submit(runner, &options[0]);
+    drive_until(runner, settled);
+}
+
+/// The pool cannot pay for `spell`, which three unrestricted `extra` mana make castable.
+fn assert_pool_refuses(runner: &mut GameRunner, spell: ObjectId, extra: ManaType) {
+    let pool = pool_mana(runner);
+    assert!(!can_cast_object_now(runner.state(), P0, spell));
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect_err("the restricted mana cannot pay for this spell");
+    assert_eq!(pool_mana(runner), pool);
+
+    let mut funded = runner.state().clone();
+    for _ in 0..3 {
+        funded.add_mana_to_pool(P0, unrestricted(extra)).unwrap();
+    }
+    assert!(can_cast_object_now(&funded, P0, spell));
+}
+
+/// "Spend this mana only to cast blue creature spells."
+#[test]
+fn oyaminartok_mana_pays_only_for_blue_creature_spells() {
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let mut game = scenario(Phase::PreCombatMain, db);
+    let bear = game.add_real_card(P0, "Oyaminartok, Polar Werebear", Zone::Battlefield, db);
+    let goose = game.add_real_card(P0, GOOSE, Zone::Hand, db);
+    let drake = game.add_real_card(P0, "Wind Drake", Zone::Hand, db);
+    let myr = game.add_real_card(P0, "Alpha Myr", Zone::Hand, db);
+    let divination = game.add_real_card(P0, "Divination", Zone::Hand, db);
+    game.with_mana_pool(
+        P0,
+        [ManaType::Green, ManaType::Blue].map(unrestricted).to_vec(),
+    );
+    let mut runner = build(game, db);
+
+    cast_goose_and_draft_with_oyaminartok(&mut runner, goose, bear);
+    // Reach guard: the "When you do" trigger produced the restricted mana.
+    assert_eq!(pool_mana(&runner), oyaminartok_mana("Blue Creature"));
+
+    // A nonblue creature and a blue noncreature are refused.
+    assert_pool_refuses(&mut runner, myr, ManaType::Colorless);
+    assert_pool_refuses(&mut runner, divination, ManaType::Blue);
+
+    runner
+        .cast(drake)
+        .resolve()
+        .assert_zone(&[drake], Zone::Battlefield);
+    assert!(pool_mana(&runner).is_empty());
+}
+
+/// CR 612.2: Sleight of Mind changes the color word of "blue creature spells" and leaves the
+/// {U} symbols alone.
+#[test]
+fn sleight_of_mind_makes_oyaminartok_mana_pay_only_for_green_creature_spells() {
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let mut game = scenario(Phase::PreCombatMain, db);
+    let bear = game.add_real_card(P0, "Oyaminartok, Polar Werebear", Zone::Battlefield, db);
+    let sleight = game.add_real_card(P0, "Sleight of Mind", Zone::Hand, db);
+    let goose = game.add_real_card(P0, GOOSE, Zone::Hand, db);
+    let drake = game.add_real_card(P0, "Wind Drake", Zone::Hand, db);
+    let grizzly = game.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    game.with_mana_pool(
+        P0,
+        [ManaType::Blue, ManaType::Green, ManaType::Blue]
+            .map(unrestricted)
+            .to_vec(),
+    );
+    let mut runner = build(game, db);
+
+    let outcome = runner.cast(sleight).target_objects(&[bear]).resolve();
+    let WaitingFor::NamedChoice {
+        choice_type: ChoiceType::Labeled { options },
+        ..
+    } = outcome.final_waiting_for()
+    else {
+        panic!("expected Sleight of Mind's color word prompt");
+    };
+    let change = "Blue -> Green".to_string();
+    assert!(options.contains(&change));
+    runner
+        .act(GameAction::ChooseOption { choice: change })
+        .unwrap();
+    drive_until(&mut runner, settled);
+
+    cast_goose_and_draft_with_oyaminartok(&mut runner, goose, bear);
+    assert_eq!(pool_mana(&runner), oyaminartok_mana("Green Creature"));
+
+    assert_pool_refuses(&mut runner, drake, ManaType::Blue);
+
+    // The {G} of Grizzly Bears needs green mana; only Oyaminartok's mana can pay the {1}.
+    let state = runner.state_mut();
+    let mut green_only = state.clone();
+    green_only.players[0].mana_pool.clear();
+    for state in [&mut *state, &mut green_only] {
+        state
+            .add_mana_to_pool(P0, unrestricted(ManaType::Green))
+            .unwrap();
+    }
+    assert!(!can_cast_object_now(&green_only, P0, grizzly));
+    runner
+        .cast(grizzly)
+        .resolve()
+        .assert_zone(&[grizzly], Zone::Battlefield);
+    assert_eq!(pool_mana(&runner), oyaminartok_mana("Green Creature")[..2]);
+}
+
+/// CR 105.2 + CR 708.2: a two-color spell with blue in it is blue, and a face-down spell has no
+/// color although its card is blue.
+#[test]
+fn oyaminartok_mana_pays_for_a_two_color_spell_but_not_a_face_down_one() {
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let mut game = scenario(Phase::PreCombatMain, db);
+    let bear = game.add_real_card(P0, "Oyaminartok, Polar Werebear", Zone::Battlefield, db);
+    let goose = game.add_real_card(P0, GOOSE, Zone::Hand, db);
+    let willbender = game.add_real_card(P0, "Willbender", Zone::Hand, db);
+    let oracle = game.add_real_card(P0, "Coiling Oracle", Zone::Hand, db);
+    game.with_mana_pool(
+        P0,
+        [ManaType::Green, ManaType::Blue, ManaType::Green]
+            .map(unrestricted)
+            .to_vec(),
+    );
+    let mut runner = build(game, db);
+
+    cast_goose_and_draft_with_oyaminartok(&mut runner, goose, bear);
+    let pool = pool_mana(&runner);
+    assert_eq!(pool[0], (ManaType::Green, vec![]));
+    assert_eq!(pool[1..], oyaminartok_mana("Blue Creature"));
+
+    // Face up, Willbender is a blue creature spell. Face down it is not blue.
+    assert!(can_cast_object_now(runner.state(), P0, willbender));
+    let face_down = GameAction::PlayFaceDown {
+        object_id: willbender,
+        card_id: runner.state().objects[&willbender].card_id,
+    };
+    let mut control = GameRunner::from_state(runner.state().clone());
+    assert!(runner.act(face_down.clone()).is_err());
+    assert_eq!(pool_mana(&runner), pool);
+    assert_eq!(runner.state().objects[&willbender].zone, Zone::Hand);
+    // Control: the same cast is accepted with unrestricted mana.
+    control.state_mut().players[0].mana_pool.clear();
+    for _ in 0..3 {
+        control
+            .state_mut()
+            .add_mana_to_pool(P0, unrestricted(ManaType::Blue))
+            .unwrap();
+    }
+    control.act(face_down).unwrap();
+    assert_eq!(control.state().objects[&willbender].zone, Zone::Stack);
+
+    runner
+        .cast(oracle)
+        .resolve()
+        .assert_zone(&[oracle], Zone::Battlefield);
+    assert_eq!(pool_mana(&runner), oyaminartok_mana("Blue Creature")[..2]);
+}
+
+/// CR 105.3: Painter's Servant adds blue to other spells, so a colorless creature card is a
+/// blue creature spell.
+#[test]
+fn oyaminartok_mana_pays_for_a_creature_spell_that_painters_servant_makes_blue() {
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let mut game = scenario(Phase::PreCombatMain, db);
+    let bear = game.add_real_card(P0, "Oyaminartok, Polar Werebear", Zone::Battlefield, db);
+    let painter = game.add_real_card(P0, "Painter's Servant", Zone::Hand, db);
+    let goose = game.add_real_card(P0, GOOSE, Zone::Hand, db);
+    let myr = game.add_real_card(P0, "Alpha Myr", Zone::Hand, db);
+    game.with_mana_pool(
+        P0,
+        [
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Green,
+            ManaType::Blue,
+        ]
+        .map(unrestricted)
+        .to_vec(),
+    );
+    let mut runner = build(game, db);
+
+    let outcome = runner.cast(painter).resolve();
+    let WaitingFor::NamedChoice { options, .. } = outcome.final_waiting_for() else {
+        panic!("expected Painter's Servant's color prompt");
+    };
+    let blue = options
+        .iter()
+        .find(|option| option.eq_ignore_ascii_case("blue"))
+        .expect("blue option")
+        .clone();
+    runner
+        .act(GameAction::ChooseOption { choice: blue })
+        .unwrap();
+    drive_until(&mut runner, settled);
+
+    cast_goose_and_draft_with_oyaminartok(&mut runner, goose, bear);
+    assert_eq!(pool_mana(&runner), oyaminartok_mana("Blue Creature"));
+
+    runner
+        .cast(myr)
+        .resolve()
+        .assert_zone(&[myr], Zone::Battlefield);
+    assert_eq!(pool_mana(&runner), oyaminartok_mana("Blue Creature")[..1]);
+}
+
+/// Gives P0's Painter's Servant (blue) the sacrificial mana ability of `donor` (Generator
+/// Servant's "{T}, Sacrifice this creature: Add {C}{C}"), through Agatha's Soul Cauldron,
+/// whose exile ability this activates. Sacrificing the Painter for that mana ends its colour
+/// effect in the middle of a payment.
+fn painter_that_can_sacrifice_itself_for_mana(
+    db: &CardDatabase,
+    mut game: GameScenario,
+    donor: &str,
+) -> (GameRunner, ObjectId) {
+    let painter = game.add_real_card(P0, "Painter's Servant", Zone::Battlefield, db);
+    let cauldron = game.add_real_card(P0, "Agatha's Soul Cauldron", Zone::Battlefield, db);
+    let donor = game.add_real_card(P0, donor, Zone::Graveyard, db);
+    let mut runner = build(game, db);
+    // The colour Painter's Servant's controller chose as it entered.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&painter)
+        .unwrap()
+        .chosen_attributes
+        .push(ChosenAttribute::Color(ManaColor::Blue));
+    evaluate_layers(runner.state_mut());
+    let exile = ability_where(&runner, cauldron, |effect| {
+        matches!(effect, Effect::ChangeZone { .. })
+    });
+    runner
+        .activate(cauldron, exile)
+        .target_objects(&[donor, painter])
+        .resolve()
+        .assert_zone(&[donor], Zone::Exile);
+    (runner, painter)
+}
+
+/// The index of `source`'s first ability whose effect `wanted` accepts.
+fn ability_where(runner: &GameRunner, source: ObjectId, wanted: fn(&Effect) -> bool) -> usize {
+    runner.state().objects[&source]
+        .abilities
+        .iter()
+        .position(|ability| wanted(ability.effect.as_ref()))
+        .expect("the ability is there")
+}
+
+fn announce(runner: &mut GameRunner, spell: ObjectId, payment_mode: CastPaymentMode) {
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: Vec::new(),
+            payment_mode,
+        })
+        .expect("announce the spell");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ManaPayment { player: P0, .. }
+        ),
+        "expected the payment step, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// Oyaminartok's {U}{U}{U} for blue creature spells, Painter's Servant able to sacrifice
+/// itself for {C}{C}, and `spell` in P0's hand, beside whatever `lands` names.
+fn oyaminartok_mana_beside_the_painter(
+    db: &CardDatabase,
+    spell: &str,
+    lands: &[&str],
+) -> (GameRunner, ObjectId, ObjectId, Vec<ObjectId>) {
+    let mut game = scenario(Phase::PreCombatMain, db);
+    let bear = game.add_real_card(P0, "Oyaminartok, Polar Werebear", Zone::Battlefield, db);
+    let goose = game.add_real_card(P0, GOOSE, Zone::Hand, db);
+    let spell = game.add_real_card(P0, spell, Zone::Hand, db);
+    let lands = lands
+        .iter()
+        .map(|land| game.add_real_card(P0, land, Zone::Battlefield, db))
+        .collect();
+    game.with_mana_pool(
+        P0,
+        [ManaType::Green, ManaType::Blue].map(unrestricted).to_vec(),
+    );
+    let (mut runner, painter) =
+        painter_that_can_sacrifice_itself_for_mana(db, game, "Generator Servant");
+    cast_goose_and_draft_with_oyaminartok(&mut runner, goose, bear);
+    assert_eq!(pool_mana(&runner), oyaminartok_mana("Blue Creature"));
+    (runner, painter, spell, lands)
+}
+
+/// CR 601.2g-h + CR 106.6 + CR 611.3b: mana abilities are activated before costs are paid.
+/// The only {C} for Glaring Fleshraker's {2}{C} is the Painter's, sacrificing it ends the
+/// effect that made the spell blue, and Oyaminartok's mana can no longer pay. The cast is
+/// refused.
+#[test]
+fn oyaminartok_mana_stops_paying_when_the_automatic_payment_sacrifices_painters_servant() {
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let (mut runner, painter, spell, _) =
+        oyaminartok_mana_beside_the_painter(db, "Glaring Fleshraker", &[]);
+
+    assert!(!can_cast_object_now(runner.state(), P0, spell));
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect_err("two unrestricted mana cannot pay {2}{C}");
+
+    assert_eq!(runner.state().objects[&painter].zone, Zone::Battlefield);
+    assert_eq!(pool_mana(&runner), oyaminartok_mana("Blue Creature"));
+}
+
+/// The same board with two Mountains: the automatic payment sacrifices the Painter for {C}
+/// and then taps a Mountain for what the blue mana no longer pays.
+#[test]
+fn other_mana_pays_for_the_spell_after_painters_servant_is_sacrificed() {
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let (mut runner, painter, spell, lands) =
+        oyaminartok_mana_beside_the_painter(db, "Glaring Fleshraker", &["Mountain", "Mountain"]);
+
+    assert!(can_cast_object_now(runner.state(), P0, spell));
+    runner.cast(spell).resolve();
+
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&painter].zone, Zone::Graveyard);
+    // The Painter's second {C} pays one of the {2}, so one Mountain is enough.
+    let tapped = lands
+        .iter()
+        .filter(|land| runner.state().objects[land].tapped);
+    assert_eq!(tapped.count(), 1);
+    let restricted = pool_mana(&runner)
+        .into_iter()
+        .filter(|(_, restrictions)| !restrictions.is_empty())
+        .collect::<Vec<_>>();
+    assert_eq!(restricted, oyaminartok_mana("Blue Creature"));
+}
+
+/// The cast is announced while a Wastes can pay {C}. In the payment step the Wastes'
+/// mana goes into Prismatic Lens for {R}, so confirming makes the automatic payment take
+/// {C} from the Painter, and {R}{C}{C} cannot pay Thought-Knot Seer's {3}{C}.
+#[test]
+fn the_payment_step_refuses_blue_mana_when_it_sacrifices_painters_servant() {
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let (mut runner, painter, spell, lands) =
+        oyaminartok_mana_beside_the_painter(db, "Thought-Knot Seer", &["Wastes", "Prismatic Lens"]);
+    let lens = lands[1];
+
+    announce(&mut runner, spell, CastPaymentMode::Manual);
+    // "{1}, {T}: Add one mana of any color." is the Lens's second ability.
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: lens,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("filter the Wastes' mana");
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Red),
+            count: 1,
+        })
+        .expect("choose red");
+    assert!(runner.state().objects[&lands[0]].tapped);
+    runner
+        .act(GameAction::PassPriority)
+        .expect_err("{R}{C}{C} cannot pay {3}{C}");
+
+    assert_eq!(runner.state().objects[&painter].zone, Zone::Battlefield);
+    let restricted = pool_mana(&runner)
+        .into_iter()
+        .filter(|(_, restrictions)| !restrictions.is_empty())
+        .collect::<Vec<_>>();
+    assert_eq!(restricted, oyaminartok_mana("Blue Creature"));
+}
+
+/// The other way round, and for an ability: Eldrazi Temple's mana is only for colorless
+/// Eldrazi. Eldrazi Displacer is blue until the automatic payment sacrifices the Painter,
+/// and then the Temple's mana pays.
+#[test]
+fn eldrazi_temple_mana_pays_an_ability_once_painters_servant_is_sacrificed() {
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let mut game = scenario(Phase::PreCombatMain, db);
+    let displacer = game.add_real_card(P0, "Eldrazi Displacer", Zone::Battlefield, db);
+    let temple = game.add_real_card(P0, "Eldrazi Temple", Zone::Battlefield, db);
+    let myr = game.add_real_card(P1, "Alpha Myr", Zone::Battlefield, db);
+    let (mut runner, painter) =
+        painter_that_can_sacrifice_itself_for_mana(db, game, "Generator Servant");
+
+    // "{T}: Add {C}{C}" is the Temple's second ability.
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: temple,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("tap the Temple for two");
+    assert_eq!(pool_mana(&runner).len(), 2);
+    assert!(!pool_mana(&runner)[0].1.is_empty(), "restricted mana");
+
+    let exile = ability_where(&runner, displacer, |effect| {
+        !matches!(effect, Effect::Mana { .. })
+    });
+    assert!(can_activate_ability_now(
+        runner.state(),
+        P0,
+        displacer,
+        exile
+    ));
+    runner
+        .activate(displacer, exile)
+        .target_object(myr)
+        .resolve();
+
+    assert_eq!(runner.state().objects[&painter].zone, Zone::Graveyard);
+    assert!(runner.state().objects[&myr].tapped, "the ability resolved");
+}
+
+/// A second Painter's Servant keeps the spell blue after the first is sacrificed, so
+/// Oyaminartok's mana still pays.
+#[test]
+fn a_second_painters_servant_keeps_oyaminartok_mana_usable() {
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let (mut runner, painter, spell, others) =
+        oyaminartok_mana_beside_the_painter(db, "Glaring Fleshraker", &["Painter's Servant"]);
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&others[0])
+        .unwrap()
+        .chosen_attributes
+        .push(ChosenAttribute::Color(ManaColor::Blue));
+    evaluate_layers(runner.state_mut());
+
+    runner.cast(spell).resolve();
+
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&painter].zone, Zone::Graveyard);
+    assert!(pool_mana(&runner).len() < 3, "blue mana was spent");
+}
+
+/// CR 608.2h: the sacrificed creature is also the source of the ability being paid for, so
+/// the mana restriction reads it as it last existed: a blue Eldrazi. Its card in the
+/// graveyard is a colorless one, and that must not make Eldrazi Temple's mana usable.
+#[test]
+fn eldrazi_temple_mana_does_not_follow_a_sacrificed_source_into_the_graveyard() {
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let mut game = scenario(Phase::PreCombatMain, db);
+    // Every creature card and creature P0 owns is an Eldrazi.
+    game.add_real_card(P0, "Maskwood Nexus", Zone::Battlefield, db);
+    let temple = game.add_real_card(P0, "Eldrazi Temple", Zone::Battlefield, db);
+    let displacer = game.add_real_card(P0, "Eldrazi Displacer", Zone::Graveyard, db);
+    let myr = game.add_real_card(P1, "Alpha Myr", Zone::Battlefield, db);
+    let (mut runner, painter) =
+        painter_that_can_sacrifice_itself_for_mana(db, game, "Generator Servant");
+    runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+    // A second turn's exile: the Painter gets the Displacer's ability too.
+    let cauldron = object_named(runner.state(), "Agatha's Soul Cauldron");
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&cauldron)
+        .unwrap()
+        .tapped = false;
+    let exile = ability_where(&runner, cauldron, |effect| {
+        matches!(effect, Effect::ChangeZone { .. })
+    });
+    runner
+        .activate(cauldron, exile)
+        .target_objects(&[displacer, painter])
+        .resolve()
+        .assert_zone(&[displacer], Zone::Exile);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: temple,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("tap the Temple for two");
+    assert!(runner.state().objects[&painter]
+        .card_types
+        .subtypes
+        .iter()
+        .any(|subtype| subtype == "Eldrazi"));
+
+    let blink = ability_where(&runner, painter, |effect| {
+        !matches!(effect, Effect::Mana { .. })
+    });
+    assert!(!can_activate_ability_now(
+        runner.state(),
+        P0,
+        painter,
+        blink
+    ));
+    assert_eq!(runner.state().objects[&painter].zone, Zone::Battlefield);
+    assert!(runner.state().objects[&myr].zone == Zone::Battlefield);
+}
+
+/// CR 107.4f + CR 601.2b: Kardur's {B} can be paid with life under K'rrik. Tinder Wall's
+/// "Sacrifice this creature: Add {R}{R}" on the Painter pays {R}, which ends the blue
+/// mana's use, and the Wastes then pays a generic mana. The caster is still asked before
+/// life is paid.
+#[test]
+fn life_is_not_paid_unasked_after_painters_servant_is_sacrificed() {
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let mut game = scenario(Phase::PreCombatMain, db);
+    let bear = game.add_real_card(P0, "Oyaminartok, Polar Werebear", Zone::Battlefield, db);
+    let goose = game.add_real_card(P0, GOOSE, Zone::Hand, db);
+    let spell = game.add_real_card(P0, "Kardur, Doomscourge", Zone::Hand, db);
+    game.add_real_card(P0, "K'rrik, Son of Yawgmoth", Zone::Battlefield, db);
+    let wastes = game.add_real_card(P0, "Wastes", Zone::Battlefield, db);
+    game.with_mana_pool(
+        P0,
+        [ManaType::Green, ManaType::Blue].map(unrestricted).to_vec(),
+    );
+    let (mut runner, painter) = painter_that_can_sacrifice_itself_for_mana(db, game, "Tinder Wall");
+    cast_goose_and_draft_with_oyaminartok(&mut runner, goose, bear);
+    let life = runner.state().players[0].life;
+
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce Kardur");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::PhyrexianPayment { player: P0, .. }
+        ),
+        "expected the life payment to be asked, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().players[0].life, life);
+
+    runner
+        .act(GameAction::SubmitPhyrexianChoices {
+            choices: vec![ShardChoice::PayLife],
+        })
+        .expect("pay life for {B}");
+    assert_eq!(runner.state().players[0].life, life - 2);
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+    assert_eq!(runner.state().objects[&painter].zone, Zone::Graveyard);
+    assert!(runner.state().objects[&wastes].tapped);
+}
+
+/// The same for an ability: Fathom Feeder's {3}{U}{B}, with {B} payable with life under
+/// K'rrik. The Painter's {C}{C} and Eldrazi Temple's pay the rest once the Feeder is
+/// colorless again, and the player is still asked before life is paid.
+#[test]
+fn life_is_not_paid_unasked_for_an_ability_after_painters_servant_is_sacrificed() {
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let mut game = scenario(Phase::PreCombatMain, db);
+    let feeder = game
+        .add_creature_from_oracle(P0, "Fathom Feeder", 1, 1, FATHOM_FEEDER)
+        .with_subtypes(vec!["Eldrazi", "Drone"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Black],
+            generic: 0,
+        })
+        .id();
+    game.add_real_card(P0, "K'rrik, Son of Yawgmoth", Zone::Battlefield, db);
+    let temple = game.add_real_card(P0, "Eldrazi Temple", Zone::Battlefield, db);
+    game.add_real_card(P0, "Alpha Myr", Zone::Library, db);
+    game.add_real_card(P1, "Alpha Myr", Zone::Library, db);
+    let (mut runner, painter) =
+        painter_that_can_sacrifice_itself_for_mana(db, game, "Generator Servant");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: temple,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("tap the Temple for two");
+    let life = runner.state().players[0].life;
+
+    let draw = ability_where(&runner, feeder, |effect| {
+        matches!(effect, Effect::Draw { .. })
+    });
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: feeder,
+            ability_index: draw,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Fathom Feeder");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::PhyrexianPayment { player: P0, .. }
+        ),
+        "expected the life payment to be asked, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().players[0].life, life);
+
+    runner
+        .act(GameAction::SubmitPhyrexianChoices {
+            choices: vec![ShardChoice::PayLife],
+        })
+        .expect("pay life for {B}");
+    assert_eq!(runner.state().players[0].life, life - 2);
+    assert_eq!(runner.state().objects[&painter].zone, Zone::Graveyard);
+    assert!(pool_mana(&runner).is_empty());
+    assert_eq!(runner.state().stack.len(), 1);
+}
+
+const FATHOM_FEEDER: &str = "Devoid (This card has no color.)\n\
+    Deathtouch\n\
+    Ingest (Whenever this creature deals combat damage to a player, that player exiles the top \
+    card of their library.)\n\
+    {3}{U}{B}: Draw a card. Each opponent exiles the top card of their library.";
 
 /// Remove the list of every spellbook instruction. v0.148.0 did not write it.
 fn strip_new_spellbook_keys(value: &mut Value) {

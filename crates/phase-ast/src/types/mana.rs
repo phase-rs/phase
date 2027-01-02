@@ -26,6 +26,17 @@ impl ManaColor {
         ManaColor::Red,
         ManaColor::Green,
     ];
+
+    /// The capitalized color word, as `FromStr` reads it.
+    pub fn color_word(self) -> &'static str {
+        match self {
+            ManaColor::White => "White",
+            ManaColor::Blue => "Blue",
+            ManaColor::Black => "Black",
+            ManaColor::Red => "Red",
+            ManaColor::Green => "Green",
+        }
+    }
 }
 
 impl FromStr for ManaColor {
@@ -219,10 +230,10 @@ pub enum KickerStatus {
 /// Lightweight descriptor of the spell being paid for.
 /// Used by `ManaRestriction::allows_spell` to decide whether restricted mana
 /// may be spent on a given spell.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SpellMeta {
-    /// Supertype and core type names (e.g., "Legendary", "Creature", "Instant")
-    /// used by type-word spend restrictions.
+    /// Supertype, core type and color words (or "Colorless"), e.g. "Legendary",
+    /// "Creature", "Blue", used by type-word spend restrictions.
     pub types: Vec<String>,
     /// Subtypes (e.g., "Elf", "Goblin") — case-insensitive matching.
     pub subtypes: Vec<String>,

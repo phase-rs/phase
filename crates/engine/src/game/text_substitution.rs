@@ -366,8 +366,12 @@ fn rewrite_resolved_ability(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::ability::{AbilityCondition, BasicLandType, SpentColor, TriggerCondition};
-    use crate::types::mana::ManaColor;
+    use crate::game::restrictions::ability_text_fingerprint;
+    use crate::types::ability::{
+        AbilityCondition, AbilityDefinition, AbilityKind, BasicLandType, Effect, ManaContribution,
+        ManaProduction, ManaSpendRestriction, SpentColor, TriggerCondition,
+    };
+    use crate::types::mana::{AbilityActivationScope, ManaColor};
     use serde_json::json;
 
     #[test]
@@ -416,6 +420,82 @@ mod tests {
         assert_eq!(
             rewritten["filter"]["properties"][0]["color"], "Blue",
             "the color word changes"
+        );
+    }
+
+    /// CR 612.2: synthetic phrases. The only printed color word in a spend restriction is
+    /// Oyaminartok, Polar Werebear's "Spend this mana only to cast blue creature spells";
+    /// no printed card has one in a list, in an activation or cost restriction, or inside
+    /// a longer word.
+    #[test]
+    fn color_word_rewrites_whole_words_of_a_spend_restriction_phrase() {
+        let substitution =
+            TextSubstitution::color(ManaColor::Blue, ManaColor::Green).expect("from != to");
+        let restricted = |phrases: [&str; 3]| {
+            let [spell, spell_or_ability, costed] = phrases.map(str::to_string);
+            AbilityDefinition::new(
+                AbilityKind::Activated,
+                Effect::Mana {
+                    produced: ManaProduction::Fixed {
+                        colors: vec![ManaColor::Blue],
+                        contribution: ManaContribution::Base,
+                    },
+                    restrictions: vec![
+                        ManaSpendRestriction::Any(vec![ManaSpendRestriction::SpellType(spell)]),
+                        ManaSpendRestriction::SpellTypeOrAbilityActivation {
+                            spell_type: spell_or_ability,
+                            ability: AbilityActivationScope::Any,
+                        },
+                        ManaSpendRestriction::SpellMatchingCostCriteria {
+                            spell_type: Some(costed),
+                            criteria: Vec::new(),
+                        },
+                    ],
+                    grants: Vec::new(),
+                    expiry: None,
+                    target: None,
+                },
+            )
+        };
+        let before = restricted(["Blue Creature", "Red, Blue, or Blue Artifact", "Blue"]);
+        let after = restricted(["Green Creature", "Red, Green, or Green Artifact", "Green"]);
+
+        let (rewritten, count) = substitution
+            .rewrite_counted(&before)
+            .expect("color words are present");
+        assert_eq!(rewritten, after, "the produced {{U}} is a symbol and stays");
+        assert_eq!(count, 4, "each replaced word counts");
+        assert_eq!(
+            classified_word_occurrences(&serde_json::to_value(&before).unwrap()),
+            5
+        );
+
+        // CR 602.5c: a limit on its use follows the ability through a text change.
+        assert_eq!(
+            ability_text_fingerprint(&before),
+            ability_text_fingerprint(&after)
+        );
+        assert_ne!(
+            ability_text_fingerprint(&before),
+            ability_text_fingerprint(&restricted([
+                "Blue Instant",
+                "Red, Blue, or Blue Artifact",
+                "Blue"
+            ])),
+            "the words a text change cannot move still tell abilities apart"
+        );
+
+        for untouched in ["Bluebird Creature", "Trueblue", "Blue-Eyes", "Red Creature"] {
+            assert_eq!(
+                substitution.rewrite(&restricted([untouched; 3])),
+                None,
+                "{untouched} has no whole word Blue"
+            );
+        }
+        // CR 612.2: a name that contains the word is not a color word.
+        assert_eq!(
+            substitution.rewrite(&json!({"type": "Token", "name": "Blue Creature"})),
+            None
         );
     }
 

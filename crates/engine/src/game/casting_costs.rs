@@ -32180,6 +32180,7 @@ pub(super) fn maybe_pause_for_phyrexian_choice(
     // choice waste the source even though no mana was required.
     let mut preview = state.clone();
     let mut preview_events = Vec::new();
+    let mut reread = super::casting::PaidObjectReread::Unchanged;
     if state.pending_cast.as_deref().is_some_and(|pending| {
         (super::casting::activation_pays_mana_manually(pending)
             && super::casting::pending_suspend(pending, player).is_some())
@@ -32187,49 +32188,73 @@ pub(super) fn maybe_pause_for_phyrexian_choice(
                 && pending.payment_mode == CastPaymentMode::Manual)
     }) {
         // A manual confirmation spends only the pool the player assembled.
-    } else if payment_context.is_none() && excluded_sources.is_empty() {
-        let tap_cost = super::casting::tap_cost_with_symbols_left_to_life(
-            state, player, source_id, cost, None,
-        );
-        auto_tap_mana_sources_with_context_and_resume(
-            &mut preview,
-            player,
-            tap_cost.as_ref().unwrap_or(cost),
-            &mut preview_events,
-            Some(source_id),
-            None,
-            resume,
-        );
     } else {
-        auto_tap_mana_sources_with_context_excluding_and_resume(
+        // CR 601.2g: tap as the live payment will, reading the spell again where a mana
+        // ability changes it.
+        let spell_meta = payment_context
+            .is_none()
+            .then(|| super::casting::build_spell_meta(&preview, player, source_id))
+            .flatten();
+        let spell_ctx = spell_meta.as_ref().map(PaymentContext::Spell);
+        let spell_with_nothing_excluded = payment_context.is_none() && excluded_sources.is_empty();
+        let tap_cost = spell_with_nothing_excluded
+            .then(|| {
+                super::casting::tap_cost_with_symbols_left_to_life(
+                    state, player, source_id, cost, None,
+                )
+            })
+            .flatten();
+        let activated = super::casting::activate_mana_reading_the_payer_object(
             &mut preview,
             player,
-            cost,
-            &mut preview_events,
             Some(source_id),
-            payment_context,
-            excluded_sources,
-            None,
-            resume,
-            None,
+            payment_context.or(spell_ctx.as_ref()),
+            &mut preview_events,
+            |preview, current, preview_events| {
+                let activated_from = preview_events.len();
+                auto_tap_mana_sources_with_context_excluding_and_resume(
+                    preview,
+                    player,
+                    tap_cost.as_ref().unwrap_or(cost),
+                    preview_events,
+                    Some(source_id),
+                    current,
+                    excluded_sources,
+                    None,
+                    resume,
+                    None,
+                );
+                // CR 605.3b + CR 616.1: A costed mana source can suspend auto-tap on a
+                // replacement choice. Preserve that live choice; computing Phyrexian
+                // shards here would overwrite its typed payment root.
+                // CR 605.4a: so can a triggered mana ability the preview's activation
+                // boundary resolved (an order question for Overabundance's damage); the
+                // preview ran with the live `resume`, so its carrier is the live payment's.
+                if super::casting::mana_ability_cost_payment_is_paused(preview)
+                    || super::triggers::triggered_mana_carrier_owns_interrupted_payment(preview)
+                {
+                    return Err(());
+                }
+                // CR 605.4a: Resolve coupled `TapsForMana` triggered mana abilities
+                // inline so the bonus mana is in the pool before Phyrexian shard
+                // options are computed.
+                super::triggers::resolve_tap_mana_triggers_inline(
+                    preview,
+                    preview_events,
+                    activated_from,
+                );
+                Ok(())
+            },
         );
+        match activated {
+            Ok(read) => reread = read,
+            Err(()) => {
+                *state = preview;
+                events.extend(preview_events);
+                return Some(state.waiting_for.clone());
+            }
+        }
     }
-    // CR 605.3b + CR 616.1: A costed mana source can suspend auto-tap on a
-    // replacement choice. Preserve that live choice; computing Phyrexian
-    // shards here would overwrite its typed payment root.
-    // CR 605.4a: so can a triggered mana ability the preview's activation
-    // boundary resolved (an order question for Overabundance's damage); the
-    // preview ran with the live `resume`, so its carrier is the live payment's.
-    if super::casting::mana_ability_cost_payment_is_paused(&preview)
-        || super::triggers::triggered_mana_carrier_owns_interrupted_payment(&preview)
-    {
-        *state = preview;
-        events.extend(preview_events);
-        return Some(state.waiting_for.clone());
-    }
-    // CR 605.4a: Resolve coupled `TapsForMana` triggered mana abilities inline so
-    // the bonus mana is in the pool before Phyrexian shard options are computed.
-    super::triggers::resolve_tap_mana_triggers_inline(&mut preview, &mut preview_events, 0);
     // CR 605.4a + CR 107.4f: count the choice-free bonuses the live payment
     // settles before the spend, as the affordability preview does;
     // choice-owing bonuses are not counted here.
@@ -32240,7 +32265,9 @@ pub(super) fn maybe_pause_for_phyrexian_choice(
         .then(|| super::casting::build_spell_meta(&preview, player, source_id))
         .flatten();
     let spell_ctx = spell_meta.as_ref().map(PaymentContext::Spell);
-    let effective_payment_context = payment_context.or(spell_ctx.as_ref());
+    // CR 106.6: an ability's source was read before the taps, so use what they changed.
+    let reread_ctx = reread.context(payment_context.or(spell_ctx.as_ref()));
+    let effective_payment_context = reread_ctx.as_ref();
     let mana_spend_permission = super::casting::player_mana_spend_permission_for_payment(
         &preview,
         player,

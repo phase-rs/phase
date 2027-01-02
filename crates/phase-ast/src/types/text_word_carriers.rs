@@ -12,6 +12,8 @@ use super::ability::TextWordDomain;
 pub enum WordClass {
     /// CR 612.2: the Oracle phrase that produced this value renders it as a word.
     Word,
+    /// CR 612.2: a type phrase ("Blue Creature") whose individual words are Oracle words.
+    Phrase,
     /// A mana symbol, card/token name or other non-word; the reason names why.
     NotAWord(&'static str),
 }
@@ -77,6 +79,9 @@ pub const WORD_CARRIERS: &[WordCarrier] = &[
     ),
     carrier(Some("GenericEffect"), "filter", COLOR, W),
     carrier(Some("HasColor"), "color", COLOR, W),
+    // `ManaSpendRestriction` is externally tagged, so its type phrases inherit `Effect::Mana`'s tag.
+    carrier(Some("Mana"), "SpellType", COLOR, WordClass::Phrase),
+    carrier(Some("Mana"), "spell_type", COLOR, WordClass::Phrase),
     carrier(Some("ManaSymbol"), "color", COLOR, SYMBOL),
     carrier(Some("ManaSymbolCount"), "color", COLOR, SYMBOL),
     carrier(Some("ManaSymbolsInManaCost"), "color", COLOR, SYMBOL),
@@ -130,6 +135,29 @@ pub fn carrier_class(tag: Option<&str>, key: &str, domain: TextWordDomain) -> Op
         .map(|c| c.class)
 }
 
+/// Replaces each whole word of a [`WordClass::Phrase`] for which `replace` gives a new
+/// word, and counts them. Words are separated by spaces and commas.
+pub fn replace_phrase_words(
+    phrase: &str,
+    replace: impl Fn(&str) -> Option<&'static str>,
+) -> (String, usize) {
+    const SEPARATORS: [char; 2] = [' ', ','];
+    let mut text = String::with_capacity(phrase.len());
+    let mut replaced = 0;
+    for piece in phrase.split_inclusive(SEPARATORS) {
+        let word = piece.trim_end_matches(SEPARATORS);
+        match replace(word) {
+            Some(new) => {
+                text.push_str(new);
+                text.push_str(&piece[word.len()..]);
+                replaced += 1;
+            }
+            None => text.push_str(piece),
+        }
+    }
+    (text, replaced)
+}
+
 /// Visits every string leaf of a serialized value with its nearest enclosing
 /// `type` tag and the key (list elements carry a `[]` suffix) that holds it.
 pub fn walk_strings(
@@ -177,21 +205,28 @@ pub fn unclassified_word_positions(value: &Value) -> Vec<(Option<String>, String
     missing
 }
 
-/// The `(tag, key)` positions of every classified `Word` occurrence in `value`
+/// The number of color and basic land type words at `Word` and `Phrase` positions in `value`
 /// (used to prove a census visits real carriers, not an empty corpus).
 pub fn classified_word_occurrences(value: &Value) -> usize {
     let mut count = 0;
     let mut owned = value.clone();
     walk_strings(&mut owned, None, "", &mut |tag, key, leaf| {
-        if word_domain(leaf).is_some_and(|d| carrier_class(tag, key, d) == Some(WordClass::Word)) {
-            count += 1;
+        for domain in [TextWordDomain::ColorWord, TextWordDomain::BasicLandType] {
+            let in_domain = |word: &str| word_domain(word) == Some(domain);
+            count += match carrier_class(tag, key, domain) {
+                Some(WordClass::Word) => usize::from(in_domain(leaf.as_str())),
+                Some(WordClass::Phrase) => {
+                    replace_phrase_words(leaf, |word| in_domain(word).then_some("")).1
+                }
+                Some(WordClass::NotAWord(_)) | None => 0,
+            };
         }
     });
     count
 }
 
 /// Which closed word set a bare string belongs to, if either.
-fn word_domain(leaf: &str) -> Option<TextWordDomain> {
+pub fn word_domain(leaf: &str) -> Option<TextWordDomain> {
     if crate::types::mana::ManaColor::from_str(leaf).is_ok() {
         Some(TextWordDomain::ColorWord)
     } else if crate::types::ability::BasicLandType::from_str(leaf).is_ok() {

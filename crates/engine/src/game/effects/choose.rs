@@ -182,7 +182,7 @@ pub fn resolve(
                 let answer = player.chosen_attributes.iter().find_map(|attribute| {
                     match (&choice_type, attribute) {
                         (ChoiceType::Color { .. }, ChosenAttribute::Color(color)) => {
-                            Some(color_name(*color).to_string())
+                            Some(color.color_word().to_string())
                         }
                         (ChoiceType::CreatureType { .. }, ChosenAttribute::CreatureType(name)) => {
                             Some(name.clone())
@@ -1230,7 +1230,7 @@ pub(crate) fn compute_options(
         ChoiceType::Color { excluded } => ManaColor::ALL
             .iter()
             .filter(|color| !excluded.contains(color))
-            .map(|color| color_name(*color).to_string())
+            .map(|color| color.color_word().to_string())
             .collect(),
         ChoiceType::OddOrEven => to_strings(ODD_OR_EVEN),
         // CR 305.6: The basic land types are Plains, Island, Swamp, Mountain, and Forest.
@@ -1415,23 +1415,13 @@ fn to_strings(strs: &[&str]) -> Vec<String> {
     strs.iter().map(|&s| s.to_string()).collect()
 }
 
-fn color_name(color: ManaColor) -> &'static str {
-    match color {
-        ManaColor::White => "White",
-        ManaColor::Blue => "Blue",
-        ManaColor::Black => "Black",
-        ManaColor::Red => "Red",
-        ManaColor::Green => "Green",
-    }
-}
-
 /// Generate all 10 two-color combinations from the 5 mana colors.
 /// Order within a pair doesn't matter, so we use ordered pairs (i < j).
 fn two_color_options() -> Vec<String> {
     let mut options = Vec::with_capacity(10);
     let colors: Vec<_> = ManaColor::ALL
         .iter()
-        .map(|color| color_name(*color))
+        .map(|color| color.color_word())
         .collect();
     for (i, &c1) in colors.iter().enumerate() {
         for &c2 in &colors[i + 1..] {
