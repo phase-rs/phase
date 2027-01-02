@@ -11156,6 +11156,7 @@ fn stays_on_resolution_line(def: &AbilityDefinition) -> bool {
         illegal_targets_disposition: _,
         cost_reduction: _,
         forward_result: _,
+        partition_complement: _,
         starting_with: _,
         target_selection_mode: _,
         target_chooser: _,

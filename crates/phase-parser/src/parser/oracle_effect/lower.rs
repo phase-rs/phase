@@ -2,7 +2,7 @@ use std::ops::ControlFlow;
 
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_till1, take_until};
-use nom::character::complete::{multispace0, multispace1, satisfy};
+use nom::character::complete::{anychar, multispace0, multispace1, satisfy};
 use nom::combinator::{
     all_consuming, eof, map, map_opt, map_parser, not, opt, peek, recognize, rest, value, verify,
 };
@@ -4790,8 +4790,16 @@ pub(super) fn rewire_result_anchored_subchain(def: &mut AbilityDefinition) {
         ) && sub.entry_onset == ContinuousEffectOnset::WithEntry
             && matches!(&*sub.effect, Effect::GenericEffect { target: None, .. })
             && super::effect_is_parent_target_carrier(&sub.effect);
+        // CR 608.2c + CR 608.2f: the one-of-those binder stamped this mover as
+        // the battlefield half of a declared zone partition (chosen card to
+        // the battlefield, unchosen complement from the origin zone to the
+        // sub's destination), not a result-forwarding chain. Forwarding the
+        // battlefield move would overwrite the unchosen complement
+        // `engine_resolution_choices` prepares for the second move.
+        let is_zone_partition_pair = def.partition_complement;
         if mass_move_feeds_entry_rider
             || (parent_moves_to_battlefield
+                && !is_zone_partition_pair
                 && (sub_is_attach_with_zone_changed_cond
                     || attach_anaphor_names_moved_card
                     || sub_targets_moved_card(sub)))
@@ -5317,6 +5325,41 @@ fn parse_trailing_where_x_quantity(tail: &str) -> Option<QuantityExpr> {
     parse_event_context_quantity(expr).or_else(|| parse_cda_quantity(expr))
 }
 
+/// CR 108.2b + CR 111.6: Whether a post-token clause may rebind a
+/// `ChangeZone` anaphor (`ParentTarget` / `TriggeringSource`) to the
+/// just-created token (`TargetFilter::LastCreated`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TokenAnaphorScope {
+    /// Ordinary pronoun/token anaphor (`"it"`, `"that token"`, etc.).
+    AllowLastCreated,
+    /// Clause explicitly names a `"card"` anaphor (`"that card"`, `"the card"`,
+    /// `"those cards"`, `"the cards"`). A token is never a card (CR 108.2b,
+    /// CR 111.6), so `Effect::ChangeZone` must keep its non-token referent.
+    ExcludeCardChangeZone,
+}
+
+/// CR 108.2b + CR 111.6: Detect whether a clause fragment names a `"card"`
+/// anaphor (which can never refer to a token).
+pub(super) fn clause_names_card_anaphor(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    nom_primitives::scan_at_word_boundaries(&lower, |input| {
+        terminated(
+            alt((
+                tag::<_, _, OracleError<'_>>("those cards"),
+                tag("that card"),
+                tag("the cards"),
+                tag("the card"),
+            )),
+            peek(alt((
+                value((), eof),
+                value((), verify(anychar, |c: &char| !c.is_alphanumeric())),
+            ))),
+        )
+        .parse(input)
+    })
+    .is_some()
+}
+
 /// CR 611.2a/c + CR 603.7c + CR 111.2 + CR 707.2 + CR 701.36a: Rewrite token
 /// anaphors following a token-creating effect.
 ///
@@ -5348,7 +5391,10 @@ fn parse_trailing_where_x_quantity(tail: &str) -> Option<QuantityExpr> {
 /// object pronoun names the iteration's member, bound per iteration by the
 /// repeat driver, not the last token created (CR 608.2c). The skip is per def,
 /// so a def after the consumer is still rewritten.
-pub(super) fn resolve_populated_token_anaphors(defs: &mut [AbilityDefinition]) {
+pub(super) fn resolve_populated_token_anaphors_with_scope(
+    defs: &mut [AbilityDefinition],
+    scope_for_index: impl Fn(usize) -> TokenAnaphorScope,
+) {
     for i in 0..defs.len() {
         // CR 608.2c: inside a "for each of <population>" instruction the object
         // pronoun names the iteration's member, bound by the repeat driver, never
@@ -5371,7 +5417,8 @@ pub(super) fn resolve_populated_token_anaphors(defs: &mut [AbilityDefinition]) {
             continue;
         };
         let token_is_attachable = token_creator_is_attachable(nearest_creator);
-        rewrite_populated_anaphor_in_def(&mut defs[i], token_is_attachable);
+        let scope = scope_for_index(i);
+        rewrite_populated_anaphor_in_def(&mut defs[i], token_is_attachable, scope);
     }
 }
 
@@ -6311,7 +6358,11 @@ fn rebind_self_ref_grant_to_last_created(effect: &mut Effect) {
 /// Walk an ability definition, rewriting the populated-token anaphor at
 /// whichever level it appears. Recurses into `CreateDelayedTrigger.effect` so
 /// the "sacrifice it" pattern inside a delayed trigger also rewrites.
-fn rewrite_populated_anaphor_in_def(def: &mut AbilityDefinition, token_is_attachable: bool) {
+fn rewrite_populated_anaphor_in_def(
+    def: &mut AbilityDefinition,
+    token_is_attachable: bool,
+    scope: TokenAnaphorScope,
+) {
     if let Some((new_effect, onset)) =
         rewrite_token_anaphor_with_onset(&def.effect, def.duration.clone())
     {
@@ -6325,11 +6376,11 @@ fn rewrite_populated_anaphor_in_def(def: &mut AbilityDefinition, token_is_attach
         return;
     }
 
-    rewrite_populated_anaphor_in_effect(&mut def.effect, token_is_attachable);
+    rewrite_populated_anaphor_in_effect(&mut def.effect, token_is_attachable, scope);
     // CR 608.2c + CR 701.36a: recurse into sub_ability chains so anaphoric
     // rewrites apply to sibling followups (Fractal Harness PutCounter/Attach).
     if let Some(sub) = def.sub_ability.as_mut() {
-        rewrite_populated_anaphor_in_def(sub, token_is_attachable);
+        rewrite_populated_anaphor_in_def(sub, token_is_attachable, scope);
     }
 }
 
@@ -6444,7 +6495,11 @@ pub(super) fn fold_token_it_has_grants_into_token_statics(def: &mut AbilityDefin
 /// Walk an effect, rewriting the populated-token anaphor at whichever level
 /// it appears. Recurses into `CreateDelayedTrigger.effect` so the "sacrifice
 /// it" pattern inside a delayed trigger also rewrites.
-fn rewrite_populated_anaphor_in_effect(effect: &mut Effect, token_is_attachable: bool) {
+fn rewrite_populated_anaphor_in_effect(
+    effect: &mut Effect,
+    token_is_attachable: bool,
+    scope: TokenAnaphorScope,
+) {
     // Case 1: bare Unimplemented anaphor at the top level (e.g., "the token
     // created this way gains haste").
     if let Some(new_effect) = rewrite_token_created_this_way_unimplemented(effect, None) {
@@ -6476,7 +6531,7 @@ fn rewrite_populated_anaphor_in_effect(effect: &mut Effect, token_is_attachable:
         ) {
             return;
         }
-        rewrite_parent_target_to_last_created(&mut inner.effect, token_is_attachable);
+        rewrite_parent_target_to_last_created_scoped(&mut inner.effect, token_is_attachable, scope);
         // CR 603.7c + CR 608.2c (issue #4601): a PHASE-triggered token-copier
         // (Mishra, Eminent One — "At the beginning of combat on your turn,
         // create a token …, Sacrifice it at the beginning of the next end step")
@@ -6484,7 +6539,7 @@ fn rewrite_populated_anaphor_in_effect(effect: &mut Effect, token_is_attachable:
         // `SelfRef` (the source) rather than `ParentTarget`/`TriggeringSource`.
         // In this gated post-token scope the antecedent is the created token.
         rewrite_delayed_cleanup_self_ref_to_last_created(&mut inner.effect);
-        rewrite_populated_anaphor_in_effect(&mut inner.effect, token_is_attachable);
+        rewrite_populated_anaphor_in_effect(&mut inner.effect, token_is_attachable, scope);
     }
 
     // Case 3: a bare "it gains/gets X" grant that parsed to a `GenericEffect`
@@ -6499,7 +6554,7 @@ fn rewrite_populated_anaphor_in_effect(effect: &mut Effect, token_is_attachable:
     // subject). After a token creator in the same chain, rewrite to LastCreated —
     // on the `attachment` slot when the created token is itself an Equipment/Aura
     // (U.S.Agent, John Walker: "Attach it to ~"), or the `target` slot otherwise.
-    rewrite_parent_target_to_last_created(effect, token_is_attachable);
+    rewrite_parent_target_to_last_created_scoped(effect, token_is_attachable, scope);
 }
 
 /// If `effect` is `Unimplemented { description: "<anaphor> <verb-phrase>" }`,
@@ -6745,6 +6800,18 @@ pub(super) fn rewrite_parent_target_to_last_created(
     effect: &mut Effect,
     token_is_attachable: bool,
 ) {
+    rewrite_parent_target_to_last_created_scoped(
+        effect,
+        token_is_attachable,
+        TokenAnaphorScope::AllowLastCreated,
+    );
+}
+
+fn rewrite_parent_target_to_last_created_scoped(
+    effect: &mut Effect,
+    token_is_attachable: bool,
+    scope: TokenAnaphorScope,
+) {
     match effect {
         Effect::GenericEffect {
             static_abilities,
@@ -6853,10 +6920,11 @@ pub(super) fn rewrite_parent_target_to_last_created(
             }
         }
         Effect::ChangeZone { target, origin, .. }
-            if matches!(
-                target,
-                TargetFilter::ParentTarget | TargetFilter::TriggeringSource
-            ) =>
+            if scope == TokenAnaphorScope::AllowLastCreated
+                && matches!(
+                    target,
+                    TargetFilter::ParentTarget | TargetFilter::TriggeringSource
+                ) =>
         {
             // CR 603.7c: In the gated post-token scope, singular "it"/"that
             // token" anaphors refer to the one just-created token and must
@@ -22835,7 +22903,9 @@ mod token_anaphor_rewrite_tests {
             consumer.repeat_for = Some(repeat_for);
             consumer.sub_ability = Some(Box::new(attach_to_parent()));
             let mut defs = vec![token.clone(), consumer, attach_to_parent()];
-            resolve_populated_token_anaphors(&mut defs);
+            resolve_populated_token_anaphors_with_scope(&mut defs, |_| {
+                TokenAnaphorScope::AllowLastCreated
+            });
             defs
         };
         let population = QuantityExpr::Ref {

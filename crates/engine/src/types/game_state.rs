@@ -13188,7 +13188,17 @@ pub(crate) fn change_zone_settled_facts(
                 }
             }
         }
-        let arrived = moved && final_zone == Some(destination);
+        // CR 608.2c + CR 608.2f: a mixed-destination population arrives per
+        // member — each selected member at its own requested destination —
+        // never at the tail's single destination.
+        let arrived = match policy {
+            ChangeZoneCountPolicy::TargetedMixedArrivals { .. } => {
+                moved && final_zone == Some(member.request.destination)
+            }
+            ChangeZoneCountPolicy::TargetedArrivals { .. }
+            | ChangeZoneCountPolicy::ChoiceSelected { .. }
+            | ChangeZoneCountPolicy::MassAllMembers => moved && final_zone == Some(destination),
+        };
         if arrived {
             arrival_count += 1;
         }
@@ -13199,7 +13209,8 @@ pub(crate) fn change_zone_settled_facts(
         }
         let selected = match policy {
             ChangeZoneCountPolicy::TargetedArrivals { selected }
-            | ChangeZoneCountPolicy::ChoiceSelected { chosen: selected } => {
+            | ChangeZoneCountPolicy::ChoiceSelected { chosen: selected }
+            | ChangeZoneCountPolicy::TargetedMixedArrivals { selected } => {
                 Some(selected.as_slice())
             }
             ChangeZoneCountPolicy::MassAllMembers => None,
@@ -13992,6 +14003,11 @@ pub enum ChangeZoneCountPolicy {
     /// Effect `EffectZoneChoice`: the synchronous producer keeps
     /// `chosen.len()`; the paused completion counts arrivals among the chosen.
     ChoiceSelected { chosen: Vec<ObjectId> },
+    /// CR 608.2c + CR 608.2f: simultaneous multi-destination delivery of a
+    /// declared partition pair ("put one of those cards onto the battlefield
+    /// instead of putting it into your hand"): each selected member counts
+    /// when it arrived at its own requested destination.
+    TargetedMixedArrivals { selected: Vec<ObjectId> },
 }
 
 /// CR 614.1 + CR 616.1: the exact counts and moved records of a settled

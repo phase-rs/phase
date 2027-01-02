@@ -12455,6 +12455,7 @@ fn instruction_outlives_declined_gate(
         modal,
         mode_abilities,
         forward_result,
+        partition_complement: _,
         announced_x,
         distribute,
         distribution,
@@ -17701,6 +17702,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         illegal_targets_disposition: _, // CR 608.2b disposition
         copy_count_status: _,  // status tag
         forward_result: _,     // bool
+        partition_complement: _, // bool
         chosen_x: _,           // announce-time X
         cost_paid_object: _,   // captured snapshot
         cost_paid_objects: _,  // captured membership records
@@ -18964,7 +18966,13 @@ fn resolve_effect_node(
             // CR 603.2c + CR 608.2c: Detention Sphere pattern — ChangeZone to Exile
             // resolved the same-name mass exile continuation inline as one logical
             // event, so transfer ownership of the tail to avoid resolving it again.
-            let tail = if change_zone::same_name_mass_exile_sub(ability).is_some() {
+            // CR 608.2c + CR 608.2f: declared partition pair — the mover
+            // delivered its complement sub inline as one simultaneous
+            // multi-destination batch, so the absorbed sub never runs as a chain
+            // step, even with an empty complement.
+            let tail = if change_zone::same_name_mass_exile_sub(ability).is_some()
+                || change_zone::partition_complement_sub(ability).is_some()
+            {
                 TailOwnership::Transferred
             } else {
                 TailOwnership::Caller
@@ -25210,7 +25218,8 @@ fn is_mandatory_direct_zone_pick(effect: &Effect) -> bool {
         effect,
         Effect::ChooseFromZone {
             up_to: false,
-            candidate_source: ZoneChoiceCandidateSource::Direct,
+            candidate_source: ZoneChoiceCandidateSource::Direct
+                | ZoneChoiceCandidateSource::ParentTargets,
             zone_owner,
             ..
         } if !matches!(zone_owner, crate::types::ability::ZoneOwner::Each(_))
@@ -25392,6 +25401,13 @@ pub(crate) fn optional_instruction_is_infeasible(
                     &TargetFilter::ParentTarget,
                 )
         }
+        // CR 608.2d + CR 609.3: "you may put it into your graveyard" reading
+        // `LastRevealed` is impossible when nothing was looked at or revealed
+        // (e.g. Archghoul of Thraben with an empty library).
+        Effect::ChangeZone {
+            target: TargetFilter::LastRevealed,
+            ..
+        } => state.last_revealed_ids.is_empty(),
         // CR 608.2d + CR 400.7: "you may exile/return it" is impossible once the
         // source it names can no longer be found.
         // CR 608.2d + CR 609.3: "you may return that card" is impossible when

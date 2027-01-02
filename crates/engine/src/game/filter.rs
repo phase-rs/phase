@@ -9727,6 +9727,7 @@ fn filter_inner_for_object(
             source_ctx.stack_trigger_context = stack_trigger_context;
             source_ctx.threshold_binding = threshold_binding;
             source_ctx.last_created_set = last_created_set;
+            source_ctx.scoped_iteration_player = scoped_iteration_player;
             properties.iter().all(|p| match p {
                 FilterProp::Owned { controller } => {
                     zone_axis_admits(state, licensed, obj.owner, |owner| {

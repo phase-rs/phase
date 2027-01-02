@@ -408,6 +408,22 @@ const DOCUMENTED_OVER_PROMPT: &[&str] = &[
     // ("if it was a creature") — per-source condition read, disjoint referents,
     // members commute. Fail-closed over-prompt, not genuine.
     "old-growth troll",
+    // ---- same-event mill-then-conditional-self-exile with controller-chosen
+    // put-back (correct parse) ----
+    // Stillness in Motion: Phase upkeep trigger — Mill 3, then library-empty-
+    // gated self-exile + put-5-from-graveyard-on-top "in any order" (AST
+    // measured). The mill writes feed the shared graveyard and the EQ-0
+    // library gate, so production prompts; but the mills are sequence-
+    // symmetric off a fixed library order, the put-back count is determined
+    // (no "may"), and its selection/order is controller-chosen from symmetric
+    // graveyard contents with symmetric information — either order mills the
+    // same cards, exiles the same number of copies (up to relabeling), and
+    // leaves a controller-chosen top. Identical siblings commute up to
+    // relabeling (planar-collapse-style self-limiting argument); the
+    // Phase+OnlyDuringYourTurn trigger is controller-private by construction,
+    // matching the sweep's modeled group. Fail-closed prompt. (Phase-5
+    // fixture regen surfaced this card in the sweep corpus.)
+    "stillness in motion",
 ];
 
 /// Batch-depth GENUINE order-dependence (kept SEPARATE from the same-event

@@ -893,6 +893,10 @@ pub(crate) enum OtherwiseKind {
     /// No prior conditional at parse time: self-emit (an Unimplemented "otherwise"
     /// marker def followed by the else def).
     Fallback,
+    /// CR 608.2c: the binder declared the reveal clause this fallback is the
+    /// else of, by `ClauseId` at parse time: bare-attach the else-branch as
+    /// its `else_ability` (looked-at graveyard fallback, Archghoul class).
+    DeclaredClause(ClauseId),
 }
 
 /// CR 608.2c / CR 702: which per-keyword replication is performed. Both replicate

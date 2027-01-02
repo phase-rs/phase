@@ -4638,6 +4638,7 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
             illegal_targets_disposition: _,
             copy_count_status: _,
             forward_result: _,
+            partition_complement: _,
             unless_pay: _,
             distribution,
             distribution_order: _,

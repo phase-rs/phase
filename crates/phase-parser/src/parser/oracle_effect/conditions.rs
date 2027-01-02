@@ -189,6 +189,77 @@ fn target_filter_references_subtype(filter: &TargetFilter) -> bool {
     }
 }
 
+/// CR 109.2 + CR 205.3: Collect every `Subtype` leaf name in a
+/// subtype-prefix filter (`Typed`, or an `Or` of them), or `None` when any
+/// type filter is not a plain subtype reference. `Creature` is allowed as the
+/// structural carrier `typed_filter_for_subtype` adds, not as a word claim.
+/// Gates the `RevealedHasCardType` subtype branch below: the insensitive
+/// subtype-word parser matches ANY alphabetic word, so without this gate
+/// card-type words ("land", "instant", "sorcery") in "If it's a <type> card"
+/// conditionals would be misread as `Subtype("land")` instead of falling
+/// through to the card-type path. The shared `is_subtype_word` registry is
+/// the authority on what counts as a subtype.
+fn genuine_subtype_prefix_names(filter: &TargetFilter) -> Option<Vec<&str>> {
+    match filter {
+        TargetFilter::Typed(typed) => {
+            if !typed.properties.is_empty() {
+                return None;
+            }
+            let mut names = Vec::new();
+            for tf in &typed.type_filters {
+                match tf {
+                    TypeFilter::Subtype(name) => {
+                        if !crate::parser::oracle_util::is_subtype_word(name) {
+                            return None;
+                        }
+                        names.push(name.as_str());
+                    }
+                    TypeFilter::Creature => {}
+                    _ => return None,
+                }
+            }
+            if names.is_empty() {
+                None
+            } else {
+                Some(names)
+            }
+        }
+        TargetFilter::Or { filters } => {
+            let mut names = Vec::new();
+            for inner in filters {
+                names.extend(genuine_subtype_prefix_names(inner)?);
+            }
+            if names.is_empty() {
+                None
+            } else {
+                Some(names)
+            }
+        }
+        _ => None,
+    }
+}
+
+/// CR 205.3a + CR 205.3m: Build a subtype-only filter from validated subtype
+/// names, omitting the structural `TypeFilter::Creature` carrier added by
+/// `typed_filter_for_subtype` so noncreature kindred/changeling cards match
+/// (CR 702.73a).
+fn subtype_only_filter(names: &[&str]) -> Option<TargetFilter> {
+    match names {
+        [] => None,
+        [name] => Some(TargetFilter::Typed(TypedFilter::new(TypeFilter::Subtype(
+            (*name).to_string(),
+        )))),
+        many => Some(TargetFilter::Or {
+            filters: many
+                .iter()
+                .map(|name| {
+                    TargetFilter::Typed(TypedFilter::new(TypeFilter::Subtype((*name).to_string())))
+                })
+                .collect(),
+        }),
+    }
+}
+
 pub(crate) fn split_leading_conditional(text: &str) -> Option<(String, String)> {
     let lower = text.to_lowercase();
     let prefix_rest = parse_leading_conditional_prefix(&lower)?;
@@ -1949,21 +2020,32 @@ pub(super) fn card_type_condition_as_entry_this_way(
     )))
 }
 
-/// CR 608.2c + CR 400.7e: "exile it if it's an instant or sorcery card", where "it" is the
-/// trigger's subject, describes the object that instruction acts on, not a revealed card.
+/// CR 608.2c + CR 400.7e: "exile it if it's an instant or sorcery card" or
+/// "return that card ... if it's a Samurai card", where "it" is the trigger's
+/// subject, describes the object that instruction acts on, not a revealed card.
 pub(super) fn card_type_condition_as_trigger_subject_match(
     cond: &AbilityCondition,
 ) -> Option<AbilityCondition> {
     let AbilityCondition::RevealedHasCardType {
         card_types,
         additional_filter: None,
-        subtype_filter: None,
+        subtype_filter,
     } = cond
     else {
         return None;
     };
+    let filter = match (card_types.as_slice(), subtype_filter.as_deref()) {
+        ([], Some(sub)) => sub.clone(),
+        (types, None) => TargetFilter::Typed(TypedFilter::new(card_types_type_filter(types)?)),
+        (types, Some(sub)) => TargetFilter::And {
+            filters: vec![
+                TargetFilter::Typed(TypedFilter::new(card_types_type_filter(types)?)),
+                sub.clone(),
+            ],
+        },
+    };
     Some(referent_condition(
-        TargetFilter::Typed(TypedFilter::new(card_types_type_filter(card_types)?)),
+        filter,
         ReferentTense::Present,
         ObjectScope::Target,
         None,
@@ -10442,6 +10524,39 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
             ReferentPolarity::Affirmative => false,
             ReferentPolarity::Negative => true,
         };
+        // CR 109.2 + CR 205.3a/m: Preserve an explicit " card" noun after a
+        // subtype (or subtype disjunction) so "If it's a Zombie card" /
+        // "If it's a Human or Zombie card" emits `RevealedHasCardType` (reading
+        // the looked-at/revealed card) rather than falling through to the arms
+        // below. Scoped to chains with NO declared object target: when the
+        // chain declares one ("Return target creature card ... If it's a
+        // Zombie card", Cemetery Recruitment), "it" is that target and the
+        // target arms below own it. Gated on the shared `is_subtype_word`
+        // registry so card-type words ("land", "instant", "sorcery") keep
+        // their card-type readings.
+        if ctx.chain_declared_object_target.is_none() {
+            if let Some((subtype_filter, after_subtype)) =
+                parse_creature_subtype_or_list_prefix(rest.trim())
+            {
+                if let Some(names) = genuine_subtype_prefix_names(&subtype_filter) {
+                    if all_consuming(tag::<_, _, OracleError<'_>>(" card"))
+                        .parse(after_subtype)
+                        .is_ok()
+                    {
+                        if let Some(subtype_only) = subtype_only_filter(&names) {
+                            return Some(maybe_negate(
+                                AbilityCondition::RevealedHasCardType {
+                                    card_types: vec![],
+                                    additional_filter: None,
+                                    subtype_filter: Some(Box::new(subtype_only)),
+                                },
+                                negated,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         let rest = rest.trim_end_matches(" card").trim();
         // CR 608.2c: "permanent" is not a CoreType — gate on it via the existing
         // parse_type_phrase_folding building block + TargetMatchesFilter, keeping this handler

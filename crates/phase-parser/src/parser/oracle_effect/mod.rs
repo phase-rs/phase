@@ -100,7 +100,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::oracle_nom::bridge::nom_on_lower;
 use super::oracle_nom::condition::{
-    parse_it_is, parse_player_or_planeswalker_controller_referent,
+    parse_dont, parse_it_is, parse_player_or_planeswalker_controller_referent,
     parse_reflexive_conditional_connector,
 };
 use super::oracle_nom::enters_under::{parse_control_clause, ControlClausePossessor};
@@ -2852,6 +2852,280 @@ fn instead_meaning(clauses: &[ClauseIr], def: AbilityDefinition) -> ReplaceMeani
         antecedent: declared_those_tokens_antecedent(clauses, &def),
         def: Box::new(def),
     }
+}
+
+/// CR 614.1a + CR 608.2c: A typed "you may put one of those cards [with
+/// <property>] onto the battlefield instead of putting it into your hand"
+/// clause (Back for Seconds class).
+///
+/// Properties are parsed through the shared
+/// `oracle_nom::filter::parse_with_properties` grammar so any printed
+/// qualifier ("with mana value 4 or less", "with power 2 or less", "with
+/// flying", or none) lowers uniformly without re-parsing text during lowering.
+struct OneOfThoseInsteadClause {
+    properties: Vec<FilterProp>,
+    destination: Zone,
+    replaced_destination: Zone,
+    optional: bool,
+}
+
+fn parse_one_of_those_instead_clause(text: &str) -> Option<OneOfThoseInsteadClause> {
+    let lower = text.to_lowercase();
+    let input = lower.trim().trim_end_matches('.');
+    let (rest, optional) = alt((
+        value(
+            true,
+            tag::<_, _, OracleError<'_>>("you may put one of those cards"),
+        ),
+        value(false, tag("put one of those cards")),
+    ))
+    .parse(input)
+    .ok()?;
+    let (rest, properties) = alt((
+        preceded(
+            nom::character::complete::space1,
+            nom_filter::parse_with_properties,
+        ),
+        value(Vec::new(), peek(alt((tag(" onto "), tag(" into "))))),
+    ))
+    .parse(rest)
+    .ok()?;
+    let (rest, destination) = alt((
+        value(
+            Zone::Battlefield,
+            tag::<_, _, OracleError<'_>>(" onto the battlefield"),
+        ),
+        value(Zone::Exile, tag(" into exile")),
+    ))
+    .parse(rest)
+    .ok()?;
+    let (rest, replaced_destination) = alt((
+        value(
+            Zone::Hand,
+            tag::<_, _, OracleError<'_>>(" instead of putting it into your hand"),
+        ),
+        value(
+            Zone::Graveyard,
+            tag(" instead of putting it into your graveyard"),
+        ),
+    ))
+    .parse(rest)
+    .ok()?;
+    if !rest.trim().is_empty() {
+        return None;
+    }
+    Some(OneOfThoseInsteadClause {
+        properties,
+        destination,
+        replaced_destination,
+        optional,
+    })
+}
+
+/// CR 614.1a + CR 608.2c: Recognize a cost-gated "one of those cards [with
+/// <property>] onto the battlefield instead of putting it into your hand"
+/// override and bind it by `ClauseId` to the prior return clause.
+///
+/// Chooses while the cards are still in the origin zone
+/// (`ZoneChoiceCandidateSource::ParentTargets`), moves the pick directly with
+/// `origin: Some(origin_zone)`, and returns the unchosen targets to the
+/// original destination (and on decline, returns all targets to the original
+/// destination via `else_ability`).
+fn try_parse_one_of_those_instead_clause(
+    text: &str,
+    kind: AbilityKind,
+    clauses: &[ClauseIr],
+) -> Option<(ClauseId, AbilityDefinition)> {
+    let (cond, body) = conditions::strip_additional_cost_conditional(text);
+    if !matches!(
+        cond,
+        Some(
+            AbilityCondition::AdditionalCostPaid { .. }
+                | AbilityCondition::AdditionalCostPaidInstead
+        )
+    ) {
+        return None;
+    }
+    let parsed = parse_one_of_those_instead_clause(&body)?;
+    let antecedent_clause = clauses.iter().rev().find(|clause| {
+        matches!(
+            &clause.parsed.effect,
+            Effect::ChangeZone {
+                origin: Some(_),
+                destination,
+                ..
+            } if *destination == parsed.replaced_destination
+        ) && (clause.multi_target.is_some() || clause.parsed.multi_target.is_some())
+    })?;
+    let Effect::ChangeZone {
+        origin: Some(origin_zone),
+        ..
+    } = antecedent_clause.parsed.effect
+    else {
+        return None;
+    };
+    // Build hand_move directly from the antecedent's ChangeZone so every printed
+    // flag stays intact while replacing `target` with `ParentTarget`.
+    let mut hand_move = antecedent_clause.parsed.effect.clone();
+    let Effect::ChangeZone { target, .. } = &mut hand_move else {
+        return None;
+    };
+    *target = TargetFilter::ParentTarget;
+    let mut bf_move = hand_move.clone();
+    if let Effect::ChangeZone {
+        origin,
+        destination: bf_dest,
+        target: bf_target,
+        ..
+    } = &mut bf_move
+    {
+        *origin = Some(origin_zone);
+        *bf_dest = parsed.destination;
+        *bf_target = TargetFilter::ParentTarget;
+    }
+
+    let filter = (!parsed.properties.is_empty())
+        .then(|| TargetFilter::Typed(TypedFilter::card().properties(parsed.properties)));
+    let chooser_effect = Effect::ChooseFromZone {
+        count: 1,
+        zone: origin_zone,
+        additional_zones: Vec::new(),
+        zone_owner: ZoneOwner::Controller,
+        filter,
+        chooser: ZoneChoiceChooser::Controller,
+        candidate_source: ZoneChoiceCandidateSource::ParentTargets,
+        reciprocal_role: None,
+        gather_role: None,
+        up_to: false,
+        selection: crate::types::ability::CardSelectionMode::Chosen,
+        constraint: None,
+    };
+    let hand_all = AbilityDefinition::new(kind, hand_move.clone());
+    let hand_rest = AbilityDefinition::new(kind, hand_move);
+    let mut mover = AbilityDefinition::new(kind, bf_move);
+    // CR 608.2c + CR 608.2f: stamp the declared partition pair. The rewire and
+    // the delivery merge read this stamp; it is never re-inferred by shape.
+    mover.partition_complement = true;
+    mover.sub_ability = Some(Box::new(hand_rest));
+    let mut chooser = AbilityDefinition::new(kind, chooser_effect);
+    chooser.condition = Some(AbilityCondition::AdditionalCostPaidInstead);
+    chooser.optional = parsed.optional;
+    chooser.sub_ability = Some(Box::new(mover));
+    chooser.else_ability = parsed.optional.then(|| Box::new(hand_all));
+    Some((antecedent_clause.id, chooser))
+}
+
+/// The fallback body of the byte-identical looked-at graveyard fallback
+/// sentence, fixed by the grammar below; the binder parses it through the
+/// production clause grammar to build the `else_def` template.
+const LOOKED_AT_GRAVEYARD_FALLBACK_BODY: &str = "you may put it into your graveyard";
+
+/// CR 608.2c: recognize the byte-identical looked-at graveyard fallback
+/// sentence shared by the six measured fallback cards (Archghoul of Thraben +
+/// the middle five): "If you don't put the card into your hand, you may put
+/// it into your graveyard." Factored as condition-connector + fixed body over
+/// the shared combinators, mirroring `parse_one_of_those_instead_clause`.
+fn parse_looked_at_graveyard_fallback_sentence(text: &str) -> Option<()> {
+    let lower = text.to_lowercase();
+    let input = lower.trim().trim_end_matches('.');
+    let (rest, _) = tag::<_, _, OracleError<'_>>("if you ").parse(input).ok()?;
+    let (rest, _) = parse_dont(rest).ok()?;
+    let (rest, _) = tag::<_, _, OracleError<'_>>(" put the card into your hand, ")
+        .parse(rest)
+        .ok()?;
+    let (rest, _) = tag::<_, _, OracleError<'_>>("you may put it into your graveyard")
+        .parse(rest)
+        .ok()?;
+    if !rest.trim().is_empty() {
+        return None;
+    }
+    Some(())
+}
+
+/// CR 608.2c + CR 701.20a: recognize a looked-at graveyard fallback sentence
+/// over a trailing [dig, optional `RevealTop`, hand-move] clause window and
+/// bind it by `ClauseId` to the reveal clause (Archghoul of Thraben class).
+///
+/// The chunker splits "you may reveal it and put it into your hand" into two
+/// chunks, so the hand move is its own `Emit` clause — not the reveal's
+/// parsed sub — and the "you may" rides the clause-level `is_optional`
+/// carrier. The fallback lowers as the reveal's `else_ability` reading
+/// `LastRevealed` with no gate of its own: the else position already means
+/// "the reveal did not happen", while the generic
+/// `Not(OptionalEffectPerformed)` gate self-trips — answering the fallback's
+/// own "you may" latches the signal the gate reads and silently skips the
+/// move. The window mirrors the deleted relink's adjacent
+/// Dig → RevealTop → Hand → Graveyard quad: the triple must END at the last
+/// clause, so a standalone decoy reveal in an earlier window is skipped,
+/// never bound.
+///
+/// Fail-closed: any text mismatch, missing window, or template drift returns
+/// `None` and the chunk falls through to the generic lowering.
+fn try_parse_looked_at_graveyard_fallback(
+    text: &str,
+    kind: AbilityKind,
+    clauses: &[ClauseIr],
+    ctx: &ParseContext,
+) -> Option<(ClauseId, AbilityDefinition)> {
+    parse_looked_at_graveyard_fallback_sentence(text)?;
+    let [.., dig, reveal, hand] = clauses else {
+        return None;
+    };
+    if !matches!(dig.disposition, ClauseDisposition::Emit { .. })
+        || !matches!(dig.parsed.effect, Effect::Dig { .. })
+    {
+        return None;
+    }
+    if !matches!(reveal.disposition, ClauseDisposition::Emit { .. })
+        || !matches!(reveal.parsed.effect, Effect::RevealTop { .. })
+        || !reveal.is_optional
+    {
+        return None;
+    }
+    if !matches!(hand.disposition, ClauseDisposition::Emit { .. })
+        || !matches!(
+            hand.parsed.effect,
+            Effect::ChangeZone {
+                destination: Zone::Hand,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        )
+    {
+        return None;
+    }
+    let reveal_id = reveal.id;
+    // Build the grave template through the production clause grammar on a
+    // trial context, then rewrite it the way the deleted relink did.
+    let mut probe_ctx = ctx.clone();
+    let template = parse_effect_clause(LOOKED_AT_GRAVEYARD_FALLBACK_BODY, &mut probe_ctx);
+    if !matches!(
+        template.effect,
+        Effect::ChangeZone {
+            destination: Zone::Graveyard,
+            ..
+        }
+    ) {
+        return None;
+    }
+    if template.sub_ability.is_some()
+        || template.condition.is_some()
+        || template.duration.is_some()
+        || template.multi_target.is_some()
+    {
+        return None;
+    }
+    let mut grave_effect = template.effect.clone();
+    let Effect::ChangeZone { target, .. } = &mut grave_effect else {
+        return None;
+    };
+    *target = TargetFilter::LastRevealed;
+    let mut else_def = AbilityDefinition::new(kind, grave_effect);
+    else_def.optional = template.optional;
+    // Mirror the Emit stamp the generic path gave the moved node: the fallback
+    // sentence opens a new sentence, so the node keeps `SequentialSibling`.
+    else_def.sub_link = sub_link_after_boundary(clauses.last().and_then(|clause| clause.boundary));
+    Some((reveal_id, else_def))
 }
 
 /// CR 111.1 + CR 608.2c: the clause a "create N of those tokens instead"
@@ -48196,6 +48470,88 @@ fn combine_choose_filter_parts(filter_part: &str, suffix_part: &str) -> String {
     }
 }
 
+/// CR 701.20a + CR 400.2 + CR 608.2d: Parse a cross-zone hand/graveyard choice
+/// like "a nonland card from it or a card from their graveyard" (Agonizing Remorse).
+///
+/// The left leg stays scoped to the revealed hand (`InZone::Hand`); the right leg
+/// is parsed independently via `parse_search_filter` so `InZone::Graveyard` and
+/// `Owned { ScopedPlayer }` never leak onto the hand leg.
+fn parse_choose_or_graveyard_filter(
+    filter_part: &str,
+    suffix_part: &str,
+    ctx: &mut ParseContext,
+) -> Option<TargetFilter> {
+    let trimmed_suffix = suffix_part.trim();
+    let clause_suffix = take_until::<_, _, OracleError<'_>>(".")
+        .parse(trimmed_suffix)
+        .map(|(_, before)| before.trim())
+        .unwrap_or(trimmed_suffix);
+    let (gy_rest, _) = tag::<_, _, OracleError<'_>>("or ")
+        .parse(clause_suffix)
+        .ok()?;
+    let (gy_body, _) = opt(alt((tag::<_, _, OracleError<'_>>("a "), tag("an "))))
+        .parse(gy_rest)
+        .ok()?;
+    let mentions_graveyard = nom_primitives::scan_at_word_boundaries(gy_body, |i| {
+        tag::<_, _, OracleError<'_>>("graveyard").parse(i)
+    })
+    .is_some();
+    if !mentions_graveyard {
+        return None;
+    }
+    let gy_filter = parse_search_filter(gy_body, ctx);
+    if !gy_filter.extract_zones().contains(&Zone::Graveyard) {
+        return None;
+    }
+    let hand_leg =
+        add_in_zone_to_filter(parse_choose_single_leg_filter(filter_part, ctx), Zone::Hand);
+    Some(TargetFilter::Or {
+        filters: vec![hand_leg, gy_filter],
+    })
+}
+
+fn add_in_zone_to_filter(filter: TargetFilter, zone: Zone) -> TargetFilter {
+    match filter {
+        TargetFilter::Any => {
+            TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::InZone { zone }]))
+        }
+        TargetFilter::Typed(mut tf) => {
+            if !tf
+                .properties
+                .iter()
+                .any(|p| matches!(p, FilterProp::InZone { .. }))
+            {
+                tf.properties.push(FilterProp::InZone { zone });
+            }
+            TargetFilter::Typed(tf)
+        }
+        TargetFilter::Or { filters } => TargetFilter::Or {
+            filters: filters
+                .into_iter()
+                .map(|f| add_in_zone_to_filter(f, zone))
+                .collect(),
+        },
+        other => other,
+    }
+}
+
+fn parse_choose_single_leg_filter(filter_part: &str, ctx: &mut ParseContext) -> TargetFilter {
+    let body = parse_choose_filter_leading_body(filter_part);
+    if body.is_empty() || body == "a" {
+        return TargetFilter::Any;
+    }
+    let search_filter = parse_search_filter(body, ctx);
+    if !is_unrestricted_card_filter(&search_filter) {
+        return search_filter;
+    }
+    let (phrase_filter, phrase_rem) =
+        parse_type_phrase_folding_with_ctx(body, &mut ctx.clone_player_antecedents());
+    if !matches!(phrase_filter, TargetFilter::Any) && phrase_rem.trim().is_empty() {
+        return phrase_filter;
+    }
+    TargetFilter::Any
+}
+
 /// CR 608.2c + CR 608.2d: split a post-reveal choice clause whose count is a
 /// trailing "for each <quantity>" ("you choose a nonland card from it for each
 /// card discarded this way" — Last Rites) into the choosing phrase and that
@@ -48243,6 +48599,9 @@ fn parse_choose_filter(lower: &str, ctx: &mut ParseContext) -> Option<TargetFilt
     }
 
     let (filter_part, suffix_part) = choose_filter_parts(after_choose);
+    if let Some(cross_zone) = parse_choose_or_graveyard_filter(filter_part, suffix_part, ctx) {
+        return Some(cross_zone);
+    }
     let combined = combine_choose_filter_parts(filter_part, suffix_part);
 
     // Intentional: a bare "a [card]" has no restriction — any card, not a parse failure
@@ -59391,6 +59750,43 @@ fn parse_effect_chain_ir_body(
                     || parsed_clause_is_self_sourced_damage(&prev.parsed)
             }))
         .then_some(TargetFilter::SelfRef);
+        // CR 608.2c: the declared looked-at fallback binds before the generic
+        // "if you don't" lowering, which would strand it as a self-tripping
+        // gated tail of the hand move.
+        if let Some((reveal_id, else_def)) =
+            try_parse_looked_at_graveyard_fallback(normalized_text, kind, builder.clauses(), ctx)
+        {
+            builder
+                .clause(
+                    normalized_text,
+                    placeholder_parsed_clause("looked_at_graveyard_fallback_placeholder"),
+                    chunk.boundary_after,
+                    ClauseDisposition::BranchOtherwise {
+                        else_def: Box::new(else_def),
+                        kind: OtherwiseKind::DeclaredClause(reveal_id),
+                    },
+                )
+                .push();
+            continue;
+        }
+        if let Some((antecedent_id, instead_def)) =
+            try_parse_one_of_those_instead_clause(normalized_text, kind, builder.clauses())
+        {
+            builder
+                .clause(
+                    normalized_text,
+                    placeholder_parsed_clause("one_of_those_instead_placeholder"),
+                    chunk.boundary_after,
+                    ClauseDisposition::ReplaceMeaning {
+                        kind: ReplaceMeaningKind::Instead {
+                            antecedent: Some(antecedent_id),
+                            def: Box::new(instead_def),
+                        },
+                    },
+                )
+                .push();
+            continue;
+        }
         let instead_condition_unlowerable = match try_parse_generic_instead_clause(
             normalized_text,
             kind,

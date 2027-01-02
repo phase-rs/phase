@@ -327,6 +327,12 @@ fn parse_with_inner(input: &str) -> OracleResult<'_, FilterProp> {
         parse_self_referential_pt,
         // CR 509.1b: "greater power" — relative to source.
         value(FilterProp::PowerGTSource, tag("greater power")),
+        // CR 202.3: shared mana-value comparison ("with mana value 4 or less",
+        // "with converted mana cost 3 or greater").
+        preceded(
+            alt((tag("mana value "), tag("converted mana cost "))),
+            parse_mana_value_comparison_tail,
+        ),
         // CR 208: the shared power/toughness comparison combinator (handles
         // "[base ][each ](power|toughness|power or toughness) ... N or less/greater").
         parse_pt_comparison,

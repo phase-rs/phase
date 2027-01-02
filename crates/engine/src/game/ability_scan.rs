@@ -491,6 +491,7 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
         illegal_targets_disposition: _,  // CR 608.2b resolution disposition, not a dynamic read
         copy_count_status: _,            // status tag
         forward_result: _,               // bool
+        partition_complement: _,         // bool
         distribution: _,                 // concrete pre-assigned (TargetRef, u32) portions
         distribution_order: _,           // order tag of those portions
         chosen_x: _,                     // concrete cast-time X
@@ -8326,6 +8327,7 @@ fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> 
         cant_be_copied: _,
         illegal_targets_disposition: _, // CR 608.2b resolution disposition, not a dynamic read
         forward_result: _,
+        partition_complement: _,
         target_selection_mode: _,
         sub_link: _,
         target_reads: _, // TargetReadOrigin tag; `Target` reads are classified on condition/effect

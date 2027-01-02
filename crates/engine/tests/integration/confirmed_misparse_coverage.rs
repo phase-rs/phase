@@ -16,6 +16,7 @@ use engine::game::gap_analysis::{analyze_gaps, GapClass};
 use engine::types::ability::{
     is_loyalty_ability_cost, AbilityCost, AbilityTag, ContinuousModification, CostCategory, Effect,
     FilterProp, StaticCondition, TargetChoiceTiming, TargetFilter, TriggerConstraint,
+    ZoneChoiceCandidateSource,
 };
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
@@ -2174,13 +2175,13 @@ fn deck_compatibility_confirmed_misparse_publishes_census_clause() {
 /// No published deck gap leaves `source_text` blank. The two witnesses are
 /// printed fixture faces already pinned as unsupported by
 /// `deck_validation`'s `deck_coverage_matches_report_for_printed_warning_and_silent_drop_witnesses`:
-/// Back for Seconds's swallow warning (whose runtime text names the detector only) and
+/// Pulmonic Sliver's swallow warning (whose runtime text names the detector only) and
 /// Druid of the Emerald Grove's silent drop.
 #[test]
 fn deck_compatibility_gap_details_name_every_gap_source() {
     const WITNESSES: [(&str, &str); 2] = [
         ("Druid of the Emerald Grove", "SilentDrop:1_of_2"),
-        ("Back for Seconds", "Swallow:Replacement_Instead"),
+        ("Pulmonic Sliver", "Swallow:Replacement_Instead"),
     ];
     let raw: Map<String, Value> = WITNESSES
         .iter()
@@ -2238,20 +2239,115 @@ fn deck_compatibility_gap_details_name_every_gap_source() {
             }
         }
     }
-    let back_for_seconds = coverage
+    let pulmonic_sliver = coverage
         .unsupported_cards
         .iter()
-        .find(|card| card.name == "Back for Seconds")
-        .expect("Back for Seconds is reported unsupported");
-    let swallow_text = back_for_seconds.gap_details[0]
+        .find(|card| card.name == "Pulmonic Sliver")
+        .expect("Pulmonic Sliver is reported unsupported");
+    let swallow_text = pulmonic_sliver.gap_details[0]
         .source_text
         .as_deref()
         .expect("the swallow gap names its printed clause");
     assert!(
         !swallow_text.starts_with("[warning:")
-            && swallow_text.contains("onto the battlefield instead of putting it into your hand"),
+            && swallow_text.contains("on top of its owner's library instead"),
         "the swallow source text is the printed rider, not the detector display: {swallow_text}"
     );
+}
+
+/// The regenerated Back for Seconds fixture row reports supported through the
+/// production verdict with no parse warnings (F6 demonstration). The shape
+/// leg pins the settled output on the fixture-loaded face — the base return,
+/// the bargained `ParentTargets` pick, the stamped battlefield mover, and the
+/// complement hand move — so a warning-free row that dropped the rider still
+/// fails here.
+#[test]
+fn back_for_seconds_fixture_row_reports_supported() {
+    let db = printed_pool(&["back for seconds"]);
+    let coverage = verdict_coverage(&db, &["Back for Seconds"]);
+    assert_eq!((coverage.total_unique, coverage.supported_unique), (1, 1));
+    assert!(
+        coverage.unsupported_cards.is_empty(),
+        "Back for Seconds is reported supported"
+    );
+    let face = db
+        .get_face_by_name("Back for Seconds")
+        .expect("printed Back for Seconds");
+    assert!(
+        face.parse_warnings.is_empty(),
+        "the regenerated row carries no warnings, got {:?}",
+        face.parse_warnings
+    );
+    assert_eq!(
+        face.abilities.len(),
+        1,
+        "Back for Seconds carries one spell ability"
+    );
+    let root = &face.abilities[0];
+    match root.effect.as_ref() {
+        Effect::ChangeZone {
+            origin,
+            destination,
+            ..
+        } => {
+            assert_eq!(*origin, Some(Zone::Graveyard));
+            assert_eq!(*destination, Zone::Hand);
+        }
+        other => panic!("the base return moves graveyard to hand, got {other:?}"),
+    }
+    let pick = root.sub_ability.as_deref().expect("the bargained pick");
+    assert!(pick.optional, "the bargained pick is a may");
+    match pick.effect.as_ref() {
+        Effect::ChooseFromZone {
+            candidate_source, ..
+        } => {
+            assert!(
+                matches!(candidate_source, ZoneChoiceCandidateSource::ParentTargets),
+                "the pick reads the declared targets, got {candidate_source:?}"
+            );
+        }
+        other => panic!("the bargained branch picks from the targets, got {other:?}"),
+    }
+    let mover = pick.sub_ability.as_deref().expect("the battlefield mover");
+    // The stamp is a phase-1 field invisible to the base types, so it is
+    // read off the serialized face (JSON walk) rather than the typed struct:
+    // this keeps the test compiling at base, where it must RED on the stale
+    // row, while still pinning the stamp at head.
+    let mover_json = serde_json::to_value(mover).expect("mover serializes");
+    assert_eq!(
+        mover_json.get("partition_complement"),
+        Some(&serde_json::Value::Bool(true)),
+        "the mover carries the declared partition stamp"
+    );
+    match mover.effect.as_ref() {
+        Effect::ChangeZone {
+            destination,
+            target,
+            ..
+        } => {
+            assert_eq!(*destination, Zone::Battlefield);
+            assert!(
+                matches!(target, TargetFilter::ParentTarget),
+                "the mover reads the picked card itself, got {target:?}"
+            );
+        }
+        other => panic!("the mover puts onto the battlefield, got {other:?}"),
+    }
+    let complement = mover.sub_ability.as_deref().expect("the complement move");
+    match complement.effect.as_ref() {
+        Effect::ChangeZone {
+            destination,
+            target,
+            ..
+        } => {
+            assert_eq!(*destination, Zone::Hand);
+            assert!(
+                matches!(target, TargetFilter::ParentTarget),
+                "the complement reads the picked card itself, got {target:?}"
+            );
+        }
+        other => panic!("the complement returns to hand, got {other:?}"),
+    }
 }
 
 /// The coverage report and the deck verdict share one explained-gap authority:
@@ -2267,15 +2363,15 @@ fn deck_gap_details_match_report_and_face_handlers() {
             fixture()["druid of the emerald grove"].clone(),
         ),
         (
-            "back for seconds".to_string(),
-            fixture()["back for seconds"].clone(),
+            "pulmonic sliver".to_string(),
+            fixture()["pulmonic sliver"].clone(),
         ),
         (ZUR_KEY.to_string(), stamped_zur_export()),
     ]);
     let request = DeckCompatibilityRequest {
         main_deck: vec![
             "Zur the Enchanter".to_string(),
-            "Back for Seconds".to_string(),
+            "Pulmonic Sliver".to_string(),
             "Druid of the Emerald Grove".to_string(),
         ],
         ..Default::default()
@@ -2808,7 +2904,7 @@ fn deck_gap_details_equal_report_for_every_unsupported_face_in_a_printed_pool() 
         "zurgo and ojutai",
         "abandon hope",
         "aang's journey",
-        "back for seconds",
+        "pulmonic sliver",
         "druid of the emerald grove",
         "transcendent dragon",
         "absolving lammasu",
@@ -2946,13 +3042,13 @@ fn deck_gap_details_equal_report_for_every_unsupported_face_in_a_printed_pool() 
 /// computation the verdict made before this field existed.
 #[test]
 fn unsupported_card_old_fields_are_unchanged_beside_gap_details() {
-    let db = printed_pool(&["plains", "back for seconds"]);
-    let coverage = verdict_coverage(&db, &["Plains", "Back for Seconds", "Back for Seconds"]);
+    let db = printed_pool(&["plains", "pulmonic sliver"]);
+    let coverage = verdict_coverage(&db, &["Plains", "Pulmonic Sliver", "Pulmonic Sliver"]);
     assert_eq!((coverage.total_unique, coverage.supported_unique), (2, 1));
-    let card = unsupported_named(&coverage, "Back for Seconds");
+    let card = unsupported_named(&coverage, "Pulmonic Sliver");
     let face = db
-        .get_face_by_name("Back for Seconds")
-        .expect("printed Back for Seconds");
+        .get_face_by_name("Pulmonic Sliver")
+        .expect("printed Pulmonic Sliver");
     let face_coverage = card_face_coverage_with_subtypes(face, db.valid_subtypes());
 
     assert_eq!(card.copies, 2);
@@ -2964,7 +3060,7 @@ fn unsupported_card_old_fields_are_unchanged_beside_gap_details() {
     );
 
     let wire = serde_json::to_value(card).unwrap();
-    assert_eq!(wire["name"], "Back for Seconds");
+    assert_eq!(wire["name"], "Pulmonic Sliver");
     assert_eq!(wire["copies"], 2);
     assert_eq!(
         wire["gaps"],

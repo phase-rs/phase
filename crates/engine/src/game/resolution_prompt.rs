@@ -879,6 +879,7 @@ pub(crate) fn node_names_choice(a: &ResolvedAbility) -> bool {
         illegal_targets_disposition: _,  // CR 608.2b resolution disposition, offers no choice
         copy_count_status: _,            // status tag
         forward_result: _,               // bool
+        partition_complement: _,         // bool
         chosen_x: _, // concrete cast-time X (chosen at announcement, not resolution)
         cost_paid_object: _, // concrete captured-object snapshot
         cost_paid_objects: _, // concrete cost-paid membership records (issue #4948)

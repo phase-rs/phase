@@ -42418,6 +42418,12 @@ pub struct AbilityDefinition {
     /// creating source instead. Use the forwarded-object operands for the result,
     /// independently of the printed source identity.
     pub forward_result: bool,
+    /// CR 608.2c + CR 608.2f: this mover is the battlefield half of a declared
+    /// zone partition (Back for Seconds class). Stamped at parse by the
+    /// one-of-those binder on the chooser's pick-mover, whose `ParentTarget`
+    /// sub returns the unchosen complement; the rewire and the delivery merge
+    /// read the stamp, never re-infer it by shape.
+    pub partition_complement: bool,
     /// Player scope for "each player/opponent [effect]" patterns.
     /// When set, the effect iterates over matching players (each becomes the acting player).
     /// Produced by "each opponent discards", "each player draws", etc.
@@ -42908,6 +42914,8 @@ struct AbilityDefinitionRepr<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     cost_reduction: &'a Option<CostReduction>,
     forward_result: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    partition_complement: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     player_scope: &'a Option<PlayerFilter>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -42991,6 +42999,7 @@ impl Serialize for AbilityDefinition {
             illegal_targets_disposition,
             cost_reduction,
             forward_result,
+            partition_complement,
             player_scope,
             starting_with,
             target_selection_mode,
@@ -43053,6 +43062,7 @@ impl Serialize for AbilityDefinition {
             illegal_targets_disposition: *illegal_targets_disposition,
             cost_reduction,
             forward_result: *forward_result,
+            partition_complement: *partition_complement,
             player_scope,
             starting_with,
             target_selection_mode: *target_selection_mode,
@@ -43191,6 +43201,8 @@ struct AbilityDefinitionDe {
     cost_reduction: Option<CostReduction>,
     #[serde(default)]
     forward_result: bool,
+    #[serde(default)]
+    partition_complement: bool,
     #[serde(default)]
     player_scope: Option<PlayerFilter>,
     #[serde(default)]
@@ -43514,6 +43526,7 @@ impl<'de> Deserialize<'de> for AbilityDefinition {
             illegal_targets_disposition: de.illegal_targets_disposition,
             cost_reduction: de.cost_reduction,
             forward_result: de.forward_result,
+            partition_complement: de.partition_complement,
             player_scope: de.player_scope,
             starting_with: de.starting_with,
             target_selection_mode: de.target_selection_mode,
@@ -43962,6 +43975,7 @@ impl AbilityDefinition {
             illegal_targets_disposition: IllegalTargetsDisposition::DoesNotResolve,
             cost_reduction: None,
             forward_result: false,
+            partition_complement: false,
             player_scope: None,
             starting_with: None,
             target_selection_mode: TargetSelectionMode::Chosen,

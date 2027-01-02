@@ -53,7 +53,7 @@ use super::lower::{
     attach_graveyard_redirect_rider_to_prior_graveyard_cast_grant,
     attach_land_enters_tapped_to_previous_play_from_exile, bind_cast_of_created_card_copy,
     bind_source_antecedent_in_delayed_payload, cast_cost_modifier_rider,
-    chain_references_chosen_card, clone_would_transplant_gated_referent,
+    chain_references_chosen_card, clause_names_card_anaphor, clone_would_transplant_gated_referent,
     consolidate_die_and_coin_defs, definition_targets_self_source,
     effect_publishes_revealed_subject, ensure_remember_card_after_object_choice,
     exclude_created_tokens_from_other_population, exclude_this_way_cards_from_other_linked_pile,
@@ -74,13 +74,13 @@ use super::lower::{
     patch_choose_from_zone_counter_continuation_target, patch_population_head_tap_anaphor,
     patch_self_ref_head_tap_anaphor, rebind_revealed_card_type_pronoun_to_moved_object,
     rebind_zone_changed_this_way_pronoun_to_moved_object, relink_gated_token_referent_consumers,
-    relink_gated_tracked_set_consumers, resolve_populated_token_anaphors,
+    relink_gated_tracked_set_consumers, resolve_populated_token_anaphors_with_scope,
     resolve_populated_unsuspect_anaphors, resolve_those_tokens_anaphors,
     rewire_result_anchored_subchain, rewrite_counter_instead_target_from_antecedent,
     rewrite_else_event_context_to_stable, rewrite_else_parent_target_to_self_ref,
     rewrite_player_anaphor_targets_in_definition, rewrite_those_tokens_from_antecedent,
     rewrite_two_target_counter_chain, target_choice_timing_for_clause,
-    thread_chosen_damage_source_into_oneshot_effects, timed_clause_sub_chain,
+    thread_chosen_damage_source_into_oneshot_effects, timed_clause_sub_chain, TokenAnaphorScope,
 };
 use super::sequence::{
     apply_clause_continuation, clause_is_dig_lookback_transparent, def_bears_retargetable_copy,
@@ -3319,6 +3319,22 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                             }
                         }
                     }
+                    OtherwiseKind::DeclaredClause(reveal_id) => {
+                        // CR 608.2c: the binder already named the reveal clause
+                        // — resolve it over emission provenance and bare-attach
+                        // the else-branch. `OnMiss::Ignore` matches the deleted
+                        // relink's no-window no-op.
+                        let bound = env.resolve(
+                            &defs,
+                            AntecedentSelector::Clause(*reveal_id),
+                            None,
+                            OnMiss::Ignore,
+                        );
+                        if let Some(bound_index) = bound {
+                            let d = &mut defs[bound_index];
+                            d.else_ability = Some(else_def.clone());
+                        }
+                    }
                     OtherwiseKind::Fallback => {
                         defs.push(AbilityDefinition::new(
                             kind,
@@ -3672,7 +3688,12 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                                 if has_explicit_player_target(root.effect.as_ref()) {
                                     rewrite_player_anaphor_targets_in_definition(&mut instead);
                                 }
-                                instead.else_ability = root.sub_ability.take();
+                                let tail = root.sub_ability.take();
+                                if let Some(existing_else) = instead.else_ability.as_mut() {
+                                    append_to_deepest_sub_ability(existing_else, tail);
+                                } else {
+                                    instead.else_ability = tail;
+                                }
                                 root.sub_ability = Some(Box::new(instead));
                             }
                             defs.push(root);
@@ -4548,7 +4569,13 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             if chain_has_revealed_subject {
                 None
             } else if effect_acts_on_parent_target(&def.effect) {
-                super::conditions::card_type_condition_as_target_match(cond)
+                super::conditions::card_type_condition_as_target_match(cond).or_else(|| {
+                    ir.in_trigger
+                        .then(|| {
+                            super::conditions::card_type_condition_as_trigger_subject_match(cond)
+                        })
+                        .flatten()
+                })
             } else if effect_acts_on_trigger_subject(&def.effect) {
                 super::conditions::card_type_condition_as_trigger_subject_match(cond)
             } else {
@@ -5609,7 +5636,20 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // `TargetFilter::LastCreated` at runtime resolves against
     // `state.last_created_token_ids` (snapshotted at delayed-trigger
     // creation for the Sacrifice case — CR 603.7c).
-    resolve_populated_token_anaphors(&mut defs);
+    resolve_populated_token_anaphors_with_scope(&mut defs, |index| {
+        let names_card = env
+            .arena
+            .prov_at(index)
+            .and_then(|prov| prov.origin)
+            .and_then(|id| ir.clauses.iter().find(|clause| clause.id == id))
+            .and_then(|clause| clause.source.fragment())
+            .is_some_and(clause_names_card_anaphor);
+        if names_card {
+            TokenAnaphorScope::ExcludeCardChangeZone
+        } else {
+            TokenAnaphorScope::AllowLastCreated
+        }
+    });
 
     // The plural grant's recipient is only known after anaphor binding.
     if let Some(index) = defs.iter().position(|def| {
