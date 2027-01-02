@@ -1114,6 +1114,41 @@ fn live_legs_gated_but_departure_and_snapshot_paths_bypass() {
     );
 }
 
+/// P2 (superagent perf): `object_authorities` decides battlefield membership
+/// by the object's own zone record — O(1) — never by a linear
+/// `battlefield.contains` scan. Board-wide filters call it once per tested
+/// object, so a scan here makes them quadratic (~2·N² vector visits at N
+/// objects). Revert-failing: restore the vector scans and the stolen bear
+/// below reads as its owner (vector-miss falls through to the owner
+/// branch) instead of its controller.
+#[test]
+fn object_authorities_read_record_zone_not_vector_scan() {
+    let mut scenario = five_seat_range_one();
+    let bear = scenario.add_vanilla(p(3), 2, 2);
+    let mut runner = scenario.build();
+    begin_limited(&mut runner);
+    // Hostile: controlled in-range (P1), owned out-of-range (P3) — the
+    // Control-Magic shape — with the vector entry removed while the record
+    // still says Battlefield.
+    {
+        let state = runner.state_mut();
+        let obj = state.objects.get_mut(&bear).unwrap();
+        obj.controller = p(1);
+        obj.base_controller = Some(p(1));
+        state.battlefield.retain(|id| *id != bear);
+        assert_eq!(
+            state.objects.get(&bear).unwrap().zone,
+            Zone::Battlefield,
+            "record zone stays Battlefield (vector-only desync)"
+        );
+    }
+    assert_eq!(
+        range::object_authorities(runner.state(), bear),
+        vec![p(1)],
+        "controller is the battlefield authority without a vector entry"
+    );
+}
+
 /// V-P2-11: `opponents`/`choosable_opponents` are gated by the subject's
 /// own range (CR 801.10, G7). 5-seat asymmetric board (P0 r2, default r1):
 /// P0's set holds P2 while P2's set excludes P0.

@@ -29,6 +29,7 @@ use crate::types::format::RangeOfInfluenceConfig;
 use crate::types::game_state::GameState;
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
+use crate::types::zones::Zone;
 
 /// CR 801.2c: the per-observer in-range player sets, determined as each turn
 /// begins. One entry per living observer, each naming the living players
@@ -153,8 +154,16 @@ pub fn snapshot(state: &GameState) -> Option<RangeSnapshot> {
 /// neither a known object nor a stack entry.
 pub fn object_authorities(state: &GameState, object_id: ObjectId) -> Vec<PlayerId> {
     let mut authorities = Vec::new();
-    if state.battlefield.contains(&object_id) {
-        if let Some(object) = state.objects.get(&object_id) {
+    // One O(1) record read decides battlefield membership via the object's
+    // own zone — never a linear `battlefield.contains` scan. This runs once
+    // per object a filter tests, so a scan here makes board-wide filters
+    // quadratic (~2·N² vector visits at N objects). The record zone is the
+    // same membership every other battlefield test reads, and the zone
+    // pipeline keeps it in sync with the vector.
+    let object = state.objects.get(&object_id);
+    let on_battlefield = object.is_some_and(|object| object.zone == Zone::Battlefield);
+    if on_battlefield {
+        if let Some(object) = object {
             authorities.push(object.controller);
         }
     } else if let Some(entry) = state
@@ -163,7 +172,7 @@ pub fn object_authorities(state: &GameState, object_id: ObjectId) -> Vec<PlayerI
         .find(|entry| entry.id == object_id || entry.source_id == object_id)
     {
         authorities.push(entry.controller);
-    } else if let Some(object) = state.objects.get(&object_id) {
+    } else if let Some(object) = object {
         authorities.push(object.owner);
     }
     // CR 400.7 + CR 310.9a: the protector is designated as the battle
@@ -172,12 +181,8 @@ pub fn object_authorities(state: &GameState, object_id: ObjectId) -> Vec<PlayerI
     // attributes the zone pipeline clears only on battlefield entry, so an
     // off-battlefield battle would report a phantom protector — gate on
     // battlefield membership.
-    if state.battlefield.contains(&object_id) {
-        if let Some(protector) = state
-            .objects
-            .get(&object_id)
-            .and_then(|object| object.protector())
-        {
+    if on_battlefield {
+        if let Some(protector) = object.and_then(|object| object.protector()) {
             if !authorities.contains(&protector) {
                 authorities.push(protector);
             }
