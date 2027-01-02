@@ -9,8 +9,8 @@
 use engine::game::keywords::object_has_effective_keyword_kind;
 use engine::game::scenario::{GameScenario, P0};
 use engine::parser::oracle::parse_oracle_text;
-use engine::types::ability::{Effect, TargetFilter};
-use engine::types::keywords::KeywordKind;
+use engine::types::ability::{ContinuousModification, Effect, TargetFilter};
+use engine::types::keywords::{Keyword, KeywordKind};
 use engine::types::phase::Phase;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
@@ -20,7 +20,7 @@ At the beginning of each player's upkeep, that player creates a 5/1 red Elementa
 It has trample, haste, and \"At the beginning of the end step, sacrifice this token.\"";
 
 #[test]
-fn rite_of_the_raging_storm_parsed_token_grant_targets_last_created() {
+fn rite_of_the_raging_storm_token_defines_its_own_abilities() {
     let parsed = parse_oracle_text(
         RITE_ORACLE,
         "Rite of the Raging Storm",
@@ -33,25 +33,29 @@ fn rite_of_the_raging_storm_parsed_token_grant_targets_last_created() {
         .iter()
         .find(|t| t.mode == TriggerMode::Phase && t.phase == Some(Phase::Upkeep))
         .expect("upkeep trigger");
-    let sub = upkeep
-        .execute
-        .as_ref()
-        .and_then(|exec| exec.sub_ability.as_ref())
-        .expect("token grant sub_ability");
-    match sub.effect.as_ref() {
-        Effect::GenericEffect {
-            target,
-            static_abilities,
-            ..
-        } => {
-            assert_eq!(target, &Some(TargetFilter::LastCreated));
-            assert_eq!(
-                static_abilities[0].affected,
-                Some(TargetFilter::LastCreated)
-            );
-        }
-        other => panic!("expected GenericEffect token grant, got {other:?}"),
+    let creation = upkeep.execute.as_deref().expect("token creation");
+    assert!(creation.sub_ability.is_none());
+    let Effect::Token {
+        static_abilities, ..
+    } = creation.effect.as_ref()
+    else {
+        panic!("expected a token");
+    };
+    let [abilities] = static_abilities.as_slice() else {
+        panic!("expected one token definition");
+    };
+    assert_eq!(abilities.affected, Some(TargetFilter::SelfRef));
+    assert_eq!(abilities.modifications.len(), 3);
+    for keyword in [Keyword::Haste, Keyword::Trample] {
+        assert!(abilities
+            .modifications
+            .contains(&ContinuousModification::AddKeyword { keyword }));
     }
+    assert!(abilities.modifications.iter().any(|m| matches!(m,
+        ContinuousModification::GrantTrigger { trigger }
+        if trigger.phase == Some(Phase::End) && trigger.execute.as_ref().is_some_and(|body|
+            matches!(*body.effect, Effect::Sacrifice { target: TargetFilter::SelfRef, .. }))
+    )));
 }
 
 #[test]

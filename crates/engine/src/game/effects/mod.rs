@@ -42734,9 +42734,16 @@ fn evaluate_target_matches_filter(
         Some(pin) if pin.is_current(state) => live(),
         Some(pin) => {
             match crate::game::filter::exit_lki_for_incarnation(state, id, pin.incarnation) {
-                Some(lki) => crate::game::filter::matches_target_filter_on_lki_snapshot(
-                    state, id, lki, filter, &ctx,
-                ),
+                Some(lki) => {
+                    crate::game::filter::matches_target_filter_on_lki_snapshot_for_incarnation(
+                        state,
+                        id,
+                        lki,
+                        filter,
+                        &ctx,
+                        pin.incarnation,
+                    )
+                }
                 None if matches!(referent.scope, ObjectScope::EventSource) => false,
                 None => id_keyed_chain(),
             }

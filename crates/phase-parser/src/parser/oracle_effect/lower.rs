@@ -6333,112 +6333,68 @@ fn rewrite_populated_anaphor_in_def(def: &mut AbilityDefinition, token_is_attach
     }
 }
 
-/// CR 111.3 + CR 702.6a: Intrinsic token statics (Equipment tokens with Equip,
-/// Urza's Saga Construct-style explicit permanent grants) belong on the token's
-/// own `static_abilities`. Transient resolution-time grants — keyword pumps and
-/// `GrantTrigger` installs such as Rite of the Raging Storm (#3297) — must
-/// remain sibling `GenericEffect`s targeting `LastCreated`.
-/// CR 111.3 + CR 608.2c: the caller offers only a grant stamped
-/// `ContinuousEffectOnset::WithEntry` (a clause with an "is"/"has" conjunct,
-/// which defines the token). A grant classified `WhenFollowed` remains a
-/// separate instruction.
-fn token_it_has_grant_should_fold_into_statics(
-    token_effect: &Effect,
-    static_abilities: &[StaticDefinition],
-    duration: &Option<Duration>,
-) -> bool {
-    if static_abilities.iter().any(|static_def| {
-        static_def
-            .modifications
-            .iter()
-            .any(|m| matches!(m, ContinuousModification::GrantTrigger { .. }))
-    }) {
-        return false;
+/// CR 111.3 + CR 608.2c: a "has" or "have" clause defines copiable token
+/// text, including quoted triggers. "Gains" and "becomes" are later instructions.
+pub(super) fn fold_token_it_has_grants_into_token_statics(def: &mut AbilityDefinition) {
+    let mut cursor = Some(def);
+    while let Some(node) = cursor {
+        fold_token_grant(node);
+        if let Some(branch) = node.else_ability.as_deref_mut() {
+            fold_token_it_has_grants_into_token_statics(branch);
+        }
+        cursor = node.sub_ability.as_deref_mut();
     }
-
-    if matches!(duration, Some(Duration::Permanent)) {
-        return true;
-    }
-
-    matches!(
-        token_effect,
-        Effect::Token { types, .. }
-            if types
-                .iter()
-                .any(|t| t.eq_ignore_ascii_case("equipment"))
-    )
 }
 
-pub(super) fn fold_token_it_has_grants_into_token_statics(def: &mut AbilityDefinition) {
-    if !matches!(&*def.effect, Effect::Token { .. }) {
-        return;
-    }
-    let Some(grant_box) = def.sub_ability.take() else {
+fn fold_token_grant(def: &mut AbilityDefinition) {
+    let Effect::Token {
+        types,
+        static_abilities: token_statics,
+        ..
+    } = def.effect.as_mut()
+    else {
         return;
     };
-    let grant = *grant_box;
-    // CR 111.3 + CR 608.2c: only text that defines the token folds into it. A
-    // grant classified `WhenFollowed` ("It becomes a 2/1 artifact creature and gains
-    // flying", Vv'viza, Orbital Overseer; "They gain haste", Chandra, Acolyte of
-    // Flame) remains a separate instruction that changes the token after it has
-    // entered.
+    let Some(grant) = def.sub_ability.as_deref_mut() else {
+        return;
+    };
     if grant.sub_link != SubAbilityLink::SequentialSibling
         || grant.entry_onset != ContinuousEffectOnset::WithEntry
     {
-        def.sub_ability = Some(Box::new(grant));
         return;
     }
-    // CR 116.2c: `end_cost: None` is a REQUIREMENT of the fold, not a wildcard.
-    // Folding a grant's statics into the token clause would discard the grant's
-    // own effect node — and with it any pay-to-end permission riding on it. A
-    // grant that carries one falls to the non-folding branch below, keeping the
-    // permission attached to the effect that installs it.
+    // CR 116.2c: keep any pay-to-end permission on its own instruction.
     let Effect::GenericEffect {
         static_abilities,
         duration,
         target,
         end_cost: None,
-    } = grant.effect.as_ref()
+    } = grant.effect.as_mut()
     else {
-        def.sub_ability = Some(Box::new(grant));
         return;
     };
-    let token_scoped = target.as_ref().is_none_or(|t| {
-        matches!(
-            t,
-            TargetFilter::LastCreated | TargetFilter::ParentTarget | TargetFilter::SelfRef
-        )
-    });
-    if !token_scoped
-        || !token_it_has_grant_should_fold_into_statics(
-            def.effect.as_ref(),
-            static_abilities,
-            duration,
-        )
+    // CR 702.6a: an Equipment token's equip ability can omit the duration.
+    if !matches!(duration, Some(Duration::Permanent))
+        && !types.iter().any(|ty| ty.eq_ignore_ascii_case("equipment"))
     {
-        def.sub_ability = Some(Box::new(grant));
         return;
     }
-
-    if let Effect::Token {
-        static_abilities: token_statics,
-        ..
-    } = &mut *def.effect
-    {
-        for mut static_def in static_abilities.clone() {
-            if matches!(
-                static_def.affected,
-                Some(
-                    TargetFilter::LastCreated | TargetFilter::ParentTarget | TargetFilter::SelfRef
-                )
-            ) {
-                static_def.affected = Some(TargetFilter::SelfRef);
-            }
-            token_statics.push(static_def);
-        }
+    let token_scoped = |filter: &TargetFilter| {
+        matches!(
+            filter,
+            TargetFilter::LastCreated | TargetFilter::ParentTarget | TargetFilter::SelfRef
+        )
+    };
+    if !target.as_ref().is_none_or(token_scoped) {
+        return;
     }
-
-    def.sub_ability = grant.sub_ability;
+    for mut ability in static_abilities.drain(..) {
+        if ability.affected.as_ref().is_some_and(token_scoped) {
+            ability.affected = Some(TargetFilter::SelfRef);
+        }
+        token_statics.push(ability);
+    }
+    def.sub_ability = grant.sub_ability.take();
 }
 
 /// Walk an effect, rewriting the populated-token anaphor at whichever level

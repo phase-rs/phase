@@ -81,8 +81,9 @@ use super::oracle_static::{
 };
 use super::oracle_target::{
     attachment_kinds_filter_prop, is_object_host_filter, parse_attachment_kind_disjunction,
-    parse_cast_trigger_zone, parse_shared_quality_predicate, parse_type_phrase_folding,
-    parse_type_phrase_folding_with_ctx, starts_with_type_list_continuation, starts_with_type_word,
+    parse_attacking_player, parse_cast_trigger_zone, parse_shared_quality_predicate,
+    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
+    starts_with_type_list_continuation, starts_with_type_word,
     target_filter_has_meaningful_content, ZoneQual,
 };
 use super::oracle_trigger_cause::classify_trigger_cause;
@@ -17968,25 +17969,11 @@ fn add_another_prop(filter: TargetFilter) -> TargetFilter {
 }
 
 /// CR 508.1b: the postnominal attacked-player phrase of a trigger subject,
-/// ending at the space before the event verb. Only player defenders: a phrase
-/// that goes on to name planeswalkers ("… and/or planeswalkers they control",
-/// "… or a planeswalker you control") is refused here, so the condition stays
-/// unparsed instead of splitting into a compound subject.
+/// ending at the space before the event verb. [`parse_attacking_player`] refuses
+/// a phrase that goes on to name planeswalkers, so the condition stays unparsed
+/// instead of splitting into a compound subject.
 fn parse_attacking_player_postnominal(input: &str) -> OracleResult<'_, ControllerRef> {
-    terminated(
-        preceded(
-            tag("attacking "),
-            alt((
-                value(
-                    ControllerRef::Opponent,
-                    alt((tag("one of your opponents"), tag("your opponents"))),
-                ),
-                value(ControllerRef::You, tag("you")),
-            )),
-        ),
-        (space1, not(alt((tag("and/or "), tag("or "))))),
-    )
-    .parse(input)
+    terminated(parse_attacking_player, space1).parse(input)
 }
 
 /// Conjoin a property without inventing a card noun or replacing subject control.

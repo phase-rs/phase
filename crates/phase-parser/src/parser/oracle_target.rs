@@ -8807,6 +8807,23 @@ fn parse_combat_relation_suffix(text: &str, ctx: &ParseContext) -> Option<(Filte
     Some((prop, text.len() - rest.len()))
 }
 
+/// CR 508.1b: a player named directly as the attack destination.
+pub(crate) fn parse_attacking_player(input: &str) -> OracleResult<'_, ControllerRef> {
+    let (rest, _) = tag("attacking ").parse(input)?;
+    let (rest, defender) = alt((
+        value(
+            ControllerRef::Opponent,
+            preceded(opt(tag("one of ")), |i| {
+                parse_word_bounded(i, "your opponents")
+            }),
+        ),
+        value(ControllerRef::You, |i| parse_word_bounded(i, "you")),
+    ))
+    .parse(rest)?;
+    let (_, _) = not(preceded(space1, alt((tag("or "), tag("and/or "))))).parse(rest)?;
+    Ok((rest, defender))
+}
+
 /// CR 508.1b: Postnominal "attacking you" / "attacking your opponents" on a
 /// typed phrase ("target creature attacking you"). The prefix form emits
 /// `Attacking { defender: None }`; this suffix scopes the defending player.
@@ -8848,93 +8865,40 @@ fn parse_attacking_defender_suffix(
         return Some((prop, text.len() - rest.len()));
     }
 
-    // Each row is a printed defender head, then the controller phrase that must
-    // follow it, if any (a marker: the row fixes the defender either way).
-    let rows: [(
-        &str,
-        Option<&'static [ControllerPhrase]>,
-        ControllerRef,
-        AttackDefenderMatch,
-    ); 6] = [
-        (
-            "attacking you or a planeswalker you control",
-            None,
-            ControllerRef::You,
-            AttackDefenderMatch::DefendingSide,
+    let (rest, (defender, scope)) = alt((
+        value(
+            (ControllerRef::You, AttackDefenderMatch::DefendingSide),
+            preceded(
+                tag("attacking you "),
+                alt((
+                    tag("or a planeswalker you control"),
+                    tag("and/or planeswalkers you control"),
+                )),
+            ),
         ),
-        (
-            "attacking you and/or planeswalkers you control",
-            None,
-            ControllerRef::You,
-            AttackDefenderMatch::DefendingSide,
+        value(
+            (ControllerRef::Opponent, AttackDefenderMatch::DefendingSide),
+            preceded(
+                tag("attacking your opponents and/or planeswalkers "),
+                controller_phrase_among(&[ControllerPhrase::THEY_CONTROL]),
+            ),
         ),
-        ("attacking you", None, ControllerRef::You, scope),
-        (
-            "attacking your opponents and/or planeswalkers",
-            Some(&[ControllerPhrase::THEY_CONTROL]),
-            ControllerRef::Opponent,
-            AttackDefenderMatch::DefendingSide,
-        ),
-        (
-            "attacking your opponents",
-            None,
-            ControllerRef::Opponent,
-            scope,
-        ),
-        // CR 508.1b: "attacking one of your opponents" — in a multiplayer
-        // attack-multiple-players game each attacker is assigned one defending
-        // player; "one of your opponents" scopes the defender to any of the
-        // controller's opponents (Oviya, Automech Artisan). Same defender scope
-        // as the plural "your opponents" form; the singular phrasing only
-        // changes the surface text, not the `ControllerRef::Opponent` mapping.
-        (
-            "attacking one of your opponents",
-            None,
-            ControllerRef::Opponent,
-            scope,
-        ),
-    ];
-    for (head, controller, defender, scope) in rows {
-        let matched = tag::<_, _, OracleError<'_>>(head)
-            .parse(trimmed)
-            .and_then(|(rest, _)| match controller {
-                Some(admitted) => preceded(tag(" "), controller_phrase_among(admitted)).parse(rest),
-                None => Ok((rest, ())),
-            });
-        if let Ok((rest, ())) = matched {
-            let rest_trim = rest.trim_start();
-            // "...attacking you if it's controlled by..." is a target resolution
-            // gate, not a defender suffix (Stalking Leonin). Accepting the bare
-            // "attacking you" prefix leaves the trailing " if " unrepresented
-            // and trips swallowed-clause detection.
-            if alt((
-                tag::<_, _, OracleError<'_>>("if "),
-                tag::<_, _, OracleError<'_>>("unless "),
-                tag::<_, _, OracleError<'_>>("and/or "),
-                tag::<_, _, OracleError<'_>>("or "),
-            ))
-            .parse(rest_trim)
-            .is_ok()
-            {
-                continue;
-            }
-            match rest.chars().next() {
-                None | Some('.') | Some(',') | Some(' ')
-                    if rest_trim.is_empty()
-                        || (scope == AttackDefenderMatch::DirectPlayer
-                            && matches!(rest_trim.chars().next(), Some('.' | ','))) =>
-                {
-                    return Some((
-                        FilterProp::Attacking {
-                            scope,
-                            defender: Some(defender),
-                        },
-                        text.len() - rest.len(),
-                    ));
-                }
-                _ => {}
-            }
-        }
+        map(parse_attacking_player, |defender| (defender, scope)),
+    ))
+    .parse(trimmed)
+    .ok()?;
+    let tail = rest.trim_start();
+    if tail.is_empty()
+        || (scope == AttackDefenderMatch::DirectPlayer
+            && matches!(tail.chars().next(), Some('.' | ',')))
+    {
+        return Some((
+            FilterProp::Attacking {
+                scope,
+                defender: Some(defender),
+            },
+            text.len() - rest.len(),
+        ));
     }
     None
 }

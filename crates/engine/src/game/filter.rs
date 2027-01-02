@@ -8920,17 +8920,11 @@ pub(crate) fn source_incarnation_matches_filter(
 fn lki_snapshot_token_status(
     state: &GameState,
     object_id: ObjectId,
-    entered_incarnation: Option<u64>,
+    incarnation: Option<u64>,
+    departure: Option<&ZoneChangeRecord>,
 ) -> bool {
-    // CR 400.7: the legacy sentinel proves no incarnation, so it takes the
-    // unbound path rather than searching for a row that can never exist.
-    let incarnation =
-        entered_incarnation.filter(|inc| *inc != crate::types::identifiers::LEGACY_INCARNATION);
     if let Some(incarnation) = incarnation {
-        let identity = ObjectIncarnationRef::of(object_id, incarnation);
-        if let Some(row) =
-            crate::types::game_state::exact_battlefield_departure_row(state, identity)
-        {
+        if let Some(row) = departure {
             return row.is_token;
         }
         if let Some(object) = state
@@ -8996,6 +8990,15 @@ fn matches_target_filter_on_lki_snapshot_with_incarnation(
     if !record_threshold_binding_is_supported(filter, ctx) {
         return false;
     }
+    // CR 506.4 + CR 608.2h: read combat status immediately before this permanent left.
+    let proven =
+        entered_incarnation.filter(|inc| *inc != crate::types::identifiers::LEGACY_INCARNATION);
+    let departure = proven.and_then(|incarnation| {
+        crate::types::game_state::exact_battlefield_departure_row(
+            state,
+            ObjectIncarnationRef::of(object_id, incarnation),
+        )
+    });
     let record = ZoneChangeRecord {
         departed_face_down: None,
         object_id,
@@ -9034,11 +9037,11 @@ fn matches_target_filter_on_lki_snapshot_with_incarnation(
         // never answer this for a source that is already gone.
         attachments: lki.attachments.clone(),
         linked_exile_snapshot: vec![],
-        is_token: lki_snapshot_token_status(state, object_id, entered_incarnation),
-        combat_status: Default::default(),
-        // The LKI snapshot carries no block pairings; the record-side
-        // current-pairing arms fail closed regardless.
-        block_pairs: Vec::new(),
+        is_token: lki_snapshot_token_status(state, object_id, proven, departure),
+        combat_status: departure.map(|row| row.combat_status).unwrap_or_default(),
+        block_pairs: departure
+            .map(|row| row.block_pairs.clone())
+            .unwrap_or_default(),
         co_departed: Vec::new(),
         co_entered: Vec::new(),
         instruction_lead: None,

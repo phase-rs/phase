@@ -1616,12 +1616,13 @@ fn counter_card_census_rows_are_retired() {
     }
 }
 
-/// Runtime witnesses live in `census_release_hand_token_cards.rs`.
+/// Runtime witnesses live in `census_release_hand_token_cards.rs` and `dragonbroods_relic_token.rs`.
 #[test]
 fn hand_token_card_census_rows_are_retired() {
     for (key, class) in [
         ("bandit's talent", MisparseClass::WrongPlayer),
         ("borrowed knowledge", MisparseClass::TargetWrong),
+        ("dragonbroods' relic", MisparseClass::WrongObject),
         ("eruth, tormented prophet", MisparseClass::DroppedQualifier),
         ("flamehold grappler", MisparseClass::WrongDuration),
         ("gerrard capashen", MisparseClass::TargetWrong),

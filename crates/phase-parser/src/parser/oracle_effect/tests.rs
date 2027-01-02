@@ -114752,21 +114752,19 @@ mod bare_pronoun_after_object_creation_tests {
             &[],
         );
         let json = serde_json::to_value(&parsed.abilities).unwrap();
+        assert_token_owns_grant(&json, "GrantAbility");
+    }
+
+    fn assert_token_owns_grant(json: &serde_json::Value, modification: &str) {
         let (mut tokens, mut grants) = (Vec::new(), Vec::new());
-        effect_nodes(&json, "Token", &mut tokens);
-        effect_nodes(&json, "GenericEffect", &mut grants);
+        effect_nodes(json, "Token", &mut tokens);
+        effect_nodes(json, "GenericEffect", &mut grants);
         assert_eq!(tokens.len(), 1, "reach guard: the Token node: {json}");
-        assert_eq!(grants.len(), 1, "reach guard: the grant node: {json}");
-        assert_eq!(
-            grants[0]["static_abilities"][0]["affected"]["type"], "LastCreated",
-            "{}",
-            grants[0]
-        );
-        assert!(
-            !grants[0].to_string().contains("DeclaredPlayer"),
-            "{}",
-            grants[0]
-        );
+        assert!(grants.is_empty(), "{json}");
+        let ability = &tokens[0]["static_abilities"][0];
+        assert_eq!(ability["affected"]["type"], "SelfRef", "{ability}");
+        assert_eq!(ability["modifications"][0]["type"], modification);
+        assert!(!ability.to_string().contains("DeclaredPlayer"), "{ability}");
     }
 
     fn chain_json(text: &str) -> serde_json::Value {
@@ -114863,19 +114861,7 @@ mod bare_pronoun_after_object_creation_tests {
         let json = chain_json(
             "Target player loses 3 life. Create two 1/1 white Spirit creature tokens. They have flying.",
         );
-        let mut grants = Vec::new();
-        effect_nodes(&json, "GenericEffect", &mut grants);
-        assert_eq!(grants.len(), 1, "reach guard: the grant node: {json}");
-        assert_eq!(
-            grants[0]["static_abilities"][0]["affected"]["type"], "LastCreated",
-            "{}",
-            grants[0]
-        );
-        assert!(
-            !grants[0].to_string().contains("DeclaredPlayer"),
-            "{}",
-            grants[0]
-        );
+        assert_token_owns_grant(&json, "AddKeyword");
     }
 
     fn trigger_json(text: &str) -> serde_json::Value {
@@ -124348,6 +124334,21 @@ fn otherwise_one_of_those_tokens_clones_the_then_branch_token() {
         .else_ability
         .as_deref()
         .expect("reach guard: the Otherwise branch parsed");
+    for branch in [&parsed.abilities[0], otherwise] {
+        let Effect::Token {
+            static_abilities, ..
+        } = branch.effect.as_ref()
+        else {
+            panic!("expected token creation: {branch:#?}");
+        };
+        assert!(branch.sub_ability.is_none());
+        assert_eq!(static_abilities.len(), 1);
+        assert_eq!(static_abilities[0].affected, Some(TargetFilter::SelfRef));
+        assert!(matches!(
+            static_abilities[0].modifications.as_slice(),
+            [ContinuousModification::GrantAbility { .. }]
+        ));
+    }
     assert!(
         matches!(&*otherwise.effect, Effect::Token { name, power: PtValue::Fixed(0),
             toughness: PtValue::Fixed(1), count: QuantityExpr::Fixed { value: 1 }, .. }

@@ -3486,6 +3486,12 @@ pub(crate) fn event_referent_controller(state: &GameState, event: &GameEvent) ->
         return Some(player);
     }
     let id = extract_source_from_event(event)?;
+    // CR 400.7 + CR 608.2h: a returned permanent cannot supply the attacker's controller.
+    if matches!(event, GameEvent::AttackersDeclared { .. }) {
+        if let Some(pin) = event_context_incarnation(&TargetFilter::TriggeringSource, event, id) {
+            return crate::game::ability_utils::incarnation_controller(state, id, pin.incarnation);
+        }
+    }
     // CR 400.7 + CR 509.3a: a narrowed block firing carries the blocker
     // incarnation alongside its object id. Resolve only that exact object, so
     // a blink between the declaration and resolution cannot substitute the
