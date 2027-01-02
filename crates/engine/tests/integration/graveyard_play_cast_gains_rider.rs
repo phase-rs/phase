@@ -5,13 +5,16 @@
 use super::blitz_em_dash_graveyard_cast::{add_mana, offered_cast};
 use crate::support::shared_card_db as load_db;
 use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CardBuilder, GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::{ContinuousModification, Duration, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{CastingVariantChoiceOption, PersistedGameState, WaitingFor};
+use engine::types::game_state::{
+    CastingVariant, CastingVariantChoiceOption, PersistedGameState, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::InteractionSessionId;
 use engine::types::mana::{ManaCost, ManaType};
@@ -553,11 +556,123 @@ fn x_offered(runner: &GameRunner, value: u32) -> bool {
     engine::ai_support::legal_actions(runner.state()).contains(&GameAction::ChooseX { value })
 }
 
+/// The X prompt's maximum and the values it previews a cost for.
+fn x_prompt(runner: &GameRunner) -> (u32, Vec<u32>) {
+    match &runner.state().waiting_for {
+        WaitingFor::ChooseXValue {
+            max,
+            x_cost_previews,
+            ..
+        } => (*max, x_cost_previews.iter().map(|(x, _)| *x).collect()),
+        other => panic!("expected the X prompt, got {other:?}"),
+    }
+}
+
+/// Combat Thresher has mana value 7 as printed and 3 as a prototyped spell
+/// (Prototype {2}{W}), so only the prototyped cast fits Serra Paragon.
+fn thresher_board(
+    sources: &[&str],
+    white: usize,
+    colorless: usize,
+) -> (GameRunner, Vec<ObjectId>, ObjectId) {
+    let mut scenario = scenario();
+    let sources: Vec<_> = sources
+        .iter()
+        .map(|name| real(&mut scenario, name, Zone::Battlefield))
+        .collect();
+    let thresher = real(&mut scenario, "Combat Thresher", Zone::Graveyard);
+    spell(&mut scenario, "Vindicate", DESTROY);
+    let mut runner = scenario.build();
+    engine::game::layers::flush_layers(runner.state_mut());
+    add_mana(&mut runner, ManaType::White, white);
+    add_mana(&mut runner, ManaType::Colorless, colorless);
+    (runner, sources, thresher)
+}
+
+fn assert_prototyped_on_battlefield(runner: &GameRunner, id: ObjectId) {
+    let object = &runner.state().objects[&id];
+    assert_eq!(object.zone, Zone::Battlefield);
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(1), Some(1))
+    );
+    assert_eq!(object.effective_mana_value(), 3);
+}
+
+#[test]
+fn a_prototype_card_is_cast_prototyped_through_serra_and_gains_the_rider() {
+    let (mut runner, ids, thresher) = thresher_board(&["Serra Paragon"], 1, 2);
+    assert!(offered_cast(&runner, thresher).is_some());
+    announce_cast(&mut runner, thresher);
+    runner.advance_until_stack_empty();
+    assert_prototyped_on_battlefield(&runner, thresher);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+    assert!(runner
+        .state()
+        .graveyard_cast_permissions_used
+        .contains(&ids[0]));
+
+    // The rider: put into a graveyard, it is exiled and its controller gains 2.
+    let life = runner.life(P0);
+    let destroy = runner.state().players[0].hand[0];
+    cast_at(&mut runner, destroy, thresher);
+    assert_eq!(zone(&runner, thresher), Zone::Exile);
+    assert_eq!(runner.life(P0), life + 2);
+}
+
+#[test]
+fn serra_never_admits_the_printed_seven_mana_cast() {
+    // Seven mana, none of it white: the printed cost is payable, Prototype is not.
+    let (runner, _, thresher) = thresher_board(&["Serra Paragon"], 0, 7);
+    assert!(offered_cast(&runner, thresher).is_none());
+
+    // With both payable, the only cast is the prototyped one.
+    let (mut runner, _, thresher) = thresher_board(&["Serra Paragon"], 1, 6);
+    announce_cast(&mut runner, thresher);
+    runner.advance_until_stack_empty();
+    assert_prototyped_on_battlefield(&runner, thresher);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 4);
+}
+
+#[test]
+fn a_prototype_cast_is_an_option_beside_the_printed_one_under_muldrotha() {
+    let (mut runner, ids, thresher) =
+        thresher_board(&["Serra Paragon", "Muldrotha, the Gravetide"], 1, 6);
+    announce_cast(&mut runner, thresher);
+    let options = current_menu(&runner);
+    let index = options
+        .iter()
+        .position(|option| {
+            option.variant == CastingVariant::Prototype
+                && option
+                    .authority
+                    .as_ref()
+                    .is_some_and(|authority| authority.announcement.permission.source == ids[0])
+        })
+        .unwrap_or_else(|| panic!("Prototype under Serra: {options:?}"));
+    assert_eq!(
+        options.len(),
+        4,
+        "printed, and prototyped per permission and slot"
+    );
+    choose(&mut runner, index);
+    runner.advance_until_stack_empty();
+    assert_prototyped_on_battlefield(&runner, thresher);
+    assert!(runner
+        .state()
+        .graveyard_cast_permissions_used
+        .contains(&ids[0]));
+}
+
 #[test]
 fn announced_x_must_fit_the_graveyard_permission() {
     for source in ["Serra Paragon", "Lurrus of the Dream-Den"] {
         let (mut runner, ids, ballista) = ballista_board(&[source]);
         announce_cast(&mut runner, ballista);
+        assert_eq!(x_prompt(&runner), (1, vec![0, 1]), "{source}");
         assert!(x_offered(&runner, 1), "{source}");
         assert!(!x_offered(&runner, 2), "{source}");
         assert!(runner.act(GameAction::ChooseX { value: 2 }).is_err());
@@ -606,6 +721,7 @@ fn announced_x_is_judged_against_the_elected_permission_only() {
             .act(GameAction::ChoosePermanentTypeSlot { slot })
             .expect("the slot answer is legal");
     }
+    assert_eq!(x_prompt(&runner), (2, vec![0, 1, 2]));
     runner
         .act(GameAction::ChooseX { value: 2 })
         .expect("Muldrotha has no mana value limit");

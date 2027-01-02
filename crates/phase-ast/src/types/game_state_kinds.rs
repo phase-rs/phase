@@ -610,6 +610,14 @@ impl CastingVariant {
         }
     }
 
+    /// CR 601.2a: is this a casting method of the card's own that names no
+    /// zone authority, so a graveyard cast by it is announced under a
+    /// graveyard permission? The alternative-cost riders, and the prototyped
+    /// cast (CR 718.3), which is alternative characteristics rather than a cost.
+    pub fn rides_graveyard_permission(self) -> bool {
+        self.is_independent_alternative_cost_rider() || self == CastingVariant::Prototype
+    }
+
     /// CR 118.9a + CR 601.2b: does this variant elect an alternative cost of
     /// the CARD's own — a keyword rider (Evoke, Bestow, Overload, …) or the
     /// fixed face-down {3} — INDEPENDENT of whatever zone authority admits

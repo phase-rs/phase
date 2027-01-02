@@ -24300,7 +24300,7 @@ fn commit_land_play(
         }
     }
 
-    // CR 611.3d + CR 400.7b: the permission's "it gains …" rider rides the
+    // CR 611.3d + CR 400.7i: the permission's "it gains …" rider rides the
     // entry itself, so it survives a replacement pause and is installed on the
     // permanent after the CR 400.7 reset.
     if super::casting_costs::enters_rider_applies(state, object_id, entry_rider) {

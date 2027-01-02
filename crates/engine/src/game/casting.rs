@@ -2086,13 +2086,26 @@ fn graveyard_object_castable_by_permission_sources(
         return false;
     }
 
-    sources.iter().any(|source| {
-        // CR 604.2 + CR 110.4: Per-source frequency slot check; for
-        // `OncePerTurnPerPermanentType` this is per-(source, permanent-type),
-        // so the per-object check must happen inside the object loop.
-        frequency_slot_available(state, source.source_id, obj_id, source.frequency)
-            && source.admits_card(state, player, obj_id)
-    })
+    let admitted_in = |judged: &GameState| {
+        sources.iter().any(|source| {
+            // CR 604.2 + CR 110.4: Per-source frequency slot check; for
+            // `OncePerTurnPerPermanentType` this is per-(source, permanent-type),
+            // so the per-object check must happen inside the object loop.
+            frequency_slot_available(judged, source.source_id, obj_id, source.frequency)
+                && source.admits_card(judged, player, obj_id)
+        })
+    };
+    // CR 718.3a: a prototyped spell is judged by its prototype characteristics.
+    admitted_in(state)
+        || prototyped_form(state, obj_id).is_some_and(|prototyped| admitted_in(&prototyped))
+}
+
+/// CR 718.3a + CR 718.3b: `state` showing the prototype card `object_id` as a
+/// prototyped spell. `None` for any other card.
+fn prototyped_form(state: &GameState, object_id: ObjectId) -> Option<GameState> {
+    prototype_form_from_object(state.objects.get(&object_id)?)?;
+    let mut prototyped = state.clone();
+    elect_prototype_form(&mut prototyped, object_id).then_some(prototyped)
 }
 
 /// CR 702.138a + CR 601.2f-h: Check that the player can pay the additional
@@ -8692,7 +8705,7 @@ pub(crate) fn graveyard_static_permission_extra_cost(
     casting_variant: CastingVariant,
 ) -> Option<crate::types::statics::CastExtraCost> {
     let rider = casting_variant
-        .is_independent_alternative_cost_rider()
+        .rides_graveyard_permission()
         .then_some(casting_variant);
     let requested = match casting_variant {
         CastingVariant::GraveyardPermission {
@@ -10092,10 +10105,14 @@ pub fn graveyard_slot_demand(
     // Whether the announced grant admits `card` now, as a cast or as a land
     // play, and whether it is bounded.
     let admits = |card: ObjectId| {
-        graveyard_permission_candidates(state, player, card)
-            .into_iter()
-            .find(|candidate| candidate.permission == announcement.permission)
-            .map(|candidate| candidate.is_bounded())
+        let cast_grant = |judged: &GameState| {
+            graveyard_permission_candidates(judged, player, card)
+                .into_iter()
+                .find(|candidate| candidate.permission == announcement.permission)
+                .map(|candidate| candidate.is_bounded())
+        };
+        cast_grant(state)
+            .or_else(|| prototyped_form(state, card).and_then(|form| cast_grant(&form)))
             .or_else(|| {
                 land_grants
                     .iter()
@@ -11777,8 +11794,10 @@ fn casting_candidates(
             .map(|authority| CastingCandidate::announced(authority.variant, authority.announcement))
             .collect();
         let riders = graveyard_rider_candidates(state, player, object_id, obj);
+        // A prototyped cast is always its own option: the two-way prompt that
+        // would stand in for it is the hand's.
         let fold_rider = match (printed.as_slice(), riders.as_slice()) {
-            ([printed], [rider]) => {
+            ([printed], [rider]) if rider.variant != CastingVariant::Prototype => {
                 candidates.is_empty()
                     && object_grants.is_empty()
                     && printed
@@ -12490,7 +12509,7 @@ fn prepare_spell_cast_announced_inner(
     // Encroaching Mycosynth: artifact AND enchantment). The Bestow handler
     // reverts its Aura form when this errors.
     let rider_graveyard_authority =
-        match variant_override.filter(|variant| variant.is_independent_alternative_cost_rider()) {
+        match variant_override.filter(|variant| variant.rides_graveyard_permission()) {
             Some(rider)
                 if graveyard_permission_route
                     && graveyard_permission_source(state, player, object_id).is_some() =>
@@ -24612,7 +24631,11 @@ fn continue_cast_after_face_choice(
         matches!(
             option.variant,
             CastingVariant::ExilePermission { .. } | CastingVariant::Freerunning
-        )
+        ) || (option.variant == CastingVariant::Prototype
+            && state
+                .objects
+                .get(&object_id)
+                .is_some_and(|obj| obj.zone == Zone::Graveyard))
     }) {
         return continue_cast_with_variant(
             state,
@@ -36532,6 +36555,22 @@ fn graveyard_rider_candidates(
             );
         }
     }
+    // CR 718.3 + CR 718.3a: the prototyped form is admitted on its own mana
+    // value (Serra Paragon's "3 or less"), whatever the printed one is.
+    if let Some(prototyped) = prototyped_form(state, object_id) {
+        riders.extend(
+            graveyard_authority_announcements(
+                &prototyped,
+                player,
+                object_id,
+                Some(CastingVariant::Prototype),
+            )
+            .into_iter()
+            .map(|authority| {
+                CastingCandidate::announced(CastingVariant::Prototype, authority.announcement)
+            }),
+        );
+    }
     riders
 }
 
@@ -48427,6 +48466,23 @@ pub(crate) fn announced_spell_exceeds_graveyard_grant(
             };
             admitted(0) && !admitted(x)
         })
+}
+
+/// CR 601.2b + CR 601.2e: the largest X in `min..=max` that keeps the spell
+/// within the graveyard permission it is announced under, so the X prompt
+/// offers no value the announcement would refuse. `max` itself when no X fits
+/// (`every_announceable_x_is_prohibited` rejects that cast).
+pub(crate) fn graveyard_grant_x_max(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    min: u32,
+    max: u32,
+) -> u32 {
+    (min..=max)
+        .rev()
+        .find(|&x| !announced_spell_exceeds_graveyard_grant(state, player, pending, x))
+        .unwrap_or(max)
 }
 
 /// CR 601.6 + CR 601.3a: Does every X in `min..=max` — the values the caster
