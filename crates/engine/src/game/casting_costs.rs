@@ -21868,43 +21868,71 @@ pub(super) fn can_pay_emerge_cost(
     variant: Option<CastingVariant>,
     permission: Option<CastingPermissionIndex>,
 ) -> bool {
-    super::casting::find_eligible_sacrifice_targets(
+    use super::casting::{PaymentReservation, ReservedUse};
+    let eligible = super::casting::find_eligible_sacrifice_targets(
         state,
         player,
         object_id,
         None,
         sacrifice_filter,
-    )
-    .into_iter()
-    .any(|permanent| {
-        let Some(candidate) = state.objects.get(&permanent) else {
-            return false;
-        };
-        let accepted = [sacrifice_reduction_entry(
-            candidate,
-            ManaCost::generic(candidate.effective_mana_value()),
-            SpellCostSource::Emerge,
-        )];
-        // CR 702.119a + CR 601.2g: the candidate may be tapped for mana before
-        // it's sacrificed, but it can't also be consumed for mana (Lotus Petal).
-        let held = [(permanent, super::casting::ReservedUse::Present)];
-        super::casting::cast_mana_affordable(
-            state,
-            player,
-            object_id,
-            emerge_base,
-            &super::casting::CastPricing {
+    );
+    let reduction = |permanent: ObjectId| state.objects[&permanent].effective_mana_value();
+    let mut candidates = super::casting::distinct_choices(state, &eligible, 1);
+    candidates.sort_by_key(|&permanent| std::cmp::Reverse(reduction(permanent)));
+    let payable_by =
+        |permanent: ObjectId,
+         objects: &[(ObjectId, ReservedUse)],
+         payable: &dyn Fn(&GameState, &ManaCost, &PaymentReservation<'_>) -> bool| {
+            let accepted = [sacrifice_reduction_entry(
+                &state.objects[&permanent],
+                ManaCost::generic(reduction(permanent)),
+                SpellCostSource::Emerge,
+            )];
+            let pricing = super::casting::CastPricing {
                 variant,
                 permission,
                 accepted: &accepted,
                 defiler: super::casting::DefilerCredit::Offerable,
-                reserved: super::casting::PaymentReservation {
-                    objects: &held,
-                    ..super::casting::PaymentReservation::NONE
+                reserved: PaymentReservation {
+                    objects,
+                    ..PaymentReservation::NONE
                 },
-            },
+            };
+            super::casting::cast_total_payable(
+                state,
+                player,
+                object_id,
+                emerge_base,
+                &pricing,
+                payable,
+            )
+        };
+    // CR 702.119a + CR 601.2g: the candidate may be tapped for mana before
+    // it's sacrificed, but it can't also be consumed for mana (Lotus Petal).
+    let held = |permanent: ObjectId| [(permanent, ReservedUse::Present)];
+    let automatically = |state: &GameState, total: &ManaCost, reserved: &PaymentReservation<'_>| {
+        super::casting::reserved_mana_payable(state, player, object_id, total, reserved)
+    };
+    if (candidates.iter()).any(|&it| payable_by(it, &held(it), &automatically)) {
+        return true;
+    }
+    let copies = std::cell::Cell::new(super::casting::PAYMENT_SEARCH_COPIES);
+    let by_hand = |state: &GameState, total: &ManaCost, reserved: &PaymentReservation<'_>| {
+        let search = CapacityUse::PaymentSearch(&copies);
+        super::casting::reserved_assignment_payable(
+            state, player, object_id, total, reserved, search,
         )
-    })
+    };
+    for candidate in candidates {
+        // No candidate left reduces the cost by more, and holding one never adds mana.
+        if copies.get() == 0 && !payable_by(candidate, &[], &by_hand) {
+            return false;
+        }
+        if payable_by(candidate, &held(candidate), &by_hand) {
+            return true;
+        }
+    }
+    false
 }
 
 /// CR 107.3a + CR 601.2b: the coarse bound from the written tap legs.

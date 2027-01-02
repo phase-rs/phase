@@ -3478,3 +3478,80 @@ fn cascade_bluffs_counts_its_best_combination() {
     assert!(board("Mountain").offered());
     assert!(!board("Plains").offered());
 }
+
+/// Whether Elder Deep-Fiend, with emerge {5}{U}{U}, is offered beside `own`, and how many
+/// copies of the game that takes.
+fn emerge_offer(own: &[&str]) -> (bool, u64) {
+    let mut scenario = main_phase();
+    for name in own {
+        add(&mut scenario, P0, name, Zone::Battlefield);
+    }
+    let fiend = add(&mut scenario, P0, "Elder Deep-Fiend", Zone::Hand);
+    let runner = scenario.build();
+    perf_counters::reset();
+    let is_offered = offered(&runner, fiend);
+    (
+        is_offered,
+        perf_counters::snapshot().state_clone_for_legality,
+    )
+}
+
+/// Azorius Signet ("{1}, {T}: Add {W}{U}.") makes the only {U}, and Lightning Greaves keeps the
+/// mana from being counted beforehand. The creatures to sacrifice share the copies of one search.
+#[test]
+fn another_creature_to_sacrifice_adds_no_copies_to_a_long_emerge_search() {
+    let offer = |land: &str, creatures: usize| {
+        let signets = ["Lightning Greaves", "Orzhov Signet", "Azorius Signet"];
+        let lands = [land, "Plains", "Plains", "Swamp", "Swamp"];
+        emerge_offer(&[&signets[..], &lands, &DIFFERENT_CREATURES[..creatures]].concat())
+    };
+    assert!(offer("Island", 4).0);
+    let ((four_offered, four), (nine_offered, nine)) = (offer("Plains", 4), offer("Plains", 9));
+    assert!(!four_offered && !nine_offered);
+    assert!(nine < four + four / 2, "{nine} copies after {four}");
+}
+
+/// Craw Wurm (mana value 6) leaves {U}{U} to pay, which Phyrexian Altar ("Sacrifice a creature:
+/// Add one mana of any color.") makes from two others. Those leave {5}{U}{U}, more than there
+/// is, and finding that out takes all the copies.
+#[test]
+fn the_largest_emerge_reduction_is_searched_first() {
+    let board = [
+        "Lightning Greaves",
+        "Ashnod's Altar",
+        "Phyrexian Altar",
+        "Ornithopter",
+        "Memnite",
+        "Phyrexian Walker",
+    ];
+    assert!(!emerge_offer(&board).0);
+    assert!(emerge_offer(&[&board[..], &["Craw Wurm"]].concat()).0);
+}
+
+/// Composite Golem (mana value 6, "Sacrifice this creature: Add {W}{U}{B}{R}{G}.") leaves
+/// {U}{U}, and an Island makes one. Hill Giant leaves {1}{U}{U}, which the Golem's mana helps pay.
+#[test]
+fn a_smaller_emerge_reduction_pays_when_the_largest_is_needed_for_mana() {
+    assert!(!emerge_offer(&["Composite Golem", "Island"]).0);
+    assert!(emerge_offer(&["Composite Golem", "Hill Giant", "Island"]).0);
+}
+
+/// Basal Thrull ("{T}, Sacrifice this creature: Add {B}{B}.") leaves {3}{U}{U} to pay, for which
+/// three Islands need the {B}{B} of an untapped Thrull beside the sacrificed one.
+#[test]
+fn only_the_tapped_one_of_two_emerge_sacrifices_with_the_same_name_pays() {
+    let offer = |thrulls_tapped: [bool; 2]| {
+        let mut scenario = main_phase();
+        let thrulls = add_n(&mut scenario, P0, "Basal Thrull", 2);
+        add_n(&mut scenario, P0, "Island", 3);
+        let fiend = add(&mut scenario, P0, "Elder Deep-Fiend", Zone::Hand);
+        let mut runner = scenario.build();
+        for (thrull, tapped) in thrulls.iter().zip(thrulls_tapped) {
+            let thrull = runner.state_mut().objects.get_mut(thrull);
+            thrull.expect("the Thrull is there").tapped = tapped;
+        }
+        offered(&runner, fiend)
+    };
+    assert!(offer([false, true]) && offer([true, false]));
+    assert!(!offer([true, true]));
+}

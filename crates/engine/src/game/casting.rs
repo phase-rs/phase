@@ -16008,12 +16008,7 @@ pub(super) fn cast_mana_totals(
 }
 
 /// CR 601.2f + CR 601.2h + CR 119.4: whether some total [`cast_mana_totals`]
-/// prices for a printed or alternative `base` can be paid now, by the Auto
-/// payer or, beside a held permanent, by hand, with the cast's other unpaid costs
-/// (`pricing.reserved`) and, for the Defiler total, the Defiler's life spoken for.
-/// An unannounced {X} in `base` is priced at the lowest X the caster may announce,
-/// floors (Trinisphere) included, and left symbolic only where that refusal isn't
-/// final ([`lowest_x_refusal_is_final`]).
+/// prices for a printed or alternative `base` can be paid now by the Auto payer.
 pub(super) fn cast_mana_affordable(
     state: &GameState,
     player: PlayerId,
@@ -16021,23 +16016,40 @@ pub(super) fn cast_mana_affordable(
     base: &ManaCost,
     pricing: &CastPricing<'_>,
 ) -> bool {
+    cast_total_payable(
+        state,
+        player,
+        object_id,
+        base,
+        pricing,
+        &|state, total, reserved| reserved_mana_payable(state, player, object_id, total, reserved),
+    )
+}
+
+/// CR 601.2f + CR 601.2h + CR 119.4: whether `payable` accepts some total
+/// [`cast_mana_totals`] prices for a printed or alternative `base`, with the cast's
+/// other unpaid costs (`pricing.reserved`) and, for the Defiler total, the Defiler's
+/// life spoken for.
+/// An unannounced {X} in `base` is priced at the lowest X the caster may announce,
+/// floors (Trinisphere) included, and left symbolic only where that refusal isn't
+/// final ([`lowest_x_refusal_is_final`]).
+pub(super) fn cast_total_payable(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    base: &ManaCost,
+    pricing: &CastPricing<'_>,
+    payable: &dyn Fn(&GameState, &ManaCost, &PaymentReservation<'_>) -> bool,
+) -> bool {
     let terms_state = cast_base_terms_state(state, object_id, base);
     let state = terms_state.as_ref().unwrap_or(state);
     let priced = |base: &ManaCost| {
         cast_mana_totals(state, player, object_id, CastBase::Printed(base), pricing)
     };
-    let copies = Cell::new(PAYMENT_SEARCH_COPIES);
     let payable = |totals: &CastTotals| {
         totals
             .with_reservations(pricing.reserved)
-            .any(|(total, reserved)| {
-                let plan = CapacityUse::PaymentSearch(&copies);
-                reserved_mana_payable(state, player, object_id, total, &reserved)
-                    || (!pricing.reserved.objects.is_empty()
-                        && reserved_assignment_payable(
-                            state, player, object_id, total, &reserved, plan,
-                        ))
-            })
+            .any(|(total, reserved)| payable(state, total, &reserved))
     };
     let totals = priced(base);
     if !casting_costs::cost_has_x(base) {
@@ -39643,7 +39655,6 @@ fn distinct_mana_choices(answers: &mut Vec<ManaChoice>, asked: &HashSet<ManaType
 }
 
 /// How many copies of the game the payment searches for one offer or declaration may make.
-/// Emerge has as many again for each creature it could sacrifice.
 pub(super) const PAYMENT_SEARCH_COPIES: u32 = 128;
 
 /// What tells two boards of a payment search apart, beside life.
