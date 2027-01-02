@@ -19,8 +19,8 @@ import { PlacementOrderStrip } from "../reorder/PlacementOrderStrip";
 import { ReorderCardItem } from "../reorder/ReorderCardItem";
 import { ReorderableCardStrip } from "../reorder/ReorderableCardStrip";
 import { isReorderOf, useReorderList } from "../reorder/useReorderList";
+import { ChoiceSourceRules } from "./ChoiceSourceRules.tsx";
 import { CHOICE_CARD_IMAGE_CLASS } from "./shared";
-import { useChoiceSourceRules } from "./useChoiceSourceRules.ts";
 import { useLegalDescriptionPick } from "./useLegalDescriptionPick.ts";
 
 type ScryChoice = Extract<WaitingFor, { type: "ScryChoice" }>;
@@ -743,7 +743,7 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
   const [selected, setSelected] = useState<ObjectId[]>([]);
 
   const matchEachDescription = data.constraint?.type === "MatchEachFilter";
-  const sourceRules = useChoiceSourceRules();
+  const source = useGameStore((s) => s.gameState?.derived?.choice_source);
   const legalDescriptionPick = useLegalDescriptionPick(selected);
   const isUpTo = data.up_to ?? false;
   const selectableSet = new Set(data.selectable_cards ?? data.cards);
@@ -810,17 +810,14 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
 
   return (
     <ChoiceOverlay
+      source={source}
       title={t("cardChoice.dig.title")}
       subtitle={subtitle}
       footer={
         <ConfirmButton onClick={handleConfirm} disabled={!isReady} label={confirmLabel} />
       }
     >
-      {matchEachDescription && sourceRules && (
-        <p className="mx-auto mb-3 max-w-xl whitespace-pre-line px-4 text-sm text-gray-300">
-          {sourceRules}
-        </p>
-      )}
+      <ChoiceSourceRules />
       <ScrollableCardStrip>
         {data.cards.map((id, index) => {
           const obj = objects[id];
@@ -879,12 +876,14 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
 }
 
 function DigTopOrderModal({ data }: { data: DigChoice["data"] }) {
+  const source = useGameStore((s) => s.gameState?.derived?.choice_source);
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const [order, setOrder] = useState(data.cards);
 
   return (
     <ChoiceOverlay
+      source={source}
       title={t("cardChoice.dig.titleReorder")}
       subtitle={t("cardChoice.dig.subtitleReorder")}
       footer={
@@ -1069,6 +1068,7 @@ export function DigRestSplitModal({ data }: { data: DigRestSplitChoice["data"] }
 }
 
 export function RevealModal({ data }: { data: RevealChoice["data"] }) {
+  const source = useGameStore((s) => s.gameState?.derived?.choice_source);
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
@@ -1080,6 +1080,8 @@ export function RevealModal({ data }: { data: RevealChoice["data"] }) {
   const exactCount =
     data.cardinality === "AnyNumber" ? null : (data.cardinality?.Exactly.count ?? 1);
   const isAnyNumber = exactCount === null;
+  // CR 701.20a: the hand's owner picks which cards to reveal; nothing is shown yet.
+  const selectsCardsToReveal = data.purpose === "SelectCardsToReveal";
   const canConfirm = exactCount === null || selected.length === exactCount;
 
   const handleConfirm = useCallback(() => {
@@ -1112,19 +1114,22 @@ export function RevealModal({ data }: { data: RevealChoice["data"] }) {
 
   return (
     <ChoiceOverlay
+      source={source}
       title={
-        isOptional || isAnyNumber
+        isOptional || isAnyNumber || selectsCardsToReveal
           ? t("cardChoice.reveal.titleReveal")
           : t("cardChoice.reveal.titleOpponentHand")
       }
       subtitle={
         isAnyNumber
           ? t("cardChoice.reveal.subtitleRevealAnyNumber")
-          : isOptional
-            ? t("cardChoice.reveal.subtitleReveal")
-            : exactCount === 1
-              ? t("cardChoice.reveal.subtitleChoose")
-              : t("cardChoice.reveal.subtitleChooseCount", { count: exactCount })
+          : selectsCardsToReveal
+            ? t("cardChoice.reveal.subtitleRevealCount", { count: exactCount })
+            : isOptional
+              ? t("cardChoice.reveal.subtitleReveal")
+              : exactCount === 1
+                ? t("cardChoice.reveal.subtitleChoose")
+                : t("cardChoice.reveal.subtitleChooseCount", { count: exactCount })
       }
       footer={
         // Two 320px buttons are wider than the 576px a short screen's footer keeps clear of the

@@ -171,7 +171,8 @@ describe("DigChoice modal", () => {
       ],
     }, 2, {
       legal_description_picks: { groups: [[42], [43]], picks: [[0, 0], [1, 0], [0, 1], [1, 1]] },
-      card_choice_source: { name: "Lazav, the Multifarious", description: ojerKaslemTrigger },
+      choice_source: { name: "Ojer Kaslem", object_id: null },
+      choice_source_rules: ojerKaslemTrigger,
     });
 
     render(<CardChoiceModal />);
@@ -179,7 +180,9 @@ describe("DigChoice modal", () => {
     expect(
       screen.getByText("Choose up to 2 cards, one for each listed description"),
     ).toBeInTheDocument();
-    expect(screen.getByText(/Whenever Lazav, the Multifarious.*a creature card and\/or a land card/i)).toBeInTheDocument();
+    expect(screen.getByText(/a creature card and\/or a land card/i))
+      .toHaveTextContent(/Whenever Ojer Kaslem deals combat damage/);
+    expect(screen.queryByText(/Lazav/)).toBeNull();
 
     const confirm = screen.getByRole("button", { name: /confirm/i });
     const cards = screen.getAllByRole("button").filter((button) => button !== confirm);
@@ -191,6 +194,25 @@ describe("DigChoice modal", () => {
       type: "SelectCards",
       data: { cards: [42, 43] },
     });
+  });
+
+  it.each(["Harper Recruiter", undefined])("keeps the four instructions with source %s", (name) => {
+    setBattlefieldDig({
+      type: "MatchEachFilter",
+      filters: ["Cleric", "Rogue", "Warrior", "Wizard"].map((Subtype) => ({
+        type: "Typed", type_filters: [{ Subtype }],
+      })),
+    }, 4, {
+      choice_source: name ? { name, object_id: null } : undefined,
+      choice_source_rules: "Whenever ~ attacks, look at the top four cards of your library. You may reveal a Cleric card, a Rogue card, a Warrior card, and/or a Wizard card from among them and put those cards into your hand.",
+    });
+    render(<CardChoiceModal />);
+    expect(screen.getByText(/a Cleric card, a Rogue card, a Warrior card, and\/or a Wizard card/))
+      .toHaveTextContent(`Whenever ${name ?? "this card"} attacks`);
+    expect(screen.queryByText(/Lazav/)).toBeNull();
+    const header = screen.getByRole("heading").closest(".modal-header-compact")!;
+    expect(header).toHaveTextContent(name ?? "Game Choice");
+    expect(header.querySelector("[tabindex='0']")).toBeNull();
   });
 
   it("keeps the plain subtitle when the keep has no budget", () => {

@@ -764,16 +764,20 @@ fn eivors_prompt_keeps_its_text_after_condemn() {
     assert_eq!(*source_id, eivor);
     let view = filter_state_for_viewer(runner.state(), P0);
     assert_ne!(view.objects[&eivor].name, "Eivor, Wolf-Kissed");
-    let source = views(&runner, P0)
-        .card_choice_source
-        .expect("the prompt names its ability");
+    let asked = views(&runner, P0);
+    let source = asked.choice_source.expect("the prompt names its source");
     assert_eq!(source.name, "Eivor, Wolf-Kissed");
-    assert!(source
-        .description
-        .contains("You may put a Saga card and/or a land card"));
+    assert_eq!(source.object_id, None);
+    let rules = asked.choice_source_rules.expect("the prompt has its text");
+    assert!(rules.contains("You may put a Saga card and/or a land card"));
+    assert!(!rules.contains("Eivor"));
+    let other = views(&runner, P1);
+    assert_eq!(
+        (other.choice_source, other.choice_source_rules),
+        (None, None)
+    );
 
-    // An ability with no captured name takes its source's, so it says nothing once that is
-    // hidden.
+    // With no captured name the source, hidden now, stays unnamed; the text was public.
     let mut runner = runner;
     let Some(StackEntryKind::TriggeredAbility { source_name, .. }) = runner
         .state_mut()
@@ -784,20 +788,29 @@ fn eivors_prompt_keeps_its_text_after_condemn() {
         panic!("expected a triggered ability");
     };
     source_name.clear();
-    assert_eq!(views(&runner, P0).card_choice_source, None);
+    let asked = views(&runner, P0);
+    assert_eq!(asked.choice_source, None);
+    assert_eq!(asked.choice_source_rules, Some(rules));
 }
 
-/// The prompt of an ability whose source is in play carries its name and text.
+/// The prompt of an ability whose source is in play carries its name and text, for the player
+/// who answers it.
 #[test]
 fn sludge_titans_prompt_carries_its_text() {
     let t = titan_enters(MIXED, |_| {});
-    for viewer in [P0, P1] {
-        let source = views(&t.runner, viewer)
-            .card_choice_source
-            .expect("the prompt names its ability");
-        assert_eq!(source.name, "Sludge Titan");
-        assert!(source.description.contains("mill five cards"));
-    }
+    let asked = views(&t.runner, P0);
+    assert_eq!(
+        asked.choice_source.map(|source| source.name),
+        Some("Sludge Titan".to_string())
+    );
+    assert!(asked
+        .choice_source_rules
+        .is_some_and(|rules| rules.contains("mill five cards")));
+    let other = views(&t.runner, P1);
+    assert_eq!(
+        (other.choice_source, other.choice_source_rules),
+        (None, None)
+    );
 }
 
 /// CR 608.2d + CR 614.17d: a card that can't enter the battlefield is not an option.

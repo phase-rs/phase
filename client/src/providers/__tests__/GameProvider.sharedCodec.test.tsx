@@ -60,7 +60,6 @@ vi.mock("../../services/nativeEngine", () => ({
 vi.mock("../../services/gamePersistence", async (original) => ({
   ...await original<typeof GamePersistence>(),
   loadGameStrict: vi.fn(async () => null),
-  loadGame: vi.fn(async () => null),
   loadActiveGame: vi.fn(() => null),
   saveActiveGame: vi.fn(),
   saveAuthoritativeGame: vi.fn(async () => undefined),

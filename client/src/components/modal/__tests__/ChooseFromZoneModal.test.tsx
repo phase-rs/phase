@@ -182,18 +182,18 @@ describe("ChooseFromZone modal", () => {
       } : null,
       derived: {
         legal_description_picks: { groups: [[42], [43]], picks: [[0, 0], [1, 0], [0, 1], [1, 1]] },
-        card_choice_source: {
-          name: "Sludge Titan",
-          description: "Whenever ~ enters or attacks, mill five cards. You may put a creature card and/or a land card from among them into your hand.",
-        },
+        choice_source: { name: "Sludge Titan", object_id: 1 },
+        choice_source_rules: slots
+          ? "Whenever ~ enters or attacks, mill five cards. You may put a creature card and/or a land card from among them into your hand."
+          : undefined,
       },
     });
     render(<CardChoiceModal />);
     const perDescription = "Choose up to 2 cards, one for each listed description";
-    const rules = /Whenever Sludge Titan enters or attacks.*a creature card and\/or a land card/;
+    const rules = /a creature card and\/or a land card/;
     if (slots) {
       expect(screen.getByText(perDescription)).toBeInTheDocument();
-      expect(screen.getByText(rules)).toBeInTheDocument();
+      expect(screen.getByText(rules)).toHaveTextContent("Whenever Sludge Titan enters or attacks");
     } else {
       expect(screen.getByText("Choose up to 2 cards")).toBeInTheDocument();
       expect(screen.queryByText(perDescription)).not.toBeInTheDocument();
