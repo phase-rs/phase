@@ -840,6 +840,10 @@ pub(crate) fn effective_adventure_face(obj: &GameObject) -> Option<&BackFaceData
 }
 
 fn effective_alternative_face(obj: &GameObject) -> Option<&BackFaceData> {
+    // CR 708.2: a face-down object has neither, as in `copiable_alternative_face`.
+    if obj.face_down {
+        return None;
+    }
     if obj.layer1_copy_effect.is_some() {
         return obj.copied_alternative_face.as_deref();
     }

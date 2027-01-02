@@ -33,7 +33,10 @@ fn card(s: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> Objec
 
 /// P0's main phase, with enough mana.
 fn table() -> GameScenario {
-    let mut s = GameScenario::new();
+    table_from(GameScenario::new())
+}
+
+fn table_from(mut s: GameScenario) -> GameScenario {
     s.at_phase(Phase::PreCombatMain);
     let mana = [
         ManaType::White,
@@ -648,21 +651,7 @@ fn the_choices_of_a_player_who_left_pass_to_the_caster() {
         "Xantcha, Sleeper Agent",
         "Copy Enchantment",
     ] {
-        let mut s = GameScenario::new_n_player(4, 42);
-        s.at_phase(Phase::PreCombatMain);
-        s.with_mana_pool(
-            P0,
-            [
-                ManaType::White,
-                ManaType::Blue,
-                ManaType::Black,
-                ManaType::Red,
-                ManaType::Colorless,
-            ]
-            .into_iter()
-            .flat_map(|kind| (0..6).map(move |_| ManaUnit::new(kind, ObjectId(0), false, vec![])))
-            .collect(),
-        );
+        let mut s = table_from(GameScenario::new_n_player(4, 42));
         let bears = card(&mut s, P2, "Grizzly Bears", Zone::Battlefield);
         card(&mut s, P2, LIONS, Zone::Battlefield);
         card(&mut s, P2, "Glorious Anthem", Zone::Battlefield);
@@ -702,5 +691,77 @@ fn the_choices_of_a_player_who_left_pass_to_the_caster() {
             "{name}"
         );
         assert!(r.state().pending_replacement.is_none(), "{name}");
+    }
+}
+
+/// P0 casts P2's Grizzly Bears with Hostage Taker, and P1 takes the spell. It is on the stack, or at
+/// P1's riot choice.
+fn taken_from_a_third_player(at_riot: bool) -> (GameRunner, ObjectId) {
+    let mut s = table_from(GameScenario::new_n_player(4, 42));
+    s.with_mana_pool(
+        P1,
+        (0..6)
+            .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let spell = card(&mut s, PlayerId(2), "Grizzly Bears", Zone::Battlefield);
+    let taker = card(&mut s, P0, "Hostage Taker", Zone::Hand);
+    let snatch = card(&mut s, P1, "Aethersnatch", Zone::Hand);
+    if at_riot {
+        card(&mut s, P1, "Rhythm of the Wild", Zone::Battlefield);
+    }
+    let mut r = build(s);
+    r.cast(taker).target_object(spell).resolve();
+    r.advance_until_stack_empty();
+    r.cast(spell).commit();
+    r.act(GameAction::PassPriority).expect("P0 passes");
+    r.cast(snatch).target_object(spell).commit();
+    r.resolve_top();
+    r.act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("P1 chooses no new targets");
+    if at_riot {
+        r.advance_until_stack_empty();
+        assert!(matches!(
+            asked(&r, P1),
+            WaitingFor::ReplacementChoice { .. }
+        ));
+    }
+    let taken = &r.state().objects[&spell];
+    assert_eq!((taken.zone, taken.controller), (Zone::Stack, P1));
+    (r, spell)
+}
+
+/// CR 110.2b + CR 800.4a: a spell P1 took is P1's, so it enters under P1 whoever else leaves, with
+/// the spell on the stack or at the riot choice. CR 800.4c: when P1 leaves after P0, who cast it,
+/// it is exiled, from the stack or from the battlefield.
+#[test]
+fn a_taken_spell_of_a_third_players_card_outlives_its_caster() {
+    const P3: PlayerId = PlayerId(3);
+    for (at_riot, leavers) in [
+        (false, vec![P0]),
+        (false, vec![P0, P1]),
+        (true, vec![P0]),
+        (true, vec![P3]),
+        (true, vec![P0, P1]),
+    ] {
+        let (mut r, bears) = taken_from_a_third_player(at_riot);
+        for &player_id in &leavers {
+            r.act(GameAction::Concede { player_id })
+                .expect("the player leaves");
+        }
+        r.advance_until_stack_empty();
+        if leavers.contains(&P1) {
+            assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+            assert!(r.state().pending_replacement.is_none());
+            assert_eq!(r.state().objects[&bears].zone, Zone::Exile);
+            continue;
+        }
+        assert_eq!(counters(&mut r, bears), u32::from(at_riot), "{leavers:?}");
+        assert_eq!(r.state().objects[&bears].controller, P1, "{leavers:?}");
+        if leavers.contains(&P0) {
+            r.act(GameAction::Concede { player_id: P1 })
+                .expect("P1 leaves");
+            assert_eq!(r.state().objects[&bears].zone, Zone::Exile);
+        }
     }
 }

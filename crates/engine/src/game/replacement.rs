@@ -2702,13 +2702,15 @@ pub(crate) fn replacement_event_survives(state: &GameState, proposed: &ProposedE
             object_id,
             from,
             to,
-            controller_override,
             ..
         } => state.objects.get(object_id).is_some_and(|object| {
             alive(object.owner)
                 && object.zone == *from
                 && (!matches!(to, Zone::Battlefield | Zone::Stack)
-                    || alive(controller_override.unwrap_or(object.controller)))
+                    || alive(
+                        crate::game::filter::entry_controller(state, proposed)
+                            .unwrap_or(object.controller),
+                    ))
         }),
         ProposedEvent::Destroy { object_id, .. }
         | ProposedEvent::Tap { object_id, .. }

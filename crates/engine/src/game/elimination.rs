@@ -3860,16 +3860,17 @@ fn end_control_effects_for_leaving_players(
     // CR 800.4a: "if there are any objects still controlled by that player, those
     // objects are exiled" — e.g. an object whose base_controller reverted to a
     // leaver ("enters under [leaver]'s control", zones.rs:1172) with no surviving
-    // control effect. Sweep only PHASED-IN battlefield objects: evaluate_layers
-    // above skips phased-OUT permanents (CR 702.26b — layers.rs:1602/1613-1615
-    // only reset controller for phased-in ids), so a survivor-OWNED permanent
-    // phased-out while stolen by a leaver still reads obj.controller == leaver
-    // after the re-derive. Such a permanent must stay frozen (CR 702.26b) and
-    // revert to its owner when it phases back in — it must NOT be exiled here. A
+    // control effect. CR 800.4c: also when that player left earlier. Sweep
+    // only PHASED-IN battlefield objects: evaluate_layers above skips
+    // phased-OUT permanents (CR 702.26b — layers.rs:1602/1613-1615 only reset
+    // controller for phased-in ids), so a survivor-OWNED permanent phased-out
+    // while stolen by a leaver still reads obj.controller == leaver after the
+    // re-derive. Such a permanent must stay frozen (CR 702.26b) and revert to
+    // its owner when it phases back in — it must NOT be exiled here. A
     // leaver-OWNED phased-out permanent is already exiled by step 1 (the CR
-    // 702.26k unfiltered owned-exile leg), so restricting to phased-in objects
-    // loses no required exile. (step-1-exiled objects are already gone, so no
-    // already-exiled id reaches move_object.)
+    // 702.26k unfiltered owned-exile leg), so restricting to phased-in
+    // objects loses no required exile. (step-1-exiled objects are already
+    // gone, so no already-exiled id reaches move_object.)
     let mut to_exile: Vec<ObjectId> = state
         .battlefield_phased_in_ids()
         .into_iter()
@@ -3877,7 +3878,7 @@ fn end_control_effects_for_leaving_players(
             state
                 .objects
                 .get(id)
-                .is_some_and(|obj| leaving_set.contains(&obj.controller))
+                .is_some_and(|obj| !players::is_alive(state, obj.controller))
         })
         .collect();
     to_exile.sort_by_key(|id| id.0);
@@ -4073,6 +4074,12 @@ fn remove_stack_objects_controlled_by_leaving_players(
 ) {
     for (player, leave_node) in leave_nodes.iter().copied() {
         let enclosing_node = state.active_rules_execution_node.replace(leave_node);
+        // CR 800.4c: a spell this player had taken from a caster who left earlier is exiled too.
+        let goes_with_player = |state: &GameState, controller: PlayerId| {
+            controller == player
+                || (!players::is_alive(state, controller)
+                    && leave_nodes.iter().all(|&(leaver, _)| leaver != controller))
+        };
 
         // Removed by position through the shared stack-removal authority rather
         // than by `retain`: a `retain` would drop several entries in one
@@ -4081,7 +4088,7 @@ fn remove_stack_objects_controlled_by_leaving_players(
         // reproduces both the count and the surviving entries' relative order.
         let mut abandoned_spell_ids = Vec::new();
         while let Some(idx) = state.stack.iter().position(|entry| {
-            super::stack::stack_object_controller(state, entry) == player
+            goes_with_player(state, super::stack::stack_object_controller(state, entry))
                 || super::stack::stack_display_controller(state, entry) == player
         }) {
             let removed = super::stack::remove_nonresolving_stack_entry_at(
@@ -4117,12 +4124,14 @@ fn remove_stack_objects_controlled_by_leaving_players(
             }
         }
 
-        // CR 800.4a fourth step + CR 608.2n: the instant or sorcery paused
+        // CR 800.4a fourth step + CR 608.2n + CR 608.3: the spell paused
         // mid-resolution is a card-represented object on the stack too (popped
         // from `state.stack`, so the sweep above cannot reach it). If the
         // leaver still controls it, it is exiled.
-        if let Some(resolving_spell) = super::stack::resolving_instant_or_sorcery_on_stack(state)
-            .filter(|entry| super::stack::stack_object_controller(state, entry) == player)
+        if let Some(resolving_spell) = super::stack::resolving_spell_on_stack(state)
+            .filter(|entry| {
+                goes_with_player(state, super::stack::stack_object_controller(state, entry))
+            })
             .map(|entry| entry.id)
         {
             move_object_for_player_left_game(state, resolving_spell, player, events);

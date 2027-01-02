@@ -223,3 +223,17 @@ fn pathlighter_counts_only_a_creature_with_an_adventure() {
     r.cast(bears).resolve();
     assert_eq!([giant, bears].map(|id| counters(&r, id)), [1, 0]);
 }
+
+/// CR 708.2: a manifested Lovestruck Beast is a 2/2 with no other characteristics, so it has no
+/// Adventure.
+#[test]
+fn pathlighter_ignores_the_adventure_of_a_face_down_card() {
+    let mut s = table();
+    let beast = card(&mut s, "Lovestruck Beast", Zone::Library);
+    let summons = card(&mut s, "Soul Summons", Zone::Hand);
+    s.add_creature_from_oracle(P0, "Mysterious Pathlighter", 2, 2, PATHLIGHTER);
+    let mut r = s.build();
+    r.cast(summons).resolve();
+    assert!(r.state().objects[&beast].face_down);
+    assert_eq!(counters(&r, beast), 0);
+}

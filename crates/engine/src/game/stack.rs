@@ -2869,9 +2869,14 @@ pub(crate) fn resolving_spell_is_still_on_the_stack(
 /// live stack entry is a new cast of it, not this resolution. Permanent spells
 /// (CR 608.3) keep their own paused-entry carrier and are not included.
 pub(super) fn resolving_instant_or_sorcery_on_stack(state: &GameState) -> Option<&StackEntry> {
+    resolving_spell_on_stack(state).filter(|entry| !is_permanent_spell(state, entry.id))
+}
+
+/// [`resolving_instant_or_sorcery_on_stack`], or the permanent spell (CR 608.3) that is being
+/// asked something before its permanent enters.
+pub(super) fn resolving_spell_on_stack(state: &GameState) -> Option<&StackEntry> {
     state.resolving_stack_entry.as_ref().filter(|entry| {
         matches!(entry.kind, StackEntryKind::Spell { .. })
-            && !is_permanent_spell(state, entry.id)
             && resolving_spell_presence(state, entry) == ResolvingSpellPresence::OnTheStack
     })
 }

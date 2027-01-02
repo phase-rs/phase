@@ -34469,6 +34469,9 @@ mod declared_group_binder_tests {
             FilterProp::NameMatchesAnyPermanent {
                 controller: Some(with.clone()),
             },
+            FilterProp::WasPlayed {
+                by: Some(with.clone()),
+            },
             FilterProp::WasCast {
                 zone: Some(Zone::Graveyard),
                 owner: Some(with),

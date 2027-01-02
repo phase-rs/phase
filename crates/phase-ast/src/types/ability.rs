@@ -12476,6 +12476,9 @@ pub(crate) fn filter_binds_player(
                         FilterProp::Owned { controller }
                         | FilterProp::WasCast { owner: Some(controller), .. }
                             if pred(controller)
+                    ) || matches!(prop,
+                        FilterProp::WasPlayed { by: Some(player) }
+                            if axis == PlayerBindingAxis::ControllerOrOwner && pred(player)
                     )
                 })
         }

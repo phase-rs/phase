@@ -1452,15 +1452,16 @@ pub(crate) fn zone_move_is_primitive_noop(
 
 /// CR 800.4b: an object that would enter under a departed player's control
 /// remains in its current zone. This is independent of the effect's controller,
-/// the card's owner, and the player performing its move.
+/// the card's owner, and the player performing its move. `entering_under` is the
+/// move's instructed player or, once there is an event, `filter::entry_controller`.
 fn entry_controller_has_left(
     state: &GameState,
     object: &GameObject,
     to: Zone,
-    controller_override: Option<PlayerId>,
+    entering_under: Option<PlayerId>,
 ) -> bool {
     to == Zone::Battlefield
-        && !crate::game::players::is_alive(state, controller_override.unwrap_or(object.controller))
+        && !crate::game::players::is_alive(state, entering_under.unwrap_or(object.controller))
 }
 
 /// CR 800.4b + CR 616.1: finish only the active logical owner's exact parked
@@ -13316,6 +13317,7 @@ fn deliver_replaced_batch_member(
         }),
         DeliveryAttachView::HostChecked(view) => view,
     };
+    let entering_under = crate::game::filter::entry_controller(state, &event);
     if let ProposedEvent::ZoneChange {
         object_id,
         from,
@@ -13348,7 +13350,7 @@ fn deliver_replaced_batch_member(
         if state
             .objects
             .get(&object_id)
-            .is_some_and(|object| entry_controller_has_left(state, object, to, ctrl_override))
+            .is_some_and(|object| entry_controller_has_left(state, object, to, entering_under))
         {
             return ZoneDeliveryResult::Done;
         }
