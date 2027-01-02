@@ -60,6 +60,7 @@ export function recommendedPassView(token: string, actor = 0): ViewerInteraction
 type PriorityWaitingFor = Extract<WaitingFor, { type: "Priority" }>;
 type GameOverWaitingFor = Extract<WaitingFor, { type: "GameOver" }>;
 type DeclareAttackersWaitingFor = Extract<WaitingFor, { type: "DeclareAttackers" }>;
+type DeclareBlockersWaitingFor = Extract<WaitingFor, { type: "DeclareBlockers" }>;
 type ManaPaymentWaitingFor = Extract<WaitingFor, { type: "ManaPayment" }>;
 type TargetSelectionWaitingFor = Extract<WaitingFor, { type: "TargetSelection" }>;
 type TriggerTargetSelectionWaitingFor = Extract<
@@ -101,6 +102,7 @@ type OpponentMayChoiceWaitingFor = Extract<WaitingFor, { type: "OpponentMayChoic
 type SearchChoiceWaitingFor = Extract<WaitingFor, { type: "SearchChoice" }>;
 type EffectZoneChoiceWaitingFor = Extract<WaitingFor, { type: "EffectZoneChoice" }>;
 type SeparatePilesPartitionWaitingFor = Extract<WaitingFor, { type: "SeparatePilesPartition" }>;
+type AuctionBidWaitingFor = Extract<WaitingFor, { type: "AuctionBid" }>;
 type SeparatePilesChoiceWaitingFor = Extract<WaitingFor, { type: "SeparatePilesChoice" }>;
 type LearnChoiceWaitingFor = Extract<WaitingFor, { type: "LearnChoice" }>;
 type EachPlayerCopyChosenWaitingFor = Extract<WaitingFor, { type: "EachPlayerCopyChosenSelection" }>;
@@ -262,6 +264,15 @@ export const declareAttackersWaitingForFactory = DeclareAttackersWaitingForFacto
   }),
 );
 
+class DeclareBlockersWaitingForFactory extends PlayerWaitingForFactory<DeclareBlockersWaitingFor> {}
+
+export const declareBlockersWaitingForFactory = DeclareBlockersWaitingForFactory.define(
+  (): DeclareBlockersWaitingFor => ({
+    type: "DeclareBlockers",
+    data: { player: 0, valid_blocker_ids: [], valid_block_targets: {} },
+  }),
+);
+
 export class ManaPaymentWaitingForFactory extends PlayerWaitingForFactory<ManaPaymentWaitingFor> {}
 
 export const manaPaymentWaitingForFactory = ManaPaymentWaitingForFactory.define((): ManaPaymentWaitingFor => ({
@@ -372,6 +383,22 @@ export const separatePilesPartitionWaitingForFactory =
       remaining_subjects: [],
       completed: [],
       chooser: { kind: "Seat", player: 0 },
+      source_id: 1,
+    },
+  }));
+
+export class AuctionBidWaitingForFactory extends PlayerWaitingForFactory<AuctionBidWaitingFor> {}
+
+export const auctionBidWaitingForFactory =
+  AuctionBidWaitingForFactory.define((): AuctionBidWaitingFor => ({
+    type: "AuctionBid",
+    data: {
+      player: 0,
+      controller: 0,
+      high: null,
+      raise: { kind: "Number", min: 0, max: 4294967295 },
+      outstanding: [],
+      bidders: [0, 1],
       source_id: 1,
     },
   }));
@@ -964,6 +991,10 @@ export class WaitingForVariantFactory extends Factory<WaitingFor, WaitingForTran
     return this.variant(declareAttackersWaitingForFactory.withData(data).build());
   }
 
+  declareBlockers(data: Partial<DeclareBlockersWaitingFor["data"]> = {}) {
+    return this.variant(declareBlockersWaitingForFactory.withData(data).build());
+  }
+
   resolutionOptionalPayment(
     data: Partial<ResolutionOptionalPaymentWaitingFor["data"]> = {},
   ) {
@@ -990,6 +1021,10 @@ export class WaitingForVariantFactory extends Factory<WaitingFor, WaitingForTran
 
   separatePilesPartition(data: Partial<SeparatePilesPartitionWaitingFor["data"]> = {}) {
     return this.variant(separatePilesPartitionWaitingForFactory.withData(data).build());
+  }
+
+  auctionBid(data: Partial<AuctionBidWaitingFor["data"]> = {}) {
+    return this.variant(auctionBidWaitingForFactory.withData(data).build());
   }
 
   separatePilesChoice(data: Partial<SeparatePilesChoiceWaitingFor["data"]> = {}) {
@@ -1354,6 +1389,10 @@ export class GameStateFactory extends Factory<GameState> {
     return this.waitingFor(waitingForFactory.declareAttackers(data).build());
   }
 
+  declareBlockers(data: Partial<DeclareBlockersWaitingFor["data"]> = {}) {
+    return this.waitingFor(waitingForFactory.declareBlockers(data).build());
+  }
+
   resolutionOptionalPayment(
     data: Partial<ResolutionOptionalPaymentWaitingFor["data"]> = {},
   ) {
@@ -1378,6 +1417,10 @@ export class GameStateFactory extends Factory<GameState> {
 
   separatePilesPartition(data: Partial<SeparatePilesPartitionWaitingFor["data"]> = {}) {
     return this.waitingFor(waitingForFactory.separatePilesPartition(data).build());
+  }
+
+  auctionBid(data: Partial<AuctionBidWaitingFor["data"]> = {}) {
+    return this.waitingFor(waitingForFactory.auctionBid(data).build());
   }
 
   separatePilesChoice(data: Partial<SeparatePilesChoiceWaitingFor["data"]> = {}) {

@@ -34,7 +34,7 @@ use crate::types::ability::{
     ChoiceType, ChosenGroupId, Comparator, ControllerRef, DamageChannel, DelayedTriggerCondition,
     DigRestOrder, DigRestRemainder, DigSource, Duration, Effect, EffectOutcomeSignal, EffectScope,
     FilterProp, InstructionJoin, LibraryPosition, MultiTargetSpec, PlayerFilter, PlayerScope,
-    QuantityExpr, QuantityRef, RepeatContinuation, ReturnResultId, SharedQuality,
+    PreventionAmount, QuantityExpr, QuantityRef, RepeatContinuation, ReturnResultId, SharedQuality,
     SharedQualityRelation, SiblingCondition, StaticCondition, SubAbilityLink, TapStateChange,
     TargetChoiceTiming, TargetFilter, TypedFilter,
 };
@@ -65,7 +65,7 @@ use super::lower::{
     gate_reflexive_rider_on_declined_optional_target, inherit_this_way_cause_from_antecedent,
     is_exile_until_hit_bottom_cleanup, is_land_enters_tapped_rider,
     is_linked_exile_cast_bottom_cleanup, is_stable_branch_amount, is_won_flip_count,
-    nest_whenever_this_turn_token_cleanup_delayed_trigger,
+    multi_target_for_distribute_among, nest_whenever_this_turn_token_cleanup_delayed_trigger,
     normalize_exile_until_hit_bottom_cleanup, normalize_linked_exile_cast_bottom_cleanup,
     order_source_damage_prevention_disabled_before_its_damage,
     parse_controlled_by_different_players_target_constraint,
@@ -741,6 +741,8 @@ pub(super) struct AssemblyEnv {
     /// U6-C1 arena. Maintained in lockstep with `defs`, and the SINGLE authority for
     /// node identity and provenance — see `Arena::prov_at`.
     arena: Arena,
+    player_choices: Vec<ChoiceCandidate>,
+    number_ranges: Vec<ChoiceCandidate>,
     /// "Look at the top N"-class antecedent (`Dig`/`Mill`/`RevealUntil`) — the
     /// node `RestDestination` / `DigFromAmong` continuations scan backward for.
     last_dig: Option<NodeRef>,
@@ -779,6 +781,18 @@ pub(super) struct AssemblyEnv {
     destroy_like_nodes: Vec<usize>,
     /// Every node already carrying a face-down profile (CR 708.2a spec antecedent).
     face_down_profile_nodes: Vec<usize>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ChoiceCandidate {
+    id: NodeId,
+    aggregate: Option<AggregateFunction>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ChosenNumberUse {
+    ChosenPlayer(u8),
+    LoneAdjacentRange,
 }
 
 /// Which antecedent a handler is binding to. Point selectors only (U6-C2);
@@ -1109,6 +1123,79 @@ impl AssemblyEnv {
         self.refresh(defs);
     }
 
+    fn register_choice(&mut self, id: NodeId, def: &AbilityDefinition) {
+        if let Effect::Choose { choice_type, .. } = &*def.effect {
+            let aggregate = match choice_type {
+                ChoiceType::Opponent {
+                    restriction: Some(filter),
+                    ..
+                } => chosen_number_selection_extremum(filter),
+                ChoiceType::Opponent {
+                    restriction: None, ..
+                }
+                | ChoiceType::Player { .. } => None,
+                ChoiceType::NumberRange { .. } => {
+                    let aggregate = (def.player_scope.is_none() && def.repeat_for.is_none())
+                        .then_some(AggregateFunction::Max);
+                    self.number_ranges.push(ChoiceCandidate { id, aggregate });
+                    return;
+                }
+                ChoiceType::CreatureType { .. }
+                | ChoiceType::Color { .. }
+                | ChoiceType::OddOrEven
+                | ChoiceType::BasicLandType
+                | ChoiceType::CardType { .. }
+                | ChoiceType::CardName { .. }
+                | ChoiceType::Labeled { .. }
+                | ChoiceType::LandType
+                | ChoiceType::CardPredicate { .. }
+                | ChoiceType::CardPredicateGuess { .. }
+                | ChoiceType::TwoColors
+                | ChoiceType::Word
+                | ChoiceType::Artist
+                | ChoiceType::Keyword { .. }
+                | ChoiceType::CounterKind { .. } => return,
+            };
+            self.player_choices.push(ChoiceCandidate { id, aggregate });
+        }
+    }
+
+    // CR 608.2c + CR 608.2d: choices are bound in the order their instructions resolve.
+    fn chosen_number(&self, usage: ChosenNumberUse) -> Option<QuantityRef> {
+        let candidate = match usage {
+            ChosenNumberUse::ChosenPlayer(index) => self.player_choices.get(usize::from(index))?,
+            ChosenNumberUse::LoneAdjacentRange => {
+                let [candidate] = self.number_ranges.as_slice() else {
+                    return None;
+                };
+                if Some(&candidate.id) != self.arena.order.last() {
+                    return None;
+                }
+                candidate
+            }
+        };
+        Some(QuantityRef::PlayerChosenNumber {
+            player: PlayerScope::AllPlayers {
+                aggregate: candidate.aggregate?,
+                exclude: None,
+            },
+        })
+    }
+
+    fn observe_continuation(
+        &mut self,
+        defs: &mut [AbilityDefinition],
+        where_x: super::lower::WhereXBinding<'_>,
+    ) {
+        self.observe(defs, None, NodeRole::ContinuationProduct);
+        apply_where_x_to_latest_def(defs, where_x);
+        if let (Some(&id), Some(def)) = (self.arena.order.last(), defs.last()) {
+            self.player_choices.pop_if(|candidate| candidate.id == id);
+            self.number_ranges.pop_if(|candidate| candidate.id == id);
+            self.register_choice(id, def);
+        }
+    }
+
     /// Recompute the role registries. Last match wins — these are "the most
     /// recent X", mirroring the backward scans they will eventually replace.
     fn refresh(&mut self, defs: &[AbilityDefinition]) {
@@ -1126,6 +1213,8 @@ impl AssemblyEnv {
         self.dig_or_reveal_until_nodes.clear();
         self.destroy_like_nodes.clear();
         self.face_down_profile_nodes.clear();
+        self.player_choices.clear();
+        self.number_ranges.clear();
 
         for (index, def) in defs.iter().enumerate() {
             // Provenance comes from the arena, keyed by IDENTITY — so a def that was
@@ -1136,6 +1225,7 @@ impl AssemblyEnv {
                 "`observe` syncs `order` to `defs` before `refresh`, so every index is live",
             );
             let node = NodeRef { index, provenance };
+            self.register_choice(self.arena.order[index], def);
 
             // CRITICAL (audit §5.1): register a conditional off the BUILT def's
             // `condition`, never off `ClauseIr::condition`. The `Emit` path
@@ -1722,34 +1812,15 @@ fn chosen_number_selection_extremum(filter: &PlayerFilter) -> Option<AggregateFu
 /// way reuses the `PlayerChosenNumber` scalar the restriction itself is built
 /// from instead of minting a resolution-scoped `PlayerScope::ChosenPlayer` whose
 /// only consumer would be this binding.
-fn bind_chosen_number_anaphor(def: &mut AbilityDefinition, prior: &[AbilityDefinition]) {
+fn bind_chosen_number_anaphor(def: &mut AbilityDefinition, env: &AssemblyEnv) {
     let Some(index) = scalar_recipient(&def.effect).and_then(chosen_player_anaphor_index) else {
         return;
     };
-    let mut player_choices = prior.iter().filter_map(|d| match &*d.effect {
-        Effect::Choose {
-            choice_type: choice_type @ (ChoiceType::Player { .. } | ChoiceType::Opponent { .. }),
-            ..
-        } => Some(choice_type),
-        _ => None,
-    });
-    let Some(ChoiceType::Opponent {
-        restriction: Some(restriction),
-        ..
-    }) = player_choices.nth(index as usize)
-    else {
-        return;
-    };
-    let Some(aggregate) = chosen_number_selection_extremum(restriction) else {
+    let Some(quantity) = env.chosen_number(ChosenNumberUse::ChosenPlayer(index)) else {
         return;
     };
     if let Some(amount) = scalar_amount_mut(def.effect.as_mut()) {
-        amount.rebind_event_context_amount(&QuantityRef::PlayerChosenNumber {
-            player: PlayerScope::AllPlayers {
-                aggregate,
-                exclude: None,
-            },
-        });
+        amount.rebind_event_context_amount(&quantity);
     }
 }
 
@@ -1767,29 +1838,12 @@ fn bind_chosen_number_anaphor(def: &mut AbilityDefinition, prior: &[AbilityDefin
 /// antecedent here. With one choice made, the maximum over all players is that
 /// number, whoever made it, also inside a "each player" iteration that rebinds
 /// the controller.
-fn bind_lone_chosen_number(def: &mut AbilityDefinition, prior: &[AbilityDefinition]) {
-    let mut number_choices = prior.iter().enumerate().filter(|(_, d)| {
-        matches!(
-            &*d.effect,
-            Effect::Choose {
-                choice_type: ChoiceType::NumberRange { .. },
-                ..
-            }
-        )
-    });
-    let (Some((index, choice)), None) = (number_choices.next(), number_choices.next()) else {
+fn bind_lone_chosen_number(def: &mut AbilityDefinition, env: &AssemblyEnv) {
+    let Some(quantity) = env.chosen_number(ChosenNumberUse::LoneAdjacentRange) else {
         return;
     };
-    if index + 1 != prior.len() || choice.player_scope.is_some() || choice.repeat_for.is_some() {
-        return;
-    }
     if let Some(count) = def.effect.count_expr_mut() {
-        count.rebind_event_context_amount(&QuantityRef::PlayerChosenNumber {
-            player: PlayerScope::AllPlayers {
-                aggregate: AggregateFunction::Max,
-                exclude: None,
-            },
-        });
+        count.rebind_event_context_amount(&quantity);
     }
 }
 
@@ -2556,6 +2610,53 @@ fn collective_token_rider(def: &AbilityDefinition) -> bool {
     }
 }
 
+/// CR 608.2c + CR 118.12: `greater` is the difference payment gated by the exact
+/// complement of `lesser`'s "less than or equal to" comparison.
+fn is_greater_difference_payment_branch(
+    lesser: &AbilityDefinition,
+    greater: &AbilityDefinition,
+) -> bool {
+    let (
+        None,
+        None,
+        Some(AbilityCondition::QuantityCheck {
+            lhs,
+            comparator: Comparator::LE,
+            rhs,
+        }),
+        Some(AbilityCondition::QuantityCheck {
+            lhs: greater_lhs,
+            comparator: Comparator::GT,
+            rhs: greater_rhs,
+        }),
+    ) = (
+        &lesser.sub_ability,
+        &lesser.else_ability,
+        &lesser.condition,
+        &greater.condition,
+    )
+    else {
+        return false;
+    };
+    lhs == greater_lhs
+        && rhs == greater_rhs
+        && matches!(
+            *greater.effect,
+            Effect::PayCost {
+                scale: Some(QuantityExpr::Difference { .. }),
+                ..
+            }
+        )
+}
+
+/// The "Then shuffle" both branches end with.
+fn find_shuffle_tail(def: &AbilityDefinition) -> Option<&AbilityDefinition> {
+    if matches!(*def.effect, Effect::Shuffle { .. }) {
+        return Some(def);
+    }
+    def.sub_ability.as_deref().and_then(find_shuffle_tail)
+}
+
 #[cfg(test)]
 pub(crate) fn assemble_effect_chain(ir: &EffectChainIr) -> AbilityDefinition {
     assemble_effect_chain_with_provenance(ir).value
@@ -2791,6 +2892,7 @@ fn optional_decline_exile_origin(
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -2989,6 +3091,31 @@ fn effect_acts_on_trigger_subject(effect: &Effect) -> bool {
         .any(|filter| matches!(filter, TargetFilter::TriggeringSource))
 }
 
+/// CR 608.2d: "you may" plus exactly one card from outside the game is a choice
+/// of zero or one card, so the card choice itself offers the decline and this
+/// clause needs no yes/no question. An "up to N" count already allows zero. An
+/// exact count above one keeps the question: "you may reveal exactly two cards"
+/// (Extrapolate the Impossible) never allows one.
+///
+/// A trigger's leading "you may" is stamped again after assembly (CR 603.5), so
+/// North Wind Avatar and Wizened Arbiter still ask first.
+fn fold_may_into_outside_game_choice(def: &mut AbilityDefinition) {
+    let Effect::SearchOutsideGame { count, .. } = &mut *def.effect else {
+        return;
+    };
+    let one = QuantityExpr::Fixed { value: 1 };
+    if !def.optional || !(count.is_up_to() || *count == one) {
+        return;
+    }
+    if *count == one {
+        *count = QuantityExpr::up_to(one);
+    }
+    def.optional = false;
+    def.optional_for = None;
+    // CR 608.2d: no gate opens, so no announcer exists.
+    def.optional_player = None;
+}
+
 pub(crate) fn assemble_effect_chain_with_provenance(
     ir: &EffectChainIr,
 ) -> crate::parser::oracle_ir::history_provenance::Lowered<AbilityDefinition> {
@@ -3108,8 +3235,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                         kind,
                         &env,
                     );
-                    env.observe(&defs, None, NodeRole::ContinuationProduct);
-                    apply_where_x_to_latest_def(&mut defs, clause_ir.where_x_binding());
+                    env.observe_continuation(&mut defs, clause_ir.where_x_binding());
                 }
                 true
             } else if let ClauseDisposition::Absorb { rider, kind } = &clause_ir.disposition {
@@ -3866,8 +3992,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 kind,
                 &env,
             );
-            env.observe(&defs, None, NodeRole::ContinuationProduct);
-            apply_where_x_to_latest_def(&mut defs, clause_ir.where_x_binding());
+            env.observe_continuation(&mut defs, clause_ir.where_x_binding());
         }
 
         // ── Build AbilityDefinition from ClauseIr ──
@@ -3942,9 +4067,9 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         // `EventContextAmount` consumers retain their ordinary meaning.
         // CR 608.2c + CR 101.4: bind a "that much … to them" pair back to the
         // number the earlier player selection was made by (Itazura).
-        bind_chosen_number_anaphor(&mut def, &defs);
+        bind_chosen_number_anaphor(&mut def, &env);
         // CR 608.2c: "choose a number …. Flip that many coins" (Yusri).
-        bind_lone_chosen_number(&mut def, &defs);
+        bind_lone_chosen_number(&mut def, &env);
         // CR 608.2c: "that player discards that many cards" (Dreamstealer).
         bind_opening_discard_to_event(&mut def, &defs);
         if let Some(prev) = defs.last() {
@@ -4140,10 +4265,6 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         if clause_ir.is_optional
             && !matches!(
                 &clause_ir.parsed.effect,
-                Effect::SearchOutsideGame { count, .. } if count.is_up_to()
-            )
-            && !matches!(
-                &clause_ir.parsed.effect,
                 Effect::GrantCastingPermission { .. }
             )
             && !is_lingering_cast_from_zone
@@ -4236,7 +4357,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             // The `optional_player.is_none()` conjunct is the PRECEDENCE guard:
             // never overwrite an announcer another producer already recorded.
             // Vacuous today — the only writers of this field are this block, the
-            // `SearchOutsideGame` clear below, the delayed wrap, and
+            // `SearchOutsideGame` fold below, the delayed wrap, and
             // `oracle_trigger::optional_player_from_effect_body`, which runs
             // AFTER assembly and is itself `is_none()`-guarded — so `def`
             // provably arrives here unstamped. Stated explicitly because the
@@ -4291,17 +4412,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                         .or_else(|| clause_ir.optional_player_actor.clone());
             }
         }
-        if matches!(
-            &clause_ir.parsed.effect,
-            Effect::SearchOutsideGame { count, .. } if count.is_up_to()
-        ) {
-            def.optional = false;
-            def.optional_for = None;
-            // CR 608.2d: no gate opens, so no announcer exists. Inert at runtime
-            // (`upfront_optional_gate` requires `ability.optional`) but a stray key
-            // here would land in `card-data.json` and break V7's acceptance diff.
-            def.optional_player = None;
-        }
+        fold_may_into_outside_game_choice(&mut def);
         if let Effect::Token {
             attack_requirement: Some(requirement),
             ..
@@ -5290,6 +5401,18 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             }
         }
 
+        if let Some(body) = current_defs.first_mut() {
+            if let Some(antecedent) =
+                env.resolve(&defs, AntecedentSelector::LastEmitted, None, OnMiss::Ignore)
+            {
+                restate_divided_prevention(
+                    body,
+                    &defs[antecedent],
+                    clause_ir.source.fragment().unwrap_or_default(),
+                );
+            }
+        }
+
         // CR 608.2c: this clause's definitions begin here. A nested delayed
         // payload relocation records exactly this range for the post-loop pass.
         let nest_base = defs.len();
@@ -5308,8 +5431,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 kind,
                 &env,
             );
-            env.observe(&defs, None, NodeRole::ContinuationProduct);
-            apply_where_x_to_latest_def(&mut defs, clause_ir.where_x_binding());
+            env.observe_continuation(&mut defs, clause_ir.where_x_binding());
         }
 
         // CR 603.7: a continuation of an open delayed payload resolves when the
@@ -5652,6 +5774,15 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 chain = prev;
                 continue;
             }
+            // CR 608.2c + CR 707.5: "If it's greater" is the other branch of
+            // the preceding comparison, not a later step that compares again
+            // after the card has entered (possibly as a copy).
+            if is_greater_difference_payment_branch(&prev, &chain) {
+                prev.sub_ability = find_shuffle_tail(&chain).map(|tail| Box::new(tail.clone()));
+                prev.else_ability = Some(Box::new(chain));
+                chain = prev;
+                continue;
+            }
             // CR 608.2c: an independent sentence after an if/otherwise choice
             // resolves after either branch (for example, Wedding Announcement's
             // three-counter transform also follows its Human-token branch).
@@ -5941,13 +6072,6 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // with ~" pick as the host's last chosen card (Koh, the Face Stealer).
     append_remember_card_to_standalone_exiled_choice(&mut result);
     fold_search_choose_type_conditional_destination(&mut result);
-    if matches!(
-        &*result.effect,
-        Effect::SearchOutsideGame { count, .. } if count.is_up_to()
-    ) {
-        result.optional = false;
-        result.optional_for = None;
-    }
 
     // CR 608.2c: the final tree must prove a multiplayer reveal for the
     // "card revealed by the other player" reader.
@@ -6420,6 +6544,52 @@ fn bind_instead_body_to_antecedent(body: &mut AbilityDefinition, antecedent: &Ab
     }
 }
 
+/// CR 608.2c + CR 702.33g: "prevent the next 6 damage this way instead" (Pollen
+/// Remedy) restates the divided prevention before it with a new amount, so the
+/// override declares its own targets and division.
+fn restate_divided_prevention(
+    body: &mut AbilityDefinition,
+    antecedent: &AbilityDefinition,
+    source: &str,
+) {
+    if body.condition != Some(AbilityCondition::AdditionalCostPaidInstead)
+        || antecedent.distribute.is_none()
+    {
+        return;
+    }
+    let Effect::PreventDamage {
+        amount: amount @ PreventionAmount::Next(n),
+        amount_dynamic: None,
+        ..
+    } = body.effect.as_ref()
+    else {
+        return;
+    };
+    if !scan_contains_phrase(&source.to_lowercase(), "damage this way") {
+        return;
+    }
+    let (restated, Ok(value)) = (*amount, i32::try_from(*n)) else {
+        return;
+    };
+    let mut effect = antecedent.effect.clone();
+    let Effect::PreventDamage {
+        amount,
+        amount_dynamic,
+        ..
+    } = effect.as_mut()
+    else {
+        return;
+    };
+    *amount = restated;
+    *amount_dynamic = None;
+    body.effect = effect;
+    body.distribute = antecedent.distribute.clone();
+    body.target_choice_timing = antecedent.target_choice_timing;
+    body.multi_target = Some(multi_target_for_distribute_among(&QuantityExpr::Fixed {
+        value,
+    }));
+}
+
 /// CR 608.2c + CR 614.15: a bounded move ("return up to two ...") and a mass move
 /// ("return all ...") are the same instruction with a different count when everything
 /// else about the move is equal (Haunting Voyage). The override brings its own count
@@ -6638,6 +6808,7 @@ fn bind_instruction_amount_reader(def: &mut AbilityDefinition, id: ReturnResultI
 #[cfg(test)]
 mod arena_tests {
     use super::*;
+    use crate::parser::oracle_effect::lower::WhereXBinding;
     use crate::parser::oracle_effect::parse_effect_chain_ir;
     use crate::parser::oracle_ir::ast::parsed_clause;
     use crate::parser::oracle_ir::effect_chain::{
@@ -6647,9 +6818,12 @@ mod arena_tests {
     #[cfg(feature = "cli")]
     use crate::types::ability::OpponentMayScope;
     use crate::types::ability::{
-        AttachmentReferent, CastVariantPaid, DelayedTriggerCondition, FilterProp,
-        LibraryInstructionActor, ObjectScope, ReplacementDefinition, TargetFilter, TypeFilter,
+        AttachmentReferent, CastVariantPaid, CoinFlipCall, CoinFlipRun, DelayedTriggerCondition,
+        FilterProp, LibraryInstructionActor, NumberDistinctness, ObjectScope,
+        PlayerChoiceDistinctness, PlayerRelation, ReplacementDefinition, TargetFilter,
+        TargetSelectionMode, TypeFilter,
     };
+    use crate::types::counter::CounterType;
     use crate::types::phase::Phase;
     use crate::types::replacements::ReplacementEvent;
     use crate::types::zones::EtbTapState;
@@ -7378,6 +7552,740 @@ mod arena_tests {
             in_trigger: false,
             repeat_until: None,
             injected_color_choice: InjectedColorChoice::Permitted,
+        }
+    }
+
+    fn choice_effect(choice_type: ChoiceType) -> Effect {
+        Effect::Choose {
+            choice_type,
+            chooser: ControllerRef::You,
+            persist: false,
+            selection: TargetSelectionMode::Chosen,
+        }
+    }
+
+    fn number_choice() -> Effect {
+        choice_effect(ChoiceType::NumberRange {
+            min: 1,
+            max: Some(5),
+            distinctness: NumberDistinctness::Repeatable,
+        })
+    }
+
+    fn chosen_ref(aggregate: AggregateFunction) -> QuantityRef {
+        QuantityRef::PlayerChosenNumber {
+            player: PlayerScope::AllPlayers {
+                aggregate,
+                exclude: None,
+            },
+        }
+    }
+
+    fn opponent_choice(aggregate: AggregateFunction, comparator: Comparator) -> Effect {
+        choice_effect(ChoiceType::Opponent {
+            restriction: Some(Box::new(PlayerFilter::PlayerAttribute {
+                relation: PlayerRelation::Opponent,
+                attr: Box::new(QuantityRef::PlayerChosenNumber {
+                    player: PlayerScope::ScopedPlayer,
+                }),
+                comparator,
+                value: Box::new(QuantityExpr::Ref {
+                    qty: chosen_ref(aggregate),
+                }),
+            })),
+            distinctness: PlayerChoiceDistinctness::Independent,
+        })
+    }
+
+    fn flip_reader() -> Effect {
+        Effect::FlipCoins {
+            flips: CoinFlipRun::Exactly {
+                count: QuantityExpr::Ref {
+                    qty: QuantityRef::EventContextAmount,
+                },
+                call: CoinFlipCall::Called,
+            },
+            win_effect: None,
+            lose_effect: None,
+            flipper: TargetFilter::Controller,
+        }
+    }
+
+    fn choice_reader(index: u8) -> Effect {
+        Effect::GainLife {
+            amount: QuantityExpr::Ref {
+                qty: QuantityRef::EventContextAmount,
+            },
+            player: TargetFilter::Typed(TypedFilter {
+                controller: Some(ControllerRef::ChosenPlayer { index }),
+                ..Default::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn chosen_number_ordinal_precedes_adjacent_range_fallback() {
+        for (index, expected) in [(0, AggregateFunction::Min), (1, AggregateFunction::Max)] {
+            let mut builder = ClauseIrBuilder::new("choice");
+            for effect in [
+                opponent_choice(AggregateFunction::Min, Comparator::EQ),
+                number_choice(),
+                choice_reader(index),
+            ] {
+                emitted_clause(
+                    &mut builder,
+                    "choice",
+                    effect,
+                    Some(ClauseBoundary::Sentence),
+                );
+            }
+            let root = assemble_effect_chain(&chain_ir(builder.finish(), AbilityKind::Spell));
+            let nodes: Vec<_> =
+                std::iter::successors(Some(&root), |node| node.sub_ability.as_deref()).collect();
+            assert!(matches!(
+                &*nodes[0].effect,
+                Effect::Choose {
+                    choice_type: ChoiceType::Opponent { .. },
+                    ..
+                }
+            ));
+            assert!(matches!(
+                &*nodes[1].effect,
+                Effect::Choose {
+                    choice_type: ChoiceType::NumberRange { .. },
+                    ..
+                }
+            ));
+            assert_eq!(
+                *nodes[2].effect,
+                Effect::GainLife {
+                    amount: QuantityExpr::Ref {
+                        qty: chosen_ref(expected)
+                    },
+                    player: TargetFilter::Typed(TypedFilter {
+                        controller: Some(ControllerRef::ChosenPlayer { index }),
+                        ..Default::default()
+                    }),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn chosen_player_ordinals_include_unrestricted_choices_in_assembly() {
+        for (index, expected) in [
+            (0, None),
+            (1, Some(AggregateFunction::Min)),
+            (2, None),
+            (3, Some(AggregateFunction::Max)),
+            (4, None),
+        ] {
+            let mut builder = ClauseIrBuilder::new("choice reader");
+            for effect in [
+                choice_effect(ChoiceType::Player {
+                    distinctness: PlayerChoiceDistinctness::Independent,
+                }),
+                opponent_choice(AggregateFunction::Min, Comparator::EQ),
+                shuffle_effect(),
+                choice_effect(ChoiceType::Opponent {
+                    restriction: None,
+                    distinctness: PlayerChoiceDistinctness::Independent,
+                }),
+                opponent_choice(AggregateFunction::Max, Comparator::EQ),
+                choice_reader(index),
+            ] {
+                emitted_clause(
+                    &mut builder,
+                    "choice",
+                    effect,
+                    Some(ClauseBoundary::Sentence),
+                );
+            }
+            let root = assemble_effect_chain(&chain_ir(builder.finish(), AbilityKind::Spell));
+            let nodes: Vec<_> =
+                std::iter::successors(Some(&root), |node| node.sub_ability.as_deref()).collect();
+            assert_eq!(nodes.len(), 6);
+            assert!(matches!(
+                &*nodes[1].effect,
+                Effect::Choose {
+                    choice_type: ChoiceType::Opponent {
+                        restriction: Some(_),
+                        ..
+                    },
+                    ..
+                }
+            ));
+            assert!(matches!(
+                &*nodes[4].effect,
+                Effect::Choose {
+                    choice_type: ChoiceType::Opponent {
+                        restriction: Some(_),
+                        ..
+                    },
+                    ..
+                }
+            ));
+            let Effect::GainLife { amount, player } = &*nodes[5].effect else {
+                panic!("reader must remain live")
+            };
+            let Effect::GainLife {
+                player: expected_player,
+                ..
+            } = choice_reader(index)
+            else {
+                unreachable!()
+            };
+            assert_eq!(*player, expected_player);
+            assert_eq!(
+                *amount,
+                QuantityExpr::Ref {
+                    qty: expected.map_or(QuantityRef::EventContextAmount, chosen_ref)
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn choice_registry_tracks_holes_and_live_identity() {
+        let mut defs: Vec<_> = [
+            choice_effect(ChoiceType::Player {
+                distinctness: PlayerChoiceDistinctness::Independent,
+            }),
+            opponent_choice(AggregateFunction::Min, Comparator::EQ),
+            opponent_choice(AggregateFunction::Max, Comparator::EQ),
+        ]
+        .into_iter()
+        .map(|effect| AbilityDefinition::new(AbilityKind::Spell, effect))
+        .collect();
+        let mut env = AssemblyEnv::default();
+        env.observe(&defs, None, NodeRole::Primary);
+        assert!(env
+            .chosen_number(ChosenNumberUse::ChosenPlayer(0))
+            .is_none());
+        assert_eq!(
+            env.chosen_number(ChosenNumberUse::ChosenPlayer(1)),
+            Some(chosen_ref(AggregateFunction::Min))
+        );
+        assert_eq!(
+            env.chosen_number(ChosenNumberUse::ChosenPlayer(2)),
+            Some(chosen_ref(AggregateFunction::Max))
+        );
+        let id = env.arena.remove_at(1);
+        let removed = defs.remove(1);
+        let parent = env.arena.id_at(0).unwrap();
+        defs[0].sub_ability = Some(Box::new(removed));
+        env.arena.absorb(id, parent);
+        env.observe(&defs, None, NodeRole::Primary);
+        env.arena.assert_mirrors(&defs);
+        assert_eq!(
+            env.chosen_number(ChosenNumberUse::ChosenPlayer(1)),
+            Some(chosen_ref(AggregateFunction::Max))
+        );
+    }
+
+    #[test]
+    fn reinstated_choice_keeps_identity_at_its_new_ordinal() {
+        let mut defs: Vec<_> = [
+            opponent_choice(AggregateFunction::Min, Comparator::EQ),
+            opponent_choice(AggregateFunction::Max, Comparator::EQ),
+        ]
+        .into_iter()
+        .map(|effect| AbilityDefinition::new(AbilityKind::Spell, effect))
+        .collect();
+        let mut env = AssemblyEnv::default();
+        env.observe(&defs, None, NodeRole::Primary);
+        let id = env.arena.remove_at(0);
+        let moved = defs.remove(0);
+        defs.push(moved);
+        env.arena.reinstate(id);
+        env.observe(&defs, None, NodeRole::Primary);
+        env.arena.assert_mirrors(&defs);
+        assert_eq!(env.arena.id_at(1), Some(id));
+        assert_eq!(
+            env.chosen_number(ChosenNumberUse::ChosenPlayer(0)),
+            Some(chosen_ref(AggregateFunction::Max))
+        );
+        assert_eq!(
+            env.chosen_number(ChosenNumberUse::ChosenPlayer(1)),
+            Some(chosen_ref(AggregateFunction::Min))
+        );
+    }
+
+    #[test]
+    fn lone_range_requires_unique_live_adjacent_eligible_choice() {
+        let make_def = |effect| AbilityDefinition::new(AbilityKind::Spell, effect);
+        let mut env = AssemblyEnv::default();
+        let mut defs = vec![make_def(number_choice())];
+        env.observe(&defs, None, NodeRole::Primary);
+        assert_eq!(
+            env.chosen_number(ChosenNumberUse::LoneAdjacentRange),
+            Some(chosen_ref(AggregateFunction::Max))
+        );
+        defs.push(make_def(shuffle_effect()));
+        env.observe(&defs, None, NodeRole::Primary);
+        assert!(env
+            .chosen_number(ChosenNumberUse::LoneAdjacentRange)
+            .is_none());
+        let tail = env.arena.remove_at(1);
+        let removed = defs.remove(1);
+        defs[0].sub_ability = Some(Box::new(removed));
+        env.arena.absorb(tail, env.arena.id_at(0).unwrap());
+        env.observe(&defs, None, NodeRole::Primary);
+        defs.push(make_def(number_choice()));
+        env.observe(&defs, None, NodeRole::Primary);
+        assert!(env
+            .chosen_number(ChosenNumberUse::LoneAdjacentRange)
+            .is_none());
+        defs[0].player_scope = Some(PlayerFilter::Controller);
+        env.observe(&defs, None, NodeRole::Primary);
+        assert!(env
+            .chosen_number(ChosenNumberUse::LoneAdjacentRange)
+            .is_none());
+        let first = env.arena.remove_at(0);
+        let removed = defs.remove(0);
+        let survivor = env.arena.id_at(0).unwrap();
+        defs[0].sub_ability = Some(Box::new(removed));
+        env.arena.absorb(first, survivor);
+        env.observe(&defs, None, NodeRole::Primary);
+        env.arena.assert_mirrors(&defs);
+        assert_eq!(
+            env.chosen_number(ChosenNumberUse::LoneAdjacentRange),
+            Some(chosen_ref(AggregateFunction::Max))
+        );
+        defs[0].repeat_for = Some(QuantityExpr::Fixed { value: 2 });
+        env.observe(&defs, None, NodeRole::Primary);
+        assert!(env
+            .chosen_number(ChosenNumberUse::LoneAdjacentRange)
+            .is_none());
+    }
+
+    #[test]
+    fn continuation_where_x_refreshes_choice_proof() {
+        for followup in [false, true] {
+            for rewrite in [false, true] {
+                let mut builder = ClauseIrBuilder::new("choice continuation reader");
+                builder
+                    .clause(
+                        "choice",
+                        parsed_clause(opponent_choice(AggregateFunction::Min, Comparator::EQ)),
+                        Some(ClauseBoundary::Sentence),
+                        ClauseDisposition::Emit {
+                            followup: None,
+                            intrinsic: None,
+                        },
+                    )
+                    .condition(Some(AbilityCondition::QuantityCheck {
+                        lhs: QuantityExpr::Ref {
+                            qty: QuantityRef::Variable { name: "X".into() },
+                        },
+                        comparator: Comparator::GE,
+                        rhs: QuantityExpr::Fixed { value: 1 },
+                    }))
+                    .push();
+                let continuation = Some(ContinuationAst::SelfCostKeywordCostClarification);
+                let expression = rewrite.then(|| "an unsupported quantity".to_string());
+                if !followup {
+                    builder
+                        .clause(
+                            "continuation",
+                            parsed_clause(shuffle_effect()),
+                            Some(ClauseBoundary::Sentence),
+                            ClauseDisposition::Continue {
+                                continuation: continuation.clone(),
+                            },
+                        )
+                        .where_x_expression(expression.clone())
+                        .push();
+                }
+                builder
+                    .clause(
+                        "reader",
+                        parsed_clause(choice_reader(0)),
+                        None,
+                        ClauseDisposition::Emit {
+                            followup: if followup { continuation } else { None },
+                            intrinsic: None,
+                        },
+                    )
+                    .where_x_expression(if followup { expression } else { None })
+                    .push();
+                let root = assemble_effect_chain(&chain_ir(builder.finish(), AbilityKind::Spell));
+                let reader = root.sub_ability.as_deref().expect("reader remains live");
+                if rewrite {
+                    assert!(
+                        matches!(&*root.effect, Effect::Unimplemented { name, .. } if name == "where_x_binding")
+                    );
+                } else {
+                    assert!(matches!(
+                        &*root.effect,
+                        Effect::Choose {
+                            choice_type: ChoiceType::Opponent { .. },
+                            ..
+                        }
+                    ));
+                }
+                let Effect::GainLife { amount, player } = &*reader.effect else {
+                    panic!("reader must remain GainLife")
+                };
+                let Effect::GainLife {
+                    player: expected_player,
+                    ..
+                } = choice_reader(0)
+                else {
+                    unreachable!()
+                };
+                assert_eq!(*player, expected_player);
+                assert_eq!(
+                    *amount,
+                    QuantityExpr::Ref {
+                        qty: if rewrite {
+                            QuantityRef::EventContextAmount
+                        } else {
+                            chosen_ref(AggregateFunction::Min)
+                        }
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn player_choice_guards_preserve_unproved_amounts() {
+        let mut bad_attr = opponent_choice(AggregateFunction::Min, Comparator::EQ);
+        let Effect::Choose {
+            choice_type:
+                ChoiceType::Opponent {
+                    restriction: Some(filter),
+                    ..
+                },
+            ..
+        } = &mut bad_attr
+        else {
+            unreachable!()
+        };
+        let PlayerFilter::PlayerAttribute { attr, .. } = filter.as_mut() else {
+            unreachable!()
+        };
+        **attr = QuantityRef::EventContextAmount;
+        let mut bad_rhs = opponent_choice(AggregateFunction::Min, Comparator::EQ);
+        let Effect::Choose {
+            choice_type:
+                ChoiceType::Opponent {
+                    restriction: Some(filter),
+                    ..
+                },
+            ..
+        } = &mut bad_rhs
+        else {
+            unreachable!()
+        };
+        let PlayerFilter::PlayerAttribute { value, .. } = filter.as_mut() else {
+            unreachable!()
+        };
+        **value = QuantityExpr::Fixed { value: 1 };
+        let mut excluded = opponent_choice(AggregateFunction::Min, Comparator::EQ);
+        let Effect::Choose {
+            choice_type:
+                ChoiceType::Opponent {
+                    restriction: Some(filter),
+                    ..
+                },
+            ..
+        } = &mut excluded
+        else {
+            unreachable!()
+        };
+        let PlayerFilter::PlayerAttribute { value, .. } = filter.as_mut() else {
+            unreachable!()
+        };
+        **value = QuantityExpr::Ref {
+            qty: QuantityRef::PlayerChosenNumber {
+                player: PlayerScope::AllPlayers {
+                    aggregate: AggregateFunction::Min,
+                    exclude: Some(Box::new(PlayerScope::Controller)),
+                },
+            },
+        };
+        for bad in [
+            choice_effect(ChoiceType::Player {
+                distinctness: PlayerChoiceDistinctness::Independent,
+            }),
+            choice_effect(ChoiceType::Opponent {
+                restriction: None,
+                distinctness: PlayerChoiceDistinctness::Independent,
+            }),
+            opponent_choice(AggregateFunction::Min, Comparator::NE),
+            bad_attr,
+            bad_rhs,
+            excluded,
+        ] {
+            let defs = vec![
+                AbilityDefinition::new(AbilityKind::Spell, bad),
+                AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    opponent_choice(AggregateFunction::Max, Comparator::EQ),
+                ),
+            ];
+            let mut env = AssemblyEnv::default();
+            env.observe(&defs, None, NodeRole::Primary);
+            assert_eq!(
+                env.chosen_number(ChosenNumberUse::ChosenPlayer(1)),
+                Some(chosen_ref(AggregateFunction::Max))
+            );
+            for index in [0, 2] {
+                let mut reader = AbilityDefinition::new(AbilityKind::Spell, choice_reader(index));
+                let expected = reader.effect.clone();
+                bind_chosen_number_anaphor(&mut reader, &env);
+                assert_eq!(reader.effect, expected);
+            }
+            let mut fixed = AbilityDefinition::new(AbilityKind::Spell, choice_reader(1));
+            if let Effect::GainLife { amount, .. } = fixed.effect.as_mut() {
+                *amount = QuantityExpr::Fixed { value: 7 };
+            }
+            let expected = fixed.effect.clone();
+            bind_chosen_number_anaphor(&mut fixed, &env);
+            assert_eq!(fixed.effect, expected);
+        }
+    }
+
+    #[test]
+    fn number_range_binds_flip_count_in_assembly_only_when_adjacent_and_unique() {
+        for (choices, expected) in [
+            (vec![number_choice()], Some(AggregateFunction::Max)),
+            (
+                vec![
+                    choice_effect(ChoiceType::Player {
+                        distinctness: PlayerChoiceDistinctness::Independent,
+                    }),
+                    number_choice(),
+                ],
+                Some(AggregateFunction::Max),
+            ),
+            (vec![number_choice(), number_choice()], None),
+            (vec![number_choice(), shuffle_effect()], None),
+            (vec![], None),
+        ] {
+            let mut builder = ClauseIrBuilder::new("choice flip");
+            for effect in &choices {
+                emitted_clause(
+                    &mut builder,
+                    "choice",
+                    effect.clone(),
+                    Some(ClauseBoundary::Sentence),
+                );
+            }
+            emitted_clause(&mut builder, "flip", flip_reader(), None);
+            let root = assemble_effect_chain(&chain_ir(builder.finish(), AbilityKind::Spell));
+            let nodes: Vec<_> =
+                std::iter::successors(Some(&root), |node| node.sub_ability.as_deref()).collect();
+            assert_eq!(nodes.len(), choices.len() + 1);
+            for (node, mut effect) in nodes.iter().zip(choices) {
+                if let Effect::Choose {
+                    choice_type: ChoiceType::NumberRange { .. },
+                    persist,
+                    ..
+                } = &mut effect
+                {
+                    *persist = expected.is_some();
+                }
+                assert_eq!(*node.effect, effect);
+            }
+            let Effect::FlipCoins {
+                flips: CoinFlipRun::Exactly { count, .. },
+                ..
+            } = &*nodes.last().unwrap().effect
+            else {
+                panic!("flip must remain live")
+            };
+            assert_eq!(
+                *count,
+                QuantityExpr::Ref {
+                    qty: expected.map_or(QuantityRef::EventContextAmount, chosen_ref)
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn earlier_scoped_or_repeated_number_still_prevents_lone_range_binding() {
+        for repeated in [false, true] {
+            for second_choice in [false, true] {
+                let mut builder = ClauseIrBuilder::new("first second flip");
+                builder
+                    .clause(
+                        "first",
+                        parsed_clause(number_choice()),
+                        Some(ClauseBoundary::Sentence),
+                        ClauseDisposition::Emit {
+                            followup: None,
+                            intrinsic: None,
+                        },
+                    )
+                    .player_scope((!repeated).then_some(PlayerFilter::Controller))
+                    .repeat_for(
+                        repeated.then(|| RepeatCount::sequential(QuantityExpr::Fixed { value: 2 })),
+                    )
+                    .push();
+                if second_choice {
+                    emitted_clause(
+                        &mut builder,
+                        "second",
+                        number_choice(),
+                        Some(ClauseBoundary::Sentence),
+                    );
+                }
+                emitted_clause(&mut builder, "flip", flip_reader(), None);
+                let root = assemble_effect_chain(&chain_ir(builder.finish(), AbilityKind::Spell));
+                let nodes: Vec<_> =
+                    std::iter::successors(Some(&root), |node| node.sub_ability.as_deref())
+                        .collect();
+                assert_eq!(nodes.len(), usize::from(second_choice) + 2);
+                for node in &nodes[..nodes.len() - 1] {
+                    assert_eq!(*node.effect, number_choice());
+                }
+                assert_eq!(
+                    root.player_scope,
+                    (!repeated).then_some(PlayerFilter::Controller)
+                );
+                assert_eq!(
+                    root.repeat_for,
+                    repeated.then_some(QuantityExpr::Fixed { value: 2 })
+                );
+                if second_choice {
+                    assert!(nodes[1].player_scope.is_none());
+                    assert!(nodes[1].repeat_for.is_none());
+                }
+                assert_eq!(*nodes.last().unwrap().effect, flip_reader());
+            }
+        }
+    }
+
+    #[test]
+    fn continuation_rebinds_repeated_choice_in_place_without_registering_proof() {
+        let mut defs = vec![AbilityDefinition::new(AbilityKind::Spell, number_choice())];
+        let mut env = AssemblyEnv::default();
+        env.observe(&defs, None, NodeRole::Primary);
+        assert_eq!(
+            env.chosen_number(ChosenNumberUse::LoneAdjacentRange),
+            Some(chosen_ref(AggregateFunction::Max))
+        );
+        defs[0].repeat_for = Some(QuantityExpr::Ref {
+            qty: QuantityRef::Variable { name: "X".into() },
+        });
+        env.observe(&defs, None, NodeRole::Primary);
+        let id = env.arena.id_at(0).unwrap();
+        assert!(env
+            .chosen_number(ChosenNumberUse::LoneAdjacentRange)
+            .is_none());
+        env.observe_continuation(&mut defs, WhereXBinding::bare(Some("the result")));
+        env.arena.assert_mirrors(&defs);
+        assert_eq!(env.arena.id_at(0), Some(id));
+        assert!(matches!(
+            &*defs[0].effect,
+            Effect::Choose {
+                choice_type: ChoiceType::NumberRange { .. },
+                ..
+            }
+        ));
+        assert_eq!(
+            defs[0].repeat_for,
+            Some(QuantityExpr::Ref {
+                qty: QuantityRef::EventContextAmount
+            })
+        );
+        assert_eq!(env.number_ranges.len(), 1);
+        assert_eq!(env.number_ranges[0].id, id);
+        assert!(env
+            .chosen_number(ChosenNumberUse::LoneAdjacentRange)
+            .is_none());
+        let mut reader = AbilityDefinition::new(AbilityKind::Spell, flip_reader());
+        bind_lone_chosen_number(&mut reader, &env);
+        assert_eq!(*reader.effect, flip_reader());
+    }
+
+    #[test]
+    fn intrinsic_where_x_rewrites_appended_counter_before_next_reader() {
+        let token_ir = parse_effect_chain_ir(
+            "Create a 1/1 green Insect creature token.",
+            AbilityKind::Spell,
+            &mut Default::default(),
+        );
+        let token = token_ir.clauses[0].parsed.effect.clone();
+        assert!(matches!(token, Effect::Token { .. }));
+        for rewrite in [false, true] {
+            let mut builder = ClauseIrBuilder::new("choice token reader");
+            emitted_clause(
+                &mut builder,
+                "choice",
+                opponent_choice(AggregateFunction::Min, Comparator::EQ),
+                Some(ClauseBoundary::Sentence),
+            );
+            builder
+                .clause(
+                    "token",
+                    parsed_clause(token.clone()),
+                    Some(ClauseBoundary::Sentence),
+                    ClauseDisposition::Emit {
+                        followup: None,
+                        intrinsic: Some(ContinuationAst::TokenEntersWithCounters {
+                            counter_type: CounterType::Plus1Plus1,
+                            count: QuantityExpr::Ref {
+                                qty: QuantityRef::Variable { name: "X".into() },
+                            },
+                        }),
+                    },
+                )
+                .where_x_expression(rewrite.then(|| "an unsupported quantity".to_string()))
+                .push();
+            emitted_clause(&mut builder, "reader", choice_reader(0), None);
+            let root = assemble_effect_chain(&chain_ir(builder.finish(), AbilityKind::Spell));
+            assert!(matches!(
+                &*root.effect,
+                Effect::Choose {
+                    choice_type: ChoiceType::Opponent { .. },
+                    ..
+                }
+            ));
+            let token_node = root.sub_ability.as_deref().unwrap();
+            if rewrite {
+                assert!(
+                    matches!(&*token_node.effect, Effect::Unimplemented { name, .. } if name == "where_x_binding")
+                );
+            } else {
+                let Effect::Token {
+                    enter_with_counters,
+                    ..
+                } = &*token_node.effect
+                else {
+                    panic!("token must remain live")
+                };
+                assert_eq!(
+                    enter_with_counters,
+                    &vec![(
+                        CounterType::Plus1Plus1,
+                        QuantityExpr::Ref {
+                            qty: QuantityRef::Variable { name: "X".into() }
+                        }
+                    )]
+                );
+            }
+            let reader = token_node.sub_ability.as_deref().unwrap();
+            let Effect::GainLife { amount, player } = &*reader.effect else {
+                panic!("reader must remain live")
+            };
+            let Effect::GainLife {
+                player: expected, ..
+            } = choice_reader(0)
+            else {
+                unreachable!()
+            };
+            assert_eq!(*player, expected);
+            assert_eq!(
+                *amount,
+                QuantityExpr::Ref {
+                    qty: chosen_ref(AggregateFunction::Min)
+                }
+            );
         }
     }
 
@@ -9042,6 +9950,53 @@ mod arena_tests {
             Effect::GenericEffect { target: None, .. }
         ));
         assert_eq!(chain_nodes(base).len(), 4);
+    }
+
+    #[test]
+    fn paid_instead_restates_only_a_divided_prevention() {
+        let instant = |name: &str, text: &str| {
+            crate::parser::oracle::parse_oracle_text(text, name, &[], &["Instant".into()], &[])
+        };
+        let pollen = instant(
+            "Pollen Remedy",
+            "Kicker—Sacrifice a land. (You may sacrifice a land in addition to any other costs as you cast this spell.)\nPrevent the next 3 damage that would be dealt this turn to any number of targets, divided as you choose. If this spell was kicked, prevent the next 6 damage this way instead.",
+        );
+        let base = &pollen.abilities[0];
+        let kicked = base.sub_ability.as_deref().unwrap();
+        assert_eq!(
+            kicked.condition,
+            Some(AbilityCondition::AdditionalCostPaidInstead)
+        );
+        let mut restated = base.effect.clone();
+        let Effect::PreventDamage { amount, .. } = restated.as_mut() else {
+            panic!("expected a prevention, got {:?}", base.effect);
+        };
+        assert_eq!(*amount, PreventionAmount::Next(3));
+        *amount = PreventionAmount::Next(6);
+        assert_eq!(kicked.effect, restated);
+        assert_eq!(base.multi_target, Some(MultiTargetSpec::fixed(0, 3)));
+        assert_eq!(kicked.multi_target, Some(MultiTargetSpec::fixed(0, 6)));
+        assert!(base.distribute.is_some());
+        assert_eq!(kicked.distribute, base.distribute);
+
+        let orim = instant(
+            "Orim's Touch",
+            "Kicker {1} (You may pay an additional {1} as you cast this spell.)\nPrevent the next 2 damage that would be dealt to any target this turn. If this spell was kicked, prevent the next 4 damage that would be dealt to that permanent or player this turn instead.",
+        );
+        let kicked = orim.abilities[0].sub_ability.as_deref().unwrap();
+        assert_eq!(
+            kicked.condition,
+            Some(AbilityCondition::AdditionalCostPaidInstead)
+        );
+        assert!(matches!(
+            kicked.effect.as_ref(),
+            Effect::PreventDamage {
+                amount: PreventionAmount::Next(4),
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ));
+        assert_eq!(kicked.distribute, None);
     }
 
     #[test]

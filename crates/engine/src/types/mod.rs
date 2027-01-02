@@ -66,8 +66,8 @@ pub use interaction::{
 pub use keywords::{Keyword, PartnerType, ProtectionTarget};
 pub use layers::{ActiveContinuousEffect, Layer};
 pub use log::{
-    GameLogEntry, LogBoundary, LogCategory, LogImportance, LogPresentation, LogSegment, LogTone,
-    LogVisibility,
+    GameLogEntry, LogBoundary, LogCategory, LogImportance, LogPresentation, LogRowKind, LogSegment,
+    LogTone, LogVisibility,
 };
 pub use mana::{
     ManaColor, ManaCost, ManaCostShard, ManaPool, ManaRestriction, ManaSourceOutput,
