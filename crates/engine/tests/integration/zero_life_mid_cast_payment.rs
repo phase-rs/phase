@@ -22,7 +22,7 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, ManaChoice, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, ManaChoice, ShardChoice, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -32,6 +32,7 @@ use engine::types::zones::{EtbTapState, Zone};
 
 const FUMAROLE: &str =
     "As an additional cost to cast this spell, pay 3 life.\nDestroy target creature and target land.";
+const TRINISPHERE: &str = "As long as this artifact is untapped, each spell that would cost less than three mana to cast costs three mana to cast. (Additional mana in the cost may be paid with any color of mana or colorless mana. For example, a spell that would cost {1}{B} to cast costs {2}{B} to cast instead.)";
 const TOXIC_DELUGE: &str = "As an additional cost to cast this spell, pay X life.\nAll creatures get -X/-X until end of turn.";
 const MANA_CONFLUENCE: &str = "{T}, Pay 1 life: Add one mana of any color.";
 const PLATINUM_ANGEL: &str =
@@ -821,6 +822,67 @@ fn replacement_choice_after_a_spell_cost_paid_the_last_life_stays_open() {
         "got {:?}",
         runner.state().waiting_for
     );
+}
+
+/// No printed card asks its controller something after life is lost: Bloodletter of Aclazotz,
+/// the nearest, only doubles the loss. The rider makes the payment stop between two symbols.
+#[test]
+fn life_announced_beside_trinisphere_is_paid_once_around_a_replacement_rider() {
+    // Dismember. With both symbols announced as life, Trinisphere makes it three mana
+    // (CR 601.2b, CR 601.2f).
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain).with_life(P0, 10);
+    let text = "({B/P} can be paid with either {B} or 2 life.)\nTarget creature gets -5/-5 until end of turn.";
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Dismember", true, text)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::PhyrexianBlack; 2],
+            generic: 1,
+        })
+        .id();
+    scenario.add_artifact_from_oracle(P1, "Trinisphere", TRINISPHERE);
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let other_bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    scenario
+        .add_creature(P0, "Life-Loss Rider", 0, 1)
+        .with_replacement_definition(life_loss_rider());
+    scenario.with_mana_pool(P0, pool(&[ManaType::Colorless; 3]));
+    let mut runner = scenario.build();
+
+    let card_id = runner.state().objects[&spell].card_id;
+    for action in [
+        GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        },
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bears)),
+        },
+        GameAction::SubmitPhyrexianChoices {
+            choices: vec![ShardChoice::PayLife; 2],
+        },
+    ] {
+        runner
+            .act(action)
+            .expect("life is announced for both symbols");
+    }
+    // The mana is spent, then each payment of 2 life opens the rider's choice.
+    for life in [8, 7] {
+        assert_eq!(runner.life(P0), life);
+        assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+        runner
+            .act(GameAction::ChooseBranch { index: 0 })
+            .expect("gain 1 life");
+    }
+    assert_eq!(runner.life(P0), 8);
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+    assert_eq!(runner.state().objects[&spell].mana_spent_to_cast_amount, 3);
+    // The target was chosen before the pause.
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&other_bears].zone, Zone::Battlefield);
 }
 
 /// A `Moved` replacement sending a card headed to exile to the graveyard.

@@ -578,6 +578,13 @@ fn structurally_valid_priority_cast_with_probe(
     // of one alternative-cost keyword has no single exact cost until one is
     // announced; it is payable when some option is.
     match casting::effective_spell_cost(state, *player, *object_id) {
+        // CR 601.2f: beside Trinisphere, `can_cast_object_now_with_probe` has searched for a payment.
+        Some(cost)
+            if casting::life_payments_under_minimum(state, *player, *object_id, &cost)
+                .is_some() =>
+        {
+            !crate::game::mana_sources::makes_mana_for_life_total(state, *player)
+        }
         Some(cost) => casting::can_pay_cost_after_auto_tap_with_probe(
             state, *player, *object_id, &cost, probe,
         ),

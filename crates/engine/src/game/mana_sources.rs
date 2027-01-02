@@ -20,9 +20,9 @@ use crate::types::ability::{
 };
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ActivationRestriction, ControllerRef,
-    CostPaidObjectSnapshot, Effect, ManaProduction, PlayerFilter, QuantityExpr, ResolvedAbility,
-    SacrificeCost, TapStateChange, TargetFilter, TriggerDefinition, TriggerDefinitionRef,
-    TypedFilter,
+    CostPaidObjectSnapshot, Effect, ManaProduction, PlayerFilter, QuantityExpr, QuantityRef,
+    ResolvedAbility, SacrificeCost, TapStateChange, TargetFilter, TriggerDefinition,
+    TriggerDefinitionRef, TypedFilter,
 };
 use crate::types::actions::GameAction;
 use crate::types::card_type::CoreType;
@@ -3615,6 +3615,18 @@ pub(super) fn usable_mana_coverage(
     }
 }
 
+/// Whether `player` can still make mana for a life total (Sanctum of the Sun, untapped).
+pub(crate) fn makes_mana_for_life_total(state: &GameState, player: PlayerId) -> bool {
+    let sources = super::casting::witness_mana_ability_candidates(state, player);
+    sources.iter().any(|(id, _, ability)| {
+        let mut counts_life = false;
+        ability.effect.for_each_quantity_expr(&mut |amount| {
+            counts_life |= amount.any_ref(&mut |of| matches!(of, QuantityRef::LifeTotal { .. }));
+        });
+        counts_life && !(has_tap_component(&ability.cost) && state.objects[id].tapped)
+    })
+}
+
 /// Mana that no count of `sources`' own abilities includes, `sources` being the mana
 /// abilities of `player`'s permanents and cards: a mana trigger one of them fires (CR 605.4a),
 /// or a replacement that applies to what one of them produces (CR 106.12b). An opponent's
@@ -3622,7 +3634,7 @@ pub(super) fn usable_mana_coverage(
 /// neither. An untapped Barbflare Gremlin ("Whenever a player taps a land for mana, if this
 /// creature is tapped, [...]") can start adding mana during payment if a mana ability taps
 /// it first, including as part of Springleaf Drum's activation cost (CR 605.3a + CR 106.12).
-fn has_uncounted_mana_effect(
+pub(super) fn has_uncounted_mana_effect(
     state: &GameState,
     player: PlayerId,
     sources: &[(ObjectId, usize, AbilityDefinition)],
