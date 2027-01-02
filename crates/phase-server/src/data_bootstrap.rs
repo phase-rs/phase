@@ -1,13 +1,15 @@
 use std::fmt;
+use std::future::Future;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use minisign_verify::{PublicKey, Signature};
-use reqwest::Client;
+use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use tracing::warn;
+use tokio::time::{sleep, Instant};
+use tracing::{info, warn};
 use url::Url;
 
 pub const PINNED_DATA_MANIFEST_PUBLIC_KEY: &str =
@@ -19,6 +21,19 @@ pub const DRAFT_POOLS_FILE: &str = "draft-pools.json";
 pub const COMBO_TABLE_FILE: &str = "combo-table.json";
 const REQUIRED_DATA_FILES: [&str; 1] = [CARD_DATA_FILE];
 const BEST_EFFORT_DATA_FILES: [&str; 2] = [DRAFT_POOLS_FILE, COMBO_TABLE_FILE];
+
+/// How long, in seconds, a start that must download a required data file waits
+/// by default for its signed manifest. A release image can be published before
+/// the manifest it names is uploaded (#13171), so a manifest or signature that
+/// is missing (404) or failing transiently (5xx, connection) is retried until
+/// this runs out rather than failing the start at once. The budget bounds when
+/// attempts start, not how long one takes: the client's connect and request
+/// timeouts still apply to each. A fetch for best-effort files only never waits.
+pub const DEFAULT_MANIFEST_WAIT_SECS: u64 = 300;
+/// The pause after the first transient manifest failure, doubled after each
+/// further one up to [`MANIFEST_RETRY_MAX_DELAY`].
+const MANIFEST_RETRY_FIRST_DELAY: Duration = Duration::from_secs(2);
+const MANIFEST_RETRY_MAX_DELAY: Duration = Duration::from_secs(30);
 
 /// A copy moved aside for the duration of one replacement attempt. Never
 /// overwritten: if one is here, an attempt that did not finish left the only
@@ -108,6 +123,11 @@ fn is_fingerprint(value: &str) -> bool {
 pub struct BootstrapOptions {
     pub manifest_url_override: Option<Url>,
     pub no_data_download: bool,
+    /// How long a manifest or signature that is missing (404) or failing
+    /// transiently (5xx, connection) is waited for when a required data file is
+    /// missing, before the fetch fails. Zero fetches once. A fetch for
+    /// best-effort files only always fetches once.
+    pub manifest_wait: Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -381,20 +401,24 @@ async fn bootstrap_missing_data_with_key(
         Err(error) => return Err(error),
     };
 
-    let client = Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(120))
-        .build()
-        .map_err(|error| BootstrapError::new(format!("failed to build HTTP client: {error}")))?;
+    let client = bootstrap_client()?;
     let manifest_url = resolution.url();
-    let manifest_bytes = fetch_bytes(&client, manifest_url, "data manifest").await?;
-    let signature_url = Url::parse(&format!("{manifest_url}.minisig")).map_err(|error| {
-        BootstrapError::new(format!(
-            "could not construct minisign URL for manifest {manifest_url}: {error}"
-        ))
-    })?;
-    let signature_bytes = fetch_bytes(&client, &signature_url, "data manifest signature").await?;
-    verify_manifest_signature(&manifest_bytes, &signature_bytes, public_key)?;
+    // The wait holds startup, and on a refill the data lock, so it is spent only
+    // when a required file is missing: a fetch for best-effort files only is one
+    // attempt, as the draft-pools refill that main tolerates must not delay
+    // startup.
+    let manifest_wait = if missing_required.is_empty() {
+        Duration::ZERO
+    } else {
+        options.manifest_wait
+    };
+    let manifest_bytes = fetch_signed_manifest(
+        &client,
+        manifest_url,
+        public_key,
+        RetrySchedule::for_manifest(manifest_wait),
+    )
+    .await?;
 
     let data = parse_manifest_data(&manifest_bytes, identity)?;
     for file in data.iter().filter(|file| {
@@ -585,27 +609,192 @@ async fn download_data_file(
     write_verified_data_file(data_dir, &file.name, &bytes).await
 }
 
-async fn fetch_bytes(
-    client: &Client,
-    url: &Url,
-    resource: &str,
-) -> Result<Vec<u8>, BootstrapError> {
+/// Whether a failed fetch may succeed if it is made again unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FetchFailureKind {
+    /// Not there yet or not reachable right now: a 404, a server error, or a
+    /// connection, timeout, or body failure.
+    Transient,
+    /// Repeating the request cannot change the answer.
+    Permanent,
+}
+
+/// A failed fetch, classified, with the URL it was for.
+#[derive(Debug)]
+struct FetchFailure {
+    kind: FetchFailureKind,
+    url: Url,
+    error: BootstrapError,
+}
+
+impl From<FetchFailure> for BootstrapError {
+    fn from(failure: FetchFailure) -> Self {
+        failure.error
+    }
+}
+
+/// The single judgement of which HTTP statuses are worth asking again for: a
+/// 404 is a file that may not be uploaded yet, and a server error is the
+/// origin's, not the request's. Every other non-success status is the answer.
+fn classify_status(status: StatusCode) -> FetchFailureKind {
+    if status == StatusCode::NOT_FOUND || status.is_server_error() {
+        FetchFailureKind::Transient
+    } else {
+        FetchFailureKind::Permanent
+    }
+}
+
+fn bootstrap_client() -> Result<Client, BootstrapError> {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|error| BootstrapError::new(format!("failed to build HTTP client: {error}")))
+}
+
+async fn fetch_bytes(client: &Client, url: &Url, resource: &str) -> Result<Vec<u8>, FetchFailure> {
+    let failure = |kind: FetchFailureKind, message: String| FetchFailure {
+        kind,
+        url: url.clone(),
+        error: BootstrapError::new(message),
+    };
     let response = client.get(url.clone()).send().await.map_err(|error| {
-        BootstrapError::new(format!("failed to fetch {resource} from {url}: {error}"))
+        // A request that cannot be built, or a redirect loop, fails the same
+        // way every time; anything else on the way there may not.
+        let kind = if error.is_builder() || error.is_redirect() {
+            FetchFailureKind::Permanent
+        } else {
+            FetchFailureKind::Transient
+        };
+        failure(
+            kind,
+            format!("failed to fetch {resource} from {url}: {error}"),
+        )
     })?;
     let status = response.status();
     if !status.is_success() {
-        return Err(BootstrapError::new(format!(
-            "failed to fetch {resource} from {url}: HTTP {status}"
-        )));
+        return Err(failure(
+            classify_status(status),
+            format!("failed to fetch {resource} from {url}: HTTP {status}"),
+        ));
     }
     response
         .bytes()
         .await
         .map(|bytes| bytes.to_vec())
         .map_err(|error| {
-            BootstrapError::new(format!("failed to read {resource} from {url}: {error}"))
+            failure(
+                FetchFailureKind::Transient,
+                format!("failed to read {resource} from {url}: {error}"),
+            )
         })
+}
+
+/// When, and for how long, a transiently failing fetch is made again.
+#[derive(Debug, Clone, Copy)]
+struct RetrySchedule {
+    /// No attempt starts after this much time from the first.
+    budget: Duration,
+    first_delay: Duration,
+    max_delay: Duration,
+}
+
+impl RetrySchedule {
+    fn for_manifest(budget: Duration) -> Self {
+        Self {
+            budget,
+            first_delay: MANIFEST_RETRY_FIRST_DELAY,
+            max_delay: MANIFEST_RETRY_MAX_DELAY,
+        }
+    }
+}
+
+/// Makes `attempt` until it succeeds, fails permanently, or fails transiently
+/// with the schedule's budget spent. Each pause doubles up to the schedule's
+/// maximum and is cut to the time left, so the last attempt starts at the
+/// deadline. A budget that reaches past the clock's range has no deadline and
+/// is never spent. A single attempt's failure is returned unchanged; a failure
+/// after retrying says how long it was waited for.
+async fn retry_transient<T, F, Fut>(
+    schedule: RetrySchedule,
+    resource: &str,
+    mut attempt: F,
+) -> Result<T, BootstrapError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, FetchFailure>>,
+{
+    let deadline: Option<Instant> = Instant::now().checked_add(schedule.budget);
+    let mut delay = schedule.first_delay;
+    let mut attempts: u32 = 0;
+    loop {
+        attempts += 1;
+        let failure = match attempt().await {
+            Ok(value) => {
+                if attempts > 1 {
+                    info!(
+                        resource,
+                        attempts, "data manifest became available after retrying"
+                    );
+                }
+                return Ok(value);
+            }
+            Err(failure) => failure,
+        };
+        match failure.kind {
+            FetchFailureKind::Permanent => return Err(failure.into()),
+            FetchFailureKind::Transient => {}
+        }
+        let time_left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        if time_left.is_some_and(|left| left.is_zero()) {
+            if attempts == 1 {
+                return Err(failure.into());
+            }
+            return Err(BootstrapError::new(format!(
+                "{}; still unavailable after {attempts} attempts over {:?} (--data-manifest-wait-secs / PHASE_DATA_MANIFEST_WAIT_SECS)",
+                failure.error, schedule.budget
+            )));
+        }
+        let retry_in = time_left.map_or(delay, |left| delay.min(left));
+        warn!(
+            resource,
+            url = %failure.url,
+            attempt = attempts,
+            retry_in_ms = retry_in.as_millis(),
+            time_left_secs = time_left.map(|left| left.as_secs()),
+            error = %failure.error,
+            "data manifest is not available yet; retrying until the wait runs out"
+        );
+        sleep(retry_in).await;
+        delay = delay.saturating_mul(2).min(schedule.max_delay);
+    }
+}
+
+/// Fetches the manifest and its signature as one pair, retrying the pair on a
+/// transient failure of either, then verifies them. Both come from the same
+/// attempt, so a manifest uploaded while its signature was still missing is
+/// never checked against a signature fetched for an earlier copy. A signature
+/// that does not verify is final.
+async fn fetch_signed_manifest(
+    client: &Client,
+    manifest_url: &Url,
+    public_key: &str,
+    schedule: RetrySchedule,
+) -> Result<Vec<u8>, BootstrapError> {
+    let signature_url = Url::parse(&format!("{manifest_url}.minisig")).map_err(|error| {
+        BootstrapError::new(format!(
+            "could not construct minisign URL for manifest {manifest_url}: {error}"
+        ))
+    })?;
+    let signature_url = &signature_url;
+    let (manifest, signature) = retry_transient(schedule, "data manifest", || async move {
+        let manifest = fetch_bytes(client, manifest_url, "data manifest").await?;
+        let signature = fetch_bytes(client, signature_url, "data manifest signature").await?;
+        Ok((manifest, signature))
+    })
+    .await?;
+    verify_manifest_signature(&manifest, &signature, public_key)?;
+    Ok(manifest)
 }
 
 fn verify_manifest_signature(
@@ -941,13 +1130,16 @@ mod tests {
     #[cfg(unix)]
     use super::sync_parent_dir;
     use super::{
-        bootstrap_missing_data, bootstrap_missing_data_with_key, hold_unusable_file,
-        identity_from_markers, load_data_file_with_key, lock_data_dir_blocking, missing_data_files,
-        open_data_lock, parse_manifest_data, resolve_manifest, restore_held_copy, retire_held_copy,
+        bootstrap_client, bootstrap_missing_data, bootstrap_missing_data_with_key, classify_status,
+        fetch_signed_manifest, hold_unusable_file, identity_from_markers, load_data_file_with_key,
+        lock_data_dir_blocking, missing_data_files, open_data_lock, parse_manifest_data,
+        resolve_manifest, restore_held_copy, retire_held_copy, retry_transient,
         verify_manifest_signature, verify_sha256, write_verified_data_file,
-        write_verified_data_file_blocking, BootstrapOptions, ChannelIdentity, CARD_DATA_FILE,
-        COMBO_TABLE_FILE, DRAFT_POOLS_FILE, REQUIRED_DATA_FILES,
+        write_verified_data_file_blocking, BootstrapError, BootstrapOptions, ChannelIdentity,
+        FetchFailure, FetchFailureKind, RetrySchedule, CARD_DATA_FILE, COMBO_TABLE_FILE,
+        DEFAULT_MANIFEST_WAIT_SECS, DRAFT_POOLS_FILE, REQUIRED_DATA_FILES,
     };
+    use reqwest::StatusCode;
     use sha2::{Digest, Sha256};
     use url::Url;
 
@@ -1122,6 +1314,7 @@ mod tests {
                 Url::parse("http://127.0.0.1:1/manifest.json").expect("URL"),
             ),
             no_data_download: false,
+            manifest_wait: Duration::ZERO,
         };
 
         bootstrap_missing_data_with_key(temp.path(), &options, None, TEST_PUBLIC_KEY)
@@ -1137,6 +1330,7 @@ mod tests {
         let options = BootstrapOptions {
             manifest_url_override: None,
             no_data_download: false,
+            manifest_wait: Duration::ZERO,
         };
 
         bootstrap_missing_data_with_key(temp.path(), &options, None, TEST_PUBLIC_KEY)
@@ -1152,6 +1346,7 @@ mod tests {
         let options = BootstrapOptions {
             manifest_url_override: None,
             no_data_download: true,
+            manifest_wait: Duration::ZERO,
         };
 
         bootstrap_missing_data_with_key(temp.path(), &options, None, TEST_PUBLIC_KEY)
@@ -1168,6 +1363,7 @@ mod tests {
         let options = BootstrapOptions {
             manifest_url_override: Some(manifest_url.clone()),
             no_data_download: true,
+            manifest_wait: Duration::ZERO,
         };
 
         let error = bootstrap_missing_data_with_key(temp.path(), &options, None, TEST_PUBLIC_KEY)
@@ -1189,6 +1385,7 @@ mod tests {
         let options = BootstrapOptions {
             manifest_url_override: None,
             no_data_download: false,
+            manifest_wait: Duration::ZERO,
         };
 
         let error = bootstrap_missing_data_with_key(temp.path(), &options, None, TEST_PUBLIC_KEY)
@@ -1224,6 +1421,7 @@ mod tests {
                 Url::parse("http://127.0.0.1:1/manifest.json").expect("URL"),
             ),
             no_data_download: false,
+            manifest_wait: Duration::ZERO,
         };
         let calls = Cell::new(0u32);
 
@@ -1259,6 +1457,7 @@ mod tests {
         let options = BootstrapOptions {
             manifest_url_override: None,
             no_data_download: false,
+            manifest_wait: Duration::ZERO,
         };
 
         let managed = seed();
@@ -1306,6 +1505,7 @@ mod tests {
         let options = BootstrapOptions {
             manifest_url_override: Some(manifest_url.clone()),
             no_data_download: true,
+            manifest_wait: Duration::ZERO,
         };
         let calls = Cell::new(0u32);
 
@@ -1348,6 +1548,7 @@ mod tests {
         let options = BootstrapOptions {
             manifest_url_override: Some(override_url.clone()),
             no_data_download: true,
+            manifest_wait: Duration::ZERO,
         };
         let message = load_data_file_with_key(
             configured.path(),
@@ -1372,6 +1573,7 @@ mod tests {
         let options = BootstrapOptions {
             manifest_url_override: None,
             no_data_download: true,
+            manifest_wait: Duration::ZERO,
         };
         let message = load_data_file_with_key(
             unconfigured.path(),
@@ -1408,6 +1610,7 @@ mod tests {
         let options = BootstrapOptions {
             manifest_url_override: None,
             no_data_download: false,
+            manifest_wait: Duration::ZERO,
         };
         let message = load_data_file_with_key(
             no_manifest.path(),
@@ -1443,6 +1646,7 @@ mod tests {
         let options = BootstrapOptions {
             manifest_url_override: Some(manifest_url.clone()),
             no_data_download: false,
+            manifest_wait: Duration::ZERO,
         };
         let message = load_data_file_with_key(
             with_manifest.path(),
@@ -1483,6 +1687,7 @@ mod tests {
         let options = BootstrapOptions {
             manifest_url_override: Some(manifest_url.clone()),
             no_data_download: false,
+            manifest_wait: Duration::ZERO,
         };
         let calls = Cell::new(0u32);
 
@@ -1561,6 +1766,7 @@ mod tests {
                 Url::parse("https://127.0.0.1:1/manifest.json").expect("URL"),
             ),
             no_data_download: false,
+            manifest_wait: Duration::ZERO,
         };
         let message = load_data_file_with_key(
             managed.path(),
@@ -1588,6 +1794,7 @@ mod tests {
                 Url::parse("https://127.0.0.1:1/manifest.json").expect("URL"),
             ),
             no_data_download: false,
+            manifest_wait: Duration::ZERO,
         };
         let calls = Cell::new(0u32);
 
@@ -1635,6 +1842,7 @@ mod tests {
                 Url::parse("https://127.0.0.1:1/manifest.json").expect("URL"),
             ),
             no_data_download: false,
+            manifest_wait: Duration::ZERO,
         };
         let calls = Cell::new(0u32);
 
@@ -1671,6 +1879,7 @@ mod tests {
                 Url::parse("https://127.0.0.1:1/manifest.json").expect("URL"),
             ),
             no_data_download: false,
+            manifest_wait: Duration::ZERO,
         };
 
         let message = load_data_file_with_key(
@@ -1804,6 +2013,7 @@ mod tests {
                 Url::parse(&format!("https://127.0.0.1:{port}/manifest.json")).expect("URL"),
             ),
             no_data_download: false,
+            manifest_wait: Duration::ZERO,
         };
         let second = load_data_file_with_key(
             temp.path(),
@@ -1865,6 +2075,7 @@ mod tests {
                 Url::parse("https://127.0.0.1:1/manifest.json").expect("URL"),
             ),
             no_data_download: false,
+            manifest_wait: Duration::ZERO,
         };
         let healthy = load_data_file_with_key(
             temp.path(),
@@ -1931,6 +2142,7 @@ mod tests {
                     Url::parse("https://127.0.0.1:1/manifest.json").expect("URL"),
                 ),
                 no_data_download: false,
+                manifest_wait: Duration::ZERO,
             };
             let loads = Cell::new(0);
             tokio::runtime::Builder::new_current_thread()
@@ -1965,6 +2177,7 @@ mod tests {
                 Url::parse(&format!("https://127.0.0.1:{port}/manifest.json")).expect("URL"),
             ),
             no_data_download: false,
+            manifest_wait: Duration::ZERO,
         };
         // The fetch fails either way; when it is reached is what this is about.
         let _ = bootstrap_missing_data(temp.path(), &options, None).await;
@@ -2005,6 +2218,7 @@ mod tests {
                 Url::parse("https://127.0.0.1:1/manifest.json").expect("URL"),
             ),
             no_data_download: false,
+            manifest_wait: Duration::ZERO,
         };
         let deadline = Duration::from_secs(10);
 
@@ -2063,6 +2277,7 @@ mod tests {
                 Url::parse("https://127.0.0.1:1/manifest.json").expect("URL"),
             ),
             no_data_download: false,
+            manifest_wait: Duration::ZERO,
         };
 
         let message = load_data_file_with_key(
@@ -2101,6 +2316,7 @@ mod tests {
                 Url::parse("https://127.0.0.1:1/manifest.json").expect("URL"),
             ),
             no_data_download: false,
+            manifest_wait: Duration::ZERO,
         };
         // Created before the directory is made unwritable, so the lock opens and
         // the failure under test is the one the hold reports.
@@ -2277,5 +2493,458 @@ mod tests {
             Some(held(provisioning.path(), CARD_DATA_FILE))
         );
         assert_eq!(read(&held(provisioning.path(), CARD_DATA_FILE)), "STALE");
+    }
+
+    type Reply = (StatusCode, &'static [u8]);
+    type OriginLog = Arc<std::sync::Mutex<Vec<String>>>;
+
+    /// A plain-HTTP origin that answers each path from its own script, one
+    /// reply per request with the last one repeated, and records every path it
+    /// is asked for. A path with no script is a server error.
+    async fn spawn_scripted_origin(
+        routes: Vec<(&'static str, Vec<Reply>)>,
+    ) -> (Url, OriginLog, tokio::task::JoinHandle<()>) {
+        let scripts: std::collections::HashMap<String, std::collections::VecDeque<Reply>> = routes
+            .into_iter()
+            .map(|(path, replies)| (path.to_string(), replies.into()))
+            .collect();
+        let scripts = Arc::new(std::sync::Mutex::new(scripts));
+        let log: OriginLog = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let handler_log = Arc::clone(&log);
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            let path = uri.path().to_string();
+            handler_log.lock().expect("origin log").push(path.clone());
+            let (status, body) = {
+                let mut scripts = scripts.lock().expect("origin scripts");
+                match scripts.get_mut(&path) {
+                    Some(replies) if replies.len() > 1 => {
+                        replies.pop_front().expect("a scripted reply")
+                    }
+                    Some(replies) => *replies.front().expect("a scripted reply"),
+                    None => (StatusCode::INTERNAL_SERVER_ERROR, &b""[..]),
+                }
+            };
+            async move { (status, body.to_vec()) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind scripted origin");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("scripted origin");
+        });
+        let url = Url::parse(&format!("http://{addr}/")).expect("scripted origin URL");
+        (url, log, server)
+    }
+
+    fn hits(log: &OriginLog, path: &str) -> usize {
+        log.lock()
+            .expect("origin log")
+            .iter()
+            .filter(|hit| *hit == path)
+            .count()
+    }
+
+    /// Millisecond pauses, so a test of the retry over real sockets runs in
+    /// real time.
+    fn quick_schedule(budget: Duration) -> RetrySchedule {
+        RetrySchedule {
+            budget,
+            first_delay: Duration::from_millis(10),
+            max_delay: Duration::from_millis(40),
+        }
+    }
+
+    const MANIFEST_PATH: &str = "/manifest.json";
+    const SIGNATURE_PATH: &str = "/manifest.json.minisig";
+    const SIGNATURE_BYTES: &[u8] = SIGNED_TEST_SIGNATURE.as_bytes();
+
+    async fn fetch_from_origin(
+        routes: Vec<(&'static str, Vec<Reply>)>,
+        budget: Duration,
+    ) -> (Result<Vec<u8>, BootstrapError>, OriginLog) {
+        let (origin, log, _server) = spawn_scripted_origin(routes).await;
+        let manifest_url = origin.join("manifest.json").expect("manifest URL");
+        let client = bootstrap_client().expect("client");
+        let result = fetch_signed_manifest(
+            &client,
+            &manifest_url,
+            TEST_PUBLIC_KEY,
+            quick_schedule(budget),
+        )
+        .await;
+        (result, log)
+    }
+
+    /// An HTTPS origin that accepts each connection and drops it, so every
+    /// fetch fails in transport; returns its port and how many it accepted.
+    fn spawn_refusing_origin() -> (u16, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().expect("local address").port();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&accepts);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                counter.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+        (port, accepts)
+    }
+
+    fn refusing_options(port: u16, manifest_wait: Duration) -> BootstrapOptions {
+        BootstrapOptions {
+            manifest_url_override: Some(
+                Url::parse(&format!("https://127.0.0.1:{port}/manifest.json")).expect("URL"),
+            ),
+            no_data_download: false,
+            manifest_wait,
+        }
+    }
+
+    #[test]
+    fn only_not_found_and_server_errors_are_transient() {
+        for status in [
+            StatusCode::NOT_FOUND,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            assert_eq!(
+                classify_status(status),
+                FetchFailureKind::Transient,
+                "{status}"
+            );
+        }
+        for status in [
+            StatusCode::BAD_REQUEST,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
+            StatusCode::REQUEST_TIMEOUT,
+            StatusCode::GONE,
+            StatusCode::TOO_MANY_REQUESTS,
+        ] {
+            assert_eq!(
+                classify_status(status),
+                FetchFailureKind::Permanent,
+                "{status}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_manifest_that_appears_during_the_wait_is_fetched_and_verified() {
+        let (result, log) = fetch_from_origin(
+            vec![
+                (
+                    MANIFEST_PATH,
+                    vec![
+                        (StatusCode::NOT_FOUND, b""),
+                        (StatusCode::NOT_FOUND, b""),
+                        (StatusCode::OK, SIGNED_TEST_MANIFEST),
+                    ],
+                ),
+                (SIGNATURE_PATH, vec![(StatusCode::OK, SIGNATURE_BYTES)]),
+            ],
+            Duration::from_secs(2),
+        )
+        .await;
+
+        assert_eq!(
+            result.expect("the manifest is fetched once it appears"),
+            SIGNED_TEST_MANIFEST
+        );
+        assert_eq!(hits(&log, MANIFEST_PATH), 3);
+        assert_eq!(hits(&log, SIGNATURE_PATH), 1);
+    }
+
+    #[tokio::test]
+    async fn a_manifest_that_never_appears_fails_once_the_wait_runs_out() {
+        let budget = Duration::from_millis(150);
+        let started = std::time::Instant::now();
+        let (result, log) = fetch_from_origin(
+            vec![
+                (MANIFEST_PATH, vec![(StatusCode::NOT_FOUND, b"")]),
+                (SIGNATURE_PATH, vec![(StatusCode::OK, SIGNATURE_BYTES)]),
+            ],
+            budget,
+        )
+        .await;
+        let elapsed = started.elapsed();
+
+        let message = result
+            .expect_err("a manifest that never appears fails")
+            .to_string();
+        assert!(
+            message.contains("failed to fetch data manifest"),
+            "{message}"
+        );
+        assert!(message.contains("HTTP 404"), "{message}");
+        assert!(message.contains("attempts over"), "{message}");
+        assert!(hits(&log, MANIFEST_PATH) >= 2);
+        assert!(elapsed >= budget, "{elapsed:?}");
+    }
+
+    #[tokio::test]
+    async fn a_signature_that_appears_later_is_fetched_with_the_manifest_again() {
+        let (result, log) = fetch_from_origin(
+            vec![
+                (MANIFEST_PATH, vec![(StatusCode::OK, SIGNED_TEST_MANIFEST)]),
+                (
+                    SIGNATURE_PATH,
+                    vec![
+                        (StatusCode::NOT_FOUND, b""),
+                        (StatusCode::OK, SIGNATURE_BYTES),
+                    ],
+                ),
+            ],
+            Duration::from_secs(2),
+        )
+        .await;
+
+        assert_eq!(
+            result.expect("the pair is fetched once the signature appears"),
+            SIGNED_TEST_MANIFEST
+        );
+        assert_eq!(hits(&log, MANIFEST_PATH), 2);
+        assert_eq!(hits(&log, SIGNATURE_PATH), 2);
+    }
+
+    #[tokio::test]
+    async fn a_bad_signature_is_not_retried() {
+        let (result, log) = fetch_from_origin(
+            vec![
+                (MANIFEST_PATH, vec![(StatusCode::OK, b"tampered")]),
+                (SIGNATURE_PATH, vec![(StatusCode::OK, SIGNATURE_BYTES)]),
+            ],
+            Duration::from_secs(2),
+        )
+        .await;
+
+        let message = result
+            .expect_err("a manifest that does not verify fails")
+            .to_string();
+        assert!(message.contains("verification failed"), "{message}");
+        assert_eq!(hits(&log, MANIFEST_PATH), 1);
+        assert_eq!(hits(&log, SIGNATURE_PATH), 1);
+    }
+
+    #[tokio::test]
+    async fn a_forbidden_manifest_is_not_retried() {
+        let (result, log) = fetch_from_origin(
+            vec![
+                (MANIFEST_PATH, vec![(StatusCode::FORBIDDEN, b"")]),
+                (SIGNATURE_PATH, vec![(StatusCode::OK, SIGNATURE_BYTES)]),
+            ],
+            Duration::from_secs(2),
+        )
+        .await;
+
+        let message = result.expect_err("a forbidden manifest fails").to_string();
+        assert!(message.contains("HTTP 403"), "{message}");
+        assert!(!message.contains("attempts over"), "{message}");
+        assert_eq!(hits(&log, MANIFEST_PATH), 1);
+        assert_eq!(hits(&log, SIGNATURE_PATH), 0);
+    }
+
+    #[tokio::test]
+    async fn a_server_error_is_retried() {
+        let (result, log) = fetch_from_origin(
+            vec![
+                (
+                    MANIFEST_PATH,
+                    vec![
+                        (StatusCode::SERVICE_UNAVAILABLE, b""),
+                        (StatusCode::OK, SIGNED_TEST_MANIFEST),
+                    ],
+                ),
+                (SIGNATURE_PATH, vec![(StatusCode::OK, SIGNATURE_BYTES)]),
+            ],
+            Duration::from_secs(2),
+        )
+        .await;
+
+        assert_eq!(
+            result.expect("the manifest is fetched once the origin recovers"),
+            SIGNED_TEST_MANIFEST
+        );
+        assert_eq!(hits(&log, MANIFEST_PATH), 2);
+    }
+
+    #[tokio::test]
+    async fn the_configured_manifest_wait_retries_a_refused_manifest_fetch() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let (port, accepts) = spawn_refusing_origin();
+        let options = refusing_options(port, Duration::from_millis(200));
+
+        let message = bootstrap_missing_data_with_key(temp.path(), &options, None, TEST_PUBLIC_KEY)
+            .await
+            .expect_err("a manifest that is never served fails")
+            .to_string();
+
+        assert!(
+            message.contains("failed to fetch data manifest"),
+            "{message}"
+        );
+        assert!(message.contains("attempts over"), "{message}");
+        assert!(accepts.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[tokio::test]
+    async fn a_draft_pools_refill_does_not_wait_for_the_manifest() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        std::fs::write(temp.path().join(CARD_DATA_FILE), "CARDS").expect("write card data");
+        std::fs::write(temp.path().join(DRAFT_POOLS_FILE), "POOLS").expect("write draft pools");
+        let (port, accepts) = spawn_refusing_origin();
+        let options = refusing_options(port, Duration::from_secs(30));
+        let started = std::time::Instant::now();
+
+        let message = load_data_file_with_key(
+            temp.path(),
+            DRAFT_POOLS_FILE,
+            Some(&options),
+            None,
+            TEST_PUBLIC_KEY,
+            |_: &Path| -> Result<(), String> { Err("unknown variant `Typed`".to_string()) },
+        )
+        .await
+        .expect_err("a manifest that is never served replaces nothing")
+        .to_string();
+
+        assert!(
+            message.contains("failed to fetch data manifest"),
+            "{message}"
+        );
+        assert!(!message.contains("attempts over"), "{message}");
+        assert!(message.contains("was put back"), "{message}");
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(read(&temp.path().join(DRAFT_POOLS_FILE)), "POOLS");
+    }
+
+    #[tokio::test]
+    async fn a_start_missing_only_optional_files_does_not_wait_for_the_manifest() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        std::fs::write(temp.path().join(CARD_DATA_FILE), "CARDS").expect("write card data");
+        let (port, accepts) = spawn_refusing_origin();
+        let options = refusing_options(port, Duration::from_secs(30));
+        let started = std::time::Instant::now();
+
+        let message = bootstrap_missing_data_with_key(temp.path(), &options, None, TEST_PUBLIC_KEY)
+            .await
+            .expect_err("a manifest that is never served fails")
+            .to_string();
+
+        assert!(
+            message.contains("failed to fetch data manifest"),
+            "{message}"
+        );
+        assert!(!message.contains("attempts over"), "{message}");
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    fn failure(kind: FetchFailureKind) -> FetchFailure {
+        FetchFailure {
+            kind,
+            url: Url::parse("https://example.test/manifest.json").expect("URL"),
+            error: BootstrapError::new("unavailable"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_retry_schedule_doubles_caps_and_stops_at_the_deadline() {
+        assert_eq!(DEFAULT_MANIFEST_WAIT_SECS, 300);
+
+        let start = tokio::time::Instant::now();
+        let mut offsets = Vec::new();
+        let error = retry_transient(
+            RetrySchedule::for_manifest(Duration::from_secs(100)),
+            "data manifest",
+            || {
+                offsets.push(start.elapsed());
+                std::future::ready(Err::<(), _>(failure(FetchFailureKind::Transient)))
+            },
+        )
+        .await
+        .expect_err("a fetch that always fails transiently runs out");
+        assert_eq!(
+            offsets,
+            [0, 2, 6, 14, 30, 60, 90, 100].map(Duration::from_secs)
+        );
+        let message = error.to_string();
+        assert!(message.starts_with("unavailable; "), "{message}");
+        assert!(message.contains("after 8 attempts over 100s"), "{message}");
+
+        let mut calls = 0;
+        let error = retry_transient(
+            RetrySchedule::for_manifest(Duration::from_secs(100)),
+            "data manifest",
+            || {
+                calls += 1;
+                std::future::ready(Err::<(), _>(failure(FetchFailureKind::Permanent)))
+            },
+        )
+        .await
+        .expect_err("a permanent failure is final");
+        assert_eq!(calls, 1);
+        assert_eq!(error.to_string(), "unavailable");
+
+        let mut calls = 0;
+        let error = retry_transient(
+            RetrySchedule::for_manifest(Duration::ZERO),
+            "data manifest",
+            || {
+                calls += 1;
+                std::future::ready(Err::<(), _>(failure(FetchFailureKind::Transient)))
+            },
+        )
+        .await
+        .expect_err("no wait is one attempt");
+        assert_eq!(calls, 1);
+        assert_eq!(error.to_string(), "unavailable");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_past_the_clock_range_keeps_retrying_without_a_deadline() {
+        let start = tokio::time::Instant::now();
+        let mut offsets = Vec::new();
+        let value = retry_transient(
+            RetrySchedule::for_manifest(Duration::from_secs(u64::MAX)),
+            "data manifest",
+            || {
+                offsets.push(start.elapsed());
+                std::future::ready(if offsets.len() < 8 {
+                    Err(failure(FetchFailureKind::Transient))
+                } else {
+                    Ok("manifest")
+                })
+            },
+        )
+        .await
+        .expect("a fetch that becomes available is returned");
+        assert_eq!(value, "manifest");
+        assert_eq!(
+            offsets,
+            [0, 2, 6, 14, 30, 60, 90, 120].map(Duration::from_secs)
+        );
+
+        let mut calls = 0;
+        let error = retry_transient(
+            RetrySchedule::for_manifest(Duration::from_secs(u64::MAX)),
+            "data manifest",
+            || {
+                calls += 1;
+                std::future::ready(Err::<(), _>(failure(if calls < 3 {
+                    FetchFailureKind::Transient
+                } else {
+                    FetchFailureKind::Permanent
+                })))
+            },
+        )
+        .await
+        .expect_err("a permanent failure is final");
+        assert_eq!(calls, 3);
+        assert_eq!(error.to_string(), "unavailable");
     }
 }

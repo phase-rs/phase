@@ -1932,6 +1932,12 @@ struct Cli {
     #[arg(long)]
     no_data_download: bool,
 
+    /// How long to wait for a data manifest (or its signature) that is missing
+    /// or failing transiently when a required data file must be downloaded, in
+    /// seconds. 0 fetches once.
+    #[arg(long, default_value_t = data_bootstrap::DEFAULT_MANIFEST_WAIT_SECS, env = "PHASE_DATA_MANIFEST_WAIT_SECS")]
+    data_manifest_wait_secs: u64,
+
     /// Allowed CORS origin (use '*' for permissive, or a specific URL)
     #[arg(long, env = "PHASE_CORS_ORIGIN")]
     cors_origin: Option<String>,
@@ -4212,6 +4218,7 @@ async fn serve() {
         let options = data_bootstrap::BootstrapOptions {
             manifest_url_override: cli.data_manifest_url.clone(),
             no_data_download: cli.no_data_download,
+            manifest_wait: Duration::from_secs(cli.data_manifest_wait_secs),
         };
         if let Err(error) =
             data_bootstrap::bootstrap_missing_data(data_path, &options, identity.as_ref()).await
@@ -5250,6 +5257,16 @@ mod lifecycle_tests {
         let loopback = Cli::try_parse_from(["phase-server", "--bind", "127.0.0.1"])
             .expect("loopback bind parses");
         assert_eq!(loopback.bind.to_string(), "127.0.0.1");
+    }
+
+    #[test]
+    fn the_data_manifest_wait_defaults_to_five_minutes_and_can_be_disabled() {
+        let default = Cli::try_parse_from(["phase-server"]).expect("default CLI parses");
+        assert_eq!(default.data_manifest_wait_secs, 300);
+
+        let disabled = Cli::try_parse_from(["phase-server", "--data-manifest-wait-secs", "0"])
+            .expect("a zero wait parses");
+        assert_eq!(disabled.data_manifest_wait_secs, 0);
     }
 
     #[test]
