@@ -19666,28 +19666,29 @@ fn a_concession_while_the_offer_stands_withdraws_it_and_the_loop_is_offered_agai
     }
 }
 
-/// CR 733.2a + CR 104.3a + CR 800.4a + CR 110.2a + CR 613.7 + CR 104.2a: board L on three seats,
-/// Syr Konrad, the Grim ("Whenever another creature dies, or a creature card is put into a
-/// graveyard from anywhere other than the battlefield, or a creature card leaves your graveyard,
-/// Syr Konrad deals 1 damage to each opponent.") dealing P1 and P2 2 a repetition, offered 9.
-/// P0's Lumberknot ("Hexproof (This creature can't be the target of spells or abilities your
-/// opponents control.) Whenever a creature dies, put a +1/+1 counter on this creature.") is under
-/// P2 as Reanimate ("Put target creature card from a graveyard onto the battlefield under your
-/// control.") leaves it. r1: P1's Control Magic ("You control enchanted creature."), cast past its
-/// hexproof with Glaring Spotlight ("Creatures your opponents control with hexproof can be the
-/// targets of spells and abilities you control as though they didn't have hexproof."), controls
-/// it; P2's concession leaves it under P1 with its counters. A: P2's Mind Control ("You control
+/// CR 733.2a + CR 104.3a + CR 800.4a + CR 800.4c + CR 110.2a + CR 613.7 + CR 104.2a: board L on
+/// three seats, Syr Konrad, the Grim ("Whenever another creature dies, or a creature card is put
+/// into a graveyard from anywhere other than the battlefield, or a creature card leaves your
+/// graveyard, Syr Konrad deals 1 damage to each opponent.") dealing P1 and P2 2 a repetition,
+/// offered 9. P0's Lumberknot ("Hexproof (This creature can't be the target of spells or abilities
+/// your opponents control.) Whenever a creature dies, put a +1/+1 counter on this creature.") is
+/// under P2 as Reanimate ("Put target creature card from a graveyard onto the battlefield under
+/// your control.") leaves it. r1: P1's Control Magic ("You control enchanted creature."), cast past
+/// its hexproof with Glaring Spotlight ("Creatures your opponents control with hexproof can be the
+/// targets of spells and abilities you control as though they didn't have hexproof."), controls it;
+/// P2's concession leaves it under P1 with its counters. A: P2's Mind Control ("You control
 /// enchanted creature."), cast past its hexproof with P2's own Glaring Spotlight, the later
 /// timestamp, applies after P1's Control Magic; P2's concession takes Mind Control out of the game,
 /// and the Lumberknot stays under P1. B: P1 cast P2's Control Magic, past its hexproof with Glaring
 /// Spotlight, through Gonti, Lord of Luxury ("You may cast that card for as long as it remains
 /// exiled"); P2's concession takes that Control Magic out of the game, the Lumberknot is then still
-/// controlled by P2, and it is exiled. On every leg the concession changed
-/// the board the offer describes, so the offer is withdrawn: nothing is committed. P0 plays the
-/// loop once. On r1 and A, Gravecrawler's death triggers Konrad and P1's Lumberknot; P1's trigger
-/// is put on the stack after P0's and resolves first, so the loop is offered again at P1 5 with
-/// Konrad's trigger on the stack, stating P1 -2 and +1 on the Lumberknot: a take of 3, [20, 0, 18],
-/// P0 wins. On B no Lumberknot triggers and the offer comes at P1 4: a take of 2, [20, 0, 18].
+/// controlled by P2, and it is exiled. On every leg the concession changed the board the offer
+/// describes, so the offer is withdrawn: nothing is committed. P0 plays the loop once. On r1 and A,
+/// Gravecrawler's death triggers Konrad and P1's Lumberknot; P1's trigger is put on the stack after
+/// P0's and resolves first, so the loop is offered again at P1 5 with Konrad's trigger on the
+/// stack, stating P1 -2 and +1 on the Lumberknot: a take of 3, [20, 0, 18], P0 wins. P1's Control
+/// Magic leaves with P1, and P2, who controls the Lumberknot by default, has left, so it is exiled
+/// (CR 800.4c). On B no Lumberknot triggers and the offer comes at P1 4: a take of 2, [20, 0, 18].
 /// Unconceded, every leg delivers 9, P1 and P2 at 0, P0 wins.
 #[test]
 fn a_concession_withdraws_the_offer_wherever_it_leaves_the_bearer() {
@@ -19823,7 +19824,7 @@ fn a_concession_withdraws_the_offer_wherever_it_leaves_the_bearer() {
         let (state, committed) = committed_take(&runner, count);
         assert_eq!(
             (committed, lives(&state), winner(&state), bearer(&state).0),
-            (count, vec![20, 0, 18], Some(P0), left.0),
+            (count, vec![20, 0, 18], Some(P0), Zone::Exile),
             "{leg}: the take of the offer made again"
         );
     }
