@@ -19121,6 +19121,7 @@ impl WaitingFor {
                 ..
             }
             | WaitingFor::Priority { .. }
+            | WaitingFor::AuctionBid { .. }
             | WaitingFor::ResolveAllConsent { .. }
             | WaitingFor::ResolveAllReady { .. }
             | WaitingFor::MeldPairChoice { .. }
