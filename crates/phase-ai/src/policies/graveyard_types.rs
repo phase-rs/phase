@@ -55,9 +55,8 @@ pub(crate) fn distinct_graveyard_types(state: &GameState, player: PlayerId) -> u
         .iter()
         .filter_map(|id| state.objects.get(id))
     {
-        for core_type in &object.card_types.core_types {
-            seen.insert(*core_type);
-        }
+        // CR 709.4c: a split card contributes both halves' types.
+        seen.extend(object.effective_core_types().iter().copied());
     }
     seen.len() as u32
 }

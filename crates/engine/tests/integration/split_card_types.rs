@@ -933,3 +933,53 @@ fn the_exile_face_prompt_refuses_an_unpayable_half() {
         .act(GameAction::ChooseModalFace { back_face: false })
         .expect("choose Discovery");
 }
+
+/// CR 601.3 + CR 709.3a: the same through a permanent's standing permission over
+/// the cards exiled with it.
+///
+/// Synthetic permission: nearest printed card: Intrepid Paleontologist ("You may
+/// cast Dinosaur creature spells from among cards you own exiled with this
+/// creature.").
+#[test]
+fn a_permanents_exile_permission_admits_a_split_card_by_its_other_half() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let keeper = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Instant Keeper",
+            1,
+            1,
+            "{0}: Exile target card from a graveyard.\n\
+             You may cast instant spells from among cards you own exiled with this creature.",
+        )
+        .id();
+    scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let discovery = scenario.add_real_card(P0, "Discovery", Zone::Graveyard, db);
+    // A second legal target, so the target prompt is not auto-answered.
+    scenario.add_real_card(P0, "Opt", Zone::Graveyard, db);
+    scenario.with_mana_pool(P0, mana(DISPERSAL_MANA));
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    assert!(!offered(&runner, discovery), "nothing permits it yet");
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: keeper,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("activate the exile ability");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(discovery)),
+        })
+        .expect("target Discovery // Dispersal");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&discovery].zone, Zone::Exile);
+
+    casts_dispersal_only(&mut runner, discovery);
+}

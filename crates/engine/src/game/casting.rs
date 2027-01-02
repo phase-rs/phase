@@ -1756,7 +1756,11 @@ fn oathbreaker_on_battlefield(state: &GameState, player: PlayerId) -> bool {
 /// showing half doesn't earn an offer is asked again as its other half.
 pub fn spell_objects_available_to_cast(state: &GameState, player: PlayerId) -> Vec<ObjectId> {
     let mut objects = spell_objects_offered_as_showing(state, player);
-    // Only halves with different card types can be admitted differently.
+    // Only card types are judged by half here: a card whose halves share them is
+    // offered as it shows. Each one asked again costs a copy of the state, so
+    // cards that no permission could reach are left out.
+    let graveyard_grants =
+        !graveyard_permission_sources(state, player, Some(CardPlayMode::Cast)).is_empty();
     let other_halves: Vec<ObjectId> = state
         .players
         .iter()
@@ -1767,6 +1771,11 @@ pub fn spell_objects_available_to_cast(state: &GameState, player: PlayerId) -> V
             !objects.contains(id)
                 && state.objects.get(id).is_some_and(|obj| {
                     matches!(obj.effective_core_types(), std::borrow::Cow::Owned(_))
+                        && (!obj.casting_permissions.is_empty()
+                            || match obj.zone {
+                                Zone::Graveyard => graveyard_grants,
+                                _ => !exile_permission_pools_cannot_offer(state, *id),
+                            })
                         && cast_spell_face_choice_offered_from_zone(state, player, obj)
                 })
         })
@@ -6036,8 +6045,8 @@ fn play_from_exile_permission_source_with_index(
 /// off the stack (CR 709.4c). Until a half is elected, `matches` reads the card
 /// as its showing half. [`spell_objects_available_to_cast`] asks again with the
 /// other half for a graveyard or exile card; the hand-only lists that come here
-/// don't. A resolution offer judges each half itself, and filters that aren't a
-/// permission to cast don't come here.
+/// don't. A cast offered during a resolution judges each half itself, and filters
+/// that aren't a permission to cast don't come here.
 pub(crate) fn matches_as_cast_half(
     state: &GameState,
     object_id: ObjectId,
