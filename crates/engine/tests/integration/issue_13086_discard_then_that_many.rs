@@ -222,3 +222,54 @@ fn fable_chapter_two_draws_for_the_cards_discarded() {
     assert_eq!(library_before - library_size(&runner), 2, "draws 2");
     assert_eq!(hand_size(&runner), hand_before);
 }
+
+/// CR 701.9a: a card whose trip to the graveyard is replaced was still discarded.
+#[test]
+fn neheb_counts_discards_that_are_exiled_instead() {
+    let runner = neheb_after_discarding_with(2, |scenario| {
+        scenario
+            .add_creature(P0, "Rest in Peace", 0, 0)
+            .as_enchantment()
+            .from_oracle_text(
+                "If a card or token would be put into a graveyard from anywhere, exile it instead.",
+            );
+    });
+    assert!(
+        runner.state().players[usize::from(P0.0)]
+            .graveyard
+            .is_empty(),
+        "reach guard: the discards were exiled"
+    );
+    assert_eq!(library_size(&runner), 8);
+    assert_eq!(red_mana(&runner), 2);
+}
+
+/// Each resolution counts its own discard, not what an earlier one discarded.
+#[test]
+fn neheb_with_double_strike_counts_each_discard_separately() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let text = format!("Double strike\n{NEHEB}");
+    let neheb = scenario
+        .add_creature_from_oracle(P0, "Neheb, Dreadhorde Champion", 5, 4, &text)
+        .id();
+    let hand = stage_hand_and_library(&mut scenario, 3);
+    let mut runner = scenario.build();
+    attack_until_damage_trigger(&mut runner, neheb);
+    resolve_discarding(&mut runner, &hand[..2]);
+    assert_eq!(library_size(&runner), 8, "first trigger draws 2");
+
+    for _ in 0..32 {
+        if !runner.state().stack.is_empty() {
+            break;
+        }
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    assert_eq!(
+        runner.state().players[usize::from(P1.0)].life,
+        10,
+        "reach guard: the second strike dealt damage"
+    );
+    resolve_discarding(&mut runner, &hand[2..]);
+    assert_eq!(library_size(&runner), 7, "second trigger draws 1");
+}
