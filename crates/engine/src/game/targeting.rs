@@ -5750,6 +5750,16 @@ impl<'a> TargetingProtectionSource<'a> {
             // CR 602.2a + CR 702.16k: a relative filter may override the
             // enumeration controller, but protection still reads the activator.
             (characteristics, name, Some(ability.controller))
+        } else if let Some(lki) = context
+            .ability
+            .filter(|ability| ability.source_id == id)
+            .and_then(|ability| ability.source_incarnation)
+            .and_then(|n| super::filter::exit_lki_for_incarnation(state, id, n))
+            .filter(|lki| lki.was_spell)
+        {
+            // CR 608.2h + CR 603.12: an ability a spell created, targeting after
+            // that spell left the stack, reads it as it last existed there.
+            (ProtectionSourceRef::Lki(lki), None, None)
         } else {
             let (characteristics, name) = read_unpinned();
             (characteristics, name, None)

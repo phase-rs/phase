@@ -1638,9 +1638,12 @@ pub fn apply_resolved_trigger_collection(
             }
             match scope {
                 super::zones::ExitLkiScope::Latest => {
-                    state
-                        .lki_cache
-                        .insert(object.object_id, lki.as_ref().clone());
+                    let mut latest = lki.as_ref().clone();
+                    // Spell status is read only from the incarnation's own record.
+                    // Keeping it out of the latest-exit record leaves a card that
+                    // was cast and one that was not comparing equal (CR 732.2a).
+                    latest.was_spell = false;
+                    state.lki_cache.insert(object.object_id, latest);
                     if let Some(values) = copiable {
                         state
                             .lki_copiable_values
@@ -37900,6 +37903,7 @@ pub mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                was_spell: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),

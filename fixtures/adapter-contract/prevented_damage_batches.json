@@ -7389,7 +7389,8 @@
                     "supertypes": [],
                     "tapped": false,
                     "toughness": null,
-                    "was_prepared": false
+                    "was_prepared": false,
+                    "was_spell": true
                   },
                   "mana_cost": {
                     "generic": 0,
@@ -12010,7 +12011,8 @@
                     "supertypes": [],
                     "tapped": false,
                     "toughness": null,
-                    "was_prepared": false
+                    "was_prepared": false,
+                    "was_spell": true
                   },
                   "mana_cost": {
                     "generic": 0,
@@ -12195,7 +12197,8 @@
                     "supertypes": [],
                     "tapped": false,
                     "toughness": null,
-                    "was_prepared": false
+                    "was_prepared": false,
+                    "was_spell": true
                   },
                   "mana_cost": {
                     "generic": 0,

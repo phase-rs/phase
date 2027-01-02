@@ -33126,18 +33126,27 @@ mod typed_protection_fence_tests {
             .contains_key(TAG),
             "an opponent-controller quality is not team-aware and must stay flagged"
         );
-        // Reach guard: a quality that stays raw text is still flagged.
-        let features = features_of(&parsed_face(
+        // CR 702.16a + CR 112.1: spell qualities are read by the matcher.
+        assert!(!features_of(&parsed_face(
             // Printed text of Devoted Caretaker.
-            "Fenced Spell-Scoped Grant",
+            "Spell-Scoped Grant",
             "{W}, {T}: Target permanent you control gains protection from instant spells and from sorcery spells until end of turn.",
             &[],
             &["Creature"],
             &["Human", "Cleric"],
-        ));
+        ))
+        .contains_key(TAG));
+        // Reach guard: a quality that stays raw text is still flagged.
         assert!(
-            features.contains_key(TAG),
-            "a spell-scoped quality is not read by the matcher and must stay flagged"
+            features_of(&parsed_face(
+                "Synthetic Unread Spell Quality Face",
+                "Protection from spells that were kicked",
+                &["Protection"],
+                &["Creature"],
+                &[],
+            ))
+            .contains_key(TAG),
+            "an unread spell phrase must stay flagged"
         );
     }
 

@@ -129,6 +129,13 @@ describe("getKeywordDetail", () => {
     expect(getKeywordDetail(typed([], ["Creature", { Non: { Subtype: "Spirit" } }]))).toBe(
       "from non-Spirit creatures",
     );
+    // CR 112.1: a stack-zone quality prints the noun "spells".
+    const stack = { type: "InZone", zone: "Stack" };
+    expect(
+      getKeywordDetail(typed([{ type: "ColorCount", comparator: "GE", count: 1 }, stack], [])),
+    ).toBe("from colored spells");
+    expect(getKeywordDetail(typed([stack], ["Instant"]))).toBe("from instant spells");
+    expect(getKeywordDetail(typed([stack], []))).toBe("from spells");
     expect(getKeywordDetail(typed([], ["Creature", { Subtype: "God" }]))).toBe(
       "from God creatures",
     );

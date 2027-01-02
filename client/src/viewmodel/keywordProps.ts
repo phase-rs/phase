@@ -668,6 +668,11 @@ function formatTypeFilterWord(filter: unknown): string | null {
   return null;
 }
 
+function isStackZoneProperty(prop: unknown): boolean {
+  if (!prop || typeof prop !== "object" || !("type" in prop) || !("zone" in prop)) return false;
+  return prop.type === "InZone" && prop.zone === "Stack";
+}
+
 /**
  * CR 702.16a: a typed protection quality prints the engine-provided property
  * and type words inside localized controller and protection templates. A shape
@@ -683,7 +688,13 @@ function formatProtectionFilter(filter: unknown): string {
   };
   if (typed.type !== "Typed") return "";
   const words: string[] = [];
+  // CR 112.1: the stack zone is printed as the noun "spells".
+  let spells = false;
   for (const prop of typed.properties ?? []) {
+    if (isStackZoneProperty(prop)) {
+      spells = true;
+      continue;
+    }
     const word = formatProtectionProperty(prop);
     if (word === null) return "";
     words.push(word);
@@ -699,7 +710,10 @@ function formatProtectionFilter(filter: unknown): string {
     else negations.push(word);
   }
   const typeLine = [...negations, ...subtypes, ...cardTypes].join(" ");
-  if (typeLine) {
+  if (spells) {
+    if (typeLine) words.push(typeLine);
+    words.push("spells");
+  } else if (typeLine) {
     words.push(typeLine.endsWith("y") ? `${typeLine.slice(0, -1)}ies` : `${typeLine}s`);
   }
   const base = words.join(" ");

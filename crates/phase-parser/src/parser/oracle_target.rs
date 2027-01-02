@@ -33059,12 +33059,8 @@ mod protection_quality_tests {
             // read state a protection check does not hold
             "modified creatures",
             "permanents with corruption counters on them",
-            // spell scope: folding drops the word "spells"
-            "instant spells",
-            "sorcery spells",
-            "spells",
+            // a spell phrase the protection lookup does not read
             "noncreature spells",
-            "spells that are one or more colors",
             // a landwalk swallowed into the quality
             "snow-covered plainswalk",
             // text left over / timing words

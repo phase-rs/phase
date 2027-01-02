@@ -6403,6 +6403,7 @@ fn reveal_until_object_context_from_events(events: &[GameEvent]) -> Option<CostP
                 // revealed card's "isn't prepared" question fails closed here,
                 // as before this field existed.
                 was_prepared: false,
+                was_spell: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -6475,6 +6476,8 @@ pub(crate) fn lki_snapshot_from_zone_change_record(record: &ZoneChangeRecord) ->
         // the protection matcher reads the exit snapshot
         // (`zones::capture_exit_lki`), never one rebuilt from a record.
         ring_bearer_of: None,
+        // CR 112.1: a record leaving the stack describes a spell.
+        was_spell: record.from_zone == Some(crate::types::zones::Zone::Stack),
         // CR 608.2h: The zone-change record already froze the exit-time attachment set
         // (the departure sever unattaches everything the instant the host leaves,
         // CR 701.3d), so carry it through rather than dropping it on the way into the
@@ -6736,6 +6739,21 @@ fn build_reflexive_pending_trigger(
         "build_reflexive_pending_trigger requires a WhenYouDo, QuantityCheck, or QuantityQuality gate"
     );
     consume_reflexive_creation_gate(&mut ability);
+    // CR 603.12 + CR 608.2h: an instant or sorcery spell leaves the stack before
+    // this ability's targets are chosen, so latch which object created it.
+    if let Some(spell) = state.objects.get(&ability.source_id).filter(|object| {
+        object.zone == Zone::Stack
+            && (object
+                .card_types
+                .core_types
+                .contains(&crate::types::card_type::CoreType::Instant)
+                || object
+                    .card_types
+                    .core_types
+                    .contains(&crate::types::card_type::CoreType::Sorcery))
+    }) {
+        ability.set_source_incarnation_recursive(Some(spell.incarnation));
+    }
     // CR 603.12 + CR 106.12b: a reflexive triggered ability is a separate
     // ability, not the mana ability whose resolution created it, so it is not
     // tapped for mana (Shaun & Rebecca, Agents' "When you do, mill two cards").
@@ -55410,6 +55428,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                was_spell: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -60234,6 +60253,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                was_spell: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
