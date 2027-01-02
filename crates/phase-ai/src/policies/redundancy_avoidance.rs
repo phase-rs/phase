@@ -634,6 +634,7 @@ fn redundancy_delta(
         | Effect::GivePlayerCounter { .. }
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Discover { .. }
         | Effect::PutAtLibraryPosition { .. }
