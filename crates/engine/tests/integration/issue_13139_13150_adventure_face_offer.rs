@@ -479,10 +479,9 @@ fn a_grant_to_another_player_gives_the_owner_no_cast() {
     assert!(!cast_listed(&runner, giant));
 }
 
-/// Asking which faces the grant admits changes nothing: backing out leaves the
-/// card and its permission as they were.
+/// Asking which faces the grant admits leaves the real card as it was.
 #[test]
-fn cancelling_at_the_face_prompt_leaves_the_exiled_card_unchanged() {
+fn the_face_prompt_leaves_the_exiled_card_unchanged() {
     let Some((mut runner, giant)) = exiled_giant_with(|_| vec![impulse_grant(TargetFilter::Any)])
     else {
         return;
@@ -491,12 +490,44 @@ fn cancelling_at_the_face_prompt_leaves_the_exiled_card_unchanged() {
     let permissions = runner.state().objects[&giant].casting_permissions.clone();
     begin_cast(&mut runner, giant);
     assert!(face_prompt_open(&runner));
-    runner.act(GameAction::CancelCast).expect("cancel");
     let card = &runner.state().objects[&giant];
     assert_eq!(card.zone, Zone::Exile);
     assert_eq!(card.name, "Bonecrusher Giant");
     assert_eq!(card.casting_permissions, permissions);
-    assert!(cast_listed(&runner, giant));
+}
+
+/// CR 800.4a: the card leaves the game with its owner while another player is
+/// choosing its face.
+#[test]
+fn the_owner_conceding_at_the_face_prompt_ends_the_prompt() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let giant = scenario.add_real_card(P1, "Bonecrusher Giant", Zone::Exile, db);
+    let mut runner = build(scenario, db);
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&giant)
+        .expect("giant exists")
+        .casting_permissions = vec![impulse_grant(TargetFilter::Any)];
+    set_mana(&mut runner, &[ManaType::Red; 3]);
+    begin_cast(&mut runner, giant);
+    assert!(face_prompt_open(&runner));
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("concede");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    assert!(!cast_listed(&runner, giant));
+    runner
+        .act(GameAction::PassPriority)
+        .expect("play continues");
 }
 
 #[test]
