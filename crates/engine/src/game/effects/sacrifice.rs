@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::types::ability::{
@@ -259,17 +261,18 @@ pub(crate) fn sacrifice_candidates<'a>(
 ) -> impl Iterator<Item = ObjectId> + 'a {
     // CR 107.3a + CR 601.2b: ability-context filter evaluation.
     let ctx = FilterContext::from_ability(ability);
-    // CR 614.13a: restrict to objects present before the devourer co-entry
-    // began ONLY for an as-enters Devour-shape sacrifice on `ability.source_id`.
-    // General replacement sacrifices such as Land Equilibrium ("puts that land
-    // onto the battlefield then sacrifices a land", CR 701.21a) must still see
-    // the entering land itself even if another co-entrant captured a snapshot.
-    let devour_snapshot =
-        crate::game::engine_replacement::is_devour_sacrifice_for_ability(state, ability)
-            .then(|| state.active_devour_eligible_snapshot())
-            .flatten();
+    // CR 614.13a: an as-enters Devour-shape sacrifice can't choose the entrant or
+    // anything entering with it. Every other sacrifice, such as Land
+    // Equilibrium's ("puts that land onto the battlefield then sacrifices a
+    // land", CR 701.21a), still sees what has just entered.
+    let entering =
+        if crate::game::engine_replacement::is_devour_sacrifice_for_ability(state, ability) {
+            crate::game::engine_replacement::permanents_entering_with(state, ability.source_id)
+        } else {
+            HashSet::new()
+        };
     state.battlefield.iter().copied().filter(move |id| {
-        devour_snapshot.is_none_or(|snapshot| snapshot.contains(id))
+        !entering.contains(id)
             && state.objects.get(id).is_some_and(|obj| {
                 obj.controller == chooser
                     && !obj.is_emblem
@@ -1782,7 +1785,7 @@ mod tests {
             ))]
         .into();
         assert!(
-            state.active_devour_eligible_snapshot().is_some(),
+            state.active_pre_entry_battlefield_snapshot().is_some(),
             "reach: the pre-entry snapshot is active"
         );
 

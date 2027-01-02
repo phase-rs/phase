@@ -88,21 +88,6 @@ fn maybe_drain_each_player_copy_chosen(state: &mut GameState, events: &mut Vec<G
 /// below, which cannot serve the counter path: it runs before the counter drain
 /// and keys on `zone_change_object_id`, which is `None` when the resumed event is
 /// an AddCounter.
-///
-/// KNOWN RESIDUAL — do not "fix" it here (measured):
-/// On a Devour-shape entrant (CR 702.82a/c) the counter drain exposes the entry's
-/// CR 614.13a eligibility snapshot, not the parent, so this helper correctly
-/// no-ops and the entry strands exactly as it does without this change. Retiring
-/// that snapshot here removes the strand and VIOLATES CR 614.13a: the snapshot is
-/// the eligible-pool filter in `game::effects::sacrifice` (`is_none_or` — vacuous
-/// once cleared), and the sacrifice that consumes it has not run at this program
-/// point, so the devourer becomes legal fodder for its own Devour. Measured on
-/// both arms. The blocking shape is `[PostReplacement(sacrifice, Ready),
-/// SpellResolution(parent), ChangeZone(snapshot)]`, in which
-/// `ResolutionStack::active_post_replacement_parent_slot` — top, or exactly one
-/// below — cannot resolve, so neither the sacrifice nor the snapshot's own
-/// retirement authority can run while the parent sits between them. The fix is an
-/// ordering change at the capture site in `stack.rs`, not a retirement call here.
 fn finish_spell_resolution_exposed_by_child(
     state: &mut GameState,
     subject: Option<ObjectId>,
@@ -151,8 +136,8 @@ pub(crate) fn finish_spell_resolution_exposed_by_retired_drain(
 /// `Sacrifice` over a `Typed`/`Any` scope filter (the chooser-driven "sacrifice
 /// any number of creatures/permanents" pool). This is a structural shape match,
 /// NOT a Devour-specific one: other `Moved + Sacrifice{Typed|Any}` replacements
-/// share it. Used both to suppress the source-as-pre-selected target injection
-/// and as the capture gate for the pre-entry eligible snapshot.
+/// share it. Used to suppress the source-as-pre-selected target injection and to
+/// tell which sacrifices can't choose what is entering.
 /// (`ReplacementEvent` is Clone-not-Copy, so we borrow it.)
 pub(crate) fn is_as_enters_sacrifice_scope_replacement(
     event: Option<&ReplacementEvent>,
@@ -170,10 +155,10 @@ pub(crate) fn is_as_enters_sacrifice_scope_replacement(
 
 /// CR 614.13a + CR 702.82a/c: true if `id`'s self-referential replacement
 /// definitions carry an as-enters Devour-shape sacrifice (see
-/// [`is_as_enters_sacrifice_scope_replacement`]). Capture gate for the
-/// pre-entry eligible snapshot in `deliver_replaced_zone_change`.
+/// [`is_as_enters_sacrifice_scope_replacement`]). A simultaneous entry with such
+/// a member captures the battlefield as it was ([`pre_entry_snapshot_for_entry`]).
 pub(crate) fn object_has_devour_replacement(state: &GameState, id: ObjectId) -> bool {
-    state.objects.get(&id).is_some_and(|obj| {
+    state.entering_or_live_object(id).is_some_and(|obj| {
         obj.replacement_definitions.iter_all().any(|def| {
             def.valid_card == Some(TargetFilter::SelfRef)
                 && def.execute.as_ref().is_some_and(|e| {
@@ -187,20 +172,81 @@ pub(crate) fn object_has_devour_replacement(state: &GameState, id: ObjectId) -> 
 /// sacrifice of `ability.source_id` itself. Unrelated sacrifices that resolve
 /// during a simultaneous entry (e.g. Land Equilibrium's "puts that land onto
 /// the battlefield then sacrifices a land", CR 701.21a) return false so they
-/// are never narrowed by a pre-entry Devour snapshot.
+/// are never narrowed to what the entrant may choose
+/// ([`permanents_entering_with`]). A token devours while it is still being
+/// created, so its definitions are read off the entering object.
 pub(crate) fn is_devour_sacrifice_for_ability(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> bool {
-    state.objects.get(&ability.source_id).is_some_and(|obj| {
-        obj.replacement_definitions.iter_all().any(|def| {
-            def.valid_card == Some(TargetFilter::SelfRef)
-                && def.execute.as_ref().is_some_and(|e| {
-                    is_as_enters_sacrifice_scope_replacement(Some(&def.event), &e.effect)
-                        && *e.effect == ability.effect
-                })
+    state
+        .entering_or_live_object(ability.source_id)
+        .is_some_and(|obj| {
+            obj.replacement_definitions.iter_all().any(|def| {
+                def.valid_card == Some(TargetFilter::SelfRef)
+                    && def.execute.as_ref().is_some_and(|e| {
+                        is_as_enters_sacrifice_scope_replacement(Some(&def.event), &e.effect)
+                            && *e.effect == ability.effect
+                    })
+            })
         })
-    })
+}
+
+/// CR 614.13a: the permanents a player can't choose while `entrant` enters:
+/// `entrant` itself and every permanent entering at the same time. One that was
+/// on the battlefield before the event is never among them.
+///
+/// The event's own members name a token's co-entrants, tokens a replacement
+/// added to the event included. An entry that captured the battlefield as it
+/// was ([`pre_entry_snapshot_for_entry`]) also bars what its earlier members'
+/// entries put there.
+pub(crate) fn permanents_entering_with(state: &GameState, entrant: ObjectId) -> HashSet<ObjectId> {
+    let mut entering: HashSet<ObjectId> =
+        super::zone_pipeline::simultaneous_entrants_of(state, entrant)
+            .into_iter()
+            .collect();
+    entering.insert(entrant);
+    if let Some(snapshot) = state.active_pre_entry_battlefield_snapshot() {
+        entering.extend(pre_entry_co_entrants(state, snapshot));
+    }
+    entering
+}
+
+/// CR 614.13a: a save made while an entering token's controller chose what it
+/// devours may list permanents entering with it, because the release that wrote
+/// it did not compare tokens with their co-entrants. Drop them from the choice.
+pub(crate) fn bar_co_entrants_from_restored_devour_choice(
+    state: &mut GameState,
+) -> Result<(), String> {
+    let WaitingFor::EffectZoneChoice {
+        source_id,
+        effect_kind: EffectKind::Sacrifice,
+        zone: Zone::Battlefield,
+        is_cost_payment: false,
+        ..
+    } = &state.waiting_for
+    else {
+        return Ok(());
+    };
+    if !state.liminal_entries.contains_key(source_id)
+        || !object_has_devour_replacement(state, *source_id)
+    {
+        return Ok(());
+    }
+    let entering = permanents_entering_with(state, *source_id);
+    let mut prompt = state.waiting_for.clone();
+    if let WaitingFor::EffectZoneChoice {
+        cards,
+        count,
+        min_count,
+        ..
+    } = &mut prompt
+    {
+        cards.retain(|id| !entering.contains(id));
+        *count = (*count).min(cards.len());
+        *min_count = (*min_count).min(*count);
+    }
+    state.set_decoded_journaled_prompt(prompt)
 }
 
 /// CR 614.12 + CR 614.1c: whether `id`'s own as-enters replacement reads the

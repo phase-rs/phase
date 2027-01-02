@@ -3938,6 +3938,11 @@ fn finish_stack_resolution(
                     stamp.cast_controller = ability.context.cast_controller.or(Some(caster));
                 });
             }
+            // CR 614.1c + CR 616.1: everything this permanent spell's own entry raises from here
+            // on, its as-enters effects included, is its CHILD. Record the boundary before the
+            // entry is consulted, so the parked PendingSpellResolution is installed beneath that
+            // child stack rather than inside or on top of it.
+            let before_entry = state.resolution_stack.capture_child_boundary();
             match super::replacement::replace_event(state, proposed, events) {
                 super::replacement::ReplacementResult::Execute(event) => {
                     if let crate::types::proposed_event::ProposedEvent::ZoneChange {
@@ -3979,12 +3984,10 @@ fn finish_stack_resolution(
                             else {
                                 unreachable!("matched ProposedEvent::ZoneChange above");
                             };
-                            // CR 614.1c + CR 616.1: everything this permanent spell's own entry raises
-                            // from here on is its CHILD. Record the boundary before the delivery producer
-                            // runs so the parked PendingSpellResolution is installed beneath that child
-                            // stack rather than on top of it.
+                            // If the consultation retired a frame, the stack is now
+                            // shallower than it was before it.
                             let entry_child_stack_start =
-                                state.resolution_stack.capture_child_boundary();
+                                before_entry.min(state.resolution_stack.capture_child_boundary());
                             match zone_pipeline::deliver(
                                 state,
                                 approved,
@@ -4024,19 +4027,10 @@ fn finish_stack_resolution(
                                 // `start_next_turn`'s CR 514.3a + CR 500.1 turn-wrap
                                 // assert.
                                 //
-                                // KNOWN RESIDUAL (deliberate): a Devour-shape entrant
-                                // (CR 702.82a/c) also has a CR 614.13a
-                                // eligibility-snapshot ChangeZone frame beneath the counter
-                                // queue, and the sacrifice that consumes that snapshot
-                                // lives in a PostReplacement frame raised by
-                                // `replace_event` ABOVE this capture — i.e. BELOW the
-                                // parked parent. The counter child still drains; the parent
-                                // is then buried under the snapshot and does not complete.
-                                // Do NOT "fix" that by retiring the snapshot from the
-                                // completion helper: the snapshot IS the eligible-pool
-                                // filter (`game/effects/sacrifice.rs`, `is_none_or`), and
-                                // retiring it early was measured to let the devourer
-                                // sacrifice itself, in violation of CR 614.13a.
+                                // A PostReplacement frame `replace_event` raised (a
+                                // Devour sacrifice, CR 702.82a) is this entry's child too,
+                                // so the parent goes beneath both. Between them it would
+                                // keep either from being reached.
                                 zone_pipeline::ZoneDeliveryResult::NeedsChoice(_) => {
                                     state.push_spell_resolution_after_child(
                                         pending_spell_resolution_snapshot(

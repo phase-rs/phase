@@ -10616,7 +10616,7 @@ pub(super) fn handle_resolution_choice(
             // never over-clears a live mass snapshot. No-op when no Devour is in
             // flight (`snapshot == None`).
             if matches!(effect_kind, EffectKind::Sacrifice)
-                && state.active_devour_eligible_snapshot().is_some()
+                && state.active_pre_entry_battlefield_snapshot().is_some()
                 && state
                     .active_change_zone_frame()
                     .is_some_and(|frame| frame.pending.is_none() && frame.awaiting_batch.is_none())

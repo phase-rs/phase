@@ -22,6 +22,7 @@ use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::replacements::ReplacementEvent;
+use engine::types::resolution::FrameKind;
 use engine::types::zones::Zone;
 
 // Verbatim Oracle text (Scryfall `cards/named?exact=`). Paraphrases can take a
@@ -309,33 +310,23 @@ fn devour_entrant_parks_its_resolution_frame_beneath_its_whole_child_stack() {
         outcome.final_waiting_for()
     );
 
-    // The discriminating claim at depth 3: the boundary insert is
-    // depth-agnostic — the parent parks beneath its WHOLE child stack, not just
-    // beneath a single child.
     assert!(
-        state.resolution_stack.len() >= 3,
-        "the Devour snapshot frame and the counter child must BOTH be resident above \
-         the parent; frames={:?}",
-        frame_kinds(state)
-    );
-    assert!(
-        state.active_counter_additions().is_some(),
-        "the counter child must own the top at depth 3, exactly as at depth 1 — the \
-         boundary insert is depth-agnostic; frames={:?}",
-        frame_kinds(state)
-    );
-    assert!(
-        state.active_spell_resolution().is_none(),
-        "the parked parent must NOT own the top; frames={:?}",
+        state
+            .resolution_stack
+            .iter()
+            .skip(state.resolution_stack.len().saturating_sub(3))
+            .map(|frame| frame.kind())
+            .eq([
+                FrameKind::SpellResolution,
+                FrameKind::PostReplacement,
+                FrameKind::CounterAdditions,
+            ]),
+        "the parked spell must sit beneath both of its children; frames={:?}",
         frame_kinds(state)
     );
 
-    // This test deliberately STOPS before answering the choice. Answering it
-    // reaches a deferred residual: the counter child retires, the parent is left
-    // buried beneath the still-live CR 614.13a Devour eligibility snapshot, and
-    // the turn wrap panics — the same panic `main` produces, with one fewer
-    // stranded frame and the counter work completed. Do not extend this test
-    // past this point without re-measuring.
+    // Answering the choice, and the devour choice after it, is covered by
+    // `devour_simultaneous_entries::a_counter_question_during_the_entry_keeps_the_devour_choice`.
 }
 
 #[test]

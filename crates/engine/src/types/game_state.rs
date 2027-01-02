@@ -47012,6 +47012,7 @@ impl GameStateDecode {
         normalize_damage_delivery_owners(&mut state)?;
         validate_or_recover_legacy_damage_each_player_source(&mut state)?;
         normalize_parked_pay_amount_max(&mut state)?;
+        crate::game::engine_replacement::bar_co_entrants_from_restored_devour_choice(&mut state)?;
         normalize_restored_loop_shortcut_offer(&mut state);
         // The PERSISTED half of the projection gate; `decode` below carries the other.
         // See the pairing comment there for why one site is not enough.
@@ -50129,18 +50130,9 @@ impl GameState {
         self.resolution_stack.take_active_change_zone()
     }
 
-    /// The Devour eligibility pool: a thin view over the single frame-owned
-    /// pre-entry authority, [`Self::active_pre_entry_battlefield_snapshot`]
-    /// (CR 614.13a: a devourer cannot choose any object entering at the same
-    /// time, whether the entry is a ChangeZone loop or a batch delivery).
-    pub fn active_devour_eligible_snapshot(&self) -> Option<&HashSet<ObjectId>> {
-        self.active_pre_entry_battlefield_snapshot()
-    }
-
     /// CR 614.12 + CR 614.1c: the battlefield as it stood before the active
     /// simultaneous entry began, when the entry captured one (a co-entering
     /// Devour sacrifice pool or population-counting as-enters replacement).
-    /// The same snapshot as [`Self::active_devour_eligible_snapshot`].
     ///
     /// A paused entry's owner is read from `resolution_stack`. A staged batch
     /// delivers with its owner off the stack, so its members (a Clone reading
@@ -88877,7 +88869,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         child.source_id = ObjectId(8);
         state.push_change_zone_iteration(child);
         assert_eq!(state.resolution_stack.len(), 2);
-        assert_eq!(state.active_devour_eligible_snapshot(), None);
+        assert_eq!(state.active_pre_entry_battlefield_snapshot(), None);
 
         let child = state
             .take_active_change_zone_frame()
