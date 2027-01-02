@@ -35393,6 +35393,29 @@ fn resolve_chain_body(
                 .unwrap_or_default();
             leg
         };
+        // CR 608.2e + CR 608.2i: a detached draw's per-seat look-back
+        // belongs to this instruction. A draw replacement may run another
+        // chain and clear the preceding action's counts before later seats act.
+        let frozen_draw_legs = (order == PlayerActionOrder::EachAction
+            && matches!(scoped_template.effect, Effect::Draw { .. })
+            && !state.last_effect_counts_by_player.is_empty()
+            && effect_consumes_event_context_amount(&scoped_template.effect))
+        .then(|| {
+            matching_players
+                .iter()
+                .map(|&seat| {
+                    let mut leg = bind_seat(seat);
+                    freeze_first_instruction_event_context_amount(state, &mut leg);
+                    (seat, leg)
+                })
+                .collect::<HashMap<_, _>>()
+        });
+        let bind_seat = |seat| {
+            frozen_draw_legs
+                .as_ref()
+                .and_then(|legs| legs.get(&seat).cloned())
+                .unwrap_or_else(|| bind_seat(seat))
+        };
         for (i, pid) in seats.iter().enumerate() {
             // CR 608.2c + CR 101.3: Each scoped iteration is a fresh
             // sub-resolution of the scoped template — read the whole
