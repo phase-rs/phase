@@ -6799,7 +6799,15 @@ pub(crate) fn current_mana_source(
     departed
         .or_else(|| source.map(|source| source.snapshot_for_mana_spent()))
         .or_else(|| state.lki_cache.get(&source_id).cloned())
-        .map(|lki| crate::types::game_state::ManaSpentSourceSnapshot { source_id, lki })
+        .map(|lki| crate::types::game_state::ManaSpentSourceSnapshot {
+            source_id,
+            // CR 110.5a: tapped is a status, not a characteristic, so equal sources give
+            // equal records however their mana was made.
+            lki: crate::types::game_state::LKISnapshot {
+                tapped: false,
+                ..lki
+            },
+        })
 }
 
 /// CR 601.2a + CR 611.2a: Check if an object has an alt-cost cast-from-exile

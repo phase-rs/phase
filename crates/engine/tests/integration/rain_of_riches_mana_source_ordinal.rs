@@ -2,7 +2,7 @@
 //! to cast has cascade." The mana's source limits both the spell that gains cascade and
 //! the spells the ordinal counts.
 
-use engine::ai_support::legal_actions_full;
+use engine::ai_support::{legal_actions_full, units_spend_equivalent};
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::derived_views::ClientGameStateRef;
@@ -1161,6 +1161,73 @@ fn mana_made_before_and_after_its_source_changed_counts_as_each_was() {
     tap_mountains(&mut runner, P0, 1);
     runner.cast(strike).target_player(P1).commit();
     assert_eq!(cascade_triggers(&runner, strike), 1);
+}
+
+/// CR 110.5a: Ashnod's Altar ("Sacrifice a creature: Add {C}{C}.") makes mana tapped or
+/// untapped, and its mana is the same. Basalt Monolith's {C} comes from another source.
+#[test]
+fn mana_from_a_tapped_source_equals_its_mana_from_when_it_was_untapped() {
+    let mut scenario = board(0);
+    let altar = scenario.add_real_card(P0, "Ashnod's Altar", Zone::Battlefield, db());
+    let monolith = scenario.add_real_card(P0, "Basalt Monolith", Zone::Battlefield, db());
+    let bears =
+        [(); 2].map(|_| scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db()));
+    let mut runner = scenario.build();
+    for (bear, tapped) in bears.into_iter().zip([false, true]) {
+        runner.state_mut().objects.get_mut(&altar).unwrap().tapped = tapped;
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: altar,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("the Altar takes a creature");
+        runner
+            .act(GameAction::SelectCards { cards: vec![bear] })
+            .expect("sacrifice the Bears");
+    }
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: monolith,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the Monolith taps for mana");
+
+    let state = runner.state();
+    let units: Vec<_> = state.players[0].mana_pool.units().collect();
+    let (from_altar, from_monolith): (Vec<_>, Vec<_>) =
+        units.iter().partition(|unit| unit.source_id == altar);
+    assert_eq!((from_altar.len(), from_monolith.len()), (4, 3));
+    for unit in &from_altar[1..] {
+        assert!(units_spend_equivalent(state, P0, from_altar[0], unit));
+    }
+    assert!(!units_spend_equivalent(
+        state,
+        P0,
+        from_altar[0],
+        from_monolith[0]
+    ));
+}
+
+/// CR 110.5a: the mana's record leaves out that the Treasure was tapped for its own cost.
+/// What the game remembers of the Treasure as it left the battlefield keeps it.
+#[test]
+fn mana_from_a_sacrificed_treasure_does_not_say_it_was_tapped() {
+    let mut scenario = board(1);
+    let rich = hand(&mut scenario, P0, "Strike It Rich");
+    let mut runner = scenario.build();
+    strike_it_rich(&mut runner, P0, &[rich]);
+    let treasure = treasures(&runner, P0)[0];
+    crack_one(&mut runner, treasure, ManaType::Red);
+
+    assert!(runner.state().lki_cache[&treasure].tapped);
+    let saved = serde_json::to_value(runner.state()).expect("the state saves");
+    assert_eq!(recorded_sources(&saved), Some(vec!["Treasure"]));
+    assert_eq!(
+        saved["players"][0]["mana_pool"]["sources"][0]["source"]["lki"]["tapped"],
+        false
+    );
 }
 
 /// What made P0's mana, by card name, in a saved or sent `state`.
