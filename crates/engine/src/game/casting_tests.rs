@@ -60010,6 +60010,36 @@ fn resolution_spell_face_mana_values_are_per_half_and_skip_aftermath_outside_gra
     );
 }
 
+/// CR 108.4a + CR 709.3a: reading a split card's showing half in a graveyard
+/// still answers "you" with its owner, whoever the object names as controller,
+/// and shows no type of the other half.
+#[test]
+fn a_showing_half_in_a_graveyard_is_read_under_its_owner() {
+    let mut state = setup_game_at_main_phase();
+    let spell = resolution_test_two_spell_faces(&mut state, CoreType::Sorcery, CoreType::Instant);
+    mark_resolution_test_back_face_as_aftermath(&mut state, spell);
+    state
+        .objects
+        .get_mut(&spell)
+        .expect("fixture spell exists")
+        .controller = PlayerId(1);
+    let ctx = crate::game::filter::FilterContext::from_source_with_controller(spell, PlayerId(0));
+    let yours = |type_filter| {
+        TargetFilter::Typed(TypedFilter::new(type_filter).controller(ControllerRef::You))
+    };
+
+    let sorcery = yours(TypeFilter::Sorcery);
+    let graveyard = Some(Zone::Graveyard);
+    assert!(matches_as_cast_half(
+        &state, spell, graveyard, &sorcery, &ctx
+    ));
+    assert!(!matches_as_cast_half(&state, spell, None, &sorcery, &ctx));
+    let instant = yours(TypeFilter::Instant);
+    assert!(!matches_as_cast_half(
+        &state, spell, graveyard, &instant, &ctx
+    ));
+}
+
 /// Combat Thresher ({7}, prototype {2}{W}) in exile on its owner's main phase.
 fn resolution_test_thresher() -> (GameState, ObjectId) {
     let mut scenario = GameScenario::new();

@@ -24,6 +24,7 @@ use engine::types::zones::Zone;
 use engine::game::casting::{can_cast_object_now, spell_objects_available_to_cast};
 use engine::game::derived_views::{ClientGameStateRef, DerivedViews};
 use engine::game::filter_state_for_viewer;
+use engine::game::perf_counters::take_cost_snapshot;
 
 use crate::support::shared_card_db as load_db;
 
@@ -649,6 +650,80 @@ fn graveyard_permission_admits_a_split_card_by_its_other_half() {
         return;
     };
     casts_dispersal_only(&mut runner, discovery);
+}
+
+/// Asking about the other half costs one scratch copy of the game however many
+/// split cards are asked, and reading a showing half costs none. Discovery shows
+/// its sorcery half and needs the other; Commit shows its instant half.
+#[test]
+fn listing_castable_split_cards_copies_the_game_at_most_once() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let copies_listing = |cards: &[&str]| {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_creature_from_oracle(P0, "Permission Source", 1, 1, INSTANTS_FROM_GRAVEYARD);
+        let cards: Vec<ObjectId> = cards
+            .iter()
+            .map(|name| scenario.add_real_card(P0, name, Zone::Graveyard, db))
+            .collect();
+        let mut runner = scenario.build();
+        engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+        let before = take_cost_snapshot();
+        let offered = spell_objects_available_to_cast(runner.state(), P0);
+        let copies = take_cost_snapshot().since(before).state_copies;
+        for card in &cards {
+            assert!(offered.contains(card), "every card has an instant half");
+        }
+        copies
+    };
+
+    assert_eq!(copies_listing(&["Commit", "Commit"]), 0);
+    assert_eq!(copies_listing(&["Discovery"]), 1);
+    assert_eq!(
+        copies_listing(&[
+            "Discovery",
+            "Discovery",
+            "Commit",
+            "Discovery",
+            "Commit",
+            "Discovery",
+        ]),
+        1
+    );
+}
+
+/// Each card is turned back before the next one is asked: with three
+/// Discoveries the other two still count as sorcery cards.
+///
+/// Synthetic permission: no printed card makes a graveyard cast depend on a
+/// count of sorcery cards.
+#[test]
+fn asking_about_one_split_card_leaves_the_others_as_they_were() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_creature_from_oracle(
+        P0,
+        "Permission Source",
+        1,
+        1,
+        "As long as there are two or more sorcery cards in your graveyard, you may cast \
+         instant spells from your graveyard.",
+    );
+    let cards: Vec<ObjectId> = (0..3)
+        .map(|_| scenario.add_real_card(P0, "Discovery", Zone::Graveyard, db))
+        .collect();
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    let offered = spell_objects_available_to_cast(runner.state(), P0);
+    for card in &cards {
+        assert!(offered.contains(card), "two other sorcery cards remain");
+    }
 }
 
 /// CR 709.3a: the affordable sorcery half doesn't make the card castable when
