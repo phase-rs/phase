@@ -1449,7 +1449,7 @@ fn clone_legion_compound_event_delivery(carry: PauseCarry) -> RowOutcome {
     );
     assert_settled(&runner, "T14");
     assert!(
-        !battlefield_tokens(&runner, "Clue").is_empty(),
+        !battlefield_tokens(&runner, "Clue Token").is_empty(),
         "the compound token creation produced at least one Clue"
     );
     let voice = the_token(&runner, VOICE_NAME);

@@ -2093,7 +2093,9 @@ fn a_concession_that_lifts_a_counter_prohibition_withdraws_the_offer() {
         assert!(saved_order_owners(state).is_empty(), "{leg}");
         let soldiers = |state: &GameState| {
             (state.battlefield.iter())
-                .filter(|id| state.objects[*id].is_token && state.objects[*id].name == "Soldier")
+                .filter(|id| {
+                    state.objects[*id].is_token && state.objects[*id].name == "Soldier Token"
+                })
                 .count()
         };
         let before = soldiers(drive.state());

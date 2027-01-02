@@ -3849,7 +3849,7 @@ fn a_fights_later_instruction_runs_once_after_a_paused_wither_leg() {
                 .filter_map(|(index, e)| match e {
                     GameEvent::TokenCreated {
                         object_id, name, ..
-                    } if name == "Treasure" => Some((index, *object_id)),
+                    } if name == "Treasure Token" => Some((index, *object_id)),
                     _ => None,
                 })
                 .collect();
@@ -3880,7 +3880,7 @@ fn a_fights_later_instruction_runs_once_after_a_paused_wither_leg() {
                 .filter(|object| {
                     object.zone == Zone::Battlefield
                         && object.controller == P0
-                        && object.name == "Treasure"
+                        && object.name == "Treasure Token"
                 })
                 .count();
             assert_eq!(p0_treasures, 1, "{label}");
@@ -7576,7 +7576,7 @@ fn dralnus_sacrifice_dies_trigger_joins_the_combat_damage_triggers() {
             "{label}"
         );
         assert_eq!(state.objects[&bears_a].zone, Zone::Graveyard, "{label}");
-        assert_eq!(tokens_named(&runner, "Spirit"), 0, "{label}");
+        assert_eq!(tokens_named(&runner, "Spirit Token"), 0, "{label}");
         if sacrifice_traveler {
             assert_eq!(
                 ordered_by(&result.waiting_for, P1),
@@ -7598,7 +7598,7 @@ fn dralnus_sacrifice_dies_trigger_joins_the_combat_damage_triggers() {
         // CR 603.10a: the Pup deals the Giant's 3 to P1, and the Traveler's Spirit was created.
         assert_eq!(life(&runner, P1), 17, "{label}");
         assert_eq!(
-            tokens_named(&runner, "Spirit"),
+            tokens_named(&runner, "Spirit Token"),
             usize::from(sacrifice_traveler),
             "{label}"
         );
@@ -7963,7 +7963,7 @@ fn a_queued_trigger_waits_for_the_parked_batchs_placement() {
         let mut expected = vec![(board.crawler, P0)];
         expected.extend(board.tormod.map(|tormod| (tormod, P1)));
         assert_eq!(stack_sources(&board.runner), expected, "{label}");
-        assert_eq!(tokens_named(&board.runner, "Zombie"), 0, "{label}");
+        assert_eq!(tokens_named(&board.runner, "Zombie Token"), 0, "{label}");
         assert!(
             matches!(answer_2.waiting_for, WaitingFor::Priority { player } if player == P0),
             "{label}: got {:?}",
@@ -7974,7 +7974,7 @@ fn a_queued_trigger_waits_for_the_parked_batchs_placement() {
         finish_the_combat(&mut board.runner);
         assert_batch_settled(&board.runner);
         assert_eq!(
-            tokens_named(&board.runner, "Zombie"),
+            tokens_named(&board.runner, "Zombie Token"),
             usize::from(with_tormod),
             "{label}"
         );
@@ -10932,7 +10932,7 @@ fn unpreventable_polukranos_flame_spill_reports_actual_excess_to_rith() {
             .iter()
             .filter_map(|id| runner.state().objects.get(id))
             .filter(|object| {
-                object.id != rith && object.name == "Dragon" && object.controller == P0
+                object.id != rith && object.name == "Dragon Token" && object.controller == P0
             })
             .collect();
         if with_furnace {

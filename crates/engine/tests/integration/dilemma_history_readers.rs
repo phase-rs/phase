@@ -156,7 +156,7 @@ fn officers(runner: &GameRunner) -> usize {
         .state()
         .objects
         .values()
-        .filter(|object| object.zone == Zone::Battlefield && object.name == "Officer")
+        .filter(|object| object.zone == Zone::Battlefield && object.name == "Officer Token")
         .count()
 }
 

@@ -124,7 +124,7 @@ fn count_faeries(state: &engine::types::game_state::GameState, controller: Playe
         .battlefield
         .iter()
         .filter_map(|id| state.objects.get(id))
-        .filter(|obj| obj.is_token && obj.controller == controller && obj.name == "Faerie")
+        .filter(|obj| obj.is_token && obj.controller == controller && obj.name == "Faerie Token")
         .count()
 }
 

@@ -1028,7 +1028,7 @@ fn r13_chatterfang_squirrels_join_the_referent() {
     };
     assert_ordering_prompted(&driven, &[HARDENED_SCALES, BRANCHING_EVOLUTION]);
     assert_eq!(
-        named(&driven, "Squirrel").len(),
+        named(&driven, "Squirrel Token").len(),
         2,
         "REACH-GUARD: Chatterfang must add one Squirrel per copy batch"
     );
@@ -2209,12 +2209,12 @@ fn r22_jinnie_cat_replacing_moonlits_copy_is_kiki_jikis_it() {
         "REACH-GUARD: one branch prompt, raised with Kiki-Jiki's copy owner parked"
     );
     assert_eq!(
-        run.token_names[0], "Cat",
+        run.token_names[0], "Cat Token",
         "REACH-GUARD: the token is Jinnie Fay's Cat"
     );
     assert_kiki_jiki_sacrifices_its_token(
         &run,
-        "Cat",
+        "Cat Token",
         &[KIKI_JIKI, BEARS, MOONLIT_MEDITATION, JINNIE],
     );
 }
@@ -2240,12 +2240,12 @@ fn r22s_jinnie_cat_replacing_moonlits_copy_is_kiki_jikis_it_across_save_and_rest
         "REACH-GUARD: one branch prompt, raised with Kiki-Jiki's copy owner parked"
     );
     assert_eq!(
-        run.token_names[0], "Cat",
+        run.token_names[0], "Cat Token",
         "REACH-GUARD: the token is Jinnie Fay's Cat"
     );
     assert_kiki_jiki_sacrifices_its_token(
         &run,
-        "Cat",
+        "Cat Token",
         &[KIKI_JIKI, BEARS, MOONLIT_MEDITATION, JINNIE],
     );
 }
@@ -2282,12 +2282,12 @@ fn r22p_no_priority_window_while_kiki_jikis_ability_resolves() {
     );
     assert_eq!(
         run.token_names,
-        vec!["Cat".to_string()],
+        vec!["Cat Token".to_string()],
         "REACH-GUARD: the token is Jinnie Fay's Cat"
     );
     assert_kiki_jiki_sacrifices_its_token(
         &run,
-        "Cat",
+        "Cat Token",
         &[KIKI_JIKI, BEARS, MOONLIT_MEDITATION, JINNIE],
     );
 }

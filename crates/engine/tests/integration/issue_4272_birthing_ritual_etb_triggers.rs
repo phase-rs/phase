@@ -186,7 +186,7 @@ fn birthing_ritual_etb_triggers_fire_for_creature_put_onto_battlefield() {
         .state()
         .objects
         .values()
-        .any(|obj| obj.zone == Zone::Battlefield && obj.is_token && obj.name == "Clue");
+        .any(|obj| obj.zone == Zone::Battlefield && obj.is_token && obj.name == "Clue Token");
     assert!(
         clue_on_battlefield,
         "Thraben Inspector's investigate ETB must have created a Clue token; \

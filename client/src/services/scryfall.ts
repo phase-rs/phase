@@ -1,5 +1,6 @@
 import type { CardPrinting, GameFormat, TokenImageRef } from "../adapter/types";
 import { formatMetadata } from "../data/formatRegistry";
+import { tokenArtName } from "../utils/tokenName.ts";
 import type { CardImageSource, ImageRungs } from "./visualPacks/types.ts";
 import { localeArtShardPrefixWidth, oracleShardKey, printingsShardKey, printingsShardPrefixWidth, shardFamilyPrefixes } from "./printingsShard.ts";
 
@@ -1791,45 +1792,49 @@ export async function fetchTokenImageUrl(
   const vanillaOnly = filters?.hasAbilities === false;
   const keywords = filters?.keywords ?? [];
   const queries: string[] = [];
-  if (keywords.length > 0) {
-    // Most specific rung: full shape plus `kw:` clauses, so same-shape
-    // tokens with different keywords resolve to distinct art. A miss (an
-    // engine keyword Scryfall does not know, or no such printing) costs one
-    // query and degrades to the ladder below — never to no image.
-    queries.push(
-      buildTokenQuery(
-        tokenName,
-        filters?.power,
-        filters?.toughness,
-        colorClause,
-        subtypes,
-        vanillaOnly,
-        keywords,
-      ),
-    );
-  }
-  for (let n = subtypes.length; n >= 0; n--) {
-    queries.push(
-      buildTokenQuery(
-        tokenName,
-        filters?.power,
-        filters?.toughness,
-        colorClause,
-        subtypes.slice(0, n),
-        vanillaOnly,
-      ),
-    );
-  }
-  if (filters?.power != null || filters?.toughness != null) {
-    queries.push(
-      buildTokenQuery(tokenName, null, null, colorClause, [], vanillaOnly),
-    );
-  }
-  if (vanillaOnly) {
-    // Terminal last-resort rung: same shape as the widest rung, `is:vanilla`
-    // dropped. Reached only when no vanilla printing of any relaxed shape
-    // matched — degrades to pre-fix behavior instead of a missing image.
-    queries.push(buildTokenQuery(tokenName, null, null, colorClause, [], false));
+  // Scryfall names a token without the word "Token" (`tokenArtName`). The
+  // exact name follows, for a token whose own name ends in that word.
+  for (const name of new Set([tokenArtName(tokenName), tokenName])) {
+    if (keywords.length > 0) {
+      // Most specific rung: full shape plus `kw:` clauses, so same-shape
+      // tokens with different keywords resolve to distinct art. A miss (an
+      // engine keyword Scryfall does not know, or no such printing) costs one
+      // query and degrades to the ladder below — never to no image.
+      queries.push(
+        buildTokenQuery(
+          name,
+          filters?.power,
+          filters?.toughness,
+          colorClause,
+          subtypes,
+          vanillaOnly,
+          keywords,
+        ),
+      );
+    }
+    for (let n = subtypes.length; n >= 0; n--) {
+      queries.push(
+        buildTokenQuery(
+          name,
+          filters?.power,
+          filters?.toughness,
+          colorClause,
+          subtypes.slice(0, n),
+          vanillaOnly,
+        ),
+      );
+    }
+    if (filters?.power != null || filters?.toughness != null) {
+      queries.push(
+        buildTokenQuery(name, null, null, colorClause, [], vanillaOnly),
+      );
+    }
+    if (vanillaOnly) {
+      // Terminal last-resort rung: same shape as the widest rung, `is:vanilla`
+      // dropped. Reached only when no vanilla printing of any relaxed shape
+      // matched — degrades to pre-fix behavior instead of a missing image.
+      queries.push(buildTokenQuery(name, null, null, colorClause, [], false));
+    }
   }
 
   for (const query of queries) {
@@ -1892,8 +1897,8 @@ async function fetchTokenImageFromLocal(
   filters?: TokenSearchFilters,
 ): Promise<string | null> {
   const data = await loadScryfallData();
-  const key = `token:${tokenName.toLowerCase()}`;
-  const entry = data?.[key];
+  const entry = data?.[`token:${tokenName.toLowerCase()}`]
+    ?? data?.[`token:${tokenArtName(tokenName).toLowerCase()}`];
   if (!entry) return null;
   // The local map holds ONE printing per token name (last bulk row wins),
   // so the hit is only usable when it matches the requested shape — a 1/1

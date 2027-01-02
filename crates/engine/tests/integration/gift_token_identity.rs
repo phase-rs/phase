@@ -192,6 +192,7 @@ fn gift_fish_is_the_recipients_token_and_ceases_to_exist_when_it_dies() {
     assert_gift_settles_before(&events, &[fish], bounce_index(&events, bears));
     let obj = &runner.state().objects[&fish];
     assert!(obj.is_token, "CR 111.1: the gift Fish is a token");
+    assert_eq!(obj.name, "Fish Token", "CR 111.4");
     assert_eq!(obj.owner, P1, "CR 111.2: the recipient owns it");
     assert!(obj.tapped, "CR 702.174f: it enters tapped");
     assert_eq!(

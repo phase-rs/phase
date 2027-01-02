@@ -94,7 +94,7 @@ fn zombie_tokens_on_battlefield(runner: &GameRunner) -> Vec<ObjectId> {
         .state()
         .objects
         .values()
-        .filter(|o| o.is_token && o.zone == Zone::Battlefield && o.name == "Zombie")
+        .filter(|o| o.is_token && o.zone == Zone::Battlefield && o.name == "Zombie Token")
         .map(|o| o.id)
         .collect()
 }

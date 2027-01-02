@@ -2274,7 +2274,7 @@ fn treasures_of(runner: &GameRunner, player: PlayerId) -> usize {
         .battlefield
         .iter()
         .filter(|id| {
-            state.objects[*id].name == "Treasure" && state.objects[*id].controller == player
+            state.objects[*id].name == "Treasure Token" && state.objects[*id].controller == player
         })
         .count()
 }
@@ -2315,7 +2315,7 @@ fn hullbreacher_with_xorn_creates_two_treasures_per_draw_from_one_catalog_parse(
         .battlefield
         .iter()
         .map(|id| &state.objects[id])
-        .filter(|object| object.name == "Treasure" && object.controller == P1)
+        .filter(|object| object.name == "Treasure Token" && object.controller == P1)
         .collect();
     let mana_abilities: Vec<_> = treasures[0]
         .abilities

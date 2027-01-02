@@ -377,7 +377,7 @@ fn cast_into_kozilek(mana_value: u32) -> KozilekObservation {
 
     KozilekObservation {
         triggers_on_stack,
-        spawn: count_named_on_battlefield(outcome.state(), P0, "Eldrazi Spawn"),
+        spawn: count_named_on_battlefield(outcome.state(), P0, "Eldrazi Spawn Token"),
         drawn: outcome.hand_drawn(P0),
         settled: Settled::of(outcome.state()),
     }
@@ -513,7 +513,7 @@ fn cast_x_body_into_kozilek(x: u32) -> XCastObservation {
     XCastObservation {
         mana_value_on_stack,
         triggers_on_stack,
-        spawn: count_named_on_battlefield(state, P0, "Eldrazi Spawn"),
+        spawn: count_named_on_battlefield(state, P0, "Eldrazi Spawn Token"),
         drawn: state.players[0].hand.len() - hand_at_commit,
         settled: Settled::of(state),
     }

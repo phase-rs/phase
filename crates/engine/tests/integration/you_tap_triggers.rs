@@ -669,7 +669,7 @@ fn the_player_told_they_may_tap_is_the_one_tapping() {
             .state()
             .objects
             .values()
-            .filter(|obj| obj.is_token && obj.name == "Vampire" && obj.controller == P0)
+            .filter(|obj| obj.is_token && obj.name == "Vampire Token" && obj.controller == P0)
             .count();
         assert_eq!(vampires, usize::from(!accept));
         table.assert_settled();

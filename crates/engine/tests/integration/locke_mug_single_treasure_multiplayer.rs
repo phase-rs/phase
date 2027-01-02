@@ -83,7 +83,7 @@ fn treasure_controllers(runner: &GameRunner) -> Vec<PlayerId> {
         .state()
         .objects
         .values()
-        .filter(|object| object.zone == Zone::Battlefield && object.name == "Treasure")
+        .filter(|object| object.zone == Zone::Battlefield && object.name == "Treasure Token")
         .map(|object| object.controller)
         .collect()
 }
@@ -104,7 +104,7 @@ fn treasures(runner: &GameRunner) -> Vec<ObjectId> {
         .state()
         .objects
         .values()
-        .filter(|object| object.zone == Zone::Battlefield && object.name == "Treasure")
+        .filter(|object| object.zone == Zone::Battlefield && object.name == "Treasure Token")
         .map(|object| object.id)
         .collect()
 }

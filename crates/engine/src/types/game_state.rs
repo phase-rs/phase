@@ -81,8 +81,8 @@ use super::object_map::ObjectMap;
 use super::phase::{Phase, PhaseStop, PhaseStopScope, TurnDirection, TurnSegment};
 use super::player::{Player, PlayerCounterKind, PlayerId};
 use super::proposed_event::{
-    AppliedReplacementKey, CopyTokenSpec, CounterCause, ProposedEvent, ReplacementId, TokenBatch,
-    TokenBlockingChoice, TokenSpec,
+    settle_copied_token_name, AppliedReplacementKey, CopyTokenSpec, CounterCause, ProposedEvent,
+    ReplacementId, TokenBatch, TokenBlockingChoice, TokenSpec,
 };
 use super::replacements::ReplacementEvent;
 #[cfg(debug_assertions)]
@@ -113,6 +113,7 @@ use super::resolved_commands::{
     ResolvedRowEditInvariantError, ResolvedRowRewrite, ResolvedRulesCommand, ResolvedRulesJournal,
     ResolvedRulesJournalError, RulesExecutionNodeRef,
 };
+use super::token_spec::TokenNameRules;
 use super::triggers::TriggerMode;
 use super::zones::{ChainReferentIntent, EtbTapState};
 use super::zones::{ExileCostSourceZone, Zone};
@@ -27526,7 +27527,37 @@ impl GameState {
         self.card_identity_rules = CardIdentityRules::default();
         self.stored_face_cleanup_rules = StoredFaceCleanupRules::default();
         self.solved_trigger_rules = SolvedTriggerRules::default();
+        self.token_name_rules = TokenNameRules::default();
+        self.settle_token_names_of_an_older_save();
         self.settle_marks_of_an_older_save();
+    }
+
+    /// CR 111.4 + CR 201.2a: an unnamed token from an older save takes the name that the next token of
+    /// its kind gets, so the two share it, and so does a permanent that copies one (CR 707.2). What
+    /// has a printed identity copies a card and keeps that card's name.
+    pub(crate) fn settle_token_names_of_an_older_save(&mut self) {
+        let renamed: Vec<ObjectId> = self
+            .objects
+            .iter()
+            .filter(|(_, object)| older_token_name(object).is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in renamed {
+            if let Some(object) = self.objects.get_mut(&id) {
+                settle_older_token_name(object);
+            }
+        }
+        // A token that is paused as it enters is already built, but in no zone yet.
+        for entry in self.liminal_entries.values_mut() {
+            entry.settle_token_name_of_an_older_save();
+        }
+        for effect in self.transient_continuous_effects.iter_mut() {
+            for modification in &mut effect.modifications {
+                if let ContinuousModification::CopyValues { values, display } = modification {
+                    settle_copied_token_name(values, display);
+                }
+            }
+        }
     }
 
     /// For both places where a saved object comes into the game: loading, and cancelling a cast
@@ -39060,6 +39091,54 @@ pub struct LiminalEntry {
     pub copy_settlement: Option<Box<TokenCopySettlement>>,
 }
 
+/// CR 111.4: today's name of an unnamed token that an older version built, or `None` for any other object.
+/// What has a printed identity copies a card and keeps that card's name.
+fn older_token_name(object: &GameObject) -> Option<String> {
+    (object.is_token && object.base_printed_ref.is_none())
+        .then(|| {
+            TokenNameRules::of_an_older_save(&object.base_name, &object.base_card_types.subtypes)
+        })
+        .flatten()
+}
+
+fn settle_older_token_name(object: &mut GameObject) {
+    if let Some(name) = older_token_name(object) {
+        // A copy effect on the token gives it another name, which stays.
+        if object.name == object.base_name {
+            object.name = name.clone();
+        }
+        object.base_name = name;
+    }
+}
+
+impl LiminalEntry {
+    /// CR 111.4 + CR 707.2: see [`GameState::settle_token_names_of_an_older_save`].
+    fn settle_token_name_of_an_older_save(&mut self) {
+        let LiminalEntrant::Token(TokenProjection(token)) = &mut self.object else {
+            return;
+        };
+        if self.name == token.base_name {
+            if let Some(name) = older_token_name(token) {
+                self.name = name;
+            }
+        }
+        settle_older_token_name(token);
+        if let Some(settlement) = &mut self.copy_settlement {
+            if let LiminalEntrant::Token(TokenProjection(token)) = &mut settlement.original {
+                settle_older_token_name(token);
+            }
+            let copied = settlement.copy_values.name.clone();
+            settle_copied_token_name(&mut settlement.copy_values, &settlement.copy_display);
+            // The chosen copy's own exceptions may have given it another name, which stays.
+            if settlement.staged_name == copied {
+                settlement
+                    .staged_name
+                    .clone_from(&settlement.copy_values.name);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub enum LiminalEntryKind {
     #[default]
@@ -42775,6 +42854,10 @@ declare_game_state! {
     /// set up; anything but the default only while an older recording replays.
     #[serde(skip)]
     pub solved_trigger_rules: SolvedTriggerRules,
+    /// How a token that its effect leaves unnamed is named. Fixed when the game is set up; anything
+    /// but the default only while an older recording replays.
+    #[serde(skip)]
+    pub token_name_rules: TokenNameRules,
 
     /// CR 400.11: the sealed booster products this game can open packs from.
     /// Populated only when some card in the game carries
@@ -55103,6 +55186,7 @@ impl GameState {
             copied_card_data: CopiedCardData::default(),
             stored_face_cleanup_rules: StoredFaceCleanupRules::default(),
             solved_trigger_rules: SolvedTriggerRules::default(),
+            token_name_rules: TokenNameRules::default(),
             booster_shelf: Arc::new(BoosterShelf::default()),
             booster_pack_pool: None,
             log_player_names: Vec::new(),
@@ -60039,6 +60123,7 @@ impl GameState {
             copied_card_data: _,
             stored_face_cleanup_rules: _,
             solved_trigger_rules: _,
+            token_name_rules: _,
             booster_shelf: _,
             booster_pack_pool: _,
             log_player_names: _,
@@ -61593,6 +61678,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         copied_card_data: _,
         stored_face_cleanup_rules: _,
         solved_trigger_rules: _,
+        token_name_rules: _,
         booster_shelf: _,
         booster_pack_pool: _,
         log_player_names: _,
@@ -64273,6 +64359,84 @@ mod tests {
         EntryAttackDestination::Exact {
             target: crate::game::combat::AttackTarget::Player(PlayerId(2)),
         }
+    }
+    /// CR 111.4 + CR 707.2: a token that an older save paused as it entered is renamed everywhere the
+    /// entry keeps its name, and a card that is paused there is not.
+    #[test]
+    fn a_token_paused_as_it_enters_in_an_older_save_is_renamed() {
+        use crate::game::game_object::{DisplayIdentity, DisplaySource};
+        let mut state = GameState::new_two_player(42);
+        let id = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Goblin".to_string(),
+            Zone::Battlefield,
+        );
+        let object = state.objects.get_mut(&id).unwrap();
+        object.base_name = "Goblin".to_string();
+        object.base_card_types.subtypes = vec!["Goblin".to_string()];
+        object.card_types = object.base_card_types.clone();
+        let card = state.objects.remove(&id).unwrap();
+        let token = || LiminalEntrant::Token(TokenProjection::materialize(card.clone()));
+        let settlement = |original: LiminalEntrant| TokenCopySettlement {
+            target_id: id,
+            ability: ResolvedAbility::new(Effect::NoOp, Vec::new(), id, PlayerId(0)),
+            held_exceptions: Vec::new(),
+            original,
+            copy_values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(&card)),
+            copy_display: DisplayIdentity {
+                display_source: DisplaySource::Token,
+                ..Default::default()
+            },
+            copy_incarnation: ObjectIncarnationRef::from_object(&card),
+            staged_name: "Goblin".to_string(),
+            superseded_replacements: None,
+        };
+        let entry = |object: LiminalEntrant| LiminalEntry {
+            required_attack: None,
+            blocking_attacker: None,
+            copy_settlement: Some(Box::new(settlement(object.clone()))),
+            object,
+            name: "Goblin".to_string(),
+            source_id: id,
+            controller: PlayerId(0),
+            enters_attacking: false,
+            attack_destination: EntryAttackDestination::AnyDefender,
+            attach_to: None,
+            sacrifice_at: None,
+            remaining_count: 1,
+            created_ids: Vec::new(),
+            copy_resume: None,
+            spec_resume: None,
+            enter_tapped: crate::types::proposed_event::EtbTapState::Unspecified,
+            enter_with_counters: Vec::new(),
+            kind: Default::default(),
+            replacement_applied: Default::default(),
+        };
+        state.liminal_entries.insert(ObjectId(900), entry(token()));
+        state
+            .liminal_entries
+            .insert(ObjectId(901), entry(LiminalEntrant::Card(card.clone())));
+
+        state.settle_token_names_of_an_older_save();
+
+        let names = |id| {
+            let entry = &state.liminal_entries[&ObjectId(id)];
+            let object = entry.object.projected();
+            let settlement = entry.copy_settlement.as_ref().unwrap();
+            [
+                &entry.name,
+                &object.name,
+                &object.base_name,
+                &settlement.original.projected().name,
+                &settlement.copy_values.name,
+                &settlement.staged_name,
+            ]
+            .map(|name| name.to_string())
+        };
+        assert_eq!(names(900), ["Goblin Token"; 6]);
+        assert_eq!(names(901), ["Goblin"; 6]);
     }
 
     /// A per-entrant destination is omitted from the wire at its default, a

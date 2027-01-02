@@ -340,7 +340,7 @@ fn insect_run_resolves_in_one_bulk_boundary() {
         let s0 = landfall_board(0, |s| scutes(s, n));
         assert_eq!(s0.stack.len(), n, "reach guard: {n} Scute triggers");
         let (bulk, reference) = parity("A1", s0);
-        assert_eq!(tokens_named(&reference.state, "Insect"), n);
+        assert_eq!(tokens_named(&reference.state, "Insect Token"), n);
         assert_eq!(bulk.counters.bulk_entries, n as u64);
         assert_eq!(bulk.counters.batched_entries, n as u64);
     }
@@ -360,7 +360,7 @@ fn bulk_boundary_pipeline_passes_do_not_grow_with_the_run() {
         perf_counters::reset();
         verified_pass(&mut state, PlayerId(3));
         assert!(state.stack.is_empty());
-        assert_eq!(tokens_named(&state, "Insect"), n);
+        assert_eq!(tokens_named(&state, "Insect Token"), n);
         assert_eq!(counters().bulk_entries, n as u64);
         assert_eq!(
             counters().passes,
@@ -414,7 +414,7 @@ fn token_doubling_replacements_stay_per_member() {
             s.add_enchantment_from_oracle(P0, name, oracle);
         });
         let (bulk, reference) = parity(name, s0);
-        assert_eq!(tokens_named(&reference.state, "Insect"), 2 * RUN);
+        assert_eq!(tokens_named(&reference.state, "Insect Token"), 2 * RUN);
         assert_eq!(bulk.counters.bulk_entries, RUN as u64);
     }
 }
@@ -428,8 +428,8 @@ fn per_creation_event_replacement_adds_one_food_per_member() {
         s.add_creature_from_oracle(P0, "Peregrin Took", 2, 3, PEREGRIN_TOOK);
     });
     let (bulk, reference) = parity("A5", s0);
-    assert_eq!(tokens_named(&reference.state, "Insect"), RUN);
-    assert_eq!(tokens_named(&reference.state, "Food"), RUN);
+    assert_eq!(tokens_named(&reference.state, "Insect Token"), RUN);
+    assert_eq!(tokens_named(&reference.state, "Food Token"), RUN);
     assert_eq!(bulk.counters.bulk_entries, RUN as u64);
 }
 
@@ -482,7 +482,7 @@ fn non_matching_observers_are_admitted() {
         s.add_enchantment_from_oracle(P0, "Blessed Sanctuary", BLESSED_SANCTUARY);
     });
     let (bulk, reference) = parity("A7b", s0);
-    assert_eq!(tokens_named(&reference.state, "Insect"), RUN);
+    assert_eq!(tokens_named(&reference.state, "Insect Token"), RUN);
     assert_eq!(bulk.counters.bulk_entries, RUN as u64);
 }
 
@@ -495,7 +495,7 @@ fn per_checkpoint_sba_death_refuses() {
         s.add_creature_from_oracle(P1, "Elesh Norn, Grand Cenobite", 4, 7, ELESH_NORN);
     });
     let (bulk, reference) = parity("A8", s0);
-    assert_eq!(tokens_named(&reference.state, "Insect"), 0);
+    assert_eq!(tokens_named(&reference.state, "Insect Token"), 0);
     assert_eq!(bulk.counters.bulk_entries, 0);
 }
 
@@ -551,7 +551,7 @@ fn distinct_source_token_specs_refuse_the_run() {
     });
     let (bulk, reference) = parity("A8-X", s0);
     assert_eq!(
-        tokens_named(&reference.state, "Saproling"),
+        tokens_named(&reference.state, "Saproling Token"),
         2,
         "reach guard: member 2's 0/0 Saproling dies"
     );
@@ -646,7 +646,7 @@ fn distinct_source_instead_verdicts_refuse_the_run() {
         ));
     });
     let (bulk, reference) = parity("A8-CI", s0);
-    assert_eq!(tokens_named(&reference.state, "Saproling"), 1);
+    assert_eq!(tokens_named(&reference.state, "Saproling Token"), 1);
     assert_eq!(
         (
             germs_created(&reference.events),
@@ -819,7 +819,7 @@ fn unmet_instead_tail_refuses_the_run() {
     let wall = wall_on_battlefield(&s0);
     unmet_instead_with_wall_damage(&mut s0, |sub, tail| sub.sub_ability = Some(Box::new(tail)));
     let (bulk, reference) = parity("A8-TN", s0);
-    assert_eq!(tokens_named(&reference.state, "Saproling"), 3);
+    assert_eq!(tokens_named(&reference.state, "Saproling Token"), 3);
     assert_wall_died_at_member_two(&reference, wall);
     assert_eq!(bulk.counters.bulk_entries, 0);
 }
@@ -836,7 +836,7 @@ fn unmet_instead_else_chain_refuses_the_run() {
     let wall = wall_on_battlefield(&s0);
     unmet_instead_with_wall_damage(&mut s0, |sub, tail| sub.else_ability = Some(Box::new(tail)));
     let (bulk, reference) = parity("A8-TE", s0);
-    assert_eq!(tokens_named(&reference.state, "Saproling"), 3);
+    assert_eq!(tokens_named(&reference.state, "Saproling Token"), 3);
     assert_wall_died_at_member_two(&reference, wall);
     assert_eq!(bulk.counters.bulk_entries, 0);
 }
@@ -970,7 +970,7 @@ fn state_trigger_crossed_mid_run_refuses() {
         }
     });
     let (bulk, reference) = parity("A8b-S", s0);
-    assert_eq!(tokens_named(&reference.state, "Thrull"), RUN);
+    assert_eq!(tokens_named(&reference.state, "Thrull Token"), RUN);
     assert!(
         !reference
             .state
@@ -1026,7 +1026,7 @@ fn delayed_trigger_matched_by_the_run_refuses() {
     let hand_at_s0 = s0.players[0].hand.len();
     let library_at_s0 = s0.players[0].library.len();
     let (bulk, reference) = parity("A8b-D", s0);
-    assert_eq!(tokens_named(&reference.state, "Insect"), RUN);
+    assert_eq!(tokens_named(&reference.state, "Insect Token"), RUN);
     // Reach guard: the delayed trigger fired once per member, each put on
     // the stack above the remaining Scute entries.
     let delayed_firings = reference
@@ -1102,7 +1102,7 @@ fn run_beside_a_completed_targeted_trigger() {
         assert_eq!(s0.stack.len(), RUN + 1);
         assert!(s0.pending_trigger_event_batch.is_empty());
         let (bulk, reference) = parity("A9", s0);
-        assert_eq!(tokens_named(&reference.state, "Insect"), RUN);
+        assert_eq!(tokens_named(&reference.state, "Insect Token"), RUN);
         assert_eq!(bulk.counters.bulk_entries, RUN as u64);
         // Bristly Bill's printed landfall puts exactly one +1/+1 counter on this target.
         let expected = BTreeMap::from([(
@@ -1378,7 +1378,7 @@ fn copy_branch_replacement_adds_one_food_per_member() {
     });
     let (bulk, reference) = parity("A5-C", s0);
     assert_eq!(tokens_named(&reference.state, "Scute Swarm"), RUN);
-    assert_eq!(tokens_named(&reference.state, "Food"), RUN);
+    assert_eq!(tokens_named(&reference.state, "Food Token"), RUN);
     assert_eq!(bulk.counters.bulk_entries, RUN as u64);
 }
 
@@ -1740,7 +1740,7 @@ fn population_conditioned_static_refuses() {
     assert_parsed(&s0, "Jetmir, Nexus of Revels");
     assert_eq!(s0.stack.len(), 2, "reach guard: 2 Scute triggers");
     let (bulk, reference) = parity("L-SHAPE", s0);
-    assert_eq!(tokens_named(&reference.state, "Insect"), 2);
+    assert_eq!(tokens_named(&reference.state, "Insect Token"), 2);
     assert_eq!(bulk.counters.bulk_entries, 0);
 }
 
@@ -1805,7 +1805,7 @@ fn insect_branch_token_is_layered_before_its_checkpoint() {
         s.add_enchantment_from_oracle(P0, "Intangible Virtue", INTANGIBLE_VIRTUE);
     });
     let (bulk, reference) = parity("C5a.7", s0);
-    assert_eq!(tokens_named(&reference.state, "Insect"), RUN);
+    assert_eq!(tokens_named(&reference.state, "Insect Token"), RUN);
     assert_eq!(bulk.counters.bulk_entries, RUN as u64);
 }
 
@@ -1816,6 +1816,6 @@ fn insect_branch_token_is_layered_before_its_checkpoint() {
 fn plain_token_trigger_run_is_admitted() {
     let s0 = landfall_board(0, |s| sporemounds(s, RUN));
     let (bulk, reference) = parity("plain", s0);
-    assert_eq!(tokens_named(&reference.state, "Saproling"), RUN);
+    assert_eq!(tokens_named(&reference.state, "Saproling Token"), RUN);
     assert_eq!(bulk.counters.bulk_entries, RUN as u64);
 }

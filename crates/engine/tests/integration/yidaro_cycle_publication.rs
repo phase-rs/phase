@@ -512,7 +512,7 @@ fn assert_drakes(runner: &GameRunner, count: usize) {
         .objects
         .values()
         .filter(|object| {
-            object.zone == Zone::Battlefield && object.is_token && object.name == "Drake"
+            object.zone == Zone::Battlefield && object.is_token && object.name == "Drake Token"
         })
         .collect();
     assert_eq!(drakes.len(), count);
@@ -724,7 +724,7 @@ fn v4_stack_side_boast() {
                 object.zone == Zone::Battlefield
                     && object.is_token
                     && object.controller == P0
-                    && object.name == "Human Warrior"
+                    && object.name == "Human Warrior Token"
                     && object.power(Reader::Outside) == Some(1)
                     && object.toughness(Reader::Outside) == Some(1)
                     && object.effective_colors() == [ManaColor::White]

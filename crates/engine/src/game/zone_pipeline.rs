@@ -13014,6 +13014,12 @@ pub(crate) fn install_battlefield_entry_characteristics(
     // ETB counters/triggers run so the permanent is observed as the copied
     // object as it enters, without overwriting its printed/base identity.
     if let Some(copy) = enter_as_copy {
+        // CR 607.2i: the copied abilities don't see the gift promised for the spell.
+        zones::stamp_cast(
+            state,
+            object_id,
+            crate::types::resolved_commands::CastStamp::forget_gift_promise,
+        );
         let payload = crate::game::effects::become_copy::PrecomputedCopyValues {
             source_id: copy.source_id,
             controller: copy.controller,

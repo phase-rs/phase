@@ -110,7 +110,7 @@ fn elf_warrior_token_count(runner: &GameRunner) -> usize {
         .state()
         .objects
         .values()
-        .filter(|obj| obj.zone == Zone::Battlefield && obj.name == "Elf Warrior")
+        .filter(|obj| obj.zone == Zone::Battlefield && obj.name == "Elf Warrior Token")
         .count()
 }
 

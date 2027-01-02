@@ -108,7 +108,7 @@ fn sold_out_creates_clue_when_target_was_dealt_damage() {
 
     outcome.assert_zone(&[victim], Zone::Exile);
     assert_eq!(
-        battlefield_named(outcome.state(), "Clue"),
+        battlefield_named(outcome.state(), "Clue Token"),
         1,
         "damaged target must yield a Clue token"
     );
@@ -132,7 +132,7 @@ fn sold_out_no_clue_when_target_undamaged() {
 
     outcome.assert_zone(&[victim], Zone::Exile);
     assert_eq!(
-        battlefield_named(outcome.state(), "Clue"),
+        battlefield_named(outcome.state(), "Clue Token"),
         0,
         "undamaged target must NOT yield a Clue token (rider must be gated)"
     );
@@ -343,7 +343,7 @@ fn brackish_blunder_creates_map_when_target_was_tapped() {
 
     outcome.assert_zone(&[victim], Zone::Hand);
     assert_eq!(
-        battlefield_named(outcome.state(), "Map"),
+        battlefield_named(outcome.state(), "Map Token"),
         1,
         "tapped bounced creature must yield a Map token (rider fires)"
     );
@@ -370,7 +370,7 @@ fn brackish_blunder_no_map_when_target_untapped() {
 
     outcome.assert_zone(&[victim], Zone::Hand);
     assert_eq!(
-        battlefield_named(outcome.state(), "Map"),
+        battlefield_named(outcome.state(), "Map Token"),
         0,
         "untapped bounced creature must NOT yield a Map token (rider gated)"
     );

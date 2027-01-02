@@ -74,7 +74,7 @@ fn controlled_tokens(state: &GameState, player: PlayerId) -> Vec<ObjectId> {
 fn assert_dragon(state: &GameState, id: ObjectId, controller: PlayerId) {
     let token = &state.objects[&id];
     assert_eq!(token.controller, controller);
-    assert_eq!(token.name, "Dragon");
+    assert_eq!(token.name, "Dragon Token");
     assert_eq!(
         (
             token.power(Reader::Outside),
@@ -191,7 +191,7 @@ fn death_by_dragons_mystic_reflection_converts_every_seat() {
         .state()
         .battlefield
         .iter()
-        .filter(|id| outcome.state().objects[id].name == "Dragon")
+        .filter(|id| outcome.state().objects[id].name == "Dragon Token")
         .collect();
     assert!(
         dragons_left.is_empty(),
@@ -514,7 +514,10 @@ fn assert_bears(state: &GameState, id: ObjectId, controller: PlayerId) {
 fn assert_cat(state: &GameState, id: ObjectId, controller: PlayerId) {
     let token = &state.objects[&id];
     assert_eq!(token.controller, controller);
-    assert_eq!(token.name, "Cat", "{controller:?}'s token must be a Cat");
+    assert_eq!(
+        token.name, "Cat Token",
+        "{controller:?}'s token must be a Cat"
+    );
     assert_eq!(
         (
             token.power(Reader::Outside),
@@ -539,7 +542,7 @@ fn assert_cat(state: &GameState, id: ObjectId, controller: PlayerId) {
 fn assert_angel(state: &GameState, id: ObjectId, controller: PlayerId) {
     let token = &state.objects[&id];
     assert_eq!(token.controller, controller);
-    assert_eq!(token.name, "Angel");
+    assert_eq!(token.name, "Angel Token");
     assert_eq!(
         (
             token.power(Reader::Outside),
@@ -586,7 +589,7 @@ fn assert_no_dragons(state: &GameState) {
     let dragons: Vec<_> = state
         .battlefield
         .iter()
-        .filter(|id| state.objects[*id].name == "Dragon")
+        .filter(|id| state.objects[*id].name == "Dragon Token")
         .collect();
     assert!(
         dragons.is_empty(),
@@ -2532,9 +2535,9 @@ fn death_by_dragons_chooser_concedes_survivor_keeps_dragon() {
         "the targeted player creates no tokens"
     );
     for id in state.battlefield.iter() {
-        let name = state.objects[id].name.as_str();
+        let subtypes = &state.objects[id].card_types.subtypes;
         assert!(
-            name != "Cat" && name != "Dog",
+            !subtypes.iter().any(|s| s == "Cat" || s == "Dog"),
             "no Cat or Dog may be created for the departed decider"
         );
     }
@@ -3196,7 +3199,7 @@ fn death_by_dragons_chooser_at_zero_life_answers_before_the_loss() {
     names.sort_unstable();
     assert_eq!(
         names,
-        ["Cat", "Dragon"],
+        ["Cat Token", "Dragon Token"],
         "P1's chosen Cat is created with P0's Dragon"
     );
     assert!(

@@ -201,7 +201,7 @@ fn springheart_paid_copy_created_by_opponent_still_attempts_insect() {
         births,
         [
             ("Grizzly Bears", P1, Zone::Battlefield),
-            ("Insect", P1, Zone::Battlefield)
+            ("Insect Token", P1, Zone::Battlefield)
         ],
         "P0 created no copy, so P1 also creates the fallback Insect"
     );
@@ -287,7 +287,7 @@ fn paid_landfall_with_count_replacements(halve_copy_first: bool) {
             "the zero copy has settled and the Insect is awaiting its own decision"
         );
         choose_count_modifier(&mut runner, doubling, halving);
-        "Insect"
+        "Insect Token"
     } else {
         choose_count_modifier(&mut runner, doubling, halving);
         "Grizzly Bears"
@@ -365,7 +365,7 @@ fn springheart_attached_to_opponents_host_skips_optional_pay() {
     assert_eq!(runner.state().players[0].mana_pool.total(), 2);
     assert_eq!(
         landfall_births(&runner, 0),
-        [("Insect", P0, Zone::Battlefield)]
+        [("Insect Token", P0, Zone::Battlefield)]
     );
 }
 
@@ -407,7 +407,11 @@ fn mandatory_token_result_is_based_on_the_completed_creation() {
             if halve {
                 assert!(births.is_empty());
             } else {
-                let expected = if copies { "Grizzly Bears" } else { "Saproling" };
+                let expected = if copies {
+                    "Grizzly Bears"
+                } else {
+                    "Saproling Token"
+                };
                 assert_eq!(births, [(expected, P0, Zone::Battlefield)]);
             }
         }
@@ -527,7 +531,7 @@ fn springheart_bestowed_decline_creates_insect_token() {
     assert_settled(&runner);
     assert_eq!(
         landfall_births(&runner, 1),
-        [("Insect", P0, Zone::Battlefield)]
+        [("Insect Token", P0, Zone::Battlefield)]
     );
     assert_prior_token(&runner, old, "Saproling");
 }
@@ -704,7 +708,7 @@ fn springheart_unattached_skips_optional_pay_prompt() {
     assert_eq!(runner.state().players[0].mana_pool.total(), 2);
     assert_eq!(
         landfall_births(&runner, 0),
-        [("Insect", P0, Zone::Battlefield)]
+        [("Insect Token", P0, Zone::Battlefield)]
     );
 }
 

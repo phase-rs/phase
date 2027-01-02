@@ -856,7 +856,7 @@ fn landers(runner: &GameRunner) -> Vec<(PlayerId, PlayerId)> {
         .state()
         .objects
         .values()
-        .filter(|object| object.zone == Zone::Battlefield && object.name == "Lander")
+        .filter(|object| object.zone == Zone::Battlefield && object.name == "Lander Token")
         .map(|object| (object.owner, object.controller))
         .collect()
 }

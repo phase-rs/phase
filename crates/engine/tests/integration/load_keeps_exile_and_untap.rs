@@ -1207,7 +1207,7 @@ fn fable_twice(load_at: LoadAt) -> (bool, bool) {
             .battlefield
             .iter()
             .copied()
-            .filter(|id| state.objects[id].name == "Goblin Shaman")
+            .filter(|id| state.objects[id].name == "Goblin Shaman Token")
             .collect()
     };
     let before = goblins(&runner);

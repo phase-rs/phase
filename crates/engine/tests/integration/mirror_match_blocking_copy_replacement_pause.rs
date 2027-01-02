@@ -564,7 +564,8 @@ fn assert_jinnie_substitute(runner: &GameRunner, token: ObjectId, answer: Answer
     assert!(object.is_token, "{context}: the {name} is a token");
     assert_eq!(object.controller, P0, "{context}: P0 controls the {name}");
     assert_eq!(
-        object.name, name,
+        object.name,
+        format!("{name} Token"),
         "{context}: accepting Jinnie Fay creates the {name} substitute"
     );
     assert!(
@@ -905,7 +906,8 @@ fn mirror_match_copy_enters_blocking_and_is_exiled_after_jinnie_fay_pause() {
                     Answer::Decline => unreachable!(),
                 };
                 assert_eq!(
-                    copy_object.name, name,
+                    copy_object.name,
+                    format!("{name} Token"),
                     "{context}: accepting Jinnie Fay creates the {name} substitute"
                 );
                 assert!(
@@ -4546,7 +4548,7 @@ fn mirror_match_allenal_chatterfang_halving_season_survivors_and_prompt_order() 
                         "{run_context}: P0 controls the prompted entrant"
                     );
                     assert_eq!(
-                        entrant.name, "Squirrel",
+                        entrant.name, "Squirrel Token",
                         "{run_context}: the prompted survivor is the Squirrel that inherited ControllerChooses from the halved-away Soldier batch"
                     );
                     let chosen = if choose_b { attacker_b } else { attacker_a };
@@ -4871,7 +4873,7 @@ fn mirror_match_two_walkers_with_queen_allenal_and_stridehangar_appended_batches
                     );
                     let name = runner.state().objects[&object_id].name.clone();
                     assert!(
-                        name == "Thopter" || name == "Soldier",
+                        name == "Thopter Token" || name == "Soldier Token",
                         "{context}: prompt #{prompt_index} must be for the appended Thopter or Soldier, got {name}"
                     );
                     let entrant = &runner.state().objects[&object_id];
@@ -4959,9 +4961,9 @@ fn mirror_match_two_walkers_with_queen_allenal_and_stridehangar_appended_batches
         );
         let token_name = |source: ObjectId| -> &'static str {
             if source == queen_allenal {
-                "Soldier"
+                "Soldier Token"
             } else {
-                "Thopter"
+                "Thopter Token"
             }
         };
         if order_prompted {
@@ -5677,7 +5679,11 @@ fn mirror_match_academy_manufactor_added_clue_and_treasure_keep_the_blocking_ins
         &[food, clue, treasure],
         &format!("{context}: Tough Cookie is blocked by the predefined Food, Clue and Treasure"),
     );
-    for (name, token) in [("Food", food), ("Clue", clue), ("Treasure", treasure)] {
+    for (name, token) in [
+        ("Food Token", food),
+        ("Clue Token", clue),
+        ("Treasure Token", treasure),
+    ] {
         let object = &runner.state().objects[&token];
         assert!(object.is_token, "{context}: the {name} is a token");
         assert_eq!(object.controller, P0, "{context}: P0 controls the {name}");
@@ -6437,8 +6443,8 @@ fn mirror_match_mystic_reflection_copies_keep_the_entering_block() {
 #[test]
 fn mirror_match_crewed_copter_added_creatures_block_and_the_whole_set_is_exiled() {
     for (chatterfangs, mystic_choice, added_name) in [
-        (1, None, "Squirrel"),
-        (2, None, "Squirrel"),
+        (1, None, "Squirrel Token"),
+        (2, None, "Squirrel Token"),
         (1, Some(DREADMAW), DREADMAW),
         (2, Some(DREADMAW), DREADMAW),
     ] {

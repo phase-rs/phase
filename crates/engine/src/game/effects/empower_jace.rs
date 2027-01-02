@@ -21,6 +21,7 @@ use crate::types::proposed_event::{
     CounterCause, EtbTapState, ProposedEvent, TokenAttackRequest, TokenCharacteristics,
     TokenHostRequest, TokenSpec,
 };
+use crate::types::token_spec::TokenNameRules;
 use std::collections::HashSet;
 
 /// CR 701.71a: Empower Jace N.
@@ -53,7 +54,11 @@ pub fn resolve(
     let proposed = ProposedEvent::CreateToken {
         redirected_to: None,
         owner: controller,
-        spec: Box::new(jace_token_spec(controller, source_id)),
+        spec: Box::new(jace_token_spec(
+            state.token_name_rules,
+            controller,
+            source_id,
+        )),
         copy: None,
         enter_tapped: EtbTapState::Unspecified,
         count: 1,
@@ -101,16 +106,18 @@ pub fn resolve(
 /// CR 701.71a: the blue Jace planeswalker token with 0 loyalty. Its two
 /// loyalty abilities come from the predefined subtype-keyed registry when the
 /// token enters (`predefined_token_abilities("Jace")`).
-fn jace_token_spec(controller: PlayerId, source_id: ObjectId) -> TokenSpec {
+fn jace_token_spec(names: TokenNameRules, controller: PlayerId, source_id: ObjectId) -> TokenSpec {
+    let subtypes = vec!["Jace".to_string()];
     TokenSpec {
         required_attack: None,
         characteristics: TokenCharacteristics {
-            display_name: "Jace".to_string(),
+            // CR 111.4: the instruction gives the token no name.
+            display_name: names.name("", &subtypes),
             power: None,
             toughness: None,
             loyalty: Some(0),
             core_types: vec![CoreType::Planeswalker],
-            subtypes: vec!["Jace".to_string()],
+            subtypes,
             supertypes: vec![],
             colors: vec![ManaColor::Blue],
             keywords: vec![],

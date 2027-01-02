@@ -123,7 +123,7 @@ fn read_board(k: usize) -> (Readings, usize) {
         .expect("La Forge's tap ability");
     runner.activate(la_forge, tap).resolve();
     runner.advance_until_stack_empty();
-    let faeries = named(&runner, "Faerie");
+    let faeries = named(&runner, "Faerie Token");
 
     let trumpeter_before_end = plus_one_counters(&runner, trumpeter);
     runner.advance_to_end_step();
@@ -136,7 +136,7 @@ fn read_board(k: usize) -> (Readings, usize) {
         faeries,
         trumpeter_before_end,
         trumpeter_after_end: plus_one_counters(&runner, trumpeter),
-        insects: named(&runner, "Insect"),
+        insects: named(&runner, "Insect Token"),
     };
     (readings, ledger_len)
 }

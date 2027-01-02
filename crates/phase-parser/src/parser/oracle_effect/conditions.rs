@@ -15688,9 +15688,9 @@ mod tests {
     /// (like Equip) remain separate resolved roots. The engine keys on the
     /// router-typed gift keyword, and the parser also reads an untyped printed gift
     /// line as a gift card from its MTGJSON name, so the rows pass the MTGJSON
-    /// keyword with one printed line: Long River's Pull's
-    /// (typed), Archival Whorl's "Gift a Rhystic Study" and Octomancer's "Gift an
-    /// Octopus" (both untyped); one more row passes the typed line with no MTGJSON
+    /// keyword with one printed line: Long River's Pull's "Gift a card" and
+    /// Octomancer's "Gift an Octopus" (both typed) and Archival Whorl's "Gift a
+    /// Rhystic Study" (untyped); one more row passes the typed line with no MTGJSON
     /// keyword (a multi-face card gets the sentinel instead), which only the
     /// printed-line read declines. Synthetic text: those lines with
     /// `target_controller_suffix_on_an_activated_ability_binds`'s activated ability.
@@ -15731,7 +15731,7 @@ mod tests {
                 "Gift an Octopus (You may promise an opponent a gift as you cast this spell. If \
                  you do, when it enters, they create an 8/8 blue Octopus creature token.)",
                 mtgjson_gift.clone(),
-                false,
+                true,
             ),
         ] {
             let lower = crate::parser::oracle_util::strip_reminder_text(gift)

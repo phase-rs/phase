@@ -63,7 +63,7 @@ fn faeries(runner: &GameRunner) -> usize {
         .state()
         .objects
         .values()
-        .filter(|o| o.name == "Faerie" && o.zone == Zone::Battlefield && o.controller == P0)
+        .filter(|o| o.name == "Faerie Token" && o.zone == Zone::Battlefield && o.controller == P0)
         .count()
 }
 

@@ -1038,7 +1038,7 @@ fn way_of_the_cryomancer_grants_planeswalkers_the_delayed_copy() {
         .state()
         .objects
         .values()
-        .find_map(|o| (o.name == "Jace" && o.zone == Zone::Battlefield).then_some(o.id))
+        .find_map(|o| (o.name == "Jace Token" && o.zone == Zone::Battlefield).then_some(o.id))
         .expect("empower Jace created the Jace token");
     assert_eq!(counters(&r, jace, CounterType::Loyalty), 5);
     engine::game::layers::evaluate_layers(r.state_mut());

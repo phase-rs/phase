@@ -1494,7 +1494,7 @@ fn gonti_with_spelljack(mut scenario: GameScenario, caster: PlayerId, owner: Pla
         .state()
         .objects
         .values()
-        .filter(|obj| obj.zone == Zone::Battlefield && obj.is_token && obj.name == "Treasure")
+        .filter(|obj| obj.zone == Zone::Battlefield && obj.is_token && obj.name == "Treasure Token")
         .map(|obj| (obj.owner, obj.controller))
         .collect();
     assert_eq!(own_spell_stack, ["Lightning Bolt", "Spelljack"]);

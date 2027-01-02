@@ -80,7 +80,7 @@ fn count_saprolings(state: &GameState, who: PlayerId) -> usize {
             state
                 .objects
                 .get(id)
-                .is_some_and(|o| o.controller == who && o.name == "Saproling")
+                .is_some_and(|o| o.controller == who && o.name == "Saproling Token")
         })
         .count()
 }
@@ -92,7 +92,7 @@ fn fodder_profile(state: &GameState) -> CopiableValues {
         .battlefield
         .iter()
         .filter_map(|id| state.objects.get(id))
-        .find(|o| o.controller == P0 && o.name == "Saproling")
+        .find(|o| o.controller == P0 && o.name == "Saproling Token")
         .expect("P0 controls a fodder Saproling");
     engine::game::printed_cards::intrinsic_copiable_values(saproling)
 }

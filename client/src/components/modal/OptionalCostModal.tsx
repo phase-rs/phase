@@ -29,6 +29,8 @@ function giftKindLabel(
       return t("optionalCost.gift.kind.food");
     case "TappedFish":
       return t("optionalCost.gift.kind.tappedFish");
+    case "Octopus":
+      return t("optionalCost.gift.kind.octopus");
     // CR 702.174g: the chosen player takes an extra turn after this one.
     case "ExtraTurn":
       return t("optionalCost.gift.kind.extraTurn");

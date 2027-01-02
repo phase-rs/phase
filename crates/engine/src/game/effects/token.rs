@@ -52,7 +52,9 @@ use crate::types::resolved_commands::{
     ResolvedTokenCreationReplayInvariantError,
 };
 use crate::types::statics::{CastFrequency, RequiredDefender, StaticMode};
-use crate::types::token_spec::{is_aura_subtype, RequiredTokenAttack, TokenAttackDefender};
+use crate::types::token_spec::{
+    is_aura_subtype, unnamed_token_name, RequiredTokenAttack, TokenAttackDefender, TokenNameRules,
+};
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::{EtbTapState, Zone};
 
@@ -464,7 +466,7 @@ fn parse_token_script(script: &str) -> Option<TokenAttrs> {
         "a" if rest.get(1).is_some_and(|s| s.parse::<i32>().is_err()) => {
             let subtypes = extract_subtypes(&rest[1..]);
             Some(TokenAttrs {
-                display_name: format_display_name(&subtypes),
+                display_name: unnamed_token_name(&subtypes),
                 power: None,
                 toughness: None,
                 core_types: vec![CoreType::Artifact],
@@ -478,7 +480,7 @@ fn parse_token_script(script: &str) -> Option<TokenAttrs> {
         "e" if rest.get(1).is_some_and(|s| s.parse::<i32>().is_err()) => {
             let subtypes = extract_subtypes(&rest[1..]);
             Some(TokenAttrs {
-                display_name: format_display_name(&subtypes),
+                display_name: unnamed_token_name(&subtypes),
                 power: None,
                 toughness: None,
                 core_types: vec![CoreType::Enchantment],
@@ -527,7 +529,7 @@ fn parse_creature_parts(
 
     let keywords = extract_keywords(&type_segments);
     let subtypes = extract_subtypes(&type_segments);
-    let display_name = format_display_name(&subtypes);
+    let display_name = unnamed_token_name(&subtypes);
 
     TokenAttrs {
         display_name,
@@ -690,14 +692,6 @@ fn capitalize(s: &str) -> String {
     match chars.next() {
         None => String::new(),
         Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
-    }
-}
-
-fn format_display_name(subtypes: &[String]) -> String {
-    if subtypes.is_empty() {
-        "Token".to_string()
-    } else {
-        subtypes.join(" ")
     }
 }
 
@@ -1313,13 +1307,8 @@ fn build_token_spec(
                 Vec::new(),
             )
         };
-    // CR 111.4: a token whose effect specifies no name (endure's Spirit) is named after its
-    // subtypes. As for every token here, the name leaves out the word "Token".
-    let display_name = if display_name.is_empty() {
-        format_display_name(&subtypes)
-    } else {
-        display_name
-    };
+    // CR 111.4: a token whose effect specifies no name is named after its subtypes.
+    let display_name = state.token_name_rules.name(&display_name, &subtypes);
 
     TokenSpec {
         required_attack: None,
@@ -2178,6 +2167,13 @@ fn apply_create_token_batch(
                 CreateTokenDelivery::Paused { primary_ids }
             }
         };
+    }
+
+    // CR 111.4: an older save that waited for an answer before this creation holds the older name.
+    // The same rule names what is created now, so this changes no other token.
+    let mut spec = spec;
+    if state.token_name_rules == TokenNameRules::default() {
+        spec.settle_name_of_an_older_save();
     }
 
     // CR 800.4b: the settled controller has left the game, so none of this
@@ -7264,7 +7260,7 @@ mod tests {
                 "only the bound member remains; aura_first={aura_first}"
             );
             let spec = &batches[0].spec;
-            assert_eq!(spec.characteristics.display_name, "Soldier");
+            assert_eq!(spec.characteristics.display_name, "Soldier Token");
             assert_eq!(
                 spec.attach_to,
                 TokenHostRequest::Bound(AttachTarget::Object(host)),
@@ -8058,7 +8054,7 @@ mod tests {
         let (state, _) = resolve_token("w_1_1_soldier");
         let obj = &state.objects[&state.battlefield[0]];
 
-        assert_eq!(obj.name, "Soldier");
+        assert_eq!(obj.name, "Soldier Token");
         assert_eq!(obj.power(Reader::Outside), Some(1));
         assert_eq!(obj.toughness(Reader::Outside), Some(1));
         assert!(obj.card_types.core_types.contains(&CoreType::Creature));
@@ -8086,7 +8082,7 @@ mod tests {
         let (state, _) = resolve_token("c_a_treasure_sac");
         let obj = &state.objects[&state.battlefield[0]];
 
-        assert_eq!(obj.name, "Treasure");
+        assert_eq!(obj.name, "Treasure Token");
         assert!(obj.card_types.core_types.contains(&CoreType::Artifact));
         assert!(!obj.card_types.core_types.contains(&CoreType::Creature));
         assert_eq!(obj.power(Reader::Outside), None);
@@ -8097,7 +8093,7 @@ mod tests {
         let (state, _) = resolve_token("r_4_4_dragon_flying");
         let obj = &state.objects[&state.battlefield[0]];
 
-        assert_eq!(obj.name, "Dragon");
+        assert_eq!(obj.name, "Dragon Token");
         assert_eq!(obj.power(Reader::Outside), Some(4));
         assert!(obj.keywords.contains(&Keyword::Flying));
         assert_eq!(obj.color, vec![ManaColor::Red]);
@@ -8147,7 +8143,7 @@ mod tests {
 
         assert!(events
             .iter()
-            .any(|e| matches!(e, GameEvent::TokenCreated { name, .. } if name == "Soldier")));
+            .any(|e| matches!(e, GameEvent::TokenCreated { name, .. } if name == "Soldier Token")));
     }
 
     /// CR 111.1 + CR 603.6a: Token creation must emit `ZoneChanged { from: None,
@@ -8232,7 +8228,7 @@ mod tests {
         assert_eq!(state.battlefield.len(), 2);
         for &obj_id in &state.battlefield {
             let obj = &state.objects[&obj_id];
-            assert_eq!(obj.name, "Soldier");
+            assert_eq!(obj.name, "Soldier Token");
             assert_eq!(obj.power(Reader::Outside), Some(1));
             assert_eq!(obj.toughness(Reader::Outside), Some(1));
             assert_eq!(obj.card_id, CardId(0));
@@ -8279,7 +8275,7 @@ mod tests {
         resolve(&mut state, &ability, &mut events).unwrap();
 
         let obj = &state.objects[&state.battlefield[0]];
-        assert_eq!(obj.name, "Treasure");
+        assert_eq!(obj.name, "Treasure Token");
         assert!(obj.card_types.core_types.contains(&CoreType::Artifact));
         assert!(obj.card_types.subtypes.iter().any(|i| i == "Treasure"));
         assert_eq!(obj.power(Reader::Outside), None);
@@ -10191,7 +10187,7 @@ mod tests {
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
-                display_name: name.to_string(),
+                display_name: format!("{name} Token"),
                 power: Some(1),
                 toughness: Some(1),
                 loyalty: None,
@@ -10246,7 +10242,7 @@ mod tests {
             .iter()
             .map(|id| state.objects[id].name.clone())
             .collect();
-        assert_eq!(names, ["Plant", "Plant", "Squirrel"]);
+        assert_eq!(names, ["Plant Token", "Plant Token", "Squirrel Token"]);
         assert_eq!(
             delivery.primary_ids(),
             &state.last_created_token_ids[..2],

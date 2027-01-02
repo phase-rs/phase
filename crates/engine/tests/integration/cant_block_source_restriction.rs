@@ -504,7 +504,7 @@ fn alley_cat_bars_creatures_without_defender_from_itself_only() {
         .state()
         .objects
         .values()
-        .filter(|object| object.zone == Zone::Battlefield && object.name == "Soldier")
+        .filter(|object| object.zone == Zone::Battlefield && object.name == "Soldier Token")
         .map(|object| object.id)
         .collect();
     assert_eq!(soldiers.len(), 2, "Raise the Alarm made its tokens");

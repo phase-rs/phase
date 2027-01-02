@@ -27945,7 +27945,7 @@ fn modal_x_target_legality_chooses_x_before_targets() {
     let spawn_count = state
         .battlefield
         .iter()
-        .filter(|id| state.objects[id].name == "Eldrazi Spawn")
+        .filter(|id| state.objects[id].name == "Eldrazi Spawn Token")
         .count();
     assert_eq!(spawn_count, 2);
 }
@@ -28244,7 +28244,7 @@ fn kozileks_command_modes_tokens_and_exile_creature_end_to_end() {
         .battlefield
         .iter()
         .copied()
-        .filter(|id| state.objects[id].name == "Eldrazi Spawn")
+        .filter(|id| state.objects[id].name == "Eldrazi Spawn Token")
         .collect();
     assert_eq!(
         spawns.len(),

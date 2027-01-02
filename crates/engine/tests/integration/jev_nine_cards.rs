@@ -202,7 +202,7 @@ fn broken_visage_copies_the_destroyed_attackers_power_and_toughness() {
         .battlefield
         .iter()
         .copied()
-        .find(|id| outcome.state().objects[id].name == "Spirit")
+        .find(|id| outcome.state().objects[id].name == "Spirit Token")
         .expect("a Spirit token is created");
     let token = &outcome.state().objects[&spirit];
     assert_eq!(

@@ -458,7 +458,7 @@ fn copying_the_exiled_card_is_not_copying_a_spell() {
         .state()
         .battlefield
         .iter()
-        .filter(|id| runner.state().objects[id].name == "Treasure")
+        .filter(|id| runner.state().objects[id].name == "Treasure Token")
         .count();
     assert_eq!(treasures, 1, "magecraft triggers for the cast only");
     assert_eq!(life - runner.life(P1), 2, "one copy of Shock");

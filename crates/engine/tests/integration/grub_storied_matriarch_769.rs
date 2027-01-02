@@ -4474,7 +4474,7 @@ fn mutated_incubator<T>(
 #[test]
 fn a_mutated_pile_with_an_incubator_on_top_transforms() {
     let (mut runner, incubator, _, ()) = mutated_incubator(MergeSide::Bottom, |_, _| ());
-    assert_eq!(runner.state().objects[&incubator].name, "Incubator");
+    assert_eq!(runner.state().objects[&incubator].name, "Incubator Token");
     let pile_ts = runner.state().objects[&incubator].timestamp;
     let effect_id = runner.state().objects[&incubator]
         .merge_layer_effect_id
@@ -5866,7 +5866,7 @@ fn wolves_created(events: &[engine::types::events::GameEvent]) -> usize {
     events
         .iter()
         .filter(|event| {
-            matches!(event, engine::types::events::GameEvent::TokenCreated { name, .. } if name == "Wolf")
+            matches!(event, engine::types::events::GameEvent::TokenCreated { name, .. } if name == "Wolf Token")
         })
         .count()
 }
@@ -9272,7 +9272,7 @@ fn bow_choice_precedes_the_lore_counter_and_both_triggers_share_one_prompt() {
         assert_eq!(
             tokens(&branch)
                 .iter()
-                .filter(|id| branch.state().objects[*id].name == "Knight")
+                .filter(|id| branch.state().objects[*id].name == "Knight Token")
                 .count(),
             1
         );
@@ -9321,7 +9321,7 @@ fn bow_choice_precedes_a_lone_chapter_trigger() {
     assert_eq!(
         tokens(&runner)
             .iter()
-            .filter(|id| runner.state().objects[*id].name == "Knight")
+            .filter(|id| runner.state().objects[*id].name == "Knight Token")
             .count(),
         1
     );
@@ -9598,7 +9598,7 @@ fn state_based_deaths_join_the_upkeep_batch() {
                 .iter()
                 .filter(|event| matches!(event,
                     GameEvent::TokenCreated { name, source_id, .. }
-                        if name == "Spirit" && *source_id == traveler
+                        if name == "Spirit Token" && *source_id == traveler
                 ))
                 .count(),
             1

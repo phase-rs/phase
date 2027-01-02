@@ -169,7 +169,7 @@ fn created_orc_army_event_count(events: &[GameEvent]) -> usize {
         .filter(|event| {
             matches!(
                 event,
-                GameEvent::TokenCreated { name, .. } if name == "Orc Army"
+                GameEvent::TokenCreated { name, .. } if name == "Orc Army Token"
             )
         })
         .count()

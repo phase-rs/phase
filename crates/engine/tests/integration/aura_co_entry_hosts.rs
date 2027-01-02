@@ -991,7 +991,7 @@ fn second_harvest_role_copy_is_not_offered_the_token_copied_with_it() {
         .copied()
         .filter(|id| {
             let object = &runner.state().objects[id];
-            object.is_token && object.name == "Soldier"
+            object.is_token && object.name == "Soldier Token"
         })
         .collect();
     assert_eq!(
@@ -1027,7 +1027,7 @@ fn second_harvest_role_copy_is_not_offered_the_token_copied_with_it() {
     let soldier_copies: Vec<ObjectId> = new_tokens
         .iter()
         .copied()
-        .filter(|id| runner.state().objects[id].name == "Soldier")
+        .filter(|id| runner.state().objects[id].name == "Soldier Token")
         .collect();
     assert_eq!(
         soldier_copies.len(),

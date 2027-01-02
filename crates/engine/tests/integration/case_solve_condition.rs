@@ -869,12 +869,13 @@ fn remove_the_new_skeleton(runner: &mut GameRunner, source: ObjectId) {
         let mut found = objects.filter(|object| object.name == name && object.zone == zone);
         found.next().map(|object| object.id)
     };
-    let skeleton = find(runner, "Skeleton", Zone::Battlefield).expect("the Case makes a Skeleton");
+    let skeleton =
+        find(runner, "Skeleton Token", Zone::Battlefield).expect("the Case makes a Skeleton");
     let shock = find(runner, "Shock", Zone::Hand).unwrap();
     runner.pass_holding_team().unwrap();
     runner.cast(shock).target_object(skeleton).commit();
     runner.resolve_top();
-    assert!(find(runner, "Skeleton", Zone::Battlefield).is_none());
+    assert!(find(runner, "Skeleton Token", Zone::Battlefield).is_none());
     assert!(has_solve_on_stack(runner, source));
 }
 

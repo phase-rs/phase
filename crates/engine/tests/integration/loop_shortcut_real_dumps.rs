@@ -168,10 +168,9 @@ fn treasures(state: &GameState, controller: PlayerId) -> usize {
         .battlefield
         .iter()
         .filter(|id| {
-            state
-                .objects
-                .get(id)
-                .is_some_and(|object| object.name == "Treasure" && object.controller == controller)
+            state.objects.get(id).is_some_and(|object| {
+                object.name == "Treasure Token" && object.controller == controller
+            })
         })
         .count()
 }
@@ -1297,7 +1296,12 @@ fn a_treasure(state: &GameState) -> ObjectId {
         .battlefield
         .iter()
         .copied()
-        .find(|id| state.objects.get(id).is_some_and(|o| o.name == "Treasure"))
+        .find(|id| {
+            state
+                .objects
+                .get(id)
+                .is_some_and(|o| o.name == "Treasure Token")
+        })
         .expect("a Treasure")
 }
 
@@ -1745,10 +1749,10 @@ fn saprolings(state: &GameState, controller: PlayerId) -> Vec<ObjectId> {
         .iter()
         .copied()
         .filter(|id| {
-            state
-                .objects
-                .get(id)
-                .is_some_and(|object| object.name == "Saproling" && object.controller == controller)
+            state.objects.get(id).is_some_and(|object| {
+                object.card_types.subtypes.iter().any(|s| s == "Saproling")
+                    && object.controller == controller
+            })
         })
         .collect()
 }

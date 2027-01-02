@@ -1713,7 +1713,7 @@ fn tokens_and_departed_sources_keep_their_names() {
     assert_eq!(
         counted(runner.state()),
         [
-            (P0, "Goblin", 2),
+            (P0, "Goblin Token", 2),
             (P0, "Siege-Gang Commander", 2),
             (P0, "Prodigal Sorcerer", 1)
         ]
@@ -1792,7 +1792,7 @@ fn the_picture_of_a_token_that_left_is_kept() {
     );
     assert_eq!(hits_from(state, goblin), [1]);
     assert_eq!(runner.life(P1), 19);
-    assert_eq!(counted(state), [(P0, "Goblin", 1)]);
+    assert_eq!(counted(state), [(P0, "Goblin Token", 1)]);
     let card = &tally(state).cards[0].card;
     assert_eq!(card.display_source, DisplaySource::Token);
     assert_eq!(card.token_image_ref, art);
@@ -3758,7 +3758,7 @@ fn suppressed_lifelink_preserves_the_redirected_final_blow() {
     assert_eq!(departed_player(state, P0).life, Some(0));
     assert_eq!(
         final_blow(state, P0),
-        blow("Soldier", P0, BlowCause::Damage, 1, Some(P0))
+        blow("Soldier Token", P0, BlowCause::Damage, 1, Some(P0))
     );
 }
 

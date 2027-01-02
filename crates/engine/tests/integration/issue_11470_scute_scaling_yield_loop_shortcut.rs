@@ -145,14 +145,14 @@ fn chatterfang_scute_loop_makes_a_squirrel_per_copy_of_the_offered_count() {
     let n = scute_offer(&mut board);
     let (before, squirrels) = (
         scutes(board.runner.state()),
-        named_on_battlefield(board.runner.state(), "Squirrel"),
+        named_on_battlefield(board.runner.state(), "Squirrel Token"),
     );
     let events = accept_shortcut(&mut board.runner, n);
     assert_eq!(repetitions(&events), n);
     let made = before * (2usize.pow(n) - 1);
     assert_eq!(scutes(board.runner.state()), before + made);
     assert_eq!(
-        named_on_battlefield(board.runner.state(), "Squirrel"),
+        named_on_battlefield(board.runner.state(), "Squirrel Token"),
         squirrels + made
     );
 }
@@ -203,8 +203,8 @@ fn a_shortcut_minting_two_token_classes_delivers_both() {
     assert!(offered_shortcut_count(runner.state()) >= 5);
     let count = |state: &GameState| {
         (
-            named_on_battlefield(state, "Elf Warrior"),
-            named_on_battlefield(state, "Squirrel"),
+            named_on_battlefield(state, "Elf Warrior Token"),
+            named_on_battlefield(state, "Squirrel Token"),
         )
     };
     let (elves, squirrels) = count(runner.state());
@@ -260,7 +260,7 @@ fn a_grown_ordering_prompt_keeps_the_recorded_order_of_its_triggers() {
 
     let n = offered_shortcut_count(runner.state());
     let (goblins, life) = (
-        named_on_battlefield(runner.state(), "Goblin"),
+        named_on_battlefield(runner.state(), "Goblin Token"),
         runner.state().players[0].life,
     );
     let events = accept_shortcut(&mut runner, n);
@@ -277,7 +277,7 @@ fn a_grown_ordering_prompt_keeps_the_recorded_order_of_its_triggers() {
     }
     let made = (goblins + 1) * (2usize.pow(n) - 1);
     assert_eq!(
-        named_on_battlefield(runner.state(), "Goblin"),
+        named_on_battlefield(runner.state(), "Goblin Token"),
         goblins + made
     );
     assert_eq!(runner.state().players[0].life, life + made as i32);

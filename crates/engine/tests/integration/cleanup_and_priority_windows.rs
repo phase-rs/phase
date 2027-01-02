@@ -2123,9 +2123,8 @@ fn live_exact_shape_player_choice_remains_gluntchs_real_continuation() {
             state
                 .battlefield
                 .iter()
-                .filter(
-                    |id| state.objects[id].controller == P3 && state.objects[id].name == "Treasure"
-                )
+                .filter(|id| state.objects[id].controller == P3
+                    && state.objects[id].name == "Treasure Token")
                 .count(),
             2
         );

@@ -58,7 +58,7 @@ fn dogs_controlled_by(runner: &GameRunner, player: PlayerId) -> usize {
         .battlefield
         .iter()
         .filter_map(|id| runner.state().objects.get(id))
-        .filter(|obj| obj.name == "Dog" && obj.controller == player)
+        .filter(|obj| obj.name == "Dog Token" && obj.controller == player)
         .count()
 }
 
@@ -350,7 +350,7 @@ fn blue_spirit_ignores_tokens_entering_during_combat() {
         runner
             .battlefield_names()
             .iter()
-            .filter(|name| name.as_str() == "Soldier")
+            .filter(|name| name.as_str() == "Soldier Token")
             .count(),
         2,
         "reach guard: the tokens entered during combat"
@@ -552,7 +552,7 @@ fn printed_window_tolls_of_war_sacrifices() {
         .battlefield
         .iter()
         .copied()
-        .filter(|id| runner.state().objects[id].name == "Clue")
+        .filter(|id| runner.state().objects[id].name == "Clue Token")
         .collect();
     assert_eq!(clues.len(), 3);
 
@@ -596,7 +596,7 @@ fn printed_window_tolls_of_war_sacrifices() {
             .battlefield
             .iter()
             .map(|id| &runner.state().objects[id])
-            .filter(|obj| obj.name == "Ally")
+            .filter(|obj| obj.name == "Ally Token")
             .collect();
         assert_eq!(allies.len(), usize::from(i != 0), "sacrifice {i}");
         for ally in allies {
@@ -862,7 +862,7 @@ fn scrivener_and_watcher_windows_on_revitalize() {
             .iter()
             .filter(|id| {
                 let obj = &runner.state().objects[*id];
-                obj.controller == P1 && obj.name == "Tentacle"
+                obj.controller == P1 && obj.name == "Tentacle Token"
             })
             .count()
     };
@@ -1127,7 +1127,7 @@ fn legacy_first_life_gain_healer_copy_waits_until_next_turn() {
         assert_eq!(
             r.battlefield_names()
                 .iter()
-                .filter(|name| *name == "Cat")
+                .filter(|name| *name == "Cat Token")
                 .count(),
             cats
         );
@@ -1159,7 +1159,10 @@ fn legacy_first_life_gain_cat_collector_copy_waits_for_its_controllers_next_turn
         resolve_window_stack(&mut r);
         assert_eq!(r.life(P0), life);
         let names = r.battlefield_names();
-        assert_eq!(names.iter().filter(|name| *name == "Cat").count(), cats);
+        assert_eq!(
+            names.iter().filter(|name| *name == "Cat Token").count(),
+            cats
+        );
     }
 }
 
@@ -1213,7 +1216,10 @@ fn life_gain_before_entry_and_once_each_turn() {
         assert_eq!(r.life(P0), life + 3);
         assert_eq!(hand_size(&r, P0), hand - 1 + draws);
         assert_eq!(
-            r.battlefield_names().iter().filter(|n| *n == "Cat").count(),
+            r.battlefield_names()
+                .iter()
+                .filter(|n| *n == "Cat Token")
+                .count(),
             cats
         );
     }
@@ -1244,7 +1250,10 @@ fn life_gain_before_gourmands_talent_reaches_level_two() {
         resolve_window_stack(&mut r);
         assert_eq!(r.life(P0), life);
         let names = r.battlefield_names();
-        assert_eq!(names.iter().filter(|n| *n == "Raccoon").count(), raccoons);
+        assert_eq!(
+            names.iter().filter(|n| *n == "Raccoon Token").count(),
+            raccoons
+        );
     }
 }
 

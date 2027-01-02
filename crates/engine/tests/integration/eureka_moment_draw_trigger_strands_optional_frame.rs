@@ -181,7 +181,9 @@ fn treasures_controlled_by(
         .objects
         .values()
         .filter(|obj| {
-            obj.zone == Zone::Battlefield && obj.controller == player && obj.name == "Treasure"
+            obj.zone == Zone::Battlefield
+                && obj.controller == player
+                && obj.name == "Treasure Token"
         })
         .count()
 }

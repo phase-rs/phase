@@ -39,7 +39,7 @@ fn treasures(runner: &GameRunner) -> Vec<ObjectId> {
         .battlefield
         .iter()
         .copied()
-        .filter(|id| runner.state().objects[id].name == "Treasure")
+        .filter(|id| runner.state().objects[id].name == "Treasure Token")
         .collect()
 }
 
@@ -350,7 +350,7 @@ fn broodwarden_boosts_only_eldrazi_spawn() {
         .battlefield
         .iter()
         .copied()
-        .filter(|id| *id != theirs && runner.state().objects[id].name == "Eldrazi Spawn")
+        .filter(|id| *id != theirs && runner.state().objects[id].name == "Eldrazi Spawn Token")
         .collect();
     assert_eq!(tokens.len(), 2, "reach guard: the Predator's trigger");
 

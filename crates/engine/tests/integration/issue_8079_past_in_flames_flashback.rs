@@ -446,7 +446,7 @@ fn a_card_with_a_printed_flashback_gains_a_second_cost_option() {
     assert!(runner
         .battlefield_names()
         .iter()
-        .any(|name| name == "Treasure"));
+        .any(|name| name == "Treasure Token"));
     assert_only_the_spare_is_left(&runner);
 }
 

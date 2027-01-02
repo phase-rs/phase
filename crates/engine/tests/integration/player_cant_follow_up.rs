@@ -197,7 +197,7 @@ fn cat_dragons(runner: &GameRunner) -> Vec<ObjectId> {
         .battlefield
         .iter()
         .copied()
-        .filter(|id| runner.state().objects[id].name == "Cat Dragon")
+        .filter(|id| runner.state().objects[id].name == "Cat Dragon Token")
         .collect()
 }
 

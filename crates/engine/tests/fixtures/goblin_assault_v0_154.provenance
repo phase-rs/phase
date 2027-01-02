@@ -1,0 +1,241 @@
+Frozen released-writer save fixtures: the persisted saves the released v0.154.0
+engine writes while the creation or copy of an unnamed token waits for a choice.
+
+Never regenerate these files with a newer engine: their value is that they are
+what v0.154.0 wrote, byte for byte. They are written by the generator below,
+which runs on a clean checkout of the tag.
+
+In the first two saves P0 starts with Goblin Assault, Jinnie Fay, Jetmir's
+Second and six lands on the battlefield, and Maelstrom Pulse and Cackling
+Counterpart in hand. In the third, P0 has seven lands, Rhythm of the Wild
+instead of Jinnie Fay, and Clone instead of Cackling Counterpart.
+
+paused_goblin: taken at P0's next upkeep, while Goblin Assault's trigger waits
+  for the choice. No Goblin exists yet. The save holds its name as "Goblin",
+  which v0.154.0 gave it; its name is "Goblin Token" (CR 111.4).
+paused_copy: the same game later. P0 declined, so the Goblin exists, and cast
+  Cackling Counterpart on it in the main phase. The save is taken while the copy
+  waits for the choice. Both the Goblin and the pending copy are named "Goblin".
+paused_clone: P0 cast Clone in the main phase, chose the Goblin, and is asked
+  for the riot choice. Clone has not entered; its entry holds the copied name
+  "Goblin".
+
+Generating tag and commit: v0.154.0, d344f0583f893192d5f29af56b1df4687c35a3e1
+Toolchain: the tag's `rust-toolchain.toml` (nightly-2026-11-19), rustc
+1.102.0-nightly (65ce8611f 2026-11-18).
+Writer: serde_json::to_string(&PersistedGameState::capture(state)), the released
+  engine's persisted save. The starting board is set up with `GameScenario`; from
+  there on, public actions only, no Debug action. Card data: v0.154.0's committed
+  integration fixture.
+
+Command, in a clean checkout of the tag, with the generator below saved as
+crates/engine/examples/goblin_assault_v0_154_gen.rs:
+
+  cargo run --locked -p phase-engine --features test-support \
+    --example goblin_assault_v0_154_gen -- <out>
+
+Output fixtures: `<out>/<name>.json` is committed as
+  crates/engine/tests/fixtures/<name>.json.gz after `gzip -9n` (the sizes and
+SHA-256 below are of the uncompressed JSON)
+Result of the run:
+
+  goblin_assault_v0_154_paused_goblin.json: 107279 bytes, turn 4, Upkeep,
+  SHA-256 37fe28d67d2bd5eb9e0cb394cde17f32588a203b95cf880fd6e861752e575484
+  goblin_assault_v0_154_paused_copy.json: 182461 bytes, turn 4, PreCombatMain,
+  SHA-256 bb886b4d664b73433f0aa045e18f01f6dc85a5be17e8031222f48558fcdea2bb
+  goblin_assault_v0_154_paused_clone.json: 160879 bytes, turn 4, PreCombatMain,
+  SHA-256 9be280ba158d5174f2a30f1ff679696aafe22d6841141eca56275058480ade17
+
+Generator:
+
+//! v0.154.0 saves made while Jinnie Fay's replacement of a Goblin token is being asked.
+use engine::database::card_db::CardDatabase;
+use engine::game::combat::AttackTarget;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
+use engine::types::actions::GameAction;
+use engine::types::game_state::{CastPaymentMode, PersistedGameState, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+fn goblins(runner: &GameRunner) -> Vec<ObjectId> {
+    let state = runner.state();
+    let named = |id: &&ObjectId| state.objects[*id].name == "Goblin";
+    state.battlefield.iter().filter(named).copied().collect()
+}
+
+/// Passes, and attacks with every Goblin, until Jinnie Fay's choice is asked.
+fn until_jinnie(runner: &mut GameRunner) {
+    for _ in 0..80 {
+        match &runner.state().waiting_for {
+            WaitingFor::ReplacementChoice { candidates, .. } => {
+                eprintln!(
+                    "asked: turn={} phase={:?} active={:?} goblins={:?} candidates={:?}",
+                    runner.state().turn_number,
+                    runner.state().phase,
+                    runner.state().active_player,
+                    goblins(runner),
+                    candidates
+                        .iter()
+                        .map(|c| (&c.source_name, &c.description))
+                        .collect::<Vec<_>>()
+                );
+                return;
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                let attacks: Vec<_> = goblins(runner)
+                    .into_iter()
+                    .map(|goblin| (goblin, AttackTarget::Player(P1)))
+                    .collect();
+                runner.declare_attackers(&attacks).expect("attack");
+            }
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass");
+            }
+            other => panic!("unexpected prompt {other:?}"),
+        }
+    }
+    panic!("Jinnie Fay never asked");
+}
+
+fn write(runner: &GameRunner, name: &str) {
+    let save = PersistedGameState::capture(runner.state().clone());
+    let out = std::env::args().nth(1).expect("output folder");
+    let json = serde_json::to_string(&save).expect("serialize");
+    eprintln!("{name}: {} bytes", json.len());
+    std::fs::write(std::path::Path::new(&out).join(name), json).expect("write");
+}
+
+/// Windows gives the main thread too small a stack for a debug build.
+fn main() {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(generate)
+        .expect("spawn")
+        .join()
+        .expect("generate");
+}
+
+fn generate() {
+    let db = CardDatabase::from_integration_fixture_cached().expect("the tag's card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        for _ in 0..16 {
+            scenario.add_real_card(player, "Island", Zone::Library, &db);
+        }
+    }
+    for land in ["Island", "Island", "Island", "Swamp", "Forest", "Swamp"] {
+        scenario.add_real_card(P0, land, Zone::Battlefield, &db);
+    }
+    scenario.add_real_card(P0, "Goblin Assault", Zone::Battlefield, &db);
+    scenario.add_real_card(P0, "Jinnie Fay, Jetmir's Second", Zone::Battlefield, &db);
+    scenario.add_real_card(P0, "Maelstrom Pulse", Zone::Hand, &db);
+    let counterpart = scenario.add_real_card(P0, "Cackling Counterpart", Zone::Hand, &db);
+    let mut runner = scenario.build();
+
+    until_jinnie(&mut runner);
+    assert!(goblins(&runner).is_empty());
+    write(&runner, "goblin_assault_v0_154_paused_goblin.json");
+
+    runner
+        .act(GameAction::ChooseReplacement { index: 1 })
+        .expect("decline");
+    let [goblin] = goblins(&runner)[..] else {
+        panic!("one Goblin");
+    };
+    while runner.state().phase != Phase::PreCombatMain {
+        runner.act(GameAction::PassPriority).expect("pass");
+    }
+    let card_id = runner.state().objects[&counterpart].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: counterpart,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Cackling Counterpart");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::SelectTargets {
+                targets: vec![TargetRef::Object(goblin)],
+            })
+            .expect("target the Goblin");
+    }
+    until_jinnie(&mut runner);
+    assert_eq!(goblins(&runner), [goblin]);
+    write(&runner, "goblin_assault_v0_154_paused_copy.json");
+    clone_waits_for_riot(&db);
+}
+
+fn clone_waits_for_riot(db: &CardDatabase) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        for _ in 0..16 {
+            scenario.add_real_card(player, "Island", Zone::Library, db);
+        }
+    }
+    for land in [
+        "Island", "Island", "Island", "Island", "Swamp", "Forest", "Swamp",
+    ] {
+        scenario.add_real_card(P0, land, Zone::Battlefield, db);
+    }
+    scenario.add_real_card(P0, "Goblin Assault", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Rhythm of the Wild", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Maelstrom Pulse", Zone::Hand, db);
+    let clone = scenario.add_real_card(P0, "Clone", Zone::Hand, db);
+    let mut runner = scenario.build();
+    while goblins(&runner).is_empty() || runner.state().phase != Phase::PreCombatMain {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ) {
+            runner.declare_attackers(&[]).expect("no attack");
+        } else {
+            runner.act(GameAction::PassPriority).expect("pass");
+        }
+    }
+    let [goblin] = goblins(&runner)[..] else {
+        panic!("one Goblin");
+    };
+    let card_id = runner.state().objects[&clone].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: clone,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Clone");
+    for _ in 0..2 {
+        runner.act(GameAction::PassPriority).expect("pass");
+    }
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("Clone copies");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(goblin)),
+        })
+        .expect("the Goblin");
+    let WaitingFor::ReplacementChoice { candidates, .. } = &runner.state().waiting_for else {
+        panic!("riot is asked, got {:?}", runner.state().waiting_for);
+    };
+    eprintln!(
+        "asked: turn={} phase={:?} candidates={:?}",
+        runner.state().turn_number,
+        runner.state().phase,
+        candidates
+            .iter()
+            .map(|c| (&c.source_name, &c.description))
+            .collect::<Vec<_>>()
+    );
+    write(&runner, "goblin_assault_v0_154_paused_clone.json");
+}

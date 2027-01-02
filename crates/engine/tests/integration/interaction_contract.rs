@@ -4646,7 +4646,7 @@ fn a_live_unbounded_declaration_reaches_its_responder_as_a_partition_alone() {
     make_treasures(&mut state, P0, 1);
     state.loop_detection = engine::types::game_state::LoopDetectionMode::Interactive;
     let treasure = *(state.battlefield.iter())
-        .find(|id| state.objects[id].name == "Treasure")
+        .find(|id| state.objects[id].name == "Treasure Token")
         .expect("P0's Treasure");
     activate(&mut state, treasure, 0);
     let answers = Answers {

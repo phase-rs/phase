@@ -823,7 +823,7 @@ fn a_mill_during_automatic_payment_is_observed_once() {
     let zombies = state
         .battlefield
         .iter()
-        .filter(|id| state.objects[id].name == "Zombie")
+        .filter(|id| state.objects[id].name == "Zombie Token")
         .count();
     assert_eq!(zombies, 1);
 }

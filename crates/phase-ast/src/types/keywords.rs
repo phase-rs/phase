@@ -903,27 +903,34 @@ pub enum CompanionCondition {
     PermanentsHaveActivatedAbilities,
 }
 
-/// The type of gift promised by the Gift keyword.
+/// The type of gift promised by the Gift keyword (CR 702.174).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum GiftKind {
-    /// Opponent draws a card.
+    /// CR 702.174e: the chosen player draws a card.
     Card,
-    /// Opponent creates a Treasure token.
-    Treasure,
-    /// Opponent creates a Food token.
-    Food,
-    /// Opponent creates a tapped 1/1 blue Fish creature token.
-    TappedFish,
     /// CR 702.174g: "Gift an extra turn" means "The chosen player takes an extra
     /// turn after this one." The only promised gift that is not an object, which
     /// is why it sits outside the token family rather than inside it.
-    ///
-    /// Perch Protection is the only shipped card in this class. CR 702.174i's
-    /// Octopus is still missing (#5975); it belongs to the token family
-    /// (Treasure / Food / tapped Fish), which is a parameterization those three
-    /// already want and this variant deliberately does not join.
     ExtraTurn,
+    /// The chosen player creates a token. Serialized as the token's own tag
+    /// (`{"type":"Food"}`), the shape saves and card data already hold.
+    #[serde(untagged)]
+    Token(GiftToken),
+}
+
+/// The tokens a gift can create, one per CR 702.174 definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum GiftToken {
+    /// CR 702.174h: a Treasure token.
+    Treasure,
+    /// CR 702.174d: a Food token.
+    Food,
+    /// CR 702.174f: a tapped 1/1 blue Fish creature token.
+    TappedFish,
+    /// CR 702.174i: an 8/8 blue Octopus creature token.
+    Octopus,
 }
 
 /// CR 702.11d: What a hexproof-from keyword protects against.
@@ -3766,16 +3773,6 @@ impl FromStr for Keyword {
                 cost: ManaCost::default(),
             }),
             "gift" => Ok(Keyword::Gift(GiftKind::Card)),
-            s if s.starts_with("gift:") => {
-                let kind = match &s["gift:".len()..] {
-                    "card" => GiftKind::Card,
-                    "treasure" => GiftKind::Treasure,
-                    "food" => GiftKind::Food,
-                    "tappedfish" => GiftKind::TappedFish,
-                    _ => GiftKind::Card,
-                };
-                Ok(Keyword::Gift(kind))
-            }
             s if s.starts_with("discover:") => {
                 let n = s["discover:".len()..].parse::<u32>().unwrap_or(1);
                 Ok(Keyword::Discover(n))
@@ -4942,7 +4939,7 @@ pub mod test_helpers {
             Keyword::WebSlinging(mc("{2}{R}")),
             Keyword::Mobilize(QuantityExpr::Fixed { value: 3 }),
             // CR 702.174a: Longstalk Brawl promises a Fish, not a card.
-            Keyword::Gift(GiftKind::TappedFish),
+            Keyword::Gift(GiftKind::Token(GiftToken::TappedFish)),
             // CR 701.57a: the broken arm said 0.
             Keyword::Discover(3),
             Keyword::Poisonous(3),
@@ -6805,11 +6802,52 @@ mod tests {
         assert_eq!(keywords, deserialized);
     }
 
+    /// Every gift kind keeps the flat `{"type":"<tag>"}` shape that saves, card
+    /// data and the client hold, alone and inside each type that carries it.
+    #[test]
+    fn gift_kinds_keep_their_flat_wire_tags() {
+        for (kind, tag) in [
+            (GiftKind::Card, "Card"),
+            (GiftKind::ExtraTurn, "ExtraTurn"),
+            (GiftKind::Token(GiftToken::Treasure), "Treasure"),
+            (GiftKind::Token(GiftToken::Food), "Food"),
+            (GiftKind::Token(GiftToken::TappedFish), "TappedFish"),
+            (GiftKind::Token(GiftToken::Octopus), "Octopus"),
+        ] {
+            let flat = serde_json::json!({ "type": tag });
+            assert_eq!(serde_json::to_value(&kind).unwrap(), flat);
+            assert_eq!(
+                serde_json::from_value::<GiftKind>(flat.clone()).unwrap(),
+                kind
+            );
+
+            let keyword = Keyword::Gift(kind.clone());
+            let keyword_json = serde_json::json!({ "Gift": flat });
+            assert_eq!(serde_json::to_value(&keyword).unwrap(), keyword_json);
+            assert_eq!(
+                serde_json::from_value::<Keyword>(keyword_json).unwrap(),
+                keyword
+            );
+
+            let delivery = crate::types::ability::Effect::GiftDelivery { kind };
+            let delivery_json = serde_json::json!({ "type": "GiftDelivery", "kind": flat });
+            assert_eq!(serde_json::to_value(&delivery).unwrap(), delivery_json);
+            assert_eq!(
+                serde_json::from_value::<crate::types::ability::Effect>(delivery_json).unwrap(),
+                delivery
+            );
+        }
+
+        let unknown = serde_json::json!({ "type": "Elephant" });
+        assert!(serde_json::from_value::<GiftKind>(unknown.clone()).is_err());
+        assert!(serde_json::from_value::<Keyword>(serde_json::json!({ "Gift": unknown })).is_err());
+    }
+
     #[test]
     fn tagged_keyword_payloads_deserialize_without_substitution() {
         let gift: Keyword = serde_json::from_str(r#"{"Gift":{"type":"TappedFish"}}"#)
             .expect("Gift payload deserializes");
-        assert_eq!(gift, Keyword::Gift(GiftKind::TappedFish));
+        assert_eq!(gift, Keyword::Gift(GiftKind::Token(GiftToken::TappedFish)));
 
         let discover: Keyword =
             serde_json::from_str(r#"{"Discover": 7}"#).expect("Discover payload deserializes");
@@ -7623,7 +7661,7 @@ mod tests {
 
         // CR 702.174a: Longstalk Brawl gifts a tapped Fish, not a card.
         let gift: Keyword = serde_json::from_str(r#"{"Gift": {"type": "TappedFish"}}"#).unwrap();
-        assert_eq!(gift, Keyword::Gift(GiftKind::TappedFish));
+        assert_eq!(gift, Keyword::Gift(GiftKind::Token(GiftToken::TappedFish)));
 
         // CR 702.62a: Rift Bolt — Suspend 1—{R}. The count drove the time
         // counters and the cost is what `effective_suspend_cost` reads.

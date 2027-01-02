@@ -2020,10 +2020,10 @@ fn legacy_save_missing_last_turn_history_without_a_reader_still_restores() {
         .battlefield
         .iter()
         .filter(|id| {
-            restored
-                .objects
-                .get(id)
-                .is_some_and(|object| object.controller == P0 && object.name == "Saproling")
+            restored.objects.get(id).is_some_and(|object| {
+                object.controller == P0
+                    && object.card_types.subtypes.iter().any(|s| s == "Saproling")
+            })
         })
         .count();
     assert_eq!(

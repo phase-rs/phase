@@ -575,13 +575,13 @@ fn an_illegal_player_target_beside_another_is_not_affected() {
 #[test]
 fn caster_and_target_opponent_each_create_a_token() {
     for (name, oracle, power, toughness, token, tapped) in [
-        ("Thran Spider", THRAN_SPIDER, 2, 4, "Powerstone", true),
+        ("Thran Spider", THRAN_SPIDER, 2, 4, "Powerstone Token", true),
         (
             "Bloodroot Apothecary",
             BLOODROOT_APOTHECARY,
             3,
             3,
-            "Treasure",
+            "Treasure Token",
             false,
         ),
     ] {
@@ -626,12 +626,12 @@ fn sylvan_offering_caster_and_chosen_opponent_each_create_tokens() {
     settle(&mut runner, P1);
     for player in [P0, P1] {
         assert_eq!(
-            tokens(&runner, player, "Treefolk"),
+            tokens(&runner, player, "Treefolk Token"),
             vec![(Some(3), Some(3), false)],
             "{player:?}: one 3/3 Treefolk"
         );
         assert_eq!(
-            tokens(&runner, player, "Elf Warrior").len(),
+            tokens(&runner, player, "Elf Warrior Token").len(),
             3,
             "{player:?}: three Elf Warriors"
         );
@@ -809,7 +809,7 @@ fn zurzoth_controller_and_each_attacked_player_draw_then_discard_at_random() {
         2,
         "reach: the per-player control fired for each attacked player"
     );
-    let devils_before = tokens(&runner, P0, "Devil").len();
+    let devils_before = tokens(&runner, P0, "Devil Token").len();
     let events = resolve_all(&mut runner);
     assert!(
         events
@@ -827,7 +827,7 @@ fn zurzoth_controller_and_each_attacked_player_draw_then_discard_at_random() {
     assert_eq!(draws, vec![1, 1, 1], "each set member draws one");
     assert_eq!(discards, vec![1, 1, 1], "each set member discards one");
     assert_eq!(
-        tokens(&runner, P0, "Devil").len() - devils_before,
+        tokens(&runner, P0, "Devil Token").len() - devils_before,
         2,
         "both opponents drew their first card on P0's turn"
     );

@@ -307,7 +307,7 @@ fn fractal_counters(runner: &GameRunner) -> u32 {
         .state()
         .objects
         .values()
-        .find(|obj| obj.name == "Fractal" && obj.zone == Zone::Battlefield)
+        .find(|obj| obj.name == "Fractal Token" && obj.zone == Zone::Battlefield)
         .and_then(|obj| {
             obj.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)

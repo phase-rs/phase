@@ -379,6 +379,11 @@ fn chatterfang_squirrel_kept_through_parallel_lives_then_halving_season() {
         unreachable!("settled at the declare-attackers decision");
     };
     for (token, label) in [(goblin, "Goblin"), (squirrel, "Squirrel")] {
+        assert_eq!(
+            runner.state().objects[&token].name,
+            format!("{label} Token"),
+            "CR 111.4"
+        );
         assert!(hasty(&runner, token), "the {label} gains haste");
         assert!(
             valid_attacker_ids.contains(&token),

@@ -195,7 +195,7 @@ fn grist_copies_do_not_replace_their_own_creation() {
         assert_grist_finished(&runner);
         assert_grist_donor_copies(&runner, &events);
         assert!(
-            token_creation_ids(&events, "Food").is_empty(),
+            token_creation_ids(&events, "Food Token").is_empty(),
             "a co-entering Peregrin Took added Food with graveyard order {order:?}",
         );
     }
@@ -245,7 +245,7 @@ fn grist_creates_one_food_for_a_peregrin_took_already_on_the_battlefield() {
 
         assert_grist_finished(&runner);
         assert_grist_donor_copies(&runner, &events);
-        let food = token_creation_ids(&events, "Food");
+        let food = token_creation_ids(&events, "Food Token");
         assert_eq!(
             food.len(),
             usize::from(controller == P0),

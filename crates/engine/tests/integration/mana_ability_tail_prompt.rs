@@ -425,7 +425,7 @@ fn named(runner: &GameRunner, player: PlayerId, name: &str) -> usize {
 }
 
 fn treasures(runner: &GameRunner, player: PlayerId) -> usize {
-    named(runner, player, "Treasure")
+    named(runner, player, "Treasure Token")
 }
 
 fn offered(runner: &GameRunner) -> Vec<ObjectId> {
@@ -2585,7 +2585,7 @@ fn halo_fountain_makes_a_citizen(guide: bool) {
     assert!(tapped(&runner, fountain) && !tapped(&runner, puzzlebox));
     assert_eq!(pool(&runner, P0), 0);
     finishes(&mut runner);
-    assert_eq!(named(&runner, P0, "Citizen"), 1);
+    assert_eq!(named(&runner, P0, "Citizen Token"), 1);
 }
 
 #[test]

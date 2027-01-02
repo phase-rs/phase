@@ -2100,13 +2100,13 @@ mod feldon_tokens {
         runner.cast(menace).resolve();
         // Reach guard: two entrants have entered and the third is still
         // entering, stopped on the order of its entry counter's replacements.
-        assert_eq!(tokens_named(&runner, "Snake"), 1);
-        assert_eq!(tokens_named(&runner, "Wolf"), 1);
+        assert_eq!(tokens_named(&runner, "Snake Token"), 1);
+        assert_eq!(tokens_named(&runner, "Wolf Token"), 1);
         let elephant = runner
             .state()
             .objects
             .values()
-            .find(|object| object.is_token && object.name == "Elephant")
+            .find(|object| object.is_token && object.name == "Elephant Token")
             .map(|object| object.id)
             .expect("the Elephant token is being created");
         assert_eq!(
@@ -2188,7 +2188,7 @@ mod feldon_tokens {
         // Board setup (synthetic): a resident 3/3 green Elephant token, the
         // token Bestial Menace makes, built as a creature and marked a token.
         let elephant = scenario
-            .add_creature(P0, "Elephant", 3, 3)
+            .add_creature(P0, "Elephant Token", 3, 3)
             .with_subtypes(vec!["Elephant"])
             .with_color(vec![ManaColor::Green])
             .id();
@@ -2212,7 +2212,7 @@ mod feldon_tokens {
             .state()
             .objects
             .values()
-            .find(|object| object.is_token && object.name == "Phyrexian Myr")
+            .find(|object| object.is_token && object.name == "Phyrexian Myr Token")
             .map(|object| object.id)
             .expect("the Myr token entered");
         assert_eq!(runner.state().objects[&myr].zone, Zone::Battlefield);
@@ -2242,7 +2242,7 @@ mod feldon_tokens {
             })
             .unwrap();
         assert_token_entry_complete(&mut runner);
-        assert_eq!(runner.state().objects[&myr].name, "Elephant");
+        assert_eq!(runner.state().objects[&myr].name, "Elephant Token");
         (
             library - runner.state().players[0].library.len(),
             runner.state().objects[&myr]
@@ -2308,7 +2308,7 @@ mod feldon_tokens {
             .state()
             .objects
             .values()
-            .find(|object| object.is_token && object.name == "Gremlin")
+            .find(|object| object.is_token && object.name == "Gremlin Token")
             .map(|object| object.id)
             .expect("the Gremlin token entered");
         assert_eq!(runner.state().objects[&gremlin].zone, Zone::Battlefield);
@@ -3573,7 +3573,9 @@ mod feldon_tokens {
             .objects
             .values()
             .filter(|object| {
-                object.is_token && object.zone == Zone::Battlefield && object.name == "Inkling"
+                object.is_token
+                    && object.zone == Zone::Battlefield
+                    && object.name == "Inkling Token"
             })
             .count();
         assert_eq!(inklings, 6);
@@ -3746,7 +3748,7 @@ mod feldon_tokens {
                 .filter(|object| {
                     object.is_token
                         && object.zone == Zone::Battlefield
-                        && object.name == "Elemental"
+                        && object.name == "Elemental Token"
                 })
                 .count();
             assert_eq!(elementals, 2, "restore: {persist}");
@@ -3838,7 +3840,7 @@ mod feldon_tokens {
             .state()
             .objects
             .values()
-            .find(|object| object.is_token && object.name == "Shapeshifter")
+            .find(|object| object.is_token && object.name == "Shapeshifter Token")
             .expect("the Mercenary entered");
         assert_eq!(mercenary.zone, Zone::Battlefield);
         triggers
@@ -4142,7 +4144,7 @@ mod feldon_tokens {
                 .state()
                 .objects
                 .values()
-                .filter(|object| object.is_token && object.name == "Vampire")
+                .filter(|object| object.is_token && object.name == "Vampire Token")
                 .map(|object| object.power(Reader::Outside))
                 .collect();
             assert_eq!(powers, vec![Some(5), Some(5)], "restore: {persist}");
@@ -4413,7 +4415,7 @@ mod feldon_tokens {
                 .filter(|object| {
                     object.is_token
                         && object.zone == Zone::Battlefield
-                        && object.name == "Plant"
+                        && object.name == "Plant Token"
                         && object.controller == controller
                 })
                 .count()
@@ -4425,7 +4427,9 @@ mod feldon_tokens {
             .state()
             .objects
             .values()
-            .find(|object| object.is_token && object.name == "Plant" && object.controller == P0)
+            .find(|object| {
+                object.is_token && object.name == "Plant Token" && object.controller == P0
+            })
             .and_then(|object| object.power(Reader::Outside));
         assert_eq!(own_plant_power, Some(2), "a 2/2 under Glorious Anthem");
         (
@@ -4583,7 +4587,7 @@ mod feldon_tokens {
             .filter(|object| {
                 object.is_token
                     && object.zone == Zone::Battlefield
-                    && object.name == "Plant"
+                    && object.name == "Plant Token"
                     && object.controller == P0
             })
             .map(|object| object.power(Reader::Outside))
@@ -4828,7 +4832,7 @@ mod feldon_tokens {
             .filter(|object| {
                 object.is_token
                     && object.zone == Zone::Battlefield
-                    && object.name == "Elemental"
+                    && object.name == "Elemental Token"
                     && object.controller == P0
             })
             .count();

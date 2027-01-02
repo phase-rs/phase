@@ -477,7 +477,7 @@ fn an_altar_loop_growing_foods_is_offered() {
     let foods = state
         .battlefield
         .iter()
-        .filter(|id| state.objects[id].name == "Food")
+        .filter(|id| state.objects[id].name == "Food Token")
         .count();
     assert_eq!(foods, 1, "reach: Gravecrawler's entry made a Food");
     assert!(matches!(state.waiting_for, WaitingFor::LoopShortcut { .. }));
@@ -497,7 +497,7 @@ fn an_altar_loop_growing_foods_and_drawing_passes_the_cover() {
         let foods = state
             .battlefield
             .iter()
-            .filter(|id| state.objects[id].name == "Food")
+            .filter(|id| state.objects[id].name == "Food Token")
             .count();
         let p0 = &state.players[0];
         (foods, p0.library.len(), p0.hand.len())
@@ -2116,7 +2116,7 @@ fn saprolings(state: &GameState) -> usize {
     state
         .battlefield
         .iter()
-        .filter(|id| state.objects[id].name == "Saproling")
+        .filter(|id| state.objects[id].name == "Saproling Token")
         .count()
 }
 
@@ -7141,7 +7141,7 @@ fn a_period_damaging_the_proposers_zilortha_ends_at_its_power_lethal_damage() {
 fn treasures(state: &GameState) -> usize {
     tokens(state, P0)
         .into_iter()
-        .filter(|id| state.objects[id].name == "Treasure")
+        .filter(|id| state.objects[id].name == "Treasure Token")
         .count()
 }
 
@@ -11169,7 +11169,7 @@ fn a_spike_feeder_period_with_attended_healer_is_offered_and_keeps_one_cat() {
     let mut state = spike_feeder_offer(20, &[(P0, "Archangel of Thune"), (P0, "Attended Healer")]);
     let before = tokens(&state, P0);
     assert_eq!(before.len(), 1);
-    assert_eq!(state.objects[&before[0]].name, "Cat");
+    assert_eq!(state.objects[&before[0]].name, "Cat Token");
     let life = state.players[0].life;
     take_recorded(&mut state, 10);
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
@@ -15078,7 +15078,7 @@ fn untapped_treasures(state: &GameState) -> Vec<ObjectId> {
         .battlefield
         .iter()
         .copied()
-        .filter(|id| state.objects[id].name == "Treasure" && !state.objects[id].tapped)
+        .filter(|id| state.objects[id].name == "Treasure Token" && !state.objects[id].tapped)
         .collect()
 }
 
@@ -16902,10 +16902,10 @@ fn sporemound_support_take_row(untapper: Untapper) {
         offer.applied, 0,
         "reach: the counting replay closed: {offer:?}"
     );
-    let saprolings = named_on_battlefield(run.runner.state(), "Saproling");
+    let saprolings = named_on_battlefield(run.runner.state(), "Saproling Token");
     take(&mut run.runner, 1000);
     assert_eq!(
-        named_on_battlefield(run.runner.state(), "Saproling"),
+        named_on_battlefield(run.runner.state(), "Saproling Token"),
         saprolings + 1000
     );
 }
@@ -16938,7 +16938,7 @@ fn imago_konrad_crab_row(forests: usize) {
         board,
         &[ResourceAxis::LibraryDelta(P1), ResourceAxis::TokensCreated],
     );
-    let saprolings = named_on_battlefield(run.runner.state(), "Saproling");
+    let saprolings = named_on_battlefield(run.runner.state(), "Saproling Token");
     engine::game::perf_counters::reset_take_cost();
     take(&mut run.runner, 1000);
     let records = engine::game::perf_counters::take_cost_records();
@@ -16946,7 +16946,10 @@ fn imago_konrad_crab_row(forests: usize) {
     assert!(record.applied > 0, "reach: {record:?}");
     let state = run.runner.state();
     assert_eq!(record.delivered, 1000);
-    assert_eq!(named_on_battlefield(state, "Saproling"), saprolings + 1000);
+    assert_eq!(
+        named_on_battlefield(state, "Saproling Token"),
+        saprolings + 1000
+    );
     assert_eq!(state.players[1].library.len(), 0);
 }
 
@@ -16972,7 +16975,7 @@ fn a_take_whose_transient_effects_grow_finishes() {
         &["Sporemound", "Genemorph Imago"],
     );
     let mut run = kiki_unbounded_row(board, &[ResourceAxis::TokensCreated]);
-    let saprolings = named_on_battlefield(run.runner.state(), "Saproling");
+    let saprolings = named_on_battlefield(run.runner.state(), "Saproling Token");
     engine::game::perf_counters::reset_take_cost();
     take(&mut run.runner, 1000);
     let records = engine::game::perf_counters::take_cost_records();
@@ -16981,7 +16984,10 @@ fn a_take_whose_transient_effects_grow_finishes() {
     let state = run.runner.state();
     assert!(state.transient_continuous_effects.len() > 1000, "reach");
     assert_eq!(record.delivered, 1000);
-    assert_eq!(named_on_battlefield(state, "Saproling"), saprolings + 1000);
+    assert_eq!(
+        named_on_battlefield(state, "Saproling Token"),
+        saprolings + 1000
+    );
 }
 
 /// The boards beside B11's rows: each Scute Swarm count ends at the counting replay's budget.
@@ -21712,7 +21718,7 @@ fn broodscale_repetition(runner: &mut GameRunner, broodscale: ObjectId) -> GameS
     let spawns = |state: &GameState| {
         tokens(state, P0)
             .into_iter()
-            .filter(|id| state.objects[id].name != "Food")
+            .filter(|id| state.objects[id].name != "Food Token")
             .count()
     };
     let before = spawns(runner.state());

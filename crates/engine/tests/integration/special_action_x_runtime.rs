@@ -254,7 +254,10 @@ fn offered_turn_up_bounds_repeated_x_and_disguise_and_pays_the_chosen_cost() {
         drain_trigger_targets(&mut runner);
         runner.advance_until_stack_empty();
         if color == ManaType::Red {
-            assert_eq!(named_on_battlefield(&runner, "Goblin").len(), max as usize);
+            assert_eq!(
+                named_on_battlefield(&runner, "Goblin Token").len(),
+                max as usize
+            );
         } else {
             assert_eq!(zone_size(&runner, Zone::Exile), max as usize);
         }
@@ -1008,7 +1011,7 @@ fn warbreak_trumpeter_turned_face_up_for_x_creates_x_goblins() {
         !runner.state().objects[&trumpeter].face_down,
         "reach-guard: the permanent must actually be face up"
     );
-    let goblins = named_on_battlefield(&runner, "Goblin");
+    let goblins = named_on_battlefield(&runner, "Goblin Token");
     assert_eq!(
         goblins.len(),
         3,
@@ -1167,7 +1170,7 @@ fn turn_face_up_rejects_an_unpayable_announced_x() {
         "a rejected announcement must leave the permanent FACE DOWN"
     );
     assert!(
-        named_on_battlefield(&runner, "Goblin").is_empty(),
+        named_on_battlefield(&runner, "Goblin Token").is_empty(),
         "a rejected announcement must create no tokens"
     );
 }
@@ -1238,7 +1241,7 @@ fn turn_face_up_for_x_zero_announces_a_real_zero() {
     );
 
     runner.advance_until_stack_empty();
-    let goblins = named_on_battlefield(&runner, "Goblin");
+    let goblins = named_on_battlefield(&runner, "Goblin Token");
     assert!(
         goblins.is_empty(),
         "announced X=0 creates zero Goblins. Any token here means a non-zero X was FABRICATED — a \

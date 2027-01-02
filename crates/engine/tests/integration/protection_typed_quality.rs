@@ -534,7 +534,9 @@ fn mercenary_token(runner: &GameRunner) -> Option<ObjectId> {
         .objects
         .values()
         .find(|object| {
-            object.is_token && object.zone == Zone::Battlefield && object.name == "Shapeshifter"
+            object.is_token
+                && object.zone == Zone::Battlefield
+                && object.name == "Shapeshifter Token"
         })
         .map(|object| object.id)
 }

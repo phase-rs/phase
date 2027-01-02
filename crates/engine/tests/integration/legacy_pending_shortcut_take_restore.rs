@@ -69,10 +69,10 @@ fn saprolings(state: &GameState) -> usize {
         .battlefield
         .iter()
         .filter(|id| {
-            state
-                .objects
-                .get(id)
-                .is_some_and(|object| object.controller == P0 && object.name == "Saproling")
+            state.objects.get(id).is_some_and(|object| {
+                object.controller == P0
+                    && object.card_types.subtypes.iter().any(|s| s == "Saproling")
+            })
         })
         .count()
 }

@@ -104,7 +104,7 @@ fn treasures(runner: &GameRunner, player: PlayerId) -> usize {
         .iter()
         .filter(|id| {
             let obj = &state.objects[*id];
-            obj.name == "Treasure" && obj.controller == player
+            obj.name == "Treasure Token" && obj.controller == player
         })
         .count()
 }

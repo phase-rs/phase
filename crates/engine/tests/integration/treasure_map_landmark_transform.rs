@@ -125,7 +125,7 @@ fn treasure_count(runner: &engine::game::scenario::GameRunner) -> usize {
         .state()
         .objects
         .values()
-        .filter(|o| o.is_token && o.name == "Treasure")
+        .filter(|o| o.is_token && o.name == "Treasure Token")
         .count()
 }
 

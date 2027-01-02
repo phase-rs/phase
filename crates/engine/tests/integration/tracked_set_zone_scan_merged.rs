@@ -170,7 +170,7 @@ fn timothar_bat_token_topped_does_not_return_the_merged_component() {
         .accept_optional()
         .resolve();
     drain(&mut runner);
-    let bats = tokens(runner.state(), "Bat");
+    let bats = tokens(runner.state(), "Bat Token");
     assert_eq!(bats.len(), 1, "reach guard: Timothar's trigger made a Bat");
     let bat = bats[0];
     stage(&mut runner, gemrazer, bat, MergeSide::Bottom);
@@ -238,7 +238,7 @@ fn day_of_the_dragons_under_rest_in_peace_keeps_the_merged_component_exiled() {
     let mut runner = scenario.build();
     runner.cast(day).resolve();
     drain(&mut runner);
-    let dragons = tokens(runner.state(), "Dragon");
+    let dragons = tokens(runner.state(), "Dragon Token");
     assert_eq!(dragons.len(), 1, "reach guard: Day made one Dragon");
     let dragon = dragons[0];
     stage(&mut runner, gemrazer, dragon, MergeSide::Bottom);
@@ -373,7 +373,7 @@ fn day_of_the_dragons_plain_board_keeps_the_merged_component_in_the_graveyard() 
     let mut runner = scenario.build();
     runner.cast(day).resolve();
     drain(&mut runner);
-    let dragons = tokens(runner.state(), "Dragon");
+    let dragons = tokens(runner.state(), "Dragon Token");
     assert_eq!(dragons.len(), 1, "reach guard: Day made one Dragon");
     let dragon = dragons[0];
     stage(&mut runner, gemrazer, dragon, MergeSide::Bottom);
@@ -421,7 +421,7 @@ fn bristlebud_farmer_empty_library_does_not_offer_the_merged_component() {
     let mut runner = scenario.build();
     runner.cast(farmer).resolve();
     drain(&mut runner);
-    let foods = tokens(runner.state(), "Food");
+    let foods = tokens(runner.state(), "Food Token");
     assert_eq!(
         foods.len(),
         2,

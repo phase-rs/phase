@@ -198,7 +198,7 @@ fn badgermole_cub_earthbend_returns_khalni_garden_after_yawgmoth_sacrifice() {
         runner.state().objects.values().any(|object| {
             object.zone == Zone::Battlefield
                 && object.is_token
-                && object.name == "Plant"
+                && object.name == "Plant Token"
                 && object.owner == P0
         }),
         "Khalni Garden's real ETB must create its Plant token after returning"
@@ -2931,7 +2931,7 @@ fn setup_bumis_feast_lecture_with_opponent_removal(
             obj.is_token
                 && obj.zone == Zone::Battlefield
                 && obj.controller == P0
-                && obj.name == "Food"
+                && obj.name == "Food Token"
         })
         .map(|obj| obj.id)
         .collect();

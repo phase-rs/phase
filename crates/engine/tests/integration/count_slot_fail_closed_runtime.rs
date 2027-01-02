@@ -310,7 +310,10 @@ fn token_for_each_unparsed_creates_nothing() {
     // Reach guard: the spell resolved.
     assert_eq!(zone(&runner, spell), Zone::Graveyard);
     assert_eq!(runner.battlefield_count(P0), before);
-    assert!(tokens_named(&runner, "Goat").is_empty());
+    assert!(!runner.state().battlefield.iter().any(|id| {
+        let object = &runner.state().objects[id];
+        object.card_types.subtypes.iter().any(|s| s == "Goat")
+    }));
 }
 
 /// CR 510.2 + CR 119.3: Essence Sliver's controller gains the damage its Sliver
@@ -359,7 +362,7 @@ fn shilgengar_bloods(fodder_subtype: &str, toughness: i32) -> Vec<bool> {
     runner.advance_until_stack_empty();
     // Reach guard: the sacrifice cost was paid.
     assert_eq!(zone(&runner, fodder), Zone::Graveyard);
-    tokens_named(&runner, "Blood")
+    tokens_named(&runner, "Blood Token")
 }
 
 /// CR 614.1a + CR 608.2k: sacrificing an Angel replaces the one Blood with as
@@ -389,7 +392,7 @@ fn goldvein_hydra_dies_creates_power_treasures() {
     runner.advance_until_stack_empty();
     // Reach guard: the Hydra died.
     assert_eq!(zone(&runner, hydra), Zone::Graveyard);
-    let treasures = tokens_named(&runner, "Treasure");
+    let treasures = tokens_named(&runner, "Treasure Token");
     assert_eq!(treasures.len(), 5);
     assert!(treasures.iter().all(|tapped| *tapped));
 }
@@ -428,7 +431,7 @@ fn threefold_thunderhulk_attacking_beside_another_creature_creates_power_gnomes(
     );
     runner.advance_until_stack_empty();
     assert!(runner.state().stack.is_empty());
-    assert_eq!(tokens_named(&runner, "Gnome").len(), 4);
+    assert_eq!(tokens_named(&runner, "Gnome Token").len(), 4);
 }
 
 /// CR 614.1c + CR 608.2k: the Thunderhulk enters with three +1/+1 counters, and
@@ -450,5 +453,5 @@ fn threefold_thunderhulk_enters_creates_power_gnomes() {
         runner.state().objects[&hulk].power(Reader::Outside),
         Some(3)
     );
-    assert_eq!(tokens_named(&runner, "Gnome").len(), 3);
+    assert_eq!(tokens_named(&runner, "Gnome Token").len(), 3);
 }

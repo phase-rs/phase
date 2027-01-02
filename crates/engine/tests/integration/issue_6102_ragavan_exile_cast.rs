@@ -82,10 +82,9 @@ fn treasure_count(state: &engine::types::game_state::GameState, owner: PlayerId)
         .battlefield
         .iter()
         .filter(|id| {
-            state
-                .objects
-                .get(id)
-                .is_some_and(|obj| obj.owner == owner && obj.is_token && obj.name == "Treasure")
+            state.objects.get(id).is_some_and(|obj| {
+                obj.owner == owner && obj.is_token && obj.name == "Treasure Token"
+            })
         })
         .count()
 }
@@ -346,7 +345,7 @@ fn ragavan_cast_grant_binds_the_exiled_card_and_not_the_treasure() {
     let treasures: Vec<&ObjectId> = state
         .battlefield
         .iter()
-        .filter(|id| state.objects[id].is_token && state.objects[id].name == "Treasure")
+        .filter(|id| state.objects[id].is_token && state.objects[id].name == "Treasure Token")
         .collect();
     assert_eq!(
         treasures.len(),

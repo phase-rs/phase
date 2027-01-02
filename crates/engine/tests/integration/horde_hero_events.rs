@@ -985,7 +985,7 @@ fn savanti_curse_two_boss_bounce_cohort_triggers_riders_twice() {
     assert_eq!(
         st.objects
             .values()
-            .filter(|o| o.is_token && o.name == "Soldier")
+            .filter(|o| o.is_token && o.name == "Soldier Token")
             .count(),
         2,
         "Riders triggers for its own return and the co-return"

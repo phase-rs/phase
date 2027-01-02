@@ -36,7 +36,7 @@ fn zombie_count(runner: &GameRunner) -> usize {
             state
                 .objects
                 .get(id)
-                .is_some_and(|object| object.is_token && object.name == "Zombie")
+                .is_some_and(|object| object.is_token && object.name == "Zombie Token")
         })
         .count()
 }

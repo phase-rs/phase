@@ -220,7 +220,7 @@ fn p0_human_soldier_tokens(runner: &GameRunner) -> Vec<ObjectId> {
         .filter(|o| {
             o.is_token
                 && o.controller == P0
-                && o.name == "Human Soldier"
+                && o.name == "Human Soldier Token"
                 && o.zone == Zone::Battlefield
         })
         .map(|o| o.id)

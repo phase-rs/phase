@@ -1499,7 +1499,7 @@ fn fishing_gear_on_an_empty_library_declines_the_put_and_makes_a_fish() {
         .battlefield
         .iter()
         .filter_map(|id| runner.state().objects.get(id))
-        .filter(|obj| obj.name == "Fish" && obj.controller == P0)
+        .filter(|obj| obj.name == "Fish Token" && obj.controller == P0)
         .count();
     assert_eq!(fish, 1, "\"If you don't\" must create the Fish");
     assert!(

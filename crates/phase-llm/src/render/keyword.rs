@@ -33,8 +33,8 @@ use engine::types::ability::{
 use engine::types::keywords::{
     BestowCost, BlitzCost, BloodthirstValue, BuybackCost, CyclingCost, DisguiseCost, EchoCost,
     EmbalmCost, EmergeCost, EntwineCost, EscapeCost, EternalizeCost, EvokeCost, FlashbackCost,
-    GiftKind, HexproofFilter, Keyword, MorphCost, ProtectionTarget, ReplicateCost, SuspendCount,
-    WardCost,
+    GiftKind, GiftToken, HexproofFilter, Keyword, MorphCost, ProtectionTarget, ReplicateCost,
+    SuspendCount, WardCost,
 };
 use engine::types::mana::{ManaColor, ManaCost};
 
@@ -348,9 +348,12 @@ pub fn keyword_text(keyword: &Keyword) -> String {
         Keyword::Gift(gift) => with_detail(
             match gift {
                 GiftKind::Card => "a card",
-                GiftKind::Treasure => "a Treasure",
-                GiftKind::Food => "a Food",
-                GiftKind::TappedFish => "a tapped Fish",
+                GiftKind::Token(token) => match token {
+                    GiftToken::Treasure => "a Treasure",
+                    GiftToken::Food => "a Food",
+                    GiftToken::TappedFish => "a tapped Fish",
+                    GiftToken::Octopus => "an Octopus",
+                },
                 GiftKind::ExtraTurn => "an extra turn",
             }
             .to_string(),
@@ -792,6 +795,10 @@ mod tests {
             ),
             (Keyword::Landwalk("Island".to_string()), "Islandwalk"),
             (Keyword::Gift(GiftKind::Card), "Gift a card"),
+            (
+                Keyword::Gift(GiftKind::Token(GiftToken::Octopus)),
+                "Gift an Octopus",
+            ),
             (
                 Keyword::EtbCounter {
                     counter_type: CounterType::Plus1Plus1,

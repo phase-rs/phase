@@ -567,7 +567,7 @@ fn a_stolen_land_is_a_desert_by_control_then_by_ownership() {
             (FOREST, vec![])
         };
         assert_subtypes(&runner, forest, subtypes, "in P1's graveyard");
-        assert_eq!(token_controllers(&runner, "Plant Warrior"), tokens);
+        assert_eq!(token_controllers(&runner, "Plant Warrior Token"), tokens);
     }
 }
 
@@ -2004,7 +2004,7 @@ fn a_milled_land_triggers_a_desert_card_watcher() {
 
     assert_zone(&runner, forest, Zone::Graveyard, "milled Forest");
     assert_zone(&runner, bears, Zone::Graveyard, "milled Grizzly Bears");
-    assert_eq!(token_controllers(&runner, "Plant Warrior"), vec![P0]);
+    assert_eq!(token_controllers(&runner, "Plant Warrior Token"), vec![P0]);
 }
 
 /// A sacrificed Forest is a Desert before and after it moves, so it triggers the
@@ -2028,7 +2028,7 @@ fn a_sacrificed_land_triggers_a_desert_card_watcher() {
     sacrifice_to_yuma(&mut runner, forest, island);
     assert_zone(&runner, forest, Zone::Graveyard, "the sacrificed Forest");
     assert_zone(&runner, bears, Zone::Hand, "the card drawn for it");
-    assert_eq!(token_controllers(&runner, "Plant Warrior"), vec![P0]);
+    assert_eq!(token_controllers(&runner, "Plant Warrior Token"), vec![P0]);
 
     let (mut runner, forest, _, bears) = board_with_yuma();
     runner
@@ -2037,7 +2037,7 @@ fn a_sacrificed_land_triggers_a_desert_card_watcher() {
     runner.advance_until_stack_empty();
     assert_zone(&runner, forest, Zone::Battlefield, "nothing sacrificed");
     assert_zone(&runner, bears, Zone::Library, "nothing drawn");
-    assert_eq!(token_controllers(&runner, "Plant Warrior"), vec![]);
+    assert_eq!(token_controllers(&runner, "Plant Warrior Token"), vec![]);
 }
 
 /// Ramunap Hydra counts a Desert you control and a Desert card in your graveyard
@@ -2095,7 +2095,10 @@ fn hazezon_plays_a_forest_from_the_graveyard_as_a_desert() {
             played.expect("the graveyard Forest is a Desert land");
             runner.advance_until_stack_empty();
             assert_zone(&runner, forest, Zone::Battlefield, "the played Forest");
-            assert_eq!(token_controllers(&runner, "Sand Warrior"), vec![P0, P0]);
+            assert_eq!(
+                token_controllers(&runner, "Sand Warrior Token"),
+                vec![P0, P0]
+            );
         } else {
             assert_invalid_action(
                 played,

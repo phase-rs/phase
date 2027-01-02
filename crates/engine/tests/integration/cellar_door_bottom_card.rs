@@ -46,7 +46,7 @@ const BOTTOM_NONCREATURE: &str = "Bottom Noncreature";
 const FILLER: &str = "Filler";
 
 /// A 2/2 Zombie token (what Cellar Door creates).
-const ZOMBIE_TOKEN: &str = "Zombie";
+const ZOMBIE_TOKEN: &str = "Zombie Token";
 
 /// Target player: 0 = P0 (controller), 1 = P1 (opponent)
 type TargetPlayer = usize;

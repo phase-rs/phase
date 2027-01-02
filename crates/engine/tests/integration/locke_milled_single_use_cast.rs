@@ -284,7 +284,7 @@ fn the_published_set_is_exactly_the_milled_cards_and_excludes_the_treasure() {
         .state()
         .objects
         .iter()
-        .filter(|(_, obj)| obj.zone == Zone::Battlefield && obj.name == "Treasure")
+        .filter(|(_, obj)| obj.zone == Zone::Battlefield && obj.name == "Treasure Token")
         .map(|(id, _)| *id)
         .collect();
     assert!(

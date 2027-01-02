@@ -133,7 +133,7 @@ fn assert_beast_token(state: &GameState, token_id: ObjectId) {
     assert!(token.is_token, "Beast token must be a token");
     assert_eq!(token.controller, P0, "Beast token must be controlled by P0");
     assert_eq!(token.owner, P0, "Beast token must be owned by P0");
-    assert_eq!(token.name, "Beast", "token name must be Beast");
+    assert_eq!(token.name, "Beast Token", "token name must be Beast");
     assert!(
         token.card_types.core_types.contains(&CoreType::Creature),
         "Beast token must be a creature, got {:?}",

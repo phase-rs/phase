@@ -621,7 +621,7 @@ fn excess_damage_by_power_is_recorded_for_excess_readers() {
         .battlefield
         .iter()
         .filter_map(|id| runner.state().objects.get(id))
-        .filter(|obj| obj.id != rith && obj.name == "Dragon" && obj.controller == P0)
+        .filter(|obj| obj.id != rith && obj.name == "Dragon Token" && obj.controller == P0)
         .map(|obj| (obj.power(Reader::Outside), obj.toughness(Reader::Outside)))
         .collect();
     assert_eq!(

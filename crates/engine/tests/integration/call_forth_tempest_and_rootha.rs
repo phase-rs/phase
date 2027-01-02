@@ -360,7 +360,7 @@ fn rootha_token_uses_greatest_instant_or_sorcery_cast_mana_value() {
         .battlefield
         .iter()
         .filter_map(|id| runner.state().objects.get(id))
-        .find(|object| object.is_token && object.name == "Elemental")
+        .find(|object| object.is_token && object.name == "Elemental Token")
         .expect("Rootha's beginning-of-combat trigger must create an Elemental");
     assert_eq!(
         (

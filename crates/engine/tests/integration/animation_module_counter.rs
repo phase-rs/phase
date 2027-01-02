@@ -373,7 +373,7 @@ fn giving_a_plus_one_counter_triggers_the_first_ability() {
             .state()
             .battlefield
             .iter()
-            .filter(|id| runner.state().objects[id].name == "Servo")
+            .filter(|id| runner.state().objects[id].name == "Servo Token")
             .count();
         assert_eq!(created, servos, "{kind:?}, accept {accept}");
         assert_eq!(

@@ -714,7 +714,7 @@ fn abdel_adrian_soldier_from_the_pick_continuation_triggers_altar_once() {
         .battlefield
         .iter()
         .copied()
-        .filter(|id| state.objects[id].is_token && state.objects[id].name == "Soldier")
+        .filter(|id| state.objects[id].is_token && state.objects[id].name == "Soldier Token")
         .collect();
     assert_eq!(
         soldiers.len(),

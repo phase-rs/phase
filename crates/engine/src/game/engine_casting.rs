@@ -551,6 +551,10 @@ pub(super) fn restore_sparse_cast_fields(
     // started long before the canceled cast.
     crate::game::effects::attach::migrate_legacy_protection_start_snapshots(&mut restored);
     restored.settle_marks_of_an_older_save();
+    // A recording of an older game keeps the names that game gave.
+    if state.token_name_rules == crate::types::token_spec::TokenNameRules::default() {
+        restored.settle_token_names_of_an_older_save();
+    }
     // A cancelled cast can restore parked work. Keep the live allocator so
     // already published damage reports cannot acquire a second meaning.
     restored

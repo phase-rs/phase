@@ -340,7 +340,7 @@ fn activation_loop_off_mode_is_byte_identical() {
         .state()
         .battlefield
         .iter()
-        .filter(|id| c.runner.state().objects[id].name == "Elf Warrior")
+        .filter(|id| c.runner.state().objects[id].name == "Elf Warrior Token")
         .count();
     assert_eq!(
         elves, 1,

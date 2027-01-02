@@ -1238,7 +1238,7 @@ fn raptor_damage_ownership_hell_to_pay_excess_controls() {
         .state()
         .objects
         .values()
-        .any(|object| { object.zone == Zone::Battlefield && object.name == "Treasure" }));
+        .any(|object| { object.zone == Zone::Battlefield && object.name == "Treasure Token" }));
 
     let (runner, events, [spell, victim, ..]) = resolve_reflection_spell(false, false);
     assert_eq!(
@@ -1249,7 +1249,7 @@ fn raptor_damage_ownership_hell_to_pay_excess_controls() {
         .state()
         .objects
         .values()
-        .filter(|object| object.zone == Zone::Battlefield && object.name == "Treasure")
+        .filter(|object| object.zone == Zone::Battlefield && object.name == "Treasure Token")
         .collect();
     assert_eq!(treasures.len(), 1);
     assert!(treasures[0].tapped);

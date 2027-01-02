@@ -115,7 +115,7 @@ fn elspeth_resplendent_minus_seven_keeps_description_without_mode_labels() {
         .battlefield
         .iter()
         .filter_map(|id| runner.state().objects.get(id))
-        .filter(|object| object.is_token && object.name == "Angel")
+        .filter(|object| object.is_token && object.name == "Angel Token")
         .collect();
     assert_eq!(
         angel_tokens.len(),

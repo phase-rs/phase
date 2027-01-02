@@ -72,7 +72,7 @@ fn rabbits(runner: &GameRunner) -> usize {
         .iter()
         .filter(|id| {
             let obj = &state.objects[id];
-            obj.name == "Rabbit" && obj.controller == P0
+            obj.name == "Rabbit Token" && obj.controller == P0
         })
         .count()
 }

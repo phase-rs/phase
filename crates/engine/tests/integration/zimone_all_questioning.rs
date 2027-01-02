@@ -526,7 +526,7 @@ fn chatterfang_squirrel_gets_primos_counters() {
     // Chatterfang's replacement applied (exactly one Squirrel).
     let primo = the_token(&runner, PRIMO);
     assert_eq!(plus_counters(primo), 2);
-    let squirrel = the_token(&runner, "Squirrel");
+    let squirrel = the_token(&runner, "Squirrel Token");
     assert_eq!(
         plus_counters(squirrel),
         2,
@@ -555,14 +555,14 @@ fn chatterfang_no_trigger_no_squirrel() {
     let mut runner = scenario.build();
     play_and_finish_turn(&mut runner, None);
     assert!(primos(&runner).is_empty());
-    assert!(tokens_named(&runner, "Squirrel").is_empty());
+    assert!(tokens_named(&runner, "Squirrel Token").is_empty());
 
     // Reach-guard: 2 Forests + 1 played = 3 lands (prime).
     let (scenario, land) = chatterfang_board(2, true);
     let mut runner = scenario.build();
     play_and_finish_turn(&mut runner, land);
     assert_eq!(plus_counters(the_token(&runner, PRIMO)), 3);
-    assert_eq!(plus_counters(the_token(&runner, "Squirrel")), 3);
+    assert_eq!(plus_counters(the_token(&runner, "Squirrel Token")), 3);
 }
 
 /// CR 616.1 + CR 616.1e + CR 616.1f: Chatterfang and Parallel Lives (P0) and
@@ -613,7 +613,7 @@ fn chatterfang_squirrel_gets_counters_after_replacement_choice() {
         1,
         "Halving Season halves Primo's counters"
     );
-    let squirrel = the_token(&runner, "Squirrel");
+    let squirrel = the_token(&runner, "Squirrel Token");
     assert_eq!(
         plus_counters(squirrel),
         1,

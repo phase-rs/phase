@@ -90,7 +90,7 @@ fn run_slumber_party(creatures: [usize; 4]) -> (usize, usize) {
                 .state()
                 .objects
                 .get(&id)
-                .is_some_and(|o| o.is_token && o.name == "Faerie")
+                .is_some_and(|o| o.is_token && o.name == "Faerie Token")
         })
         .count();
     let creatures_left = runner

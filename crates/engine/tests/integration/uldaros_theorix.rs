@@ -2215,7 +2215,7 @@ fn uldaros_theorix_cancelling_commit_time_cost_copy_preserves_budget() {
             .state()
             .battlefield
             .iter()
-            .any(|&id| runner.state().objects[&id].name == "Centaur"
+            .any(|&id| runner.state().objects[&id].name == "Centaur Token"
                 && runner.state().objects[&id].is_token),
         "Alive must create 3/3 Centaur token"
     );
@@ -2649,7 +2649,7 @@ fn uldaros_theorix_split_card_budget_counts_only_cast_half() {
                 .state()
                 .battlefield
                 .iter()
-                .any(|&id| runner.state().objects[&id].name == "Centaur"
+                .any(|&id| runner.state().objects[&id].name == "Centaur Token"
                     && runner.state().objects[&id].is_token),
             "Alive created 3/3 Centaur token"
         );

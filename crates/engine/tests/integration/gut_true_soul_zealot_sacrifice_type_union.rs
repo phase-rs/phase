@@ -118,7 +118,7 @@ fn skeletons(runner: &GameRunner) -> Vec<ObjectId> {
         .copied()
         .filter(|id| {
             let object = &runner.state().objects[id];
-            object.is_token && object.name == "Skeleton" && object.controller == P0
+            object.is_token && object.name == "Skeleton Token" && object.controller == P0
         })
         .collect()
 }

@@ -13581,7 +13581,7 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
                     assert!(
                         after.battlefield.iter().any(|id| {
                             let object = &after.objects[id];
-                            object.is_token && object.name == "Goblin" && object.controller == P0
+                            object.is_token && object.name == "Goblin Token" && object.controller == P0
                         }),
                         "the Goblin token must resolve"
                     );

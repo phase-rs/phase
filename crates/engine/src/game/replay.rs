@@ -35,7 +35,7 @@ use crate::types::game_state::{
     StoredFaceCleanupRules, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
-use crate::types::keywords::Keyword;
+use crate::types::keywords::{GiftKind, GiftToken, Keyword};
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
 use crate::types::replacements::ReplacementEvent;
@@ -45,14 +45,17 @@ use crate::types::replay::{
     COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, COPIED_CARD_DATA_FORMAT_VERSION,
     EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, EXILE_CARD_COPY_FORMAT_VERSION,
     EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION, LIFE_AUCTION_FORMAT_VERSION,
-    OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
+    OCTOPUS_GIFT_FORMAT_VERSION, OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
     RESOLUTION_LOSS_TIMING_FORMAT_VERSION, SIMULTANEOUS_FLIP_FORMAT_VERSION,
     SOLVED_TRIGGER_FORMAT_VERSION, STACK_EXIT_EXILE_FORMAT_VERSION,
     STICKER_SELECTION_FORMAT_VERSION, STORED_FACE_CLEANUP_FORMAT_VERSION,
     SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION, TARGET_LIFE_CHECK_FORMAT_VERSION,
 };
 use crate::types::resolution::{PendingCoinFlipKind, ResolutionFrame};
-use crate::types::resolved_commands::{ResolvedFrameTransition, ResolvedRulesCommand};
+use crate::types::resolved_commands::{
+    ObjectProvenanceEdit, ResolvedFrameTransition, ResolvedRulesCommand,
+};
+use crate::types::token_spec::TokenNameRules;
 use crate::types::triggers::{TriggerEventKey, TriggerMode};
 use crate::types::zones::Zone;
 
@@ -60,6 +63,7 @@ use super::casting::activated_ability_definitions;
 use super::deck_loading::{
     load_and_hydrate_decks, resolve_deck_list, resolve_deck_list_with_accepted_registrations,
 };
+use super::derived_views::object_has_copy_effect;
 use super::effects::cast_copy_of_card::departed_player_had_card_to_copy;
 use super::effects::copy_spell::{copied_no_linked_card, exiled_card_copies};
 use super::effects::flip_coin::pays_wins_together;
@@ -166,6 +170,9 @@ fn reconstruct_initial_state_for_version(
     }
     if format_version < SOLVED_TRIGGER_FORMAT_VERSION {
         state.solved_trigger_rules = SolvedTriggerRules::AlsoWhileUnsolved;
+    }
+    if format_version < OCTOPUS_GIFT_FORMAT_VERSION {
+        state.token_name_rules = TokenNameRules::SubtypesOnly;
     }
     if format_version < EXACT_TEAM_DEAL_VERSION {
         if let crate::types::format::FormatTopology::FixedTeams { .. } =
@@ -464,6 +471,7 @@ impl ReplayPlayer {
                 .map(|entry| entry.id);
             let copies_to_cast_before = concedes_with_card_copies_to_cast(&state, &recorded.action);
             let stack_exit_before = StackExitReplayStep::capture(self.log.format_version, &state);
+            let gifts_before = GiftPromiseStep::capture(self.log.format_version, &state);
             let replay_action = |before: &mut GameState| {
                 apply_recorded(before, recorded)
                     .ok()
@@ -576,6 +584,8 @@ impl ReplayPlayer {
                 &applied.events,
                 recorded.seq,
             )?;
+            reject_pre_octopus_gift_offer(self.log.format_version, &state, recorded.seq)?;
+            reject_pre_copied_gift_entry(gifts_before, &state, &applied.events, recorded.seq)?;
             let after_action_count = start_idx + offset as u32 + 1;
             for boundary in self
                 .log
@@ -605,6 +615,7 @@ impl ReplayPlayer {
                     TargetlessRerun::capture(self.log.format_version, &state);
                 let stack_exit_before =
                     StackExitReplayStep::capture(self.log.format_version, &state);
+                let gifts_before = GiftPromiseStep::capture(self.log.format_version, &state);
                 let replay_boundary = |before: &mut GameState| {
                     resolve_all_ready_prefix(before, boundary.requester)
                         .ok()
@@ -660,6 +671,13 @@ impl ReplayPlayer {
                 reject_pre_life_auction_recording(self.log.format_version, &state, recorded.seq)?;
                 reject_pre_stack_exit_exile_recording(
                     stack_exit_before,
+                    &state,
+                    &fast_forward.events,
+                    recorded.seq,
+                )?;
+                reject_pre_octopus_gift_offer(self.log.format_version, &state, recorded.seq)?;
+                reject_pre_copied_gift_entry(
+                    gifts_before,
                     &state,
                     &fast_forward.events,
                     recorded.seq,
@@ -1242,6 +1260,121 @@ fn reject_pre_resolution_loss_timing_choice(
                  {RESOLUTION_LOSS_TIMING_FORMAT_VERSION}: a player whose loss was due left the \
                  game when a resolving spell or ability asked them for a choice, and now makes \
                  that choice first (CR 704.3, CR 704.4)"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// CR 702.174a + CR 702.174i: a recording made before `OCTOPUS_GIFT_FORMAT_VERSION` holds no
+/// answer to the offer of an Octopus (Octomancer): the engine cast the spell without an offer, or,
+/// before v0.146.0, offered a card. It is refused at the step that now stops at that offer, so
+/// also when it ends at the cast.
+fn reject_pre_octopus_gift_offer(
+    format_version: Option<u32>,
+    state: &GameState,
+    index: u32,
+) -> Result<(), ReplayError> {
+    if format_version.is_some_and(|version| version < OCTOPUS_GIFT_FORMAT_VERSION)
+        && matches!(
+            state.waiting_for,
+            WaitingFor::OptionalCostChoice {
+                gift_kind: Some(GiftKind::Token(GiftToken::Octopus)),
+                ..
+            }
+        )
+    {
+        return Err(ReplayError::Desync {
+            index,
+            message: format!(
+                "recording predates replay format version {OCTOPUS_GIFT_FORMAT_VERSION}: \
+                 the engine didn't offer an Octopus for \"Gift an Octopus\" (CR 702.174i)"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Facts captured before a step of a recording made before `OCTOPUS_GIFT_FORMAT_VERSION`, to find
+/// the gift promises the step itself dropped.
+struct GiftPromiseStep {
+    /// Length of the resolved-rules journal. It holds the current turn only.
+    journal_len: usize,
+    turn_number: u32,
+}
+
+impl GiftPromiseStep {
+    fn capture(format_version: Option<u32>, state: &GameState) -> Option<Self> {
+        (format_version? < OCTOPUS_GIFT_FORMAT_VERSION).then(|| Self {
+            journal_len: state.resolved_rules_journal.entries().len(),
+            turn_number: state.turn_number,
+        })
+    }
+}
+
+/// CR 607.2i: before `OCTOPUS_GIFT_FORMAT_VERSION`, a spell with a promised gift that entered as
+/// a copy (Scrapshooter under Mystic Reflection) kept the promise, and the copied abilities read
+/// it: a gift, or any additional cost paid (Crimestopper Sprite). The step that now drops the
+/// promise is refused, also when the copied abilities read no cost.
+///
+/// Only that drop takes the recipient and the gift payment away in one edit: a countered spell
+/// that is cast again without the gift keeps the recipient of its first cast, but not the payment.
+/// A turn start empties the journal, so in a step that starts a turn, any copy with a printed gift
+/// that entered from the stack without a promise is refused.
+fn reject_pre_copied_gift_entry(
+    before: Option<GiftPromiseStep>,
+    state: &GameState,
+    events: &[GameEvent],
+    index: u32,
+) -> Result<(), ReplayError> {
+    let Some(before) = before else {
+        return Ok(());
+    };
+    let dropped = state
+        .resolved_rules_journal
+        .entries_since(before.journal_len)
+        .iter()
+        .any(|entry| {
+            matches!(
+                &entry.command,
+                Some(ResolvedRulesCommand::ObjectProvenance(command))
+                    if matches!(
+                        &command.edit,
+                        ObjectProvenanceEdit::Cast { old, new }
+                            if old.gift_recipient.is_some()
+                                && new.gift_recipient.is_none()
+                                && old.paid_gift()
+                                && !new.paid_gift()
+                    )
+            )
+        });
+    let dropped_across_turns = state.turn_number != before.turn_number
+        && events.iter().any(|event| {
+            let GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Stack),
+                to: Zone::Battlefield,
+                ..
+            } = event
+            else {
+                return false;
+            };
+            state.objects.get(object_id).is_some_and(|permanent| {
+                permanent.zone == Zone::Battlefield
+                    && permanent.gift_recipient.is_none()
+                    && permanent
+                        .base_keywords
+                        .iter()
+                        .any(|keyword| matches!(keyword, Keyword::Gift(_)))
+            }) && object_has_copy_effect(state, *object_id)
+        });
+    if dropped || dropped_across_turns {
+        return Err(ReplayError::Desync {
+            index,
+            message: format!(
+                "recording predates replay format version {OCTOPUS_GIFT_FORMAT_VERSION}: a \
+                 permanent that entered as a copy kept the gift promised for its own spell \
+                 (CR 607.2i)"
             ),
         });
     }

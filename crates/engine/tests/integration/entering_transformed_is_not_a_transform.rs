@@ -56,7 +56,7 @@ fn wolves(runner: &GameRunner) -> usize {
         .iter()
         .filter(|id| {
             let object = &state.objects[id];
-            object.name == "Wolf" && object.controller == P0
+            object.name == "Wolf Token" && object.controller == P0
         })
         .count()
 }

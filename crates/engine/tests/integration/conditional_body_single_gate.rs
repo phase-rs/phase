@@ -210,7 +210,7 @@ fn treasure_token_count(state: &GameState) -> usize {
     state
         .objects
         .values()
-        .filter(|object| object.is_token && object.name == "Treasure")
+        .filter(|object| object.is_token && object.name == "Treasure Token")
         .count()
 }
 

@@ -248,7 +248,7 @@ fn advanced_deployment_duplicate_legends_phase_out_after_etbs_fire() {
          next SBA check"
     );
     assert_eq!(
-        count_battlefield_named(&runner, "Thopter", HORDE),
+        count_battlefield_named(&runner, "Thopter Token", HORDE),
         4,
         "both printed Breya ETBs must resolve into four Thopter tokens"
     );
@@ -500,7 +500,7 @@ fn advanced_mill_publishes_milled_events_zellix() {
         "Bolt's mill-3 must land three Bears in the Horde's graveyard"
     );
     assert_eq!(
-        count_battlefield_named(&runner, "Horror", SURVIVOR),
+        count_battlefield_named(&runner, "Horror Token", SURVIVOR),
         1,
         "Zellix must see the advanced mill's Milled events and create one Horror"
     );

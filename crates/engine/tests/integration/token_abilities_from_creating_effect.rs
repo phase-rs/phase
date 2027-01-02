@@ -104,7 +104,7 @@ fn a_spawn_created_with_a_quoted_ability_has_it_once() {
     let state = runner.state();
     let made = spawns(state);
     assert_eq!(made.len(), 1);
-    assert_eq!(state.objects[&made[0]].name, "Eldrazi Spawn");
+    assert_eq!(state.objects[&made[0]].name, "Eldrazi Spawn Token");
     assert_one_mana_ability(state, made[0]);
 }
 
@@ -213,7 +213,7 @@ fn a_token_copy_of_a_spawn_has_its_ability_once() {
         .iter()
         .find(|id| !originals.contains(id))
         .expect("the copy");
-    assert_eq!(state.objects[&copy].name, "Eldrazi Spawn");
+    assert_eq!(state.objects[&copy].name, "Eldrazi Spawn Token");
     assert_one_mana_ability(state, copy);
 }
 
@@ -301,7 +301,7 @@ fn assert_brood_spawns(runner: &GameRunner, expected: usize) -> Vec<ObjectId> {
     assert!(state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. }));
     let made: Vec<ObjectId> = spawns(state)
         .into_iter()
-        .filter(|id| state.objects[id].name == "Eldrazi Spawn")
+        .filter(|id| state.objects[id].name == "Eldrazi Spawn Token")
         .collect();
     assert_eq!(made.len(), expected);
     for token in &made {

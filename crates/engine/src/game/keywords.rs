@@ -2664,7 +2664,7 @@ mod tests {
     use crate::types::counter::CounterType;
     use crate::types::game_state::WaitingFor;
     use crate::types::identifiers::{CardId, ObjectId};
-    use crate::types::keywords::HexproofFilter;
+    use crate::types::keywords::{GiftToken, HexproofFilter};
     use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
@@ -4751,10 +4751,11 @@ mod tests {
     fn effective_gift_kind_reports_each_promised_kind() {
         for kind in [
             GiftKind::Card,
-            GiftKind::Treasure,
-            GiftKind::Food,
-            GiftKind::TappedFish,
             GiftKind::ExtraTurn,
+            GiftKind::Token(GiftToken::Treasure),
+            GiftKind::Token(GiftToken::Food),
+            GiftKind::Token(GiftToken::TappedFish),
+            GiftKind::Token(GiftToken::Octopus),
         ] {
             let mut state = GameState::new_two_player(1);
             let id = create_object(

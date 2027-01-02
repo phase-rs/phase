@@ -432,7 +432,7 @@ fn assert_spirit_trigger(choice: &mut WanChoice) {
         .objects
         .iter()
         .filter(|(_, object)| {
-            object.zone == Zone::Battlefield && object.is_token && object.name == "Spirit"
+            object.zone == Zone::Battlefield && object.is_token && object.name == "Spirit Token"
         })
         .map(|(&id, _)| id)
         .collect();

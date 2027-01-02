@@ -35,7 +35,7 @@ fn build_entry_damage_token_loop() -> Option<(GameRunner, ObjectId, Vec<ObjectId
 
     let mut fodder = Vec::new();
     for _ in 0..4 {
-        fodder.push(scenario.add_creature(P0, "Saproling", 1, 1).id());
+        fodder.push(scenario.add_creature(P0, "Saproling Token", 1, 1).id());
     }
 
     let sprout = scenario.add_real_card(P0, "Sprout Swarm", Zone::Hand, db);
@@ -62,7 +62,7 @@ fn saproling_count(state: &engine::types::game_state::GameState) -> usize {
             state
                 .objects
                 .get(id)
-                .is_some_and(|o| o.name == "Saproling" && o.is_token)
+                .is_some_and(|o| o.name == "Saproling Token" && o.is_token)
         })
         .count()
 }
@@ -137,7 +137,7 @@ fn entry_damage_on_minted_token_offers_unbounded_not_spend() {
         .battlefield
         .iter()
         .filter_map(|id| runner.state().objects.get(id))
-        .filter(|o| o.name == "Saproling" && o.is_token && !fodder.contains(&o.id))
+        .filter(|o| o.name == "Saproling Token" && o.is_token && !fodder.contains(&o.id))
         .collect::<Vec<_>>();
     assert!(
         !damaged_tokens.is_empty() && damaged_tokens.iter().all(|t| t.damage_marked(Reader::Outside) == 2),
@@ -244,7 +244,7 @@ fn persisting_permanent_damage_is_never_offered_unbounded() {
     scenario.add_real_card(P0, "Terror of the Peaks", Zone::Battlefield, db);
     let mut fodder = Vec::new();
     for _ in 0..6 {
-        fodder.push(scenario.add_creature(P0, "Saproling", 1, 1).id());
+        fodder.push(scenario.add_creature(P0, "Saproling Token", 1, 1).id());
     }
     let sprout = scenario.add_real_card(P0, "Sprout Swarm", Zone::Hand, db);
 

@@ -1511,10 +1511,10 @@ fn quest_for_the_gravelord_counts_any_creature_dying() {
     // A creature token dies too.
     cast(&mut r, alarm);
     settle(&mut r);
-    let soldiers = tokens_named(&r, "Soldier");
+    let soldiers = tokens_named(&r, "Soldier Token");
     assert_eq!(soldiers.len(), 2);
     cast_at(&mut r, destroy_token, TargetRef::Object(soldiers[0]));
-    assert_eq!(tokens_named(&r, "Soldier"), {
+    assert_eq!(tokens_named(&r, "Soldier Token"), {
         let mut left = soldiers.clone();
         left.remove(0);
         left
@@ -1558,7 +1558,7 @@ fn quest_for_the_gravelord_spends_three_counters_and_itself_for_a_zombie_giant()
             .count(),
         1
     );
-    let tokens = tokens_named(&r, "Zombie Giant");
+    let tokens = tokens_named(&r, "Zombie Giant Token");
     assert_eq!(tokens.len(), 1);
     let token = &r.state().objects[&tokens[0]];
     assert_eq!(token.controller, P0);
@@ -1933,7 +1933,7 @@ fn hellion_crucible_makes_mana_pressure_and_a_hasty_hellion() {
     assert!(tapped_by(&events, land));
     assert_paid(&r, &events, land, other, "pressure", 2);
     events.extend(settle(&mut r));
-    let tokens = tokens_named(&r, "Hellion");
+    let tokens = tokens_named(&r, "Hellion Token");
     assert_eq!(tokens.len(), 1);
     let token = &r.state().objects[&tokens[0]];
     assert_eq!(token.controller, P0);
@@ -2193,7 +2193,7 @@ fn ominous_seas_spends_eight_counters_for_a_kraken_and_cycles() {
     assert_eq!(zone(&r, seas), Zone::Battlefield);
     assert_eq!(counters(&r, other, &foreshadow), 9);
     settle(&mut r);
-    let tokens = tokens_named(&r, "Kraken");
+    let tokens = tokens_named(&r, "Kraken Token");
     assert_eq!(tokens.len(), 1);
     let token = &r.state().objects[&tokens[0]];
     assert_eq!(token.controller, P0);

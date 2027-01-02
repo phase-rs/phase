@@ -1677,7 +1677,7 @@ fn lightbringer_attack_and_resolve(reselect: Option<PlayerId>) -> (Driver, Objec
 fn lightbringer_glimmer_attacks_the_declared_player_after_a_reselection() {
     let (d, bears) = lightbringer_attack_and_resolve(Some(P2));
     assert_eq!(d.attacker(bears), (AttackTarget::Player(P2), P2));
-    let glimmers = tokens_named(d.state(), "Glimmer");
+    let glimmers = tokens_named(d.state(), "Glimmer Token");
     assert_eq!(glimmers.len(), 1, "reach guard: one Glimmer");
     assert_eq!(d.attacker(glimmers[0]), (AttackTarget::Player(P1), P1));
 }
@@ -1687,7 +1687,7 @@ fn lightbringer_glimmer_attacks_the_declared_player_after_a_reselection() {
 fn lightbringer_glimmer_attacks_the_declared_player_when_the_reselection_is_declined() {
     let (d, bears) = lightbringer_attack_and_resolve(None);
     assert_eq!(d.attacker(bears), (AttackTarget::Player(P1), P1));
-    let glimmers = tokens_named(d.state(), "Glimmer");
+    let glimmers = tokens_named(d.state(), "Glimmer Token");
     assert_eq!(glimmers.len(), 1, "reach guard: one Glimmer");
     assert_eq!(d.attacker(glimmers[0]), (AttackTarget::Player(P1), P1));
 }
@@ -1824,7 +1824,7 @@ fn greatsword_attack_and_resolve(reselect: Option<PlayerId>) -> (Driver, ObjectI
 fn greatsword_angel_attacks_the_declared_player_after_a_reselection() {
     let (d, bears) = greatsword_attack_and_resolve(Some(P2));
     assert_eq!(d.attacker(bears), (AttackTarget::Player(P2), P2));
-    let angels = tokens_named(d.state(), "Angel");
+    let angels = tokens_named(d.state(), "Angel Token");
     assert_eq!(angels.len(), 1, "reach guard: one Angel");
     assert_eq!(d.attacker(angels[0]), (AttackTarget::Player(P1), P1));
 }
@@ -1834,7 +1834,7 @@ fn greatsword_angel_attacks_the_declared_player_after_a_reselection() {
 fn greatsword_angel_attacks_the_declared_player_when_the_reselection_is_declined() {
     let (d, bears) = greatsword_attack_and_resolve(None);
     assert_eq!(d.attacker(bears), (AttackTarget::Player(P1), P1));
-    let angels = tokens_named(d.state(), "Angel");
+    let angels = tokens_named(d.state(), "Angel Token");
     assert_eq!(angels.len(), 1, "reach guard: one Angel");
     assert_eq!(d.attacker(angels[0]), (AttackTarget::Player(P1), P1));
 }
@@ -1865,7 +1865,7 @@ fn namor_attack_and_resolve(reselect: Option<PlayerId>) -> (Driver, ObjectId, Ob
     );
     reselect_under_trigger_and_resolve(&mut d, signpost, namor, namor, reselect);
     assert_eq!(
-        tokens_named(d.state(), "Merfolk").len(),
+        tokens_named(d.state(), "Merfolk Token").len(),
         1,
         "reach guard: the noncreature-spell trigger resolved"
     );

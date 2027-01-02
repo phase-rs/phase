@@ -172,7 +172,7 @@ fn sacrifice_riders_read_the_paid_objects_historical_supertype() {
                     .filter(|object| {
                         object.zone == Zone::Battlefield
                             && object.is_token
-                            && object.name == "Powerstone"
+                            && object.name == "Powerstone Token"
                     })
                     .collect();
                 assert_eq!(powerstones.len(), 2);
@@ -759,7 +759,9 @@ fn assert_retraced_sacrifice_spell(
             .objects
             .values()
             .filter(|object| {
-                object.zone == Zone::Battlefield && object.is_token && object.name == "Powerstone"
+                object.zone == Zone::Battlefield
+                    && object.is_token
+                    && object.name == "Powerstone Token"
             })
             .collect();
         assert_eq!(powerstones.len(), expected_powerstones);

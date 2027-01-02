@@ -26,7 +26,9 @@ fn snake_token_count(runner: &engine::game::scenario::GameRunner, controller: Pl
         .objects
         .values()
         .filter(|obj| {
-            obj.zone == Zone::Battlefield && obj.controller == controller && obj.name == "Snake"
+            obj.zone == Zone::Battlefield
+                && obj.controller == controller
+                && obj.name == "Snake Token"
         })
         .count()
 }

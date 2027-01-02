@@ -686,7 +686,7 @@ fn basri_ket_batched_attack_trigger_counts_nontoken_attackers_once() {
         r.state()
             .objects
             .values()
-            .filter(|o| o.zone == Zone::Battlefield && o.name == "Soldier")
+            .filter(|o| o.zone == Zone::Battlefield && o.name == "Soldier Token")
             .count()
     };
     attack(&mut runner, &[a1, a2, token], P1);
@@ -991,7 +991,7 @@ fn first_day_of_class_marks_each_entering_creature() {
         .state()
         .objects
         .values()
-        .filter(|o| o.zone == Zone::Battlefield && o.name == "Saproling")
+        .filter(|o| o.zone == Zone::Battlefield && o.name == "Saproling Token")
         .map(|o| o.id)
         .collect();
     assert_eq!(saprolings.len(), 2, "reach guard");
@@ -1640,7 +1640,7 @@ fn reckless_blaze_adds_mana_only_for_a_creature_it_damaged() {
         .battlefield
         .iter()
         .copied()
-        .find(|id| runner.state().objects[id].name == "Zombie")
+        .find(|id| runner.state().objects[id].name == "Zombie Token")
         .expect("reach guard: the Zombie entered");
     runner.cast(murder).target_object(zombie).resolve();
     settle(&mut runner, &[]);

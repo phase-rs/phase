@@ -567,7 +567,7 @@ fn protection_blocks_the_role_even_when_peregrin_creates_food() {
         assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
         assert_attachment(&r, ward, host);
         assert!(tokens(&r, "Monster Role").is_empty());
-        assert_eq!(tokens(&r, "Food").len(), usize::from(extra));
+        assert_eq!(tokens(&r, "Food Token").len(), usize::from(extra));
         outcome(&r, host, foe, None);
     }
 }
@@ -907,7 +907,7 @@ fn doubled_roles_witness_one_host_even_with_an_appended_batch() {
             .count(),
         2
     );
-    assert_eq!(tokens(&r, "Food").len(), 1);
+    assert_eq!(tokens(&r, "Food Token").len(), 1);
     role(&r, "Monster Role", host);
     choose_fight(&mut r, &[foe], Some(foe));
     assert_eq!(r.state().stack.len(), 1);

@@ -282,7 +282,7 @@ fn mirror_march_copies_of_tavern_scoundrel_see_none_of_the_runs_flips() {
         .count();
     let treasures = tokens
         .iter()
-        .filter(|object| object.name == "Treasure")
+        .filter(|object| object.name == "Treasure Token")
         .count();
     assert!(copies >= 2, "the pinned seed must reach multiple won flips");
     assert!(

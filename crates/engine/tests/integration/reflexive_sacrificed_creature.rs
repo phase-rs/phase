@@ -633,7 +633,7 @@ fn garruk_only_creates_a_beast_for_his_controllers_sacrifice() {
                 let o = &r.state().objects[*id];
                 o.is_token
                     && o.controller == P0
-                    && o.name == "Beast"
+                    && o.name == "Beast Token"
                     && o.power(Reader::Outside) == Some(4)
             })
             .count();

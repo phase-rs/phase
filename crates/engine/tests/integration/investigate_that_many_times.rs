@@ -52,7 +52,7 @@ fn clue_count(runner: &GameRunner, player: PlayerId) -> usize {
         .state()
         .objects
         .values()
-        .filter(|o| o.zone == Zone::Battlefield && o.controller == player && o.name == "Clue")
+        .filter(|o| o.zone == Zone::Battlefield && o.controller == player && o.name == "Clue Token")
         .count()
 }
 

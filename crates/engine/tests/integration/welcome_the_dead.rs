@@ -137,7 +137,7 @@ fn zombie_druid_tokens(outcome: &CastOutcome) -> Vec<ObjectId> {
         .copied()
         .filter(|id| {
             let obj = &outcome.state().objects[id];
-            obj.is_token && obj.controller == P0 && obj.name == "Zombie Druid"
+            obj.is_token && obj.controller == P0 && obj.name == "Zombie Druid Token"
         })
         .collect()
 }

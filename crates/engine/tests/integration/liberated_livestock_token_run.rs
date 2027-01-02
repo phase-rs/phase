@@ -885,7 +885,7 @@ fn r2_population_is_the_runs_tokens() {
         .before
         .iter()
         .copied()
-        .filter(|id| board.runner.state().objects[id].name == "Soldier")
+        .filter(|id| board.runner.state().objects[id].name == "Soldier Token")
         .collect();
     assert_eq!(soldiers.len(), 2, "reach guard: the two Soldiers exist");
     let drive = run(&mut board, &mut Script::default());
@@ -917,7 +917,7 @@ fn r6b_chatterfang_squirrels_are_iterated() {
     let mut board = board(Env::Chatterfang, &pacifisms(6));
     let drive = run(&mut board, &mut Script::default());
     assert_settled(&board.runner);
-    assert_eq!(derived_named(&board, "Squirrel").len(), 3);
+    assert_eq!(derived_named(&board, "Squirrel Token").len(), 3);
     assert_each_token_got_one_aura(&board, &drive, false);
 }
 
@@ -1006,7 +1006,7 @@ fn r6f_esix_without_copy_source_accept_all() {
         .before
         .iter()
         .copied()
-        .filter(|id| board.runner.state().objects[id].name == "Treasure")
+        .filter(|id| board.runner.state().objects[id].name == "Treasure Token")
         .collect();
     assert_eq!(treasures.len(), 2, "reach guard: Big Score resolved");
     let drive = run(&mut board, &mut Script::default());
@@ -1112,7 +1112,7 @@ fn r6g_divine_visitation_angels() {
     let mut board = board(Env::DivineVisitation, &pacifisms(3));
     let drive = run(&mut board, &mut Script::default());
     assert_settled(&board.runner);
-    assert_eq!(derived_named(&board, "Angel").len(), 3);
+    assert_eq!(derived_named(&board, "Angel Token").len(), 3);
     assert_eq!(
         derived_population(&board).len(),
         3,
@@ -1162,8 +1162,8 @@ fn r6h_jinnie_fay_substitutes() {
         for id in &derived {
             let token = &state.objects[id];
             assert!(
-                (token.name == "Cat" && token.has_keyword(&Keyword::Haste))
-                    || (token.name == "Dog" && token.has_keyword(&Keyword::Vigilance)),
+                (token.name == "Cat Token" && token.has_keyword(&Keyword::Haste))
+                    || (token.name == "Dog Token" && token.has_keyword(&Keyword::Vigilance)),
                 "arm {arm}: every token is a substitute; got {}",
                 token.name
             );
@@ -1215,7 +1215,7 @@ fn r6j_declined_substitutes() {
             drive.count(|seen| matches!(seen, Seen::OptionalReplacement(_))) >= 1,
             "{env:?}: reach guard"
         );
-        for name in ["Cat", "Bird", "Ox"] {
+        for name in ["Cat Token", "Bird Token", "Ox Token"] {
             let token = the_derived(&board, name);
             assert_eq!(board.runner.state().objects[&token].attachments.len(), 1);
         }
@@ -1283,9 +1283,9 @@ fn r6k_kayas_ghostform_denied_on_opponents_token() {
     assert_eq!(drive.consumer_prompts(), 3);
     assert_eq!(board.runner.state().objects[&ghostform].zone, Zone::Hand);
     assert!(!crossed_battlefield(&drive.events, ghostform));
-    let cat = the_derived(&board, "Cat");
-    let bird = the_derived(&board, "Bird");
-    let ox = the_derived(&board, "Ox");
+    let cat = the_derived(&board, "Cat Token");
+    let bird = the_derived(&board, "Bird Token");
+    let ox = the_derived(&board, "Ox Token");
     assert_eq!(board.runner.state().objects[&cat].controller, P1);
     assert!(board.runner.state().objects[&cat].attachments.is_empty());
     assert_eq!(attached_to(&board, board.auras[1]), Some(bird));
@@ -1475,9 +1475,9 @@ fn r3_each_token_has_its_own_you_may() {
     );
     assert_eq!(drive.consumer_prompts(), 3);
     let (cat, bird, ox) = (
-        the_derived(&board, "Cat"),
-        the_derived(&board, "Bird"),
-        the_derived(&board, "Ox"),
+        the_derived(&board, "Cat Token"),
+        the_derived(&board, "Bird Token"),
+        the_derived(&board, "Ox Token"),
     );
     assert_eq!(attached_to(&board, pacifism), Some(cat));
     assert!(board.runner.state().objects[&bird].attachments.is_empty());
@@ -1549,7 +1549,10 @@ fn r4_each_aura_attaches_to_its_own_token() {
         drive.seen
     );
     assert!(zones.iter().skip(1).all(|cards| !cards.contains(&pacifism)));
-    let (cat, bird) = (the_derived(&board, "Cat"), the_derived(&board, "Bird"));
+    let (cat, bird) = (
+        the_derived(&board, "Cat Token"),
+        the_derived(&board, "Bird Token"),
+    );
     assert_eq!(attached_to(&board, pacifism), Some(cat));
     assert_eq!(attached_to(&board, rancor), Some(bird));
     assert_eq!(
@@ -1583,9 +1586,9 @@ fn r4r_resumed_iterations_bind_their_own_member() {
     assert_settled(&board.runner);
     assert_eq!(drive.consumer_prompts(), 3);
     let (cat, bird, ox) = (
-        the_derived(&board, "Cat"),
-        the_derived(&board, "Bird"),
-        the_derived(&board, "Ox"),
+        the_derived(&board, "Cat Token"),
+        the_derived(&board, "Bird Token"),
+        the_derived(&board, "Ox Token"),
     );
     assert_eq!(attached_to(&board, pacifism), Some(cat));
     assert_eq!(attached_to(&board, rancor), Some(bird));
@@ -1653,7 +1656,7 @@ fn rs1_paused_pick_delivers_the_member_host_across_save() {
     let rest = drive(&mut board.runner, board.livestock, &mut rest);
     assert_settled(&board.runner);
     assert_eq!(rest.count(|seen| matches!(seen, Seen::AuraHost)), 0);
-    let cat = the_derived(&board, "Cat");
+    let cat = the_derived(&board, "Cat Token");
     assert_eq!(attached_to(&board, rancor), Some(cat));
     assert!(board
         .runner
@@ -1683,7 +1686,10 @@ fn rs2_second_iteration_sees_its_own_member() {
         1,
         "reach guard: iteration 1 paused, iteration 2 took the shortcut"
     );
-    let (cat, bird) = (the_derived(&board, "Cat"), the_derived(&board, "Bird"));
+    let (cat, bird) = (
+        the_derived(&board, "Cat Token"),
+        the_derived(&board, "Bird Token"),
+    );
     assert_eq!(attached_to(&board, rancor), Some(cat));
     assert_eq!(attached_to(&board, pacifism), Some(bird));
 }
@@ -1710,8 +1716,8 @@ fn rs3_illegal_aura_stays_via_the_pause() {
     assert_eq!(drive.count(|seen| matches!(seen, Seen::AuraHost)), 0);
     assert_eq!(board.runner.state().objects[&growth].zone, Zone::Graveyard);
     assert!(!crossed_battlefield(&drive.events, growth));
-    let bird = the_derived(&board, "Bird");
-    let cat = the_derived(&board, "Cat");
+    let bird = the_derived(&board, "Bird Token");
+    let cat = the_derived(&board, "Cat Token");
     assert!(board.runner.state().objects[&cat].attachments.is_empty());
     assert_eq!(
         attached_to(&board, pacifism),
@@ -1756,7 +1762,7 @@ fn rs4_member_host_after_a_drained_creation_pause() {
     let drive = run(&mut board, &mut script);
     assert_settled(&board.runner);
     assert_eq!(drive.count(|seen| matches!(seen, Seen::Order(_))), 6);
-    let cat = the_derived(&board, "Cat");
+    let cat = the_derived(&board, "Cat Token");
     assert_eq!(attached_to(&board, rancor), Some(cat));
 }
 
@@ -1848,7 +1854,7 @@ fn r9n_reveal_before_token_run_is_not_the_population() {
         .filter(|id| !before.contains(id) && state.objects[id].is_token)
         .collect();
     assert_eq!(tokens.len(), 3, "the creation's three tokens");
-    for name in ["Cat", "Bird", "Ox"] {
+    for name in ["Cat Token", "Bird Token", "Ox Token"] {
         let token = tokens
             .iter()
             .copied()

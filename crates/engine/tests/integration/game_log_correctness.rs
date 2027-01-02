@@ -3968,7 +3968,7 @@ fn token_rows_carry_the_board_picture() {
     let picture = token_image(runner.state(), token);
     assert!(picture.is_some());
     assert_eq!(
-        row_led_by(&rows, token, " token is created").token_image_ref,
+        row_led_by(&rows, token, " is created").token_image_ref,
         picture
     );
     let krenko_rows = rows_led_by(&rows, krenko);
@@ -4016,7 +4016,7 @@ fn a_token_made_and_dead_in_one_action_keeps_its_picture() {
             .find(|row| is_move_line(row, token, Zone::Battlefield, Zone::Graveyard, None))
             .expect("the death row");
         (
-            row_led_by(&rows, token, " token is created")
+            row_led_by(&rows, token, " is created")
                 .token_image_ref
                 .clone(),
             died.token_image_ref.clone(),
@@ -4157,7 +4157,15 @@ fn exile_row_while_path_waits(
     assert!(waiting.token_image_ref.is_some());
     resolve_log_entries(outcome.events(), &before, outcome.state())
         .into_iter()
-        .find(|row| is_move_line(row, token, Zone::Battlefield, Zone::Exile, Some("Goblin")))
+        .find(|row| {
+            is_move_line(
+                row,
+                token,
+                Zone::Battlefield,
+                Zone::Exile,
+                Some("Goblin Token"),
+            )
+        })
         .expect("the exile row names the Goblin")
 }
 
@@ -4222,7 +4230,15 @@ fn hand_row_while_recoil_waits(
     assert!(!waiting.face_down);
     resolve_log_entries(outcome.events(), &before, outcome.state())
         .into_iter()
-        .find(|row| is_move_line(row, token, Zone::Battlefield, Zone::Hand, Some("Goblin")))
+        .find(|row| {
+            is_move_line(
+                row,
+                token,
+                Zone::Battlefield,
+                Zone::Hand,
+                Some("Goblin Token"),
+            )
+        })
         .expect("the move row names the Goblin")
 }
 
@@ -4330,7 +4346,7 @@ fn a_token_turned_face_up_shows_its_picture_again() {
     pass_priority_to(&mut runner, P1);
     let rows = cast_rows(&mut runner, hand[1], &[token]);
     let turned = row_led_by(&rows, token, " is turned face up");
-    assert_eq!(first_card(turned), Some(("Goblin", token)));
+    assert_eq!(first_card(turned), Some(("Goblin Token", token)));
     assert_eq!(turned.token_image_ref, picture);
 }
 
@@ -4388,9 +4404,9 @@ fn a_token_turned_face_down_and_up_in_one_action_hides_its_picture_between() {
     assert_eq!(
         turnings,
         [
-            ("Goblin", " is turned face up", picture.clone()),
-            ("Goblin", " is turned face down", None),
-            ("Goblin", " is turned face up", picture),
+            ("Goblin Token", " is turned face up", picture.clone()),
+            ("Goblin Token", " is turned face down", None),
+            ("Goblin Token", " is turned face up", picture),
         ]
     );
 }
@@ -4433,8 +4449,8 @@ fn a_token_created_in_exile_keeps_its_picture() {
     assert!(picture.is_some());
 
     let rows = resolve_log_entries(made.events(), &before, made.state());
-    let created = row_led_by(&rows, token, " token is created");
-    assert_eq!(first_card(created), Some(("Goblin", token)));
+    let created = row_led_by(&rows, token, " is created");
+    assert_eq!(first_card(created), Some(("Goblin Token", token)));
     assert_eq!(created.token_image_ref, picture);
 }
 
@@ -4469,7 +4485,7 @@ fn tokens_with_the_same_name_keep_their_own_pictures() {
     let rows = combat_damage_rows(&mut runner);
     for (token, picture) in [plain, forced].into_iter().zip(pictures) {
         let damage = row_led_by(&rows, token, " combat damage to ");
-        assert_eq!(first_card(damage), Some(("Goblin", token)));
+        assert_eq!(first_card(damage), Some(("Goblin Token", token)));
         assert_eq!(damage.token_image_ref, picture);
     }
 }

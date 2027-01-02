@@ -41,7 +41,7 @@ fn count_clues_on_battlefield(runner: &engine::game::scenario::GameRunner) -> us
                 .state()
                 .objects
                 .get(id)
-                .is_some_and(|obj| obj.name.eq_ignore_ascii_case("Clue"))
+                .is_some_and(|obj| obj.name.eq_ignore_ascii_case("Clue Token"))
         })
         .count()
 }

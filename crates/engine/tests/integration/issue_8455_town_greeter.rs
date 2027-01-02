@@ -294,7 +294,7 @@ fn treasures(runner: &GameRunner) -> usize {
     runner
         .battlefield_names()
         .iter()
-        .filter(|name| name.as_str() == "Treasure")
+        .filter(|name| name.as_str() == "Treasure Token")
         .count()
 }
 

@@ -31,7 +31,7 @@ fn zombie_count(runner: &GameRunner) -> usize {
         .iter()
         .filter(|id| {
             let object = &runner.state().objects[id];
-            object.controller == P0 && object.is_token && object.name == "Zombie"
+            object.controller == P0 && object.is_token && object.name == "Zombie Token"
         })
         .count()
 }
@@ -289,7 +289,7 @@ fn scoped_unless_sacrifice_continues_when_its_original_controller_leaves() {
             .state()
             .battlefield
             .iter()
-            .filter(|id| runner.state().objects[id].name == "Zombie")
+            .filter(|id| runner.state().objects[id].name == "Zombie Token")
             .count(),
         0,
         "CR 800.4b: no token is created for the departed controller"
@@ -403,7 +403,7 @@ fn scoped_unless_sacrifice_finishes_a_payers_replacement_choice_after_controller
             .state()
             .battlefield
             .iter()
-            .filter(|id| runner.state().objects[id].name == "Zombie")
+            .filter(|id| runner.state().objects[id].name == "Zombie Token")
             .count(),
         0,
         "no token is created for the departed controller"

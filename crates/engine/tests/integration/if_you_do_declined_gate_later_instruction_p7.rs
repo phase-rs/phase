@@ -794,7 +794,10 @@ fn syn_gap1_declined_gains_life_without_the_token_or_its_counter() {
     let board = combat_board("SynGap1", SYN_GAP1, false);
     assert_eq!(resolved(&board.events), vec![EffectKind::GainLife]);
     assert_eq!(board.runner.life(P0), 21);
-    assert!(tokens_named(&board.runner, "Ally").is_empty(), "no token");
+    assert!(
+        tokens_named(&board.runner, "Ally Token").is_empty(),
+        "no token"
+    );
 }
 
 /// J-3 (b): paid, the token, life gain and counter instructions each resolve.
@@ -814,7 +817,7 @@ fn syn_gap1_paid_resolves_each_instruction_kind() {
             EffectKind::PutCounter
         ]
     );
-    assert_eq!(tokens_named(&board.runner, "Ally").len(), 1);
+    assert_eq!(tokens_named(&board.runner, "Ally Token").len(), 1);
     assert_eq!(board.runner.life(P0), 21);
 }
 
@@ -826,7 +829,7 @@ fn syn_gap1_paid_resolves_each_instruction_kind() {
 fn syn_token_it_declined_creates_nothing() {
     let board = combat_board("SynTokIt", SYN_TOKEN_IT, false);
     assert!(resolved(&board.events).is_empty());
-    assert!(tokens_named(&board.runner, "Goblin").is_empty());
+    assert!(tokens_named(&board.runner, "Goblin Token").is_empty());
 }
 
 /// J-3 (g): a gate that would return its declared target makes "That
@@ -885,7 +888,7 @@ fn syn_exile_that_declined_resolves_nothing() {
 fn syn_rider_declined_creates_no_goblin_without_its_rider() {
     let board = combat_board("SynRider", SYN_RIDER, false);
     assert!(
-        tokens_named(&board.runner, "Goblin").is_empty(),
+        tokens_named(&board.runner, "Goblin Token").is_empty(),
         "no Goblin is created without its haste rider"
     );
     assert!(resolved(&board.events).is_empty());
@@ -897,7 +900,7 @@ fn syn_rider_declined_creates_no_goblin_without_its_rider() {
 #[test]
 fn syn_rider_paid_creates_a_goblin_with_haste() {
     let mut board = combat_board("SynRider", SYN_RIDER, true);
-    let goblins = tokens_named(&board.runner, "Goblin");
+    let goblins = tokens_named(&board.runner, "Goblin Token");
     assert_eq!(goblins.len(), 1);
     assert!(has_kw(&mut board.runner, goblins[0], &Keyword::Haste));
     assert_eq!(board.runner.state().players[0].library.len(), 1);
@@ -938,7 +941,7 @@ fn krenko_declined_creates_no_goblin() {
     let events = drive(&mut runner, &[], false, vec![]);
     assert_eq!(runner.state().objects[&artifact].zone, Zone::Graveyard);
     assert!(!resolved(&events).contains(&EffectKind::Token));
-    assert!(tokens_named(&runner, "Goblin").is_empty());
+    assert!(tokens_named(&runner, "Goblin Token").is_empty());
 }
 
 /// J-6 (a′): Kalastria Highborn. "and you gain 2 life" completes the gated
@@ -1337,7 +1340,7 @@ fn iroh_declined_creates_no_ally() {
         vec![],
     );
     assert!(!resolved(&events).contains(&EffectKind::Token));
-    assert!(tokens_named(&runner, "Ally").is_empty());
+    assert!(tokens_named(&runner, "Ally Token").is_empty());
     assert_eq!(runner.state().objects[&c1].controller, P0);
 }
 

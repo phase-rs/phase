@@ -1487,7 +1487,7 @@ pub fn synthesize_gift(face: &mut CardFace) {
         return;
     }
     // The keyword merge (`merge_extracted_keywords`) keeps only a parser-recovered
-    // Gift, typed from the printed line (e.g., Gift(TappedFish)); MTGJSON's bare
+    // Gift, typed from the printed line (e.g., Gift(Token(TappedFish))); MTGJSON's bare
     // "Gift" never survives it, so the last match is the printed kind.
     let gift_kind = face.keywords.iter().rev().find_map(|k| match k {
         Keyword::Gift(kind) => Some(kind.clone()),
@@ -10940,10 +10940,9 @@ pub fn merge_extracted_keywords(base: &mut Vec<Keyword>, extracted: Vec<Keyword>
     // [something]; MTGJSON lists only the bare name, which `FromStr` types as `Gift(Card)` for
     // want of a kind. Only the printed line recovers the kind, so a base Gift is never
     // authoritative: a recovered one already superseded it above, and an unrecovered one
-    // ("Gift an Octopus", CR 702.174i, no `GiftKind` yet; "Gift a Rhystic Study") leaves no
-    // typed Gift at all rather than a fabricated card draw. The parser leaves a
-    // `Keyword::Unknown` carrying the printed line for such a declaration
-    // (`parse_untyped_gift_declaration`), which keeps it visible as a coverage gap.
+    // ("Gift a Rhystic Study") leaves no typed Gift at all rather than a fabricated card
+    // draw. The parser leaves a `Keyword::Unknown` carrying the printed line for such a
+    // declaration (`parse_untyped_gift_declaration`), which keeps it visible as a coverage gap.
     base.retain(|existing| !matches!(existing, Keyword::Gift(_)));
     base.extend(extracted);
 }
@@ -14682,7 +14681,7 @@ mod fabricate_runtime_tests {
         let servos: Vec<&crate::game::game_object::GameObject> = state
             .objects
             .values()
-            .filter(|obj| obj.name == "Servo" && obj.is_token)
+            .filter(|obj| obj.name == "Servo Token" && obj.is_token)
             .collect();
         assert_eq!(
             servos.len(),
@@ -14739,7 +14738,7 @@ mod fabricate_runtime_tests {
         let servos = state
             .objects
             .values()
-            .filter(|obj| obj.name == "Servo" && obj.is_token)
+            .filter(|obj| obj.name == "Servo Token" && obj.is_token)
             .count();
         assert_eq!(
             servos, 2,
@@ -15775,7 +15774,9 @@ mod undying_persist_runtime_tests {
         let spirits: Vec<_> = state
             .objects
             .values()
-            .filter(|obj| obj.is_token && obj.name == "Spirit" && obj.zone == Zone::Battlefield)
+            .filter(|obj| {
+                obj.is_token && obj.name == "Spirit Token" && obj.zone == Zone::Battlefield
+            })
             .collect();
         assert_eq!(
             spirits.len(),

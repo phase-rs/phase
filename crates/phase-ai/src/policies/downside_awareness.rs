@@ -2,7 +2,7 @@ use engine::types::ability::Effect;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::GameState;
-use engine::types::keywords::GiftKind;
+use engine::types::keywords::{GiftKind, GiftToken};
 use engine::types::player::PlayerId;
 
 use crate::eval::evaluate_creature;
@@ -31,9 +31,15 @@ impl DownsideAwarenessPolicy {
             if let Effect::GiftDelivery { kind } = effect {
                 gift_penalty += match kind {
                     GiftKind::Card => ctx.penalties().gift_card_penalty,
-                    GiftKind::Treasure => ctx.penalties().gift_treasure_penalty,
-                    GiftKind::Food => ctx.penalties().gift_food_penalty,
-                    GiftKind::TappedFish => ctx.penalties().gift_fish_penalty,
+                    GiftKind::Token(token) => match token {
+                        GiftToken::Treasure => ctx.penalties().gift_treasure_penalty,
+                        GiftToken::Food => ctx.penalties().gift_food_penalty,
+                        GiftToken::TappedFish => ctx.penalties().gift_fish_penalty,
+                        // CR 702.174b: only a permanent (Octomancer) promises an Octopus,
+                        // so its delivery is an enters trigger, never a spell ability read
+                        // here. This policy has no price for it.
+                        GiftToken::Octopus => 0.0,
+                    },
                     // CR 702.174g: "The chosen player takes an extra turn after
                     // this one." The only promised gift that hands the opponent
                     // a whole turn rather than an object.
@@ -250,7 +256,7 @@ mod tests {
                 selection: BounceSelection::Targeted,
             },
             Some(Effect::GiftDelivery {
-                kind: GiftKind::TappedFish,
+                kind: GiftKind::Token(GiftToken::TappedFish),
             }),
         );
         let score_fish = score_policy(&state_fish, &dec_fish, &can_fish);
@@ -288,7 +294,7 @@ mod tests {
                 selection: BounceSelection::Targeted,
             },
             Some(Effect::GiftDelivery {
-                kind: GiftKind::TappedFish,
+                kind: GiftKind::Token(GiftToken::TappedFish),
             }),
         );
         let base_score = score_policy(&state, &decision, &candidate);
@@ -304,7 +310,7 @@ mod tests {
                 selection: BounceSelection::Targeted,
             },
             Some(Effect::GiftDelivery {
-                kind: GiftKind::TappedFish,
+                kind: GiftKind::Token(GiftToken::TappedFish),
             }),
         );
         let target_score = score_policy(&state_with_creature, &decision2, &candidate2);

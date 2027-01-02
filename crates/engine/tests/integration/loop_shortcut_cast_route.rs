@@ -27,7 +27,7 @@ fn saprolings(state: &GameState) -> usize {
             state
                 .objects
                 .get(id)
-                .is_some_and(|o| o.controller == P0 && o.name == "Saproling")
+                .is_some_and(|o| o.controller == P0 && o.name == "Saproling Token")
         })
         .count()
 }
@@ -115,7 +115,7 @@ fn confirmed_take_cast_undo_work_is_flat_in_n() {
             state
                 .objects
                 .get(id)
-                .is_some_and(|o| o.controller == P0 && o.name == "Saproling" && !o.tapped)
+                .is_some_and(|o| o.controller == P0 && o.name == "Saproling Token" && !o.tapped)
         })
         .min()
         .expect("reach-guard: an untapped P0 Saproling remains to convoke the recast");

@@ -1176,6 +1176,7 @@ fn hydrate_runtime_authorities(shadow: &mut GameState, live: &GameState) {
     shadow.copied_card_data = live.copied_card_data;
     shadow.stored_face_cleanup_rules = live.stored_face_cleanup_rules;
     shadow.solved_trigger_rules = live.solved_trigger_rules;
+    shadow.token_name_rules = live.token_name_rules;
     shadow.card_face_registry = live.card_face_registry.clone();
     shadow.meld_pair_registry = live.meld_pair_registry.clone();
     shadow.outside_game_back_faces = live.outside_game_back_faces.clone();
@@ -1600,6 +1601,18 @@ mod tests {
             shadow.solved_trigger_rules,
             SolvedTriggerRules::AlsoWhileUnsolved
         );
+    }
+
+    /// CR 111.4: a payment shadow of a replayed game also names unnamed tokens as the recording did.
+    #[test]
+    fn a_shadow_takes_the_live_token_name_rule() {
+        use crate::types::token_spec::TokenNameRules;
+
+        let mut live = GameState::new_two_player(7);
+        let mut shadow = live.clone();
+        live.token_name_rules = TokenNameRules::SubtypesOnly;
+        hydrate_runtime_authorities(&mut shadow, &live);
+        assert_eq!(shadow.token_name_rules, TokenNameRules::SubtypesOnly);
     }
 
     /// CR 104.3a + CR 118.12: a payment shadow runs in the live action's

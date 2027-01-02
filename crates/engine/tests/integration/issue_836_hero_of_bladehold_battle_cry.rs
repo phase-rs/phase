@@ -370,7 +370,7 @@ fn soldiers_choose_separate_destinations_and_complete_entry_with_counters_and_tr
         assert_eq!(attacks[0].attack_target, target);
         let soldier = &runner.state().objects[&id];
         assert!(soldier.is_token && soldier.tapped);
-        assert_eq!(soldier.name, "Soldier");
+        assert_eq!(soldier.name, "Soldier Token");
         assert_eq!(soldier.zone, Zone::Battlefield);
         assert_eq!(
             (

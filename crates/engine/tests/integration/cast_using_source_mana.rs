@@ -121,7 +121,7 @@ fn gnome_soldiers(runner: &GameRunner) -> usize {
     runner
         .battlefield_names()
         .iter()
-        .filter(|name| name.as_str() == "Gnome Soldier")
+        .filter(|name| name.as_str() == "Gnome Soldier Token")
         .count()
 }
 

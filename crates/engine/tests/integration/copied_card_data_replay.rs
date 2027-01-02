@@ -28,6 +28,7 @@ use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::replay::{ReplayLog, SOLVED_TRIGGER_FORMAT_VERSION};
+use engine::types::token_spec::TokenNameRules;
 
 const P0: PlayerId = PlayerId(0);
 
@@ -220,6 +221,7 @@ fn the_older_rules_stay_inside_the_replay() {
         replayed.solved_trigger_rules,
         SolvedTriggerRules::AlsoWhileUnsolved
     );
+    assert_eq!(replayed.token_name_rules, TokenNameRules::SubtypesOnly);
 
     let db = Arc::new(CardDatabase::from_integration_fixture().unwrap());
     let live = reconstruct_initial_state(player.header(), Some(&db), &ComboTable::default())
@@ -229,6 +231,7 @@ fn the_older_rules_stay_inside_the_replay() {
         live.solved_trigger_rules,
         SolvedTriggerRules::OnlyWhileSolved
     );
+    assert_eq!(live.token_name_rules, TokenNameRules::SubtypesAndToken);
 
     let restore = |save: PersistedGameState| {
         save.prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
@@ -252,5 +255,6 @@ fn the_older_rules_stay_inside_the_replay() {
             restored.solved_trigger_rules,
             SolvedTriggerRules::OnlyWhileSolved
         );
+        assert_eq!(restored.token_name_rules, TokenNameRules::SubtypesAndToken);
     }
 }

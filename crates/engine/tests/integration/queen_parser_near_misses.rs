@@ -327,7 +327,9 @@ fn queen_of_dale_recruit_draws_discards_and_mints_token_for_its_controller() {
         .objects
         .values()
         .filter(|object| {
-            object.is_token && object.zone == Zone::Battlefield && object.name == "Human Soldier"
+            object.is_token
+                && object.zone == Zone::Battlefield
+                && object.name == "Human Soldier Token"
         })
         .collect::<Vec<_>>();
     assert_eq!(tokens.len(), 1, "Recruit must make exactly one token");
@@ -374,7 +376,7 @@ fn assimilate_essence_paid_unless_creates_controller_incubator_with_two_counters
         .objects
         .values()
         .filter(|object| {
-            object.is_token && object.zone == Zone::Battlefield && object.name == "Incubator"
+            object.is_token && object.zone == Zone::Battlefield && object.name == "Incubator Token"
         })
         .collect::<Vec<_>>();
     assert_eq!(
@@ -421,7 +423,7 @@ fn excise_the_imperfect_exiled_permanents_controller_incubates_its_mana_value() 
         .objects
         .values()
         .filter(|object| {
-            object.is_token && object.zone == Zone::Battlefield && object.name == "Incubator"
+            object.is_token && object.zone == Zone::Battlefield && object.name == "Incubator Token"
         })
         .collect::<Vec<_>>();
     assert_eq!(incubators.len(), 1, "exactly one Incubator must be created");

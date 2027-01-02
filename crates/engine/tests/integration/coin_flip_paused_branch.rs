@@ -376,8 +376,8 @@ fn a_token_that_asks_as_it_enters_is_on_the_battlefield_before_the_next_branch()
         made,
         [
             token("Metallic Mimic", 0),
-            token("Sheep", 1),
-            token("Sheep", 1)
+            token("Sheep Token", 1),
+            token("Sheep Token", 1)
         ]
     );
     assert_eq!(finished_runs(&drive, spell), 1);
@@ -1179,7 +1179,7 @@ fn glimmers(runner: &GameRunner, player: PlayerId) -> usize {
         .battlefield
         .iter()
         .map(|id| &state.objects[id])
-        .filter(|object| object.name == "Glimmer" && object.controller == player)
+        .filter(|object| object.name == "Glimmer Token" && object.controller == player)
         .count()
 }
 

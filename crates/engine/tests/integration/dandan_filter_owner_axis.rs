@@ -597,7 +597,7 @@ fn retriever_run(
     pile_owner: PlayerId,
 ) -> (GameRunner, ObjectId, usize) {
     let (runner, bears) = pile_run(format, "Relic Retriever", spell, targeted, pile_owner);
-    let treasures = battlefield_named(&runner, "Treasure");
+    let treasures = battlefield_named(&runner, "Treasure Token");
     (runner, bears, treasures)
 }
 
@@ -654,7 +654,7 @@ fn detectives(format: FormatConfig, spell: &str, targeted: bool, pile_owner: Pla
         },
         "reach: the pile card left the graveyard"
     );
-    battlefield_named(&runner, "Detective")
+    battlefield_named(&runner, "Detective Token")
 }
 
 #[test]
@@ -734,7 +734,7 @@ fn goblin_armies(format: FormatConfig, spell: &str, targeted: bool, pile_owner: 
         Zone::Graveyard,
         "reach: the pile card left the graveyard"
     );
-    battlefield_named(&runner, "Goblin Army")
+    battlefield_named(&runner, "Goblin Army Token")
 }
 
 #[test]
@@ -786,7 +786,7 @@ fn goblin_armies_by_caster(format: FormatConfig, pile_owner: PlayerId, caster: P
         Zone::Battlefield,
         "reach: the pile card was reanimated"
     );
-    battlefield_named(&runner, "Goblin Army")
+    battlefield_named(&runner, "Goblin Army Token")
 }
 
 #[test]
@@ -1091,7 +1091,7 @@ fn reanimate_run(
 
 fn vessel_demons(format: FormatConfig, owner: PlayerId) -> usize {
     let (runner, _) = reanimate_run(format, &[], "Archfiend's Vessel", owner);
-    battlefield_named(&runner, "Demon")
+    battlefield_named(&runner, "Demon Token")
 }
 
 #[test]

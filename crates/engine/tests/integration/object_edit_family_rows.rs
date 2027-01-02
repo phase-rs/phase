@@ -169,7 +169,7 @@ fn treasure_cycle(state: &mut GameState, answers: &Answers) {
         .copied()
         .filter(|id| {
             let object = &state.objects[id];
-            object.is_token && object.name == "Treasure" && object.controller == P0
+            object.is_token && object.name == "Treasure Token" && object.controller == P0
         })
         .min()
         .expect("a Treasure");

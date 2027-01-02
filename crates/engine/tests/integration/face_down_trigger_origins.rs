@@ -314,9 +314,13 @@ fn waiting_trigger_resolves_once(players: u8) {
     let (mut board, token, _) = waiting_trigger(players);
     let mut loaded = board.reloaded();
     for game in [&mut board, &mut loaded] {
-        assert_eq!(game.count("Goblin"), 0);
+        assert_eq!(game.count("Goblin Token"), 0);
         game.settle();
-        assert_eq!(game.count("Goblin"), 1, "the trigger resolved exactly once");
+        assert_eq!(
+            game.count("Goblin Token"),
+            1,
+            "the trigger resolved exactly once"
+        );
         assert!(game.state().objects[&token].face_down);
     }
     assert_eq!(board.battlefield(), loaded.battlefield());
@@ -933,7 +937,7 @@ fn stuck_token_copy_loads_and_turns_face_up() {
             printed_origins(game.state(), token),
             [Some(("Goblin Instigator".to_string(), 0))]
         );
-        assert_eq!(game.count("Goblin"), 1);
+        assert_eq!(game.count("Goblin Token"), 1);
         assert_eq!(game.battlefield(), game.reloaded().battlefield());
     }
     assert_same_card(&board, &loaded, token);
@@ -948,12 +952,12 @@ fn stuck_token_copy_with_a_waiting_trigger_makes_one_goblin() {
     let mut loaded = load_stuck(&board, token);
     for game in [&mut board, &mut loaded] {
         assert_eq!(game.state().stack.len(), 1);
-        assert_eq!(game.count("Goblin"), 0);
+        assert_eq!(game.count("Goblin Token"), 0);
         game.settle();
-        assert_eq!(game.count("Goblin"), 1);
+        assert_eq!(game.count("Goblin Token"), 1);
         game.cast_at(P1, break_open, BREAK_OPEN, token);
         assert!(!game.state().objects[&token].face_down);
-        assert_eq!(game.count("Goblin"), 1);
+        assert_eq!(game.count("Goblin Token"), 1);
     }
     for mut game in assert_same_card(&board, &loaded, token) {
         assert_eq!(
@@ -961,7 +965,7 @@ fn stuck_token_copy_with_a_waiting_trigger_makes_one_goblin() {
             [Some(("Goblin Instigator".to_string(), 0))]
         );
         game.settle();
-        assert_eq!(game.count("Goblin"), 1);
+        assert_eq!(game.count("Goblin Token"), 1);
     }
 }
 

@@ -82,7 +82,7 @@ fn choose_spirit(runner: &mut GameRunner) -> String {
     let [spirit] = tokens.as_slice() else {
         panic!("expected one token, got {}", tokens.len());
     };
-    assert_eq!(spirit.name, "Spirit");
+    assert_eq!(spirit.name, "Spirit Token");
     assert_eq!(spirit.power(Reader::Outside), Some(2));
     assert_eq!(spirit.toughness(Reader::Outside), Some(2));
     let art = spirit.token_image_ref.as_ref().expect("the Spirit has art");

@@ -26,7 +26,7 @@ fn pests(runner: &GameRunner) -> Vec<ObjectId> {
         .battlefield
         .iter()
         .copied()
-        .filter(|id| runner.state().objects[id].name == "Pest")
+        .filter(|id| runner.state().objects[id].name == "Pest Token")
         .collect()
 }
 

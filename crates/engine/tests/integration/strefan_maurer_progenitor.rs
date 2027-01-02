@@ -49,7 +49,7 @@ fn blood_tokens_on_battlefield(state: &engine::types::game_state::GameState) -> 
         .objects
         .values()
         .filter(|object| {
-            object.is_token && object.zone == Zone::Battlefield && object.name == "Blood"
+            object.is_token && object.zone == Zone::Battlefield && object.name == "Blood Token"
         })
         .count() as u32
 }
@@ -118,7 +118,7 @@ fn attack_board(blood_count: usize) -> (GameRunner, ObjectId, ObjectId, Vec<Obje
     for _ in 0..blood_count {
         bloods.push(
             scenario
-                .add_creature(P0, "Blood", 0, 0)
+                .add_creature(P0, "Blood Token", 0, 0)
                 .as_artifact()
                 .with_subtypes(vec!["Blood"])
                 .id(),

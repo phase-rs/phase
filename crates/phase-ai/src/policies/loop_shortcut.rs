@@ -3384,7 +3384,7 @@ mod tests {
             assert_eq!(game.ask(&wish, &[oak]), Some("take"));
             for _ in 0..5 {
                 game.reach_response(&wish);
-                let squirrel = game.named("Squirrel")[0];
+                let squirrel = game.named("Squirrel Token")[0];
                 game.spend(game.id("Ashnod's Altar"), squirrel, None);
                 if is_offer(game.state()) {
                     game.act(GameAction::DeclineShortcut);
@@ -3542,11 +3542,11 @@ mod tests {
             game.cast(elves[0]);
             assert_eq!(game.play_on(&yes(&[second]), &[first, second]), TAKEN_AGAIN);
 
-            let squirrel = game.named("Squirrel")[0];
+            let squirrel = game.named("Squirrel Token")[0];
             game.spend(game.id("Viscera Seer"), squirrel, None);
             let in_turn = |state: &GameState, action: &GameAction| {
                 let squirrels = (state.battlefield.iter())
-                    .filter(|id| state.objects[id].name == "Squirrel")
+                    .filter(|id| state.objects[id].name == "Squirrel Token")
                     .count();
                 yes(&[[first, second][squirrels % 2]])(state, action)
             };
@@ -3570,7 +3570,7 @@ mod tests {
             let wish = yes(&[oak]);
             assert_eq!(game.ask(&wish, &[oak]), Some("take"));
             game.reach_response(&wish);
-            let squirrel = game.named("Squirrel")[0];
+            let squirrel = game.named("Squirrel Token")[0];
             let bears = game.foe("Grizzly Bears");
             game.spend(game.id("Glare of Subdual"), squirrel, Some(bears));
             assert_eq!(game.play_on(&wish, &[oak]), TAKEN_AGAIN);
@@ -3633,7 +3633,7 @@ mod tests {
             let titan = game.id("Grave Titan");
             let wish = yes(&[]);
             for _ in 0..5 {
-                let mut fodder = [game.named("Zombie"), game.named("Grizzly Bears")].concat();
+                let mut fodder = [game.named("Zombie Token"), game.named("Grizzly Bears")].concat();
                 fodder.truncate(2);
                 for victim in fodder.into_iter().chain([titan]) {
                     game.spend(altar, victim, None);
@@ -3729,12 +3729,12 @@ mod tests {
             let (mut game, oak) = oaks(&[], conqueror);
             let conqueror = game.foe("Charismatic Conqueror");
             let wish = yes(&[oak]);
-            let vampires = game.named("Vampire").len();
+            let vampires = game.named("Vampire Token").len();
             assert_eq!(
                 game.play_on(&wish, &[oak, conqueror]),
                 ["take", "yes", "yes", "decline", "yes", "no"]
             );
-            assert_eq!(game.named("Vampire").len(), vampires);
+            assert_eq!(game.named("Vampire Token").len(), vampires);
         }
 
         /// Lys Alana Huntmaster's Elf restarts the loop while the Elf spell that made it waits.
@@ -3758,7 +3758,7 @@ mod tests {
                     huntmaster(&[("Essence Warden", Hand, 1), (other, Battlefield, 1)], &[]);
                 let wish = yes(&[oak]);
                 for _ in 0..spent {
-                    let squirrel = game.named("Squirrel")[0];
+                    let squirrel = game.named("Squirrel Token")[0];
                     game.spend(game.id(other), squirrel, None);
                     if is_offer(game.state()) {
                         game.act(GameAction::DeclineShortcut);
@@ -3799,7 +3799,7 @@ mod tests {
             let mut rites = game.ids[&(P0, "Village Rites")].clone().into_iter();
             for uses in [1, 1, 2] {
                 for id in rites.by_ref().take(uses) {
-                    let squirrel = game.named("Squirrel")[0];
+                    let squirrel = game.named("Squirrel Token")[0];
                     game.spend(id, squirrel, None);
                 }
                 assert_eq!(game.play_on(&wish, &[oak]), vec!["no"; uses]);
@@ -3828,12 +3828,12 @@ mod tests {
                     let mazirek = game.id("Mazirek, Kraul Death Priest");
                     game.until(&feeding(oak, mazirek), |_| false);
                 }
-                let held = game.named("Squirrel").len();
+                let held = game.named("Squirrel Token").len();
                 game.spend(game.id("Ashnod's Altar"), game.id("Essence Warden"), None);
                 let said = game.play_on(&wish, &[oak]);
                 assert_eq!(said.last(), Some(&"no"), "{said:?}");
                 assert!(game.state().stack.is_empty());
-                assert!(game.named("Squirrel").len() <= held + 2, "{said:?}");
+                assert!(game.named("Squirrel Token").len() <= held + 2, "{said:?}");
             }
         }
 

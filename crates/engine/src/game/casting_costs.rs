@@ -39392,7 +39392,7 @@ mod tests {
             .values()
             .filter(|obj| {
                 obj.zone == Zone::Battlefield
-                    && obj.name == "Insect"
+                    && obj.name == "Insect Token"
                     && obj
                         .card_types
                         .subtypes

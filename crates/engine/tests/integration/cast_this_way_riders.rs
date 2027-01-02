@@ -1107,7 +1107,7 @@ fn quintorius_casts_a_linked_card_and_puts_it_on_the_bottom() {
         .objects
         .values()
         .find(|object| {
-            object.is_token && object.zone == Zone::Battlefield && object.name == "Spirit"
+            object.is_token && object.zone == Zone::Battlefield && object.name == "Spirit Token"
         })
         .expect("the exile trigger created its Spirit token")
         .id;

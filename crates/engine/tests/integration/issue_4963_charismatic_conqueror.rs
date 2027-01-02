@@ -68,7 +68,7 @@ fn charismatic_conqueror_accept_prompts_entering_controller_and_taps_entrant() {
     );
     assert!(
         !runner.state().objects.values().any(|object| {
-            object.is_token && object.name == "Vampire" && object.controller == P0
+            object.is_token && object.name == "Vampire Token" && object.controller == P0
         }),
         "accepting must not execute the 'If they don't' Vampire branch"
     );
@@ -98,7 +98,7 @@ fn charismatic_conqueror_decline_keeps_entrant_untapped_and_creates_p0_vampire()
         .state()
         .objects
         .values()
-        .filter(|object| object.is_token && object.name == "Vampire")
+        .filter(|object| object.is_token && object.name == "Vampire Token")
         .collect();
     assert_eq!(vampires.len(), 1, "declining creates one Vampire token");
     assert_eq!(vampires[0].controller, P0);

@@ -8058,8 +8058,7 @@ fn apply_create_token_replacement(
                 .get(&rid.source)
                 .map(|o| o.controller)
                 .unwrap_or(owner);
-            extra.source_id = rid.source;
-            extra.controller = source_controller;
+            identify_replacement_token(state, &mut extra, rid.source, source_controller);
             // CR 614.1c: the added batch has its own entry state — it does not
             // inherit an `enter_tapped` override applied to the event's own
             // batch. CR 614.6: the appended spec carries the creating
@@ -8134,8 +8133,7 @@ fn apply_create_token_replacement(
                     .position(|candidate| token_specs_share_subtype(candidate, &spec))
                     .unwrap_or(0);
                 let mut primary_spec = specs.remove(primary_idx);
-                primary_spec.source_id = rid.source;
-                primary_spec.controller = owner;
+                identify_replacement_token(state, &mut primary_spec, rid.source, owner);
                 keep_creating_instruction_entry(
                     &spec,
                     copy.as_deref(),
@@ -8145,8 +8143,7 @@ fn apply_create_token_replacement(
                 );
 
                 for mut extra in specs {
-                    extra.source_id = rid.source;
-                    extra.controller = owner;
+                    identify_replacement_token(state, &mut extra, rid.source, owner);
                     keep_creating_instruction_entry(
                         &spec,
                         copy.as_deref(),
@@ -20495,6 +20492,24 @@ fn creating_instruction_entry_counters(
         );
     }
     counters
+}
+
+/// Completes the spec of a token that a replacement effect adds or substitutes. The parser can't know
+/// the source and controller before the replacement applies.
+///
+/// CR 111.4: the parser writes the bare subtypes for a token the effect doesn't name.
+fn identify_replacement_token(
+    state: &GameState,
+    spec: &mut TokenSpec,
+    source_id: ObjectId,
+    controller: PlayerId,
+) {
+    spec.source_id = source_id;
+    spec.controller = controller;
+    let body = &mut spec.characteristics;
+    body.display_name = state
+        .token_name_rules
+        .name(&body.display_name, &body.subtypes);
 }
 
 /// CR 614.6 + CR 109.3 + CR 122.1 + CR 122.6a + CR 506.3a + CR 508.4 +
@@ -41773,7 +41788,7 @@ mod tests {
             copy.is_none(),
             "CR 614.6 + CR 707.2: ensure_token_specs must clear the replaced copy payload"
         );
-        assert_eq!(spec.characteristics.display_name, "Treasure");
+        assert_eq!(spec.characteristics.display_name, "Treasure Token");
         assert_eq!(spec.characteristics.core_types, vec![CoreType::Artifact]);
         assert_eq!(spec.characteristics.subtypes, vec!["Treasure".to_string()]);
         assert_eq!(spec.characteristics.power, None);
@@ -41801,7 +41816,7 @@ mod tests {
             .iter()
             .map(|b| b.spec.characteristics.display_name.as_str())
             .collect();
-        assert_eq!(extra_names, vec!["Clue", "Food"]);
+        assert_eq!(extra_names, vec!["Clue Token", "Food Token"]);
         for batch in &appended {
             assert!(batch.copy.is_none());
             assert_eq!(
@@ -42504,7 +42519,7 @@ mod tests {
         );
         let tokens: Vec<_> = state.objects.values().filter(|obj| obj.is_token).collect();
         assert_eq!(tokens.len(), 1);
-        assert_eq!(tokens[0].name, "Cat");
+        assert_eq!(tokens[0].name, "Cat Token");
         assert_eq!(tokens[0].power(Reader::Outside), Some(2));
         assert_eq!(tokens[0].toughness(Reader::Outside), Some(2));
     }
@@ -47235,7 +47250,7 @@ mod departed_token_park_tests {
         );
         let p0_tokens = controlled_tokens(runner.state(), P0);
         assert_eq!(p0_tokens.len(), 1, "P0's Dragon must be delivered");
-        assert_eq!(runner.state().objects[&p0_tokens[0]].name, "Dragon");
+        assert_eq!(runner.state().objects[&p0_tokens[0]].name, "Dragon Token");
         assert!(
             matches!(wait, WaitingFor::Priority { .. }),
             "re-proposal settles to Priority, got {wait:?}"

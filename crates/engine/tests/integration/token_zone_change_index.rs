@@ -74,7 +74,7 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::GiftKind;
+use engine::types::keywords::{GiftKind, GiftToken};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -2105,7 +2105,7 @@ fn drive_s6_observed(mint_batch: bool) -> (GameRunner, SiteRun, Vec<GameEvent>, 
     // `make_gift_ability`.
     let mut ability = ResolvedAbility::new(
         Effect::GiftDelivery {
-            kind: GiftKind::Treasure,
+            kind: GiftKind::Token(GiftToken::Treasure),
         },
         Vec::new(),
         host,

@@ -583,7 +583,7 @@ fn clown_robots(runner: &GameRunner) -> usize {
         .filter(|object| object.is_token)
         .collect();
     for token in &tokens {
-        assert_eq!(token.name, "Clown Robot");
+        assert_eq!(token.name, "Clown Robot Token");
         assert_eq!(token.controller, P0);
         assert_eq!(token.power(Reader::Outside), Some(1));
         assert_eq!(token.toughness(Reader::Outside), Some(1));

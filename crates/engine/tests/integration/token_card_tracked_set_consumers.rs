@@ -88,7 +88,7 @@ fn repeat_for_count_of_revealed_cards_excludes_the_created_treasure() {
     let mut events = Vec::new();
     resolve_ability_chain(&mut state, &ability, &mut events, 0).expect("the probe resolves");
 
-    let treasures = battlefield_tokens_named(&state, "Treasure");
+    let treasures = battlefield_tokens_named(&state, "Treasure Token");
     assert_eq!(
         treasures.len(),
         1,
@@ -136,7 +136,7 @@ fn phabine_pumps_once_per_nonland_card_not_per_citizen() {
     runner.advance_to_combat();
     runner.advance_until_stack_empty();
 
-    let citizens = battlefield_tokens_named(runner.state(), "Citizen");
+    let citizens = battlefield_tokens_named(runner.state(), "Citizen Token");
     assert_eq!(
         citizens.len(),
         2,
@@ -176,7 +176,7 @@ fn resolve_combat_damage_trigger(runner: &mut GameRunner) {
             }
             WaitingFor::Priority { .. }
                 if runner.state().stack.is_empty()
-                    && !battlefield_tokens_named(runner.state(), "Treasure").is_empty() =>
+                    && !battlefield_tokens_named(runner.state(), "Treasure Token").is_empty() =>
             {
                 return;
             }
@@ -230,7 +230,7 @@ fn kamachal_grants_the_exiled_card_and_not_the_treasure() {
         has_cast_grant(state, exiled),
         "reach guard: the exiled card may be cast this turn"
     );
-    let treasures = battlefield_tokens_named(state, "Treasure");
+    let treasures = battlefield_tokens_named(state, "Treasure Token");
     assert_eq!(
         treasures.len(),
         1,
@@ -274,7 +274,7 @@ fn an_empty_mill_still_keeps_a_later_treasure_out_of_those_cards() {
         let mut events = Vec::new();
         resolve_ability_chain(&mut state, &ability, &mut events, 0).expect("the probe resolves");
 
-        let treasures = battlefield_tokens_named(&state, "Treasure");
+        let treasures = battlefield_tokens_named(&state, "Treasure Token");
         assert_eq!(treasures.len(), 1, "reach guard: the Treasure is created");
         for id in &milled {
             assert_eq!(

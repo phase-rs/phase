@@ -294,7 +294,7 @@ fn accept_cat_branch_creates_cat_instead_of_copy() {
     let cats: Vec<ObjectId> = tokens
         .iter()
         .copied()
-        .filter(|id| state.objects[id].name == "Cat")
+        .filter(|id| state.objects[id].name == "Cat Token")
         .collect();
     assert_eq!(cats.len(), 1, "Jinnie Fay creates one Cat: {tokens:?}");
     let soldiers = tokens

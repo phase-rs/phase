@@ -96,6 +96,10 @@ static OFFER_STATE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
 /// The dump's offer, re-reached live: the save stands at P0's priority, and one more real Sprout
 /// Swarm cycle (buyback, convoking an untapped Saproling) brings the offer with its period.
 pub(crate) fn offer_state() -> GameState {
+    recast_to_offer(saved_before_offer())
+}
+
+fn saved_before_offer() -> GameState {
     let state: GameState = serde_json::from_str(&OFFER_STATE)
         .expect("the real 4p offer dump must deserialize into the current GameState");
     assert!(
@@ -103,7 +107,16 @@ pub(crate) fn offer_state() -> GameState {
         "the save stands at P0's priority, got {:?}",
         state.waiting_for
     );
-    recast_to_offer(state)
+    state
+}
+
+/// The save as production loads it. Its Saprolings take today's name, "Saproling Token" (CR 111.4), so
+/// they are of the class that a take makes.
+fn loaded_before_offer() -> GameState {
+    serde_json::from_str::<engine::types::game_state::PersistedGameState>(&OFFER_STATE)
+        .expect("the save reads")
+        .into_game_state()
+        .expect("the save loads")
 }
 
 /// One real Sprout Swarm cycle (buyback, convoking P0's lowest untapped Saproling), back to P0's
@@ -114,10 +127,11 @@ fn recast_to_offer(state: GameState) -> GameState {
         .iter()
         .copied()
         .filter(|id| {
-            state
-                .objects
-                .get(id)
-                .is_some_and(|o| o.name == "Saproling" && o.controller == P0 && !o.tapped)
+            state.objects.get(id).is_some_and(|o| {
+                o.card_types.subtypes.iter().any(|s| s == "Saproling")
+                    && o.controller == P0
+                    && !o.tapped
+            })
         })
         .min_by_key(|id| id.0)
         .expect("an untapped Saproling to convoke");
@@ -158,7 +172,12 @@ fn count_battlefield_saprolings(state: &GameState) -> usize {
     state
         .battlefield
         .iter()
-        .filter(|id| state.objects.get(id).is_some_and(|o| o.name == "Saproling"))
+        .filter(|id| {
+            state
+                .objects
+                .get(id)
+                .is_some_and(|o| o.card_types.subtypes.iter().any(|s| s == "Saproling"))
+        })
         .count()
 }
 
@@ -174,7 +193,7 @@ fn p0_tapped_vanilla_saprolings(state: &GameState) -> BTreeSet<ObjectId> {
             state.objects.get(id).is_some_and(|o| {
                 o.controller == P0
                     && o.tapped
-                    && o.name == "Saproling"
+                    && o.card_types.subtypes.iter().any(|s| s == "Saproling")
                     && o.counters(Reader::Outside).is_empty()
                     && o.damage_marked(Reader::Outside) == 0
             })
@@ -214,7 +233,7 @@ fn drive_all_accept_n(state: &mut GameState, n: u32) {
 
 #[test]
 fn real_4p_object_growth_accept_writes_infinite_pile() {
-    let mut state = offer_state();
+    let mut state = recast_to_offer(loaded_before_offer());
 
     // Precondition: the loaded state IS the real object-growth offer, recast context intact.
     assert!(
@@ -545,7 +564,7 @@ fn create_saproling(state: &mut GameState, owner: PlayerId) -> ObjectId {
         state,
         card_id,
         owner,
-        "Saproling".to_string(),
+        "Saproling Token".to_string(),
         Zone::Battlefield,
     );
     let o = state.objects.get_mut(&id).unwrap();
@@ -706,11 +725,11 @@ fn build_fresh_4p_cast_offer_accept_writes_infinite_pile() {
         .iter()
         .copied()
         .filter(|id| {
-            runner
-                .state()
-                .objects
-                .get(id)
-                .is_some_and(|o| o.controller == P0 && !o.tapped && o.name == "Saproling")
+            runner.state().objects.get(id).is_some_and(|o| {
+                o.controller == P0
+                    && !o.tapped
+                    && o.card_types.subtypes.iter().any(|s| s == "Saproling")
+            })
         })
         .collect();
     assert!(
@@ -833,10 +852,9 @@ fn p0_saproling_ids(state: &GameState) -> BTreeSet<ObjectId> {
         .iter()
         .copied()
         .filter(|id| {
-            state
-                .objects
-                .get(id)
-                .is_some_and(|o| o.controller == P0 && o.name == "Saproling")
+            state.objects.get(id).is_some_and(|o| {
+                o.controller == P0 && o.card_types.subtypes.iter().any(|s| s == "Saproling")
+            })
         })
         .collect()
 }
@@ -932,10 +950,11 @@ fn p0_untapped_saprolings(state: &GameState) -> BTreeSet<ObjectId> {
         .iter()
         .copied()
         .filter(|id| {
-            state
-                .objects
-                .get(id)
-                .is_some_and(|o| o.controller == P0 && !o.tapped && o.name == "Saproling")
+            state.objects.get(id).is_some_and(|o| {
+                o.controller == P0
+                    && !o.tapped
+                    && o.card_types.subtypes.iter().any(|s| s == "Saproling")
+            })
         })
         .collect()
 }

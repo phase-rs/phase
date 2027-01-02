@@ -20593,7 +20593,10 @@ pub(crate) mod cannonade_flood {
             .battlefield
             .iter()
             .copied()
-            .filter(|id| state.objects[id].name == "Saproling")
+            .filter(|id| {
+                let subtypes = &state.objects[id].card_types.subtypes;
+                subtypes.iter().any(|s| s == "Saproling")
+            })
             .collect()
     }
 

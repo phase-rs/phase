@@ -452,7 +452,7 @@ fn robots(state: &GameState) -> usize {
         .iter()
         .filter(|id| {
             let object = &state.objects[id];
-            object.is_token && object.name == "Robot" && object.controller == P0
+            object.is_token && object.name == "Robot Token" && object.controller == P0
         })
         .count()
 }
@@ -3024,7 +3024,7 @@ fn sprout_swarm_scenario_with_drain(
     extra(&mut scenario);
     let mut fodder = Vec::new();
     for _ in 0..n_fodder {
-        fodder.push(scenario.add_creature(P0, "Saproling", 1, 1).id());
+        fodder.push(scenario.add_creature(P0, "Saproling Token", 1, 1).id());
     }
     let sprout = {
         let mut b =
@@ -3055,7 +3055,12 @@ fn saproling_count(state: &GameState) -> usize {
     state
         .battlefield
         .iter()
-        .filter(|id| state.objects.get(id).is_some_and(|o| o.name == "Saproling"))
+        .filter(|id| {
+            state
+                .objects
+                .get(id)
+                .is_some_and(|o| o.name == "Saproling Token")
+        })
         .count()
 }
 
@@ -3234,7 +3239,7 @@ fn a_take_that_fires_a_trigger_with_an_effect_conditional_keeps_performing_it() 
         state
             .battlefield
             .iter()
-            .filter(|id| state.objects[id].name == "Elemental")
+            .filter(|id| state.objects[id].name == "Elemental Token")
             .count()
     };
     let (offer, taken, records) = sprout_swarm_take_of_twelve(|scenario| {
@@ -3363,7 +3368,7 @@ fn growing_class_observer_outside_the_battlefield(
         .id();
     let mut fodder = Vec::new();
     for _ in 0..4 {
-        fodder.push(scenario.add_creature(P0, "Saproling", 1, 1).id());
+        fodder.push(scenario.add_creature(P0, "Saproling Token", 1, 1).id());
     }
     let sprout = {
         let mut b =
@@ -3660,7 +3665,7 @@ fn object_growth_no_affinity_does_not_offer() {
     scenario.at_phase(Phase::PreCombatMain);
     let mut fodder = Vec::new();
     for _ in 0..4 {
-        fodder.push(scenario.add_creature(P0, "Saproling", 1, 1).id());
+        fodder.push(scenario.add_creature(P0, "Saproling Token", 1, 1).id());
     }
     let sprout = {
         let mut b =
@@ -3748,7 +3753,7 @@ fn sprout_swarm_scenario_with_murder(
         .id();
     let mut fodder = Vec::new();
     for _ in 0..n_fodder {
-        fodder.push(scenario.add_creature(P0, "Saproling", 1, 1).id());
+        fodder.push(scenario.add_creature(P0, "Saproling Token", 1, 1).id());
     }
     let sprout = {
         let mut b =
@@ -4184,7 +4189,7 @@ fn sprout_shell_scenario(body: &str) -> (GameRunner, ObjectId, Vec<ObjectId>) {
     );
     let mut fodder = Vec::new();
     for _ in 0..4 {
-        fodder.push(scenario.add_creature(P0, "Saproling", 1, 1).id());
+        fodder.push(scenario.add_creature(P0, "Saproling Token", 1, 1).id());
     }
     let sprout = {
         let mut b = scenario.add_spell_to_hand_from_oracle(P0, "Sprout Swarm", true, &oracle);
@@ -5356,7 +5361,7 @@ fn object_growth_with_bystander_at(
         .id();
     let mut fodder = Vec::new();
     for _ in 0..4 {
-        fodder.push(scenario.add_creature(P0, "Saproling", 1, 1).id());
+        fodder.push(scenario.add_creature(P0, "Saproling Token", 1, 1).id());
     }
     let sprout = {
         let mut b =
@@ -6823,7 +6828,7 @@ fn witherbloom_lumaret_4p_offers_with_opponent_utility_lands() {
     );
     let fodder = state.objects.get(&X1_FODDER).expect("fodder present");
     assert!(
-        fodder.name == "Saproling" && fodder.controller == P0 && !fodder.tapped,
+        fodder.name == "Saproling Token" && fodder.controller == P0 && !fodder.tapped,
         "fixture precondition: an untapped P0 Saproling to convoke"
     );
     // The X1 class is really present: opponents control battlefield permanents.
@@ -7499,7 +7504,7 @@ fn treasure_sacrifice_take_history_work_is_flat_per_cycle() {
                 .battlefield
                 .iter()
                 .copied()
-                .find(|id| state.objects[id].name == "Treasure" && !state.objects[id].tapped)
+                .find(|id| state.objects[id].name == "Treasure Token" && !state.objects[id].tapped)
                 .expect("an untapped Treasure to sacrifice");
             let index = ability(state, treasure, true);
             activate(&mut runner, treasure, index);
@@ -13761,7 +13766,7 @@ fn decline_and_recast_sprout(runner: &mut GameRunner) {
         .battlefield
         .iter()
         .copied()
-        .find(|id| state.objects[id].name == "Saproling" && !state.objects[id].tapped)
+        .find(|id| state.objects[id].name == "Saproling Token" && !state.objects[id].tapped)
         .expect("an untapped Saproling");
     runner
         .cast(card)

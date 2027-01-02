@@ -10173,6 +10173,11 @@ pub(crate) fn apply_pending_spell_resolution(
             .additional_cost_payments
             .clone_from(&ctx.additional_cost_payments);
         stamp.convoked_creatures.clone_from(&ctx.convoked_creatures);
+        // CR 607.2i: a spell that entered as a copy after the pause has already lost its
+        // promised gift; `ctx` still holds the payment. A promised gift always has a recipient.
+        if stamp.gift_recipient.is_none() {
+            stamp.forget_gift_promise();
+        }
     });
     if let Some(obj) = state.objects.get_mut(&ctx.object_id) {
         crate::database::synthesis::ensure_paid_offspring_etb_copy_triggers(obj);
@@ -12708,7 +12713,7 @@ mod tests {
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
-                display_name: "Soldier".to_string(),
+                display_name: "Soldier Token".to_string(),
                 power: Some(2),
                 toughness: Some(2),
                 loyalty: None,
@@ -12767,7 +12772,7 @@ mod tests {
         // through the replacement pipeline.
         let token = &state.objects[&token_id];
         assert!(token.is_token, "created object must be marked as a token");
-        assert_eq!(token.name, "Soldier");
+        assert_eq!(token.name, "Soldier Token");
         assert_eq!(token.power(Reader::Outside), Some(2));
         assert_eq!(token.toughness(Reader::Outside), Some(2));
         assert!(token.card_types.core_types.contains(&CoreType::Creature));
@@ -12933,7 +12938,7 @@ mod tests {
             "the replacement must create exactly the chosen substitute token"
         );
         let token = &state.objects[&new_ids[0]];
-        assert_eq!(token.name, "Dog");
+        assert_eq!(token.name, "Dog Token");
         assert!(
             token.card_types.subtypes.iter().any(|s| s == "Dog"),
             "chosen branch token must be the Dog substitute"

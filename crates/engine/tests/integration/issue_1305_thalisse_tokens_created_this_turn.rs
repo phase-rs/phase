@@ -17,7 +17,7 @@ fn count_spirit_tokens(runner: &engine::game::scenario::GameRunner) -> usize {
         .filter(|obj| {
             obj.zone == engine::types::zones::Zone::Battlefield
                 && obj.is_token
-                && obj.name.eq_ignore_ascii_case("Spirit")
+                && obj.name.eq_ignore_ascii_case("Spirit Token")
         })
         .count()
 }

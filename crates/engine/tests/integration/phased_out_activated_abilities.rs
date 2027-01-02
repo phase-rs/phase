@@ -99,7 +99,7 @@ fn loyalty(runner: &GameRunner, id: ObjectId) -> Option<u32> {
 
 fn beasts(runner: &GameRunner) -> usize {
     let names = runner.battlefield_names();
-    names.iter().filter(|name| *name == "Beast").count()
+    names.iter().filter(|name| *name == "Beast Token").count()
 }
 
 #[test]

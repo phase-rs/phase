@@ -26,8 +26,8 @@ use crate::types::ability::{
 use crate::types::keywords::{
     normalize_bands_with_other_quality, BloodthirstValue, BuybackCost, CompanionCondition,
     CyclingCost, DisguiseCost, EmbalmCost, EmergeCost, EntwineCost, EscapeCost, EternalizeCost,
-    FlashbackCost, Keyword, ProtectionTarget, ReplicateCost, ReplicateEnergy, SuspendCount,
-    WardCost,
+    FlashbackCost, GiftKind, GiftToken, Keyword, ProtectionTarget, ReplicateCost, ReplicateEnergy,
+    SuspendCount, WardCost,
 };
 use crate::types::mana::{ManaCost, ManaCostShard};
 use crate::types::text_grammar::{
@@ -1741,6 +1741,33 @@ fn split_typecycling_card_type_phrase(text: &str) -> Option<(&str, &str)> {
     parse_typecycling_card_type_phrase(type_words).map(|_| (type_words, after_cycling))
 }
 
+/// CR 702.174d-i: the [something] of a printed "Gift a [something]" line, with
+/// the article it is printed with.
+fn parse_gift_kind(input: &str) -> OracleResult<'_, GiftKind> {
+    terminated(
+        alt((
+            preceded(
+                tag("an "),
+                alt((
+                    value(GiftKind::ExtraTurn, tag("extra turn")),
+                    value(GiftKind::Token(GiftToken::Octopus), tag("octopus")),
+                )),
+            ),
+            preceded(
+                tag("a "),
+                alt((
+                    value(GiftKind::Card, tag("card")),
+                    value(GiftKind::Token(GiftToken::Treasure), tag("treasure")),
+                    value(GiftKind::Token(GiftToken::Food), tag("food")),
+                    value(GiftKind::Token(GiftToken::TappedFish), tag("tapped fish")),
+                )),
+            ),
+        )),
+        not(alphanumeric1),
+    )
+    .parse(input)
+}
+
 pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
     use crate::types::keywords::PartnerType;
 
@@ -2186,45 +2213,13 @@ pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
         }
     }
 
-    // CR 702.174g: "Gift an extra turn". The article is part of the printed form
-    // and this kind takes "an", so the "gift a " scan below never saw it: the
-    // outer keyword scan then fell back to the bare `Gift` form, which defaults
-    // to `Card`, and Perch Protection promised a card draw instead of a turn
-    // (#7286).
-    //
-    // A separate scan rather than an `alt` over both articles, because an
-    // unknown "gift an [something]" must keep falling THROUGH to the outer scan
-    // exactly as it does today. CR 702.174i's Octopus is the live case
-    // (Octomancer, #5975) and has no `GiftKind` yet; folding it into the block
-    // below would change its parse in a card this change has no business
-    // touching. Left untyped here, the line is picked up by
-    // `parse_untyped_gift_declaration` (called from the oracle line loop before
-    // the spell/permanent catch-alls) as a `Keyword::Unknown` gap marker, and the
-    // keyword merge drops MTGJSON's bare Gift rather than default it to `Card`
-    // (`merge_extracted_keywords`).
-    if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("gift an ").parse(text) {
-        use crate::types::keywords::GiftKind;
-        if let Ok((remainder, _)) = terminated(
-            tag::<_, _, OracleError<'_>>("extra turn"),
-            not(alphanumeric1),
-        )
-        .parse(rest)
-        {
-            return Some((Keyword::Gift(GiftKind::ExtraTurn), remainder));
-        }
-    }
-
-    // Gift keyword: "gift a card", "gift a treasure", "gift a food", "gift a tapped fish"
-    if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("gift a ").parse(text) {
-        use crate::types::keywords::GiftKind;
-        let kind = match rest.trim() {
-            "card" => GiftKind::Card,
-            "treasure" => GiftKind::Treasure,
-            "food" => GiftKind::Food,
-            "tapped fish" => GiftKind::TappedFish,
-            _ => return None,
-        };
-        return Some((Keyword::Gift(kind), ""));
+    // CR 702.174a: "Gift a [something]". An unknown [something] yields no keyword
+    // here; `parse_untyped_gift_declaration` then records the line as a
+    // `Keyword::Unknown` gap marker, and `merge_extracted_keywords` drops MTGJSON's
+    // bare Gift rather than default it to `Card`.
+    if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("gift ").parse(text) {
+        let (remainder, kind) = parse_gift_kind(rest).ok()?;
+        return Some((Keyword::Gift(kind), remainder));
     }
 
     // CR 702.49d: Commander ninjutsu — multi-word keyword name (like "level up").
@@ -2764,7 +2759,7 @@ pub(crate) fn is_splice_declaration(line: &str) -> bool {
 }
 
 /// CR 702.174a: a printed "Gift a/an [something]" line whose [something] the router
-/// cannot type (`GiftKind` has no "Octopus", CR 702.174i, or "Rhystic Study").
+/// cannot type (`GiftKind` has no "Rhystic Study").
 /// Returns `Keyword::Unknown` carrying the printed line, so the declaration stays a
 /// coverage gap without becoming a spell instruction.
 pub(crate) fn parse_untyped_gift_declaration(line: &str) -> Option<Keyword> {
@@ -5121,89 +5116,84 @@ mod tests {
 
     #[test]
     fn parse_granted_keyword_fragment_gift_a_card() {
-        use crate::types::keywords::GiftKind;
         let kw = parse_granted_keyword_fragment("gift a card").unwrap();
         assert_eq!(kw, Keyword::Gift(GiftKind::Card));
     }
 
     #[test]
     fn parse_granted_keyword_fragment_gift_a_treasure() {
-        use crate::types::keywords::GiftKind;
         let kw = parse_granted_keyword_fragment("gift a treasure").unwrap();
-        assert_eq!(kw, Keyword::Gift(GiftKind::Treasure));
+        assert_eq!(kw, Keyword::Gift(GiftKind::Token(GiftToken::Treasure)));
     }
 
     #[test]
     fn parse_granted_keyword_fragment_gift_a_food() {
-        use crate::types::keywords::GiftKind;
         let kw = parse_granted_keyword_fragment("gift a food").unwrap();
-        assert_eq!(kw, Keyword::Gift(GiftKind::Food));
+        assert_eq!(kw, Keyword::Gift(GiftKind::Token(GiftToken::Food)));
     }
 
     #[test]
     fn parse_granted_keyword_fragment_gift_a_tapped_fish() {
-        use crate::types::keywords::GiftKind;
         let kw = parse_granted_keyword_fragment("gift a tapped fish").unwrap();
-        assert_eq!(kw, Keyword::Gift(GiftKind::TappedFish));
+        assert_eq!(kw, Keyword::Gift(GiftKind::Token(GiftToken::TappedFish)));
     }
 
-    /// CR 702.174g: the article is part of the printed form and this is the one
-    /// kind that takes "an". Matching only "gift a " dropped it, and the outer
-    /// scan fell back to the bare `Gift` form, which defaults to `Card` — Perch
-    /// Protection promised a card draw instead of a turn (#7286).
+    /// CR 702.174g: this kind is printed with "an". Matching only "gift a "
+    /// dropped it to the bare `Gift` form, which defaults to `Card` (#7286).
     #[test]
     fn parse_granted_keyword_fragment_gift_an_extra_turn() {
-        use crate::types::keywords::GiftKind;
         let kw = parse_granted_keyword_fragment("gift an extra turn").unwrap();
         assert_eq!(kw, Keyword::Gift(GiftKind::ExtraTurn));
     }
 
+    /// CR 702.174i: the token gift printed with "an". A longer word, the wrong
+    /// article and an unknown [something] type nothing.
     #[test]
-    fn router_gift_an_extra_turn_preserves_the_tail() {
-        use crate::types::keywords::GiftKind;
-
-        assert!(matches!(
-            parse_router_keyword_line("Gift an extra turn.").and_then(|routed| routed.keyword),
-            Some(Keyword::Gift(GiftKind::ExtraTurn))
-        ));
-        assert!(
-            parse_router_keyword_line("Gift an extra turn if you control a Bird").is_none(),
-            "a semantic suffix must remain unconsumed so the strict router declines the line"
-        );
+    fn parse_granted_keyword_fragment_gift_an_octopus() {
+        let kw = parse_granted_keyword_fragment("gift an octopus").unwrap();
+        assert_eq!(kw, Keyword::Gift(GiftKind::Token(GiftToken::Octopus)));
+        for untyped in ["gift an octopuses", "gift a octopus", "gift an elephant"] {
+            assert_eq!(parse_granted_keyword_fragment(untyped), None, "{untyped}");
+        }
     }
 
-    /// The other "an" form, CR 702.174i's Octopus, has no `GiftKind` yet
-    /// (Octomancer, #5975). It must keep falling THROUGH the new scan to the
-    /// same answer it gave before, so this change touches exactly one card.
+    /// The tail after the gift's name is returned, not dropped, for both articles:
+    /// a final period is permitted and a semantic suffix declines the line.
     #[test]
-    fn parse_granted_keyword_fragment_gift_an_octopus_is_unchanged() {
-        assert_eq!(parse_granted_keyword_fragment("gift an octopus"), None);
+    fn router_gift_lines_keep_their_tail() {
+        for (line, kind) in [
+            ("Gift an extra turn", GiftKind::ExtraTurn),
+            ("Gift an Octopus", GiftKind::Token(GiftToken::Octopus)),
+            ("Gift a tapped Fish", GiftKind::Token(GiftToken::TappedFish)),
+        ] {
+            assert_eq!(
+                parse_router_keyword_line(&format!("{line}.")).and_then(|routed| routed.keyword),
+                Some(Keyword::Gift(kind)),
+                "{line}"
+            );
+            assert!(
+                parse_router_keyword_line(&format!("{line} if you control a Bird")).is_none(),
+                "{line}: a semantic suffix must decline the line"
+            );
+        }
     }
 
     /// CR 702.174a: a printed "Gift a/an [something]" line the router cannot type
     /// becomes a `Keyword::Unknown` carrying the printed line (reminder text
-    /// stripped): Archival Whorl's "Gift a Rhystic Study" and Octomancer's "Gift an
-    /// Octopus (...)". A line the router types keeps its typed route, and a
-    /// non-gift line is never captured.
+    /// stripped): Archival Whorl's "Gift a Rhystic Study". A line the router types
+    /// keeps its typed route, and a non-gift line is never captured.
     #[test]
     fn parse_untyped_gift_declaration_captures_only_untyped_gift_lines() {
         assert_eq!(
             parse_untyped_gift_declaration("Gift a Rhystic Study"),
             Some(Keyword::Unknown("Gift a Rhystic Study".to_string()))
         );
-        assert_eq!(
-            parse_untyped_gift_declaration(
-                "Gift an Octopus (You may promise an opponent a gift as you cast this \
-                 spell. If you do, when it enters, they create an 8/8 blue Octopus \
-                 creature token.)"
-            ),
-            Some(Keyword::Unknown("Gift an Octopus".to_string()))
-        );
         for typed in [
             "Gift a card (You may promise an opponent a gift as you cast this spell. If you do, they draw a card before its other effects.)",
             "Gift a Treasure",
             "Gift a tapped Fish",
             "Gift an extra turn",
+            "Gift an Octopus (You may promise an opponent a gift as you cast this spell. If you do, when it enters, they create an 8/8 blue Octopus creature token.)",
         ] {
             assert_eq!(
                 parse_untyped_gift_declaration(typed),

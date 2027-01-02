@@ -1885,7 +1885,7 @@ fn spellskite_between_two_treasures() -> (GameRunner, ObjectId, ObjectId, [Objec
         r.state().phase == Phase::PostCombatMain
             && matches!(r.state().waiting_for, WaitingFor::Priority { player: P0 })
     });
-    let treasures = on_battlefield(&r, "Treasure");
+    let treasures = on_battlefield(&r, "Treasure Token");
     assert_eq!(treasures.len(), 4, "one Treasure for each player");
     let of = |player| {
         *treasures
@@ -1930,7 +1930,7 @@ fn spellskites_controller_chooses_which_treasure_it_replaces() {
                 StackResolutionOutcome::Resolved
             );
             assert_eq!(zone_of(&r, spellskite), Zone::Hand);
-            let left = on_battlefield(&r, "Treasure");
+            let left = on_battlefield(&r, "Treasure Token");
             assert!(left.contains(&treasures[chosen]), "P3 chose to replace it");
             assert!(
                 !left.contains(&treasures[1 - chosen]),
@@ -2030,7 +2030,7 @@ fn conceding_during_spellskites_choice_asks_again() {
         StackResolutionOutcome::Resolved
     );
     assert_eq!(zone_of(&r, spellskite), Zone::Hand);
-    assert!(on_battlefield(&r, "Treasure").contains(&p2_treasure));
+    assert!(on_battlefield(&r, "Treasure Token").contains(&p2_treasure));
 
     let (mut r, ability, _, treasures) = spellskite_between_two_treasures();
     r.act(GameAction::Concede { player_id: P3 })
@@ -3101,7 +3101,7 @@ fn theorist_plus_one_creates_a_blue_illusion() {
     activate_loyalty(&mut r, theorist, 1, &[]);
     settle(&mut r, &[]);
     assert_eq!(loyalty(&r, theorist), Some(4));
-    let illusions = on_battlefield(&r, "Illusion");
+    let illusions = on_battlefield(&r, "Illusion Token");
     assert_eq!(illusions.len(), 1, "one token");
     let token = &r.state().objects[&illusions[0]];
     assert!(token.is_token);
@@ -3147,7 +3147,7 @@ fn theorist_minus_six_counts_the_hand_after_drawing() {
         "nine held, three drawn"
     );
     assert_eq!(power_toughness(&r, seat.mine), (14, 14));
-    let illusions = on_battlefield(&r, "Illusion");
+    let illusions = on_battlefield(&r, "Illusion Token");
     assert_eq!(illusions.len(), 3, "one per [+1]");
     for illusion in illusions {
         assert_eq!(power_toughness(&r, illusion), (13, 13));

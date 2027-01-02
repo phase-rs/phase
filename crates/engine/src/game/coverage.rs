@@ -57,7 +57,9 @@ use crate::types::card_type::{CoreType, SubtypeSet};
 use crate::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::events::ActivatedAbilityKind;
-use crate::types::keywords::{protection_card_type_is_satisfiable, Keyword, ProtectionTarget};
+use crate::types::keywords::{
+    protection_card_type_is_satisfiable, GiftKind, Keyword, ProtectionTarget,
+};
 use crate::types::mana::{CouldProduceMeasure, ManaColor, ManaCost, ManaCostShard, ManaSpellGrant};
 use crate::types::phase::Phase;
 use crate::types::replacements::ReplacementEvent;
@@ -5080,7 +5082,11 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             d.push(("filter".into(), fmt_target(filter)));
         }
         Effect::GiftDelivery { kind } => {
-            d.push(("gift".into(), format!("{kind:?}")));
+            let gift = match kind {
+                GiftKind::Token(token) => format!("{token:?}"),
+                GiftKind::Card | GiftKind::ExtraTurn => format!("{kind:?}"),
+            };
+            d.push(("gift".into(), gift));
         }
         Effect::SetDayNight { to } => {
             d.push(("to".into(), format!("{to:?}")));
@@ -8772,7 +8778,7 @@ pub fn analyze_coverage(card_db: &CardDatabase) -> CoverageSummary {
 
 /// Coverage-tooling detail (not a game rule): an unrecognized face keyword
 /// (`Keyword::Unknown`) is the parser's gap marker, e.g. the untyped
-/// `Gift an Octopus` declaration (CR 702.174i), which is carried as a keyword
+/// `Gift a Rhystic Study` declaration, which is carried as a keyword
 /// so it stays out of the executable spell chain. It counts as an unimplemented
 /// part so precon playability cannot read such a card as supported.
 ///
@@ -17177,6 +17183,7 @@ pub fn format_semantic_audit_markdown(summary: &SemanticAuditSummary) -> String 
 
 #[cfg(test)]
 mod tests {
+    use crate::types::keywords::GiftToken;
     #[test]
     fn named_mana_spent_metric_round_trips_and_renders() {
         use crate::types::ability::{CastManaObjectScope, CastManaSpentMetric};
@@ -17238,6 +17245,22 @@ mod tests {
                 ("holder".to_owned(), "player".to_owned()),
             ],
         );
+    }
+
+    /// A token gift prints the token's own name, not the `Token(..)` wrapper.
+    #[test]
+    fn gift_details_name_the_gift() {
+        for (kind, name) in [
+            (GiftKind::Card, "Card"),
+            (GiftKind::ExtraTurn, "ExtraTurn"),
+            (GiftKind::Token(GiftToken::TappedFish), "TappedFish"),
+            (GiftKind::Token(GiftToken::Octopus), "Octopus"),
+        ] {
+            assert_eq!(
+                effect_details(&Effect::GiftDelivery { kind }),
+                [("gift".to_owned(), name.to_owned())]
+            );
+        }
     }
 
     /// CR 115.10a + CR 702.26a: `effect_details` reports Single-scope

@@ -243,7 +243,9 @@ fn warrior_mobilize_mutates_attackers_before_imperial_trigger_resolves() {
         .state()
         .objects
         .values()
-        .filter(|object| object.controller == P0 && object.is_token && object.name == "Warrior")
+        .filter(|object| {
+            object.controller == P0 && object.is_token && object.name == "Warrior Token"
+        })
         .map(|object| object.id)
         .collect();
     assert_eq!(

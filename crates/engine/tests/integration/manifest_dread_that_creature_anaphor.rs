@@ -506,7 +506,7 @@ fn auxiliary_boosters_equips_the_robot_it_created() {
 
     let created = tokens(&runner);
     assert_eq!(created.len(), 1);
-    assert_eq!(runner.state().objects[&created[0]].name, "Robot");
+    assert_eq!(runner.state().objects[&created[0]].name, "Robot Token");
     assert_eq!(host_of(&runner, boosters), Some(created[0]));
 }
 
@@ -521,7 +521,7 @@ fn frying_pan_equips_the_halfling_not_the_food() {
 
     assert_eq!(tokens(&runner).len(), 2);
     let host = host_of(&runner, pan).expect("the Pan equips a token");
-    assert_eq!(runner.state().objects[&host].name, "Halfling");
+    assert_eq!(runner.state().objects[&host].name, "Halfling Token");
 }
 
 /// CR 603.6c + CR 608.2c: Nim Deathmantle returns the dead creature and equips it.

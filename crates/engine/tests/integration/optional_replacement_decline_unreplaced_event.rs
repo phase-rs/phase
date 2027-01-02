@@ -1179,7 +1179,7 @@ fn jinnie_accepted_on_hullbreachers_treasures_keeps_the_draw_instruction() {
     );
     let tokens = p0_tokens(&runner);
     assert!(
-        !tokens.iter().any(|token| token.name == "Treasure"),
+        !tokens.iter().any(|token| has_subtype(token, "Treasure")),
         "no Treasure survives: each is replaced by a Cat"
     );
     let cats: Vec<ObjectId> = tokens

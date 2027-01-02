@@ -131,6 +131,7 @@ fn assert_predefined_noncreature_artifact_token(token: &GameObject, expected_sub
         vec![expected_subtype.to_string()],
         "CR 111.10: {expected_subtype} must have only its predefined subtype"
     );
+    assert_eq!(token.name, format!("{expected_subtype} Token"), "CR 111.4");
     assert_eq!(token.power(Reader::Outside), None);
     assert_eq!(token.toughness(Reader::Outside), None);
     assert!(

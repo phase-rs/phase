@@ -36,12 +36,16 @@ pub fn resolve(
     let controller = ability.controller;
     let n = resolve_quantity_with_targets(state, &count_expr, ability).max(0) as u32;
 
+    // CR 111.4: the instruction gives the token no name.
+    let subtypes = vec!["Incubator".to_string()];
+    let name = state.token_name_rules.name("", &subtypes);
+
     // CR 701.53a: Create an Incubator token on the battlefield.
     let obj_id = zones::create_object(
         state,
         CardId(0),
         controller,
-        "Incubator".to_string(),
+        name.clone(),
         Zone::Battlefield,
     );
 
@@ -56,8 +60,9 @@ pub fn resolve(
         obj.card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Artifact],
-            subtypes: vec!["Incubator".to_string()],
+            subtypes,
         };
+        obj.base_name = name;
         obj.base_card_types = obj.card_types.clone();
         obj.color = vec![];
         obj.base_color = vec![];
@@ -185,7 +190,7 @@ mod tests {
             .battlefield
             .iter()
             .copied()
-            .find(|id| state.objects[id].name == "Incubator")
+            .find(|id| state.objects[id].name == "Incubator Token")
             .expect("setup creates an Incubator");
         crate::game::transform::transform_permanent(
             &mut state,
@@ -248,7 +253,7 @@ mod tests {
             .battlefield
             .iter()
             .filter_map(|id| state.objects.get(id))
-            .find(|object| object.name == "Incubator")
+            .find(|object| object.name == "Incubator Token")
             .expect("Sunfall creates an Incubator");
         assert_eq!(
             incubator
@@ -471,7 +476,7 @@ mod tests {
         assert!(inc.card_types.core_types.contains(&CoreType::Artifact));
         assert!(!inc.card_types.core_types.contains(&CoreType::Creature));
         assert!(inc.color.is_empty()); // colorless
-        assert_eq!(inc.name, "Incubator");
+        assert_eq!(inc.name, "Incubator Token");
         // 3 +1/+1 counters
         assert_eq!(
             inc.counters(Reader::Outside)

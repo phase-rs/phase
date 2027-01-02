@@ -552,7 +552,7 @@ fn laezel_wrathful_etb_creates_two_soldier_tokens() {
         "Wrathful must have resolved onto the battlefield"
     );
     assert_eq!(
-        tokens_named(&runner, "Soldier"),
+        tokens_named(&runner, "Soldier Token"),
         2,
         "the enters half must still create two 1/1 white Soldier tokens"
     );
@@ -583,7 +583,7 @@ fn laezel_wrathful_specialize_fires_the_specializes_trigger() {
         "the specialize face must be installed"
     );
     assert_eq!(
-        tokens_named(&board.runner, "Soldier"),
+        tokens_named(&board.runner, "Soldier Token"),
         2,
         "the specializes half must create two 1/1 white Soldier tokens"
     );

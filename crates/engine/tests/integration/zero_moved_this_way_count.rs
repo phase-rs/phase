@@ -172,7 +172,7 @@ fn myr_incubator_finding_nothing_moves_nothing_and_creates_no_myr() {
         "P1's artifact stays in P1's library"
     );
     assert!(change_zone_resolved_empty(&events, incubator));
-    assert_eq!(tokens_named(&runner, "Myr"), 0);
+    assert_eq!(tokens_named(&runner, "Myr Token"), 0);
     assert_eq!(runner.state().last_effect_count, Some(0));
     assert!(!runner.state().cost_payment_failed_flag);
 }
@@ -190,7 +190,7 @@ fn myr_incubator_exiles_the_found_artifact_and_creates_that_many_myr() {
 
     incubate(&mut runner, incubator);
     assert_eq!(runner.state().objects[&found].zone, Zone::Exile);
-    assert_eq!(tokens_named(&runner, "Myr"), 1);
+    assert_eq!(tokens_named(&runner, "Myr Token"), 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -228,7 +228,7 @@ fn vengeful_regrowth_with_no_targets_returns_nothing_and_creates_no_plants() {
         assert_eq!(runner.state().objects[&land].zone, Zone::Graveyard);
     }
     assert!(change_zone_resolved_empty(&events, regrowth));
-    assert_eq!(tokens_named(&runner, "Plant Warrior"), 0);
+    assert_eq!(tokens_named(&runner, "Plant Warrior Token"), 0);
     assert_eq!(runner.state().last_effect_count, Some(0));
     assert!(!runner.state().cost_payment_failed_flag);
 }
@@ -243,7 +243,7 @@ fn vengeful_regrowth_returns_its_targets_and_creates_that_many_plants() {
     for land in lands {
         assert_eq!(runner.state().objects[&land].zone, Zone::Battlefield);
     }
-    assert_eq!(tokens_named(&runner, "Plant Warrior"), 2);
+    assert_eq!(tokens_named(&runner, "Plant Warrior Token"), 2);
 }
 
 /// CR 608.2b: a target that became illegal as the spell resolves is not
@@ -304,7 +304,7 @@ fn vengeful_regrowth_with_one_target_invalidated_returns_the_legal_sibling_only(
         "the illegal target is untouched"
     );
     assert_eq!(runner.state().objects[&lands[1]].zone, Zone::Battlefield);
-    assert_eq!(tokens_named(&runner, "Plant Warrior"), 1);
+    assert_eq!(tokens_named(&runner, "Plant Warrior Token"), 1);
     assert_eq!(runner.state().last_effect_count, Some(1));
 }
 

@@ -91,7 +91,7 @@ fn malevolent_rumble_puts_unkept_cards_in_graveyard() {
             .state()
             .objects
             .values()
-            .any(|o| o.zone == Zone::Battlefield && o.name == "Eldrazi Spawn"),
+            .any(|o| o.zone == Zone::Battlefield && o.name == "Eldrazi Spawn Token"),
         "Malevolent Rumble must still create its Eldrazi Spawn token"
     );
 }

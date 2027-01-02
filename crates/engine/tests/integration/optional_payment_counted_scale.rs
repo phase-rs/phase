@@ -79,7 +79,7 @@ fn enchant_opponent(scenario: GameScenario, aura: ObjectId) -> GameRunner {
     let mut runner = scenario.build();
     runner.cast(aura).target_player(P1).resolve();
     runner.advance_until_stack_empty();
-    for name in ["Clue", "Food", "Junk"] {
+    for name in ["Clue Token", "Food Token", "Junk Token"] {
         token(&runner, name);
     }
     runner
@@ -89,7 +89,7 @@ fn token(runner: &GameRunner, name: &str) -> ObjectId {
     let mut objects = runner.state().objects.values();
     objects
         .find(|object| object.name == name && object.controller == P1)
-        .unwrap_or_else(|| panic!("P1 controls no {name} token"))
+        .unwrap_or_else(|| panic!("P1 controls no {name}"))
         .id
 }
 
@@ -379,7 +379,7 @@ fn overencumbered_payer_makes_the_mana_with_ironworks() {
     to_trigger(&mut runner, aura, P1, Phase::BeginCombat);
     to_offer(&mut runner, aura, P1, Phase::BeginCombat);
 
-    for name in ["Clue", "Food"] {
+    for name in ["Clue Token", "Food Token"] {
         let artifact = token(&runner, name);
         sacrifice_for_mana(&mut runner, P1, ironworks, artifact);
         assert_offer(&runner, aura, P1, Phase::BeginCombat);
@@ -454,7 +454,7 @@ fn overencumbered_accepted_without_the_mana_stops_attacks() {
 
     answer(&mut runner, true);
     assert_eq!((tapped(&runner, &lands), pool(&runner, P1)), (0, 0));
-    let tokens = ["Clue", "Food", "Junk"].map(|name| token(&runner, name));
+    let tokens = ["Clue Token", "Food Token", "Junk Token"].map(|name| token(&runner, name));
     for artifact in tokens.into_iter().chain([ironworks]) {
         assert!(runner.state().battlefield.contains(&artifact));
     }

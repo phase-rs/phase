@@ -215,7 +215,7 @@ fn your_own_face_mocks_you_one_copy_one_scarecrow() {
 
     assert_eq!(
         p0_battlefield_names(&runner),
-        vec!["Grizzly Bears".to_string(), "Scarecrow".to_string()],
+        vec!["Grizzly Bears".to_string(), "Scarecrow Token".to_string()],
         "one copy plus one top-up Scarecrow"
     );
     let crow = runner
@@ -223,7 +223,7 @@ fn your_own_face_mocks_you_one_copy_one_scarecrow() {
         .battlefield
         .iter()
         .filter_map(|id| runner.state().objects.get(id))
-        .find(|obj| obj.controller == P0 && obj.name == "Scarecrow")
+        .find(|obj| obj.controller == P0 && obj.name == "Scarecrow Token")
         .expect("the Scarecrow must be on the battlefield");
     assert_eq!(
         (crow.power(Reader::Outside), crow.toughness(Reader::Outside)),
@@ -249,7 +249,7 @@ fn your_own_face_mocks_you_zero_copies_two_scarecrows() {
 
     assert_eq!(
         p0_battlefield_names(&runner),
-        vec!["Scarecrow".to_string(), "Scarecrow".to_string()],
+        vec!["Scarecrow Token".to_string(), "Scarecrow Token".to_string()],
         "zero copies plus two top-up Scarecrows"
     );
     assert!(

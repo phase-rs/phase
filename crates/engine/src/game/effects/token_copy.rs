@@ -4258,6 +4258,32 @@ mod tests {
         }
     }
 
+    /// CR 707.2: creating a copy never changes the copied name, also when a card is named like its
+    /// subtype and its copy shows token art. Only reading an older save renames a copy.
+    #[test]
+    fn a_created_copy_keeps_a_name_that_is_also_its_subtype() {
+        let mut state = GameState::new(crate::types::format::FormatConfig::commander(), 3, 42);
+        let source_id = add_copy_source(&mut state, "Bear");
+        let copy = named_attack_copy_spec(&state, source_id, Vec::new());
+        let status = apply_copy_token_after_replacement(
+            &mut state,
+            PlayerId(0),
+            copy,
+            EtbTapState::Tapped,
+            Vec::new(),
+            1,
+            &mut Vec::new(),
+        );
+        assert!(!matches!(
+            status.completion,
+            CopyTokenApplyCompletion::Paused
+        ));
+        let [token] = state.last_created_token_ids[..] else {
+            panic!("one token");
+        };
+        assert_eq!(state.objects[&token].name, "Bear");
+    }
+
     /// CR 508.4: a non-liminal copy batch keeps its creation ordinal across a
     /// counter-replacement pause, so each token is still seated at the
     /// destination its own position in the request names.
@@ -5682,7 +5708,7 @@ mod tests {
         let food = state.last_created_token_ids[0];
         let food_token = state.objects.get(&food).unwrap();
         assert!(food_token.base_characteristics_initialized);
-        assert_eq!(food_token.base_name, "Food");
+        assert_eq!(food_token.base_name, "Food Token");
         assert_eq!(
             food_token.base_card_types.core_types,
             vec![CoreType::Artifact]
@@ -5711,7 +5737,7 @@ mod tests {
         let copy_id = ObjectId(state.next_object_id - 1);
         let copy = state.objects.get(&copy_id).unwrap();
         assert!(copy.is_token);
-        assert_eq!(copy.name, "Food");
+        assert_eq!(copy.name, "Food Token");
         assert_eq!(copy.card_types.core_types, vec![CoreType::Artifact]);
         assert_eq!(copy.card_types.subtypes, vec!["Food"]);
     }
@@ -8199,7 +8225,7 @@ mod tests {
         let state = runner.state();
         // Reach-guards: the copy exists and Chatterfang's replacement applied.
         let copy = the_battlefield_token(state, "Cogwork Assembler");
-        let squirrel = the_battlefield_token(state, "Squirrel");
+        let squirrel = the_battlefield_token(state, "Squirrel Token");
         assert!(state.objects[&copy].has_keyword(&Keyword::Haste));
         // CR 702.10a: "That token gains haste" reaches the Squirrel too.
         assert!(
@@ -8239,7 +8265,7 @@ mod tests {
 
         let state = runner.state();
         let copy = the_battlefield_token(state, "Grizzly Bears");
-        let squirrel = the_battlefield_token(state, "Squirrel");
+        let squirrel = the_battlefield_token(state, "Squirrel Token");
         assert!(state.objects[&copy].has_keyword(&Keyword::Haste));
         assert!(
             !state.objects[&squirrel].has_keyword(&Keyword::Haste),

@@ -7114,9 +7114,9 @@ fn parse_normalized_oracle_ir(
     //   a rule). A card with a permanent card type gets a separate entry trigger
     //   instead (CR 702.174b), so its spell line is not rewritten by the gift.
     //   The engine keys on the router-typed gift keyword; this read stays
-    //   conservative and also counts an untyped printed gift line ("Gift an
-    //   Octopus", "Gift a Rhystic Study") as a gift card from its MTGJSON name,
-    //   so a gift card is read from either source;
+    //   conservative and also counts an untyped printed gift line ("Gift a
+    //   Rhystic Study") as a gift card from its MTGJSON name, so a gift card is
+    //   read from either source;
     // - overload (CR 702.96b): the overloaded spell requires no targets;
     // - awaken (CR 702.113a): the awaken spell ability is appended below it;
     // - an Arcane spell (CR 702.47b): the spliced text is appended below it.

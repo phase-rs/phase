@@ -1094,7 +1094,7 @@ fn only_alien_created_by(events: &[GameEvent], invasion: ObjectId) -> ObjectId {
                 object_id,
                 name,
                 source_id,
-            } if *source_id == invasion && name == "Alien" => Some(*object_id),
+            } if *source_id == invasion && name == "Alien Token" => Some(*object_id),
             _ => None,
         })
         .collect::<Vec<_>>();

@@ -2145,7 +2145,10 @@ fn first_life_changes_in_combat_and_saved_trigger() {
         2
     );
     assert_eq!(
-        r.battlefield_names().iter().filter(|n| *n == "Cat").count(),
+        r.battlefield_names()
+            .iter()
+            .filter(|n| *n == "Cat Token")
+            .count(),
         1
     );
     assert_eq!(r.state().players[1].energy, 1);

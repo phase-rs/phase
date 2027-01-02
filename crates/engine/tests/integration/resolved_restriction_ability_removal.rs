@@ -990,13 +990,13 @@ Saddle 3 (Tap any number of other creatures you control with total power 3 or mo
     runner.activate(source, index).resolve();
     assert_priority(&runner, P0);
     assert!(runner.state().objects[&source].tapped);
-    let pilot = token_named(&runner, "Pilot");
+    let pilot = token_named(&runner, "Pilot Token");
     assert_eq!(
         runner
             .state()
             .battlefield
             .iter()
-            .filter(|id| runner.state().objects[*id].name == "Pilot")
+            .filter(|id| runner.state().objects[*id].name == "Pilot Token")
             .count(),
         2
     );
@@ -1161,7 +1161,7 @@ fn tetravite_refuses_aura_movement() {
         runner.state().objects[&source].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         2
     );
-    let token = token_named(&runner, "Tetravite");
+    let token = token_named(&runner, "Tetravite Token");
     assert_resolved_quote(
         &runner,
         source,

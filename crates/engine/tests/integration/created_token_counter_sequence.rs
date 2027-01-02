@@ -500,7 +500,7 @@ fn graha_trigger(life: i32, accepted: bool) -> (Vec<(bool, u32)>, i32) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.add_creature_from_oracle(P0, "G'raha Tia, Scion Reborn", 2, 3, GRAHA);
-    let stale = scenario.add_creature(P0, "Hero", 1, 1).id();
+    let stale = scenario.add_creature(P0, "Hero Token", 1, 1).id();
     scenario.with_life(P0, life);
     scenario.with_mana_pool(P0, pool(&[ManaType::Blue, ManaType::Blue]));
     let spell = scenario
@@ -523,7 +523,7 @@ fn graha_trigger(life: i32, accepted: bool) -> (Vec<(bool, u32)>, i32) {
         cast.decline_optional().resolve()
     };
     let state = outcome.state();
-    let heroes = battlefield_named(state, "Hero")
+    let heroes = battlefield_named(state, "Hero Token")
         .into_iter()
         .map(|hero| {
             (
@@ -577,7 +577,7 @@ fn zaxara_trigger(parallel_lives: bool, x: u32) -> (Vec<u32>, i32, Vec<GameEvent
         .id();
     let mut runner = scenario.build();
     let outcome = runner.cast(spell).x(x).resolve();
-    let hydras = battlefield_named(outcome.state(), "Hydra");
+    let hydras = battlefield_named(outcome.state(), "Hydra Token");
     let counters = hydras
         .iter()
         .map(|hydra| outcome.counters(*hydra, CounterType::Plus1Plus1))
@@ -645,7 +645,7 @@ fn moved_placement_keeps_its_x_count() {
         .id();
     let mut runner = scenario.build();
     let outcome = runner.cast(spell).x(3).resolve();
-    let fractals = battlefield_named(outcome.state(), "Fractal");
+    let fractals = battlefield_named(outcome.state(), "Fractal Token");
     assert_eq!(fractals.len(), 1, "exactly one Fractal");
     assert_eq!(outcome.counters(fractals[0], CounterType::Plus1Plus1), 3);
 
@@ -671,7 +671,7 @@ fn activated_x_reaches_the_moved_placement() {
         .position(|ability| ability.kind == AbilityKind::Activated)
         .expect("Berta's activated ability");
     let outcome = runner.activate(berta, index).x(2).resolve();
-    let fractals = battlefield_named(outcome.state(), "Fractal");
+    let fractals = battlefield_named(outcome.state(), "Fractal Token");
     assert_eq!(fractals.len(), 1, "exactly one Fractal");
     assert_eq!(outcome.counters(fractals[0], CounterType::Plus1Plus1), 2);
 }
@@ -716,7 +716,7 @@ fn wild_hypothesis_at_surveil(x: u32) -> GameRunner {
 #[test]
 fn wild_hypothesis_counters_land_before_surveil_and_surveil_resolves() {
     let mut runner = wild_hypothesis_at_surveil(2);
-    let fractals = battlefield_named(runner.state(), "Fractal");
+    let fractals = battlefield_named(runner.state(), "Fractal Token");
     assert_eq!(fractals.len(), 1, "one Fractal at the surveil prompt");
     let fractal = fractals[0];
     assert_eq!(plus_one_counters(runner.state(), fractal), 2);
@@ -725,7 +725,7 @@ fn wild_hypothesis_counters_land_before_surveil_and_surveil_resolves() {
         .act(GameAction::SelectCards { cards: vec![] })
         .expect("surveil choice accepted");
     let state = runner.state();
-    assert_eq!(battlefield_named(state, "Fractal"), vec![fractal]);
+    assert_eq!(battlefield_named(state, "Fractal Token"), vec![fractal]);
     assert_eq!(plus_one_counters(state, fractal), 2);
     assert_eq!(state.objects[&fractal].power(Reader::Outside), Some(2));
     assert_eq!(state.objects[&fractal].toughness(Reader::Outside), Some(2));
@@ -747,7 +747,7 @@ fn wild_hypothesis_surveil_resolves_when_x_is_zero() {
         .act(GameAction::SelectCards { cards: vec![] })
         .expect("surveil choice accepted");
     let state = runner.state();
-    assert!(battlefield_named(state, "Fractal").is_empty());
+    assert!(battlefield_named(state, "Fractal Token").is_empty());
     assert_eq!(state.players[0].graveyard.len(), 3);
     assert_eq!(state.players[0].library.len(), 1);
 }
@@ -828,12 +828,12 @@ fn new_non_soldiers(state: &GameState, before: &[ObjectId]) -> Vec<ObjectId> {
         .battlefield
         .iter()
         .copied()
-        .filter(|id| !before.contains(id) && state.objects[id].name != "Soldier")
+        .filter(|id| !before.contains(id) && state.objects[id].name != "Soldier Token")
         .collect()
 }
 
 fn the_soldier(state: &GameState) -> ObjectId {
-    let soldiers = battlefield_named(state, "Soldier");
+    let soldiers = battlefield_named(state, "Soldier Token");
     assert_eq!(soldiers.len(), 1, "the Soldier token exists");
     soldiers[0]
 }

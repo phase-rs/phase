@@ -1996,7 +1996,7 @@ mod tests {
         let inklings = state
             .objects
             .values()
-            .filter(|obj| obj.zone == Zone::Battlefield && obj.name == "Inkling")
+            .filter(|obj| obj.zone == Zone::Battlefield && obj.name == "Inkling Token")
             .count();
         assert_eq!(inklings, 3);
     }

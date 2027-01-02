@@ -386,6 +386,7 @@ fn a2_1_no_jace_token_creates_one_with_n_loyalty() {
         vec![token],
         "TokenCreated names the Jace token"
     );
+    assert_eq!(state.objects[&token].name, "Jace Token", "CR 111.4");
     assert!(
         loyalty_added(events, token, 6),
         "CounterAdded {{ Loyalty, 6 }} on the token"

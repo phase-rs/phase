@@ -53,7 +53,7 @@ fn tyranid_warrior_count(runner: &GameRunner) -> usize {
                 .state()
                 .objects
                 .get(id)
-                .is_some_and(|o| o.is_token && o.name == "Tyranid Warrior")
+                .is_some_and(|o| o.is_token && o.name == "Tyranid Warrior Token")
         })
         .count()
 }

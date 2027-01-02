@@ -207,7 +207,7 @@ fn calligrapher_tokens_attack_each_opponent_their_creator_attacked() {
         .expect("P1 attacks P2 and P3");
     drain(&mut runner, TriggerOrder::AsOffered);
 
-    let tokens = tokens_named(&runner, "Inkling");
+    let tokens = tokens_named(&runner, "Inkling Token");
     assert_eq!(tokens.len(), 2, "reach guard: one Inkling per firing");
     assert_eq!(
         defenders_of(&runner, &tokens),
@@ -285,7 +285,7 @@ fn soaring_lightbringer_glimmers_attack_each_player_attacked() {
     let (mut runner, _) = soaring_board(4, &[("Bear A", P1), ("Bear B", P2)]);
     drain(&mut runner, TriggerOrder::AsOffered);
 
-    let glimmers = tokens_named(&runner, "Glimmer");
+    let glimmers = tokens_named(&runner, "Glimmer Token");
     assert_eq!(glimmers.len(), 2, "reach guard: one Glimmer per firing");
     assert_eq!(
         defenders_of(&runner, &glimmers),
@@ -310,7 +310,7 @@ fn soaring_lightbringer_glimmer_for_a_departed_player_is_not_attacking() {
         runner.state().eliminated_players.contains(&P1),
         "reach guard: P1 left the game"
     );
-    let glimmers = tokens_named(&runner, "Glimmer");
+    let glimmers = tokens_named(&runner, "Glimmer Token");
     assert_eq!(
         glimmers.len(),
         2,
@@ -329,7 +329,7 @@ fn soaring_lightbringer_attacking_one_player_while_another_creature_attacks_anot
     let (mut runner, _) = soaring_board(3, &[("Soaring", P1), ("Bear B", P2)]);
     drain(&mut runner, TriggerOrder::AsOffered);
 
-    let glimmers = tokens_named(&runner, "Glimmer");
+    let glimmers = tokens_named(&runner, "Glimmer Token");
     assert_eq!(glimmers.len(), 2, "reach guard: one Glimmer per firing");
     assert_eq!(
         defenders_of(&runner, &glimmers),
@@ -349,7 +349,7 @@ fn soaring_lightbringer_attacking_one_player_while_two_creatures_attack_another(
         let (mut runner, _) = soaring_board(3, &[("Soaring", P1), ("Bear B", P2), ("Bear C", P2)]);
         drain(&mut runner, order);
 
-        let glimmers = tokens_named(&runner, "Glimmer");
+        let glimmers = tokens_named(&runner, "Glimmer Token");
         assert_eq!(glimmers.len(), 2, "reach guard: one Glimmer per firing");
         assert_eq!(
             defenders_of(&runner, &glimmers),
@@ -401,7 +401,7 @@ fn seraphic_greatsword_angel_attacks_the_player_the_equipped_creature_attacked()
         .expect("declare attackers");
     drain(&mut runner, TriggerOrder::AsOffered);
 
-    let angels = tokens_named(&runner, "Angel");
+    let angels = tokens_named(&runner, "Angel Token");
     assert_eq!(angels.len(), 1, "reach guard: the trigger created an Angel");
     assert_eq!(
         attacking(&runner, angels[0]),
@@ -561,7 +561,7 @@ fn created_token_is_seated_at_the_named_player() {
     let token_id = newest_token(&runner);
     assert_eq!(
         runner.state().objects[&token_id].name,
-        "Goblin",
+        "Goblin Token",
         "reach guard"
     );
     assert_eq!(attacking(&runner, token_id), Some(AttackTarget::Player(P2)));
@@ -920,7 +920,7 @@ fn mardu_siegebreakers_copy_each_linked_donor_and_clean_up_their_own_batches() {
             copies.extend(batch);
         }
         runner.cast(alarm).resolve();
-        let unrelated = tokens_named(&runner, "Soldier");
+        let unrelated = tokens_named(&runner, "Soldier Token");
         assert_eq!(unrelated.len(), 2);
 
         let stolen = copies[0];
@@ -941,7 +941,7 @@ fn mardu_siegebreakers_copy_each_linked_donor_and_clean_up_their_own_batches() {
         }
         assert_eq!(runner.state().objects[&stolen].controller, P2);
         assert!(runner.state().battlefield.contains(&stolen));
-        assert_eq!(tokens_named(&runner, "Soldier"), unrelated);
+        assert_eq!(tokens_named(&runner, "Soldier Token"), unrelated);
     }
 }
 
@@ -1053,11 +1053,11 @@ fn mardu_siegebreaker_without_an_exiled_donor_creates_nothing() {
         .iter()
         .all(|id| !runner.state().objects[id].is_token));
     runner.cast(alarm).resolve();
-    let unrelated = tokens_named(&runner, "Soldier");
+    let unrelated = tokens_named(&runner, "Soldier Token");
     assert_eq!(unrelated.len(), 2);
     reach_end_step(&mut runner, P0);
     drain(&mut runner, TriggerOrder::AsOffered);
-    assert_eq!(tokens_named(&runner, "Soldier"), unrelated);
+    assert_eq!(tokens_named(&runner, "Soldier Token"), unrelated);
 }
 
 /// CR 400.7 + CR 607.2a: the old attack trigger cannot use the new
@@ -1255,7 +1255,7 @@ fn adeline_humans_attack_each_opponent() {
     });
     drain(&mut runner, TriggerOrder::AsOffered);
 
-    let humans = tokens_named(&runner, "Human");
+    let humans = tokens_named(&runner, "Human Token");
     assert_eq!(humans.len(), 3, "reach guard: one Human for each opponent");
     assert_all_tapped(&runner, &humans);
     assert_eq!(
@@ -1273,7 +1273,7 @@ fn ainok_strike_leader_goblins_attack_each_opponent() {
     });
     drain(&mut runner, TriggerOrder::AsOffered);
 
-    let goblins = tokens_named(&runner, "Goblin");
+    let goblins = tokens_named(&runner, "Goblin Token");
     assert_eq!(
         goblins.len(),
         3,
@@ -1296,7 +1296,7 @@ fn endless_foot_assault_ninjas_attack_each_opponent() {
     });
     drain(&mut runner, TriggerOrder::AsOffered);
 
-    let ninjas = tokens_named(&runner, "Ninja");
+    let ninjas = tokens_named(&runner, "Ninja Token");
     assert_eq!(ninjas.len(), 3, "reach guard: one Ninja for each opponent");
     assert_all_tapped(&runner, &ninjas);
     assert_eq!(
@@ -1315,7 +1315,7 @@ fn stampede_surfer_boars_attack_each_opponent() {
     });
     drain(&mut runner, TriggerOrder::AsOffered);
 
-    let boars = tokens_named(&runner, "Boar");
+    let boars = tokens_named(&runner, "Boar Token");
     assert_eq!(boars.len(), 3, "reach guard: one Boar for each opponent");
     assert_all_tapped(&runner, &boars);
     assert_eq!(
@@ -1334,7 +1334,7 @@ fn veteran_soldier_soldiers_attack_each_opponent() {
     });
     drain(&mut runner, TriggerOrder::AsOffered);
 
-    let soldiers = tokens_named(&runner, "Soldier");
+    let soldiers = tokens_named(&runner, "Soldier Token");
     assert_eq!(
         soldiers.len(),
         3,
@@ -1430,7 +1430,7 @@ fn assert_veteran_soldier_extra_attacker(copy_name: Option<&str>) {
         .expect("the extra Soldier attacks P3");
     drain(&mut runner, TriggerOrder::AsOffered);
 
-    let mut originals = tokens_named(&runner, copy_name.unwrap_or("Soldier"));
+    let mut originals = tokens_named(&runner, copy_name.unwrap_or("Soldier Token"));
     assert_eq!(originals.len(), 4);
     assert_all_tapped(&runner, &originals);
     originals.retain(|&id| id != extra);
@@ -1466,7 +1466,7 @@ fn a_departed_opponent_is_not_counted_for_the_tokens() {
         vec![P3],
         "reach guard: P3 left the game"
     );
-    let humans = tokens_named(&runner, "Human");
+    let humans = tokens_named(&runner, "Human Token");
     assert_eq!(
         humans.len(),
         2,
@@ -1502,7 +1502,7 @@ fn adeline_humans_attack_players_not_their_planeswalkers() {
         "reach guard: P1's planeswalker is on the battlefield"
     );
     assert_eq!(runner.state().objects[&jace].controller, P1);
-    let humans = tokens_named(&runner, "Human");
+    let humans = tokens_named(&runner, "Human Token");
     assert_eq!(humans.len(), 2, "reach guard: one Human for each opponent");
     assert_eq!(
         seats_in_creation_order(&runner, &humans),
@@ -1523,7 +1523,7 @@ fn doubled_per_opponent_tokens_are_shared_out_evenly() {
     });
     drain(&mut runner, TriggerOrder::AsOffered);
 
-    let ninjas = tokens_named(&runner, "Ninja");
+    let ninjas = tokens_named(&runner, "Ninja Token");
     assert_eq!(ninjas.len(), 6, "reach guard: the batch was doubled");
     assert_all_tapped(&runner, &ninjas);
     for opponent in [P1, P2, P3] {
@@ -1547,7 +1547,7 @@ fn twice_doubled_per_opponent_tokens_are_shared_out_evenly() {
     });
     drain(&mut runner, TriggerOrder::AsOffered);
 
-    let ninjas = tokens_named(&runner, "Ninja");
+    let ninjas = tokens_named(&runner, "Ninja Token");
     assert_eq!(ninjas.len(), 12, "reach guard: the batch was quadrupled");
     assert_all_tapped(&runner, &ninjas);
     for opponent in [P1, P2, P3] {
@@ -1595,7 +1595,7 @@ fn per_opponent_tokens_are_seated_after_replacement_pauses() {
     });
 
     assert_eq!(prompts, 3, "reach guard: each Goblin raised a prompt");
-    let goblins = tokens_named(&runner, "Goblin");
+    let goblins = tokens_named(&runner, "Goblin Token");
     assert_eq!(
         goblins.len(),
         3,
@@ -1646,7 +1646,7 @@ fn an_opponent_who_leaves_mid_batch_keeps_a_token_that_is_not_attacking() {
         vec![P2],
         "reach guard: P2 left the game"
     );
-    let goblins = tokens_named(&runner, "Goblin");
+    let goblins = tokens_named(&runner, "Goblin Token");
     assert_eq!(
         goblins.len(),
         3,
@@ -1727,7 +1727,7 @@ fn tokens_are_created_and_seated_for_each_listed_player_not_the_count() {
     let mut events = Vec::new();
     token::resolve(runner.state_mut(), &ability, &mut events).expect("resolve");
 
-    let goblins = tokens_named(&runner, "Goblin");
+    let goblins = tokens_named(&runner, "Goblin Token");
     assert_eq!(goblins.len(), 2, "one Goblin for each opponent");
     assert_eq!(
         seats_in_creation_order(&runner, &goblins),
@@ -1754,7 +1754,7 @@ fn a_listed_player_who_cannot_be_attacked_keeps_a_token_that_is_not_attacking() 
     let mut events = Vec::new();
     token::resolve(runner.state_mut(), &ability, &mut events).expect("resolve");
 
-    let goblins = tokens_named(&runner, "Goblin");
+    let goblins = tokens_named(&runner, "Goblin Token");
     assert_eq!(goblins.len(), 3, "one Goblin for each player");
     assert_eq!(
         seats_in_creation_order(&runner, &goblins),
@@ -1781,7 +1781,7 @@ fn listed_tokens_that_do_not_enter_attacking_attack_nothing() {
     let ability = ResolvedAbility::new(effect, vec![], host, P0);
     let mut events = Vec::new();
     token::resolve(runner.state_mut(), &ability, &mut events).expect("resolve");
-    let waiting = tokens_named(&runner, "Goblin");
+    let waiting = tokens_named(&runner, "Goblin Token");
     assert_eq!(waiting.len(), 2, "one Goblin for each opponent");
     assert_eq!(seats_in_creation_order(&runner, &waiting), vec![None, None]);
 
@@ -1792,7 +1792,7 @@ fn listed_tokens_that_do_not_enter_attacking_attack_nothing() {
         P0,
     );
     token::resolve(runner.state_mut(), &twin, &mut events).expect("resolve");
-    let attacking_goblins: Vec<ObjectId> = tokens_named(&runner, "Goblin")
+    let attacking_goblins: Vec<ObjectId> = tokens_named(&runner, "Goblin Token")
         .into_iter()
         .filter(|id| !waiting.contains(id))
         .collect();
@@ -1850,7 +1850,7 @@ fn goblin_seats_with_a_replacement_adding_a_token(
         prompts > 0,
         "reach guard: a replacement prompt paused the batch"
     );
-    let goblins = tokens_named(&runner, "Goblin");
+    let goblins = tokens_named(&runner, "Goblin Token");
     let foods = runner
         .state()
         .objects

@@ -140,7 +140,7 @@ fn treasure_count(runner: &GameRunner, controller: PlayerId) -> usize {
             object.controller == controller
                 && object.zone == Zone::Battlefield
                 && object.is_token
-                && object.name == "Treasure"
+                && object.name == "Treasure Token"
         })
         .count()
 }

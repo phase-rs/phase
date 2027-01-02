@@ -19,8 +19,7 @@
 //!
 //! Octomancer {3}{G}{U}, Creature — Frog Druid: "Gift an Octopus" means "The
 //! chosen player creates an 8/8 blue Octopus creature token" (CR 702.174i).
-//! The engine has no Octopus gift yet, so the card must neither offer a gift
-//! nor deliver some other one (a card draw) in its place.
+//! Its played-card tests are in `octomancer.rs`; this file checks its card data.
 
 use engine::database::card_db::CardDatabase;
 use engine::database::mtgjson::AtomicCard;
@@ -32,7 +31,7 @@ use engine::types::ability::{AbilityDefinition, AdditionalCostOrigin, Effect, Ta
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
 use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
-use engine::types::keywords::{GiftKind, Keyword};
+use engine::types::keywords::{GiftKind, GiftToken, Keyword};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -251,7 +250,7 @@ fn cast_promised_sword(runner: &mut GameRunner, sword: ObjectId, recipient: Play
     let log = cast(runner, sword, Some(recipient), &[]);
     assert_eq!(
         log.gift_offers,
-        vec![Some(GiftKind::TappedFish)],
+        vec![Some(GiftKind::Token(GiftToken::TappedFish))],
         "CR 702.174a: the cast offers the gift, typed from its printed line"
     );
     all_pass(runner);
@@ -464,7 +463,7 @@ fn starforged_sword_declined_gift_creates_no_trigger_and_no_fish() {
     let log = cast(&mut runner, sword, None, &[]);
     assert_eq!(
         log.gift_offers,
-        vec![Some(GiftKind::TappedFish)],
+        vec![Some(GiftKind::Token(GiftToken::TappedFish))],
         "reach guard: the gift was offered"
     );
     all_pass(&mut runner);
@@ -556,71 +555,6 @@ fn starforged_sword_equip_three_attaches_to_a_creature_you_control() {
     assert_settled(&runner);
 }
 
-/// CR 702.174i: the engine has no Octopus gift, so Octomancer offers no gift
-/// and its entry gives nothing — no card draw standing in for the Octopus. The
-/// gift line stays a coverage gap (`Keyword::Unknown`, reported as unsupported).
-#[test]
-fn octomancer_cannot_offer_or_deliver_a_gift() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let octomancer = scenario
-        .add_creature_to_hand(P0, "Octomancer", 3, 3)
-        .with_subtypes(vec!["Frog", "Druid"])
-        .from_oracle_text_with_keywords(&["Gift"], OCTOMANCER)
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::Green, ManaCostShard::Blue],
-            generic: 3,
-        })
-        .id();
-    scenario.with_library_top(P1, &["Island", "Island", "Island"]);
-    scenario.with_mana_pool(
-        P0,
-        pool(&[
-            ManaType::Colorless,
-            ManaType::Colorless,
-            ManaType::Colorless,
-            ManaType::Green,
-            ManaType::Blue,
-        ]),
-    );
-    let mut runner = scenario.build();
-    let p1_hand = runner.state().players[1].hand.len();
-    let p1_library = runner.state().players[1].library.len();
-
-    let log = cast(&mut runner, octomancer, Some(P1), &[]);
-    assert!(
-        log.gift_offers.is_empty(),
-        "no gift is offered: {:?}",
-        log.gift_offers
-    );
-    all_pass(&mut runner);
-    while !runner.state().stack.is_empty() {
-        all_pass(&mut runner);
-    }
-
-    let obj = &runner.state().objects[&octomancer];
-    assert_eq!(obj.zone, Zone::Battlefield, "reach guard: it resolved");
-    assert_eq!(
-        runner.state().players[1].hand.len(),
-        p1_hand,
-        "P1 drew nothing"
-    );
-    assert_eq!(runner.state().players[1].library.len(), p1_library);
-    assert_settled(&runner);
-    assert!(
-        !obj.keywords.iter().any(|k| matches!(k, Keyword::Gift(_))),
-        "no fabricated gift kind: {:?}",
-        obj.keywords
-    );
-    assert!(
-        engine::game::coverage::unimplemented_mechanics(obj)
-            .iter()
-            .any(|gap| gap == "Keyword: Gift an Octopus"),
-        "the gift line stays a coverage gap: {:?}",
-        engine::game::coverage::unimplemented_mechanics(obj)
-    );
-}
-
 /// The production card-data build: MTGJSON's verbatim fields through
 /// `build_oracle_face`.
 fn face(
@@ -700,62 +634,39 @@ fn is_playable(face: &CardFace) -> bool {
 
 /// CR 702.174a/b: the gift's effect is defined by the printed [something];
 /// MTGJSON's bare "Gift" carries none. A face gets a gift only from a printed
-/// line the parser types; an untyped line ("Gift an Octopus", CR 702.174i;
-/// "Gift a Rhystic Study") leaves no gift and a `Keyword::Unknown` coverage gap,
-/// not a spell instruction.
+/// line the parser types; an untyped line ("Gift a Rhystic Study") leaves no
+/// gift and a `Keyword::Unknown` coverage gap, not a spell instruction.
 #[test]
 fn gift_kind_comes_only_from_the_printed_gift_line() {
-    for (name, printed, cost, text, types, subtypes, power) in [
-        (
-            "Octomancer",
-            "Gift an Octopus",
-            "{3}{G}{U}",
-            OCTOMANCER,
-            &["Creature"][..],
-            &["Frog", "Druid"][..],
-            Some("3"),
-        ),
-        (
-            "Archival Whorl",
-            "Gift a Rhystic Study",
-            "{3}{U}{U}",
-            ARCHIVAL_WHORL,
-            &["Sorcery"][..],
-            &[][..],
-            None,
-        ),
-    ] {
-        let face = face(name, cost, text, types, subtypes, &["Gift"], power);
-        assert!(gift_kinds(&face).is_empty(), "{name}: {:?}", face.keywords);
-        assert!(face.additional_cost.is_none(), "{name}: no gift cost");
-        assert!(
-            trigger_deliveries(&face).is_empty(),
-            "{name}: no gift trigger"
-        );
-        assert!(
-            ability_deliveries(&face).is_empty(),
-            "{name}: no gift wrapper"
-        );
-        assert!(
-            engine::game::coverage::card_face_gaps(&face).contains(&format!("Keyword:{printed}")),
-            "{name}: the gift line stays a coverage gap: {:?}",
-            engine::game::coverage::card_face_gaps(&face)
-        );
-        assert!(
-            !has_gap(&face),
-            "{name}: the gap is the keyword, not a spell instruction: {:?}",
-            face.abilities
-        );
-        assert!(
-            engine::game::coverage::card_face_has_unimplemented_parts(&face),
-            "{name}: the untyped Gift keyword is an unimplemented part: {:?}",
-            face.keywords
-        );
-        assert!(
-            !is_playable(&face),
-            "{name}: precon playability excludes it"
-        );
-    }
+    let whorl = face(
+        "Archival Whorl",
+        "{3}{U}{U}",
+        ARCHIVAL_WHORL,
+        &["Sorcery"],
+        &[],
+        &["Gift"],
+        None,
+    );
+    assert!(gift_kinds(&whorl).is_empty(), "{:?}", whorl.keywords);
+    assert!(whorl.additional_cost.is_none(), "no gift cost");
+    assert!(trigger_deliveries(&whorl).is_empty(), "no gift trigger");
+    assert!(ability_deliveries(&whorl).is_empty(), "no gift wrapper");
+    let gaps = engine::game::coverage::card_face_gaps(&whorl);
+    assert!(
+        gaps.iter().any(|gap| gap == "Keyword:Gift a Rhystic Study"),
+        "the gift line stays a coverage gap: {gaps:?}"
+    );
+    assert!(
+        !has_gap(&whorl),
+        "the gap is the keyword, not a spell instruction: {:?}",
+        whorl.abilities
+    );
+    assert!(
+        engine::game::coverage::card_face_has_unimplemented_parts(&whorl),
+        "the untyped Gift keyword is an unimplemented part: {:?}",
+        whorl.keywords
+    );
+    assert!(!is_playable(&whorl), "precon playability excludes it");
 
     // The printed line the parser types keeps its gift, including a `Card`
     // kind equal to the MTGJSON placeholder.
@@ -793,12 +704,34 @@ fn gift_kind_comes_only_from_the_printed_gift_line() {
         &["Equip", "Gift"],
         None,
     );
-    assert_eq!(gift_kinds(&sword), vec![GiftKind::TappedFish]);
-    assert_eq!(trigger_deliveries(&sword), vec![GiftKind::TappedFish]);
+    assert_eq!(
+        gift_kinds(&sword),
+        vec![GiftKind::Token(GiftToken::TappedFish)]
+    );
+    assert_eq!(
+        trigger_deliveries(&sword),
+        vec![GiftKind::Token(GiftToken::TappedFish)]
+    );
     assert!(
         ability_deliveries(&sword).is_empty(),
         "Equip is not wrapped"
     );
+
+    let octomancer = face(
+        "Octomancer",
+        "{3}{G}{U}",
+        OCTOMANCER,
+        &["Creature"],
+        &["Frog", "Druid"],
+        &["Gift"],
+        Some("3"),
+    );
+    let octopus = vec![GiftKind::Token(GiftToken::Octopus)];
+    assert_eq!(gift_kinds(&octomancer), octopus);
+    assert_eq!(trigger_deliveries(&octomancer), octopus);
+    assert!(octomancer.additional_cost.is_some(), "the gift cost");
+    assert!(ability_deliveries(&octomancer).is_empty(), "not wrapped");
+    assert!(!has_gap(&octomancer), "{:?}", octomancer.abilities);
 
     // Control: a typed Gift keyword is not an unrecognized one, so these
     // cards stay playable.
@@ -806,6 +739,7 @@ fn gift_kind_comes_only_from_the_printed_gift_line() {
         ("Kitnap", &kitnap),
         ("Scrapshooter", &scrapshooter),
         ("Starforged Sword", &sword),
+        ("Octomancer", &octomancer),
     ] {
         assert!(
             !engine::game::coverage::card_face_has_unimplemented_parts(face),

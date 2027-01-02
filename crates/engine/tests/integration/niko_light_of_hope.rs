@@ -751,7 +751,7 @@ fn niko_etb_creates_enchantment_shard_tokens_and_activates_scry_draw() {
             obj.is_token
                 && obj.zone == Zone::Battlefield
                 && obj.controller == P0
-                && obj.name == "Shard"
+                && obj.name == "Shard Token"
         })
         .map(|obj| obj.id)
         .collect();

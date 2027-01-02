@@ -341,12 +341,12 @@ fn case_of_the_pilfered_proof_adds_a_clue_only_once_solved() {
     assert!(!is_solved(&runner, case));
     runner.cast(first_alarm).resolve();
     assert_eq!(
-        tokens_named(&runner, "Soldier"),
+        tokens_named(&runner, "Soldier Token"),
         2,
         "REACH-GUARD: the first Raise the Alarm resolved and created its tokens"
     );
     assert_eq!(
-        tokens_named(&runner, "Clue"),
+        tokens_named(&runner, "Clue Token"),
         0,
         "CR 702.169b: an unsolved Case replaces no token creation"
     );
@@ -358,9 +358,9 @@ fn case_of_the_pilfered_proof_adds_a_clue_only_once_solved() {
     );
 
     runner.cast(second_alarm).resolve();
-    assert_eq!(tokens_named(&runner, "Soldier"), 4);
+    assert_eq!(tokens_named(&runner, "Soldier Token"), 4);
     assert_eq!(
-        tokens_named(&runner, "Clue"),
+        tokens_named(&runner, "Clue Token"),
         1,
         "the solved Case adds exactly one Clue to the token creation"
     );
@@ -399,7 +399,7 @@ fn case_of_the_ransacked_lab_draws_only_once_solved() {
         runner.advance_until_stack_empty();
     }
     assert_eq!(
-        tokens_named(&runner, "Soldier"),
+        tokens_named(&runner, "Soldier Token"),
         8,
         "REACH-GUARD: four instants were cast and resolved"
     );

@@ -90,7 +90,7 @@ fn find_lander(runner: &GameRunner, player: PlayerId) -> ObjectId {
             o.zone == Zone::Battlefield
                 && o.controller == player
                 && o.is_token
-                && o.name == "Lander"
+                && o.name == "Lander Token"
         })
         .map(|o| o.id)
         .collect();
@@ -211,7 +211,7 @@ fn kav_sacrifices_only_its_own_snapshotted_lander() {
             o.zone == Zone::Battlefield
                 && o.controller == P0
                 && o.is_token
-                && o.name == "Lander"
+                && o.name == "Lander Token"
                 && o.id != bystander
         })
         .map(|o| o.id)

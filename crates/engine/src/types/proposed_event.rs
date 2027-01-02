@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::game::game_object::{
     AttachTarget, BackFaceData, DisplayIdentity, GameObject, ObjectIncarnationRefExt,
@@ -21,6 +21,7 @@ use super::keywords::{Keyword, MatchedProtectionQuality};
 use super::mana::{ManaType, UnitDecision};
 use super::phase::Phase;
 use super::player::{PlayerCounterKind, PlayerId};
+use super::token_spec::TokenNameRules;
 use super::zones::Zone;
 
 pub use super::token_spec::{
@@ -502,7 +503,13 @@ impl ProposedEvent {
 /// replacement effects. `TokenSpec` remains the replacement-visible probe
 /// characteristics; this payload carries the full copiable values needed once
 /// the event is accepted, including display metadata that is not copiable.
+///
+/// Serde goes through the derived implementation (`remote = "Self"`) plus the
+/// hand-written `Deserialize` below, which gives a copy of an unnamed token from an
+/// older save today's name, whatever owner holds it (replacement events, entries as
+/// a copy, batches, resolution frames).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct CopyTokenSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
@@ -553,6 +560,38 @@ pub struct CopyTokenSpec {
     /// an effect creating a token copy (each states why at its literal).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub double_faced: Option<CopiedDoubleFaces>,
+}
+
+/// CR 111.4 + CR 707.2: what copies an unnamed token of an older save has that token's name, so it
+/// takes today's name too. What displays a printed card copied the card, and keeps the card's name.
+pub(crate) fn settle_copied_token_name(values: &mut CopiableValues, display: &DisplayIdentity) {
+    if display.display_source != crate::game::game_object::DisplaySource::Token {
+        return;
+    }
+    // CR 707.9b: Phantasmal Image's copy adds a subtype after the token's own.
+    let subtypes = &values.card_types.subtypes;
+    let name = (1..=subtypes.len())
+        .find_map(|own| TokenNameRules::of_an_older_save(&values.name, &subtypes[..own]));
+    if let Some(name) = name {
+        values.name = name;
+    }
+}
+
+impl Serialize for CopyTokenSpec {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        CopyTokenSpec::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for CopyTokenSpec {
+    /// CR 111.4 + CR 707.2: see [`settle_copied_token_name`]. Canceling a cast decodes the journal too,
+    /// also while an older recording replays. Its rows of tokens that already exist can take today's
+    /// name there; those tokens keep theirs, and nothing applies such a row again.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut copy = CopyTokenSpec::deserialize(deserializer)?;
+        settle_copied_token_name(&mut copy.values, &copy.display);
+        Ok(copy)
+    }
 }
 
 impl CopyTokenSpec {
@@ -3142,6 +3181,28 @@ mod tests {
             controller: PlayerId(0),
             donor: None,
             double_faced: None,
+        }
+    }
+
+    /// CR 111.4 + CR 707.2: a saved copy of an unnamed token takes today's name as it is read, and a
+    /// saved copy of a card keeps the card's name, also when that is its subtype.
+    #[test]
+    fn a_saved_copy_of_an_older_unnamed_token_is_read_with_todays_name() {
+        use crate::game::game_object::DisplaySource;
+        for (display_source, name) in [
+            (DisplaySource::Token, "Scarecrow Token"),
+            (DisplaySource::Card, "Scarecrow"),
+        ] {
+            let mut copy = copy_token_spec_with(TokenAttackRequest::Unspecified);
+            copy.values.name = "Scarecrow".to_string();
+            copy.values.card_types.subtypes = vec!["Scarecrow".to_string()];
+            copy.display.display_source = display_source;
+            let saved = serde_json::to_value(&copy).expect("serializes");
+            assert_eq!(saved["values"]["name"], "Scarecrow");
+            let read: CopyTokenSpec = serde_json::from_value(saved).expect("reads");
+            assert_eq!(read.values.name, name);
+            copy.values.name = name.to_string();
+            assert_eq!(read, copy, "nothing else changes");
         }
     }
 

@@ -632,7 +632,7 @@ fn the_cover_admits_every_class_a_self_copying_period_mints() {
     let mixed = frames(2, 5, Order::Split, 4);
     for (before, after) in [(&mixed[1], &mixed[2]), (&mixed[2], &mixed[3])] {
         assert!(named(after, SCUTE) > named(before, SCUTE));
-        assert!(named(after, "Insect") > named(before, "Insect"));
+        assert!(named(after, "Insect Token") > named(before, "Insect Token"));
     }
     let verdict =
         certify_object_growth_frames_for_tests([&mixed[1], &mixed[2], &mixed[3]], &[], P0);
@@ -640,7 +640,10 @@ fn the_cover_admits_every_class_a_self_copying_period_mints() {
 
     let mut board = board(2, 5, &[], LoopDetectionMode::Interactive);
     assert_eq!(board.repetition(Order::Split), Stop::Offer);
-    let before = (named(board.state(), SCUTE), named(board.state(), "Insect"));
+    let before = (
+        named(board.state(), SCUTE),
+        named(board.state(), "Insect Token"),
+    );
     assert_eq!(before, (3, 1));
     let (n, taken, record) = taken_at_the_offered_count(&board);
     assert_eq!((record.delivered, record.applied), (n, 0));
@@ -648,7 +651,7 @@ fn the_cover_admits_every_class_a_self_copying_period_mints() {
     // its repetition; each other trigger copies (CR 608.2h).
     let scutes = (0..n).fold(before.0, |scutes, _| 2 * scutes - 1);
     assert_eq!(
-        (named(&taken, SCUTE), named(&taken, "Insect")),
+        (named(&taken, SCUTE), named(&taken, "Insect Token")),
         (scutes, before.1 + n as usize)
     );
 }
@@ -1004,13 +1007,16 @@ fn a_period_minting_a_second_class_is_counted_by_its_law() {
     );
     assert_eq!(board.repetition(Order::Printed), Stop::Offer);
     let offer = board.state().clone();
-    assert_eq!((named(&offer, SCUTE), named(&offer, "Squirrel")), (2, 1));
+    assert_eq!(
+        (named(&offer, SCUTE), named(&offer, "Squirrel Token")),
+        (2, 1)
+    );
     assert_eq!(offered_count(&offer), Some(IterationCount::Fixed(11)));
     let ([(batched, _), (performed, _)], record, _) = take_both_ways(&offer, 5);
     assert_eq!(record.applied, 2);
     assert_eq!(repetition_state_diff(&batched, &performed), vec![]);
     assert_eq!(
-        (named(&batched, SCUTE), named(&batched, "Squirrel")),
+        (named(&batched, SCUTE), named(&batched, "Squirrel Token")),
         (64, 63)
     );
 }
@@ -1533,7 +1539,7 @@ fn a_take_of_insect_making_triggers_tallies_nothing() {
     assert!(
         gained
             .iter()
-            .all(|object| object.is_token && object.name == "Insect"),
+            .all(|object| object.is_token && object.name == "Insect Token"),
         "{:?}",
         gained.iter().map(|object| &object.name).collect::<Vec<_>>()
     );

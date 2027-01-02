@@ -105,7 +105,7 @@ fn soldiers(runner: &GameRunner, controller: PlayerId) -> usize {
         .battlefield
         .iter()
         .filter_map(|id| runner.state().objects.get(id))
-        .filter(|obj| obj.is_token && obj.name == "Soldier" && obj.controller == controller)
+        .filter(|obj| obj.is_token && obj.name == "Soldier Token" && obj.controller == controller)
         .count()
 }
 
@@ -574,6 +574,16 @@ fn tokens_named(runner: &GameRunner, name: &str) -> usize {
         .count()
 }
 
+/// Every token object with `subtype`, in any zone.
+fn tokens_with_subtype(runner: &GameRunner, subtype: &str) -> usize {
+    runner
+        .state()
+        .objects
+        .values()
+        .filter(|obj| obj.is_token && obj.card_types.subtypes.iter().any(|s| s == subtype))
+        .count()
+}
+
 /// Every token object controlled by `player`, in any zone.
 fn tokens_controlled_by(runner: &GameRunner, player: PlayerId) -> usize {
     runner
@@ -603,7 +613,7 @@ fn departed_redirect_controller_receives_no_tokens_and_nobody_else_does() {
     );
     assert_eq!(soldiers(&b.runner, P2), 0);
     assert_eq!(
-        tokens_named(&b.runner, "Soldier"),
+        tokens_named(&b.runner, "Soldier Token"),
         0,
         "no Soldier exists anywhere"
     );
@@ -699,7 +709,7 @@ fn departed_redirect_leaves_the_created_token_referent_empty() {
     b.runner.cast(b.leyline).commit();
     resolve_to_settle(&mut b.runner, b.leyline, 0);
     assert_eq!(
-        tokens_named(&b.runner, "Fractal"),
+        tokens_with_subtype(&b.runner, "Fractal"),
         0,
         "no Fractal exists anywhere"
     );
@@ -740,12 +750,12 @@ fn departed_redirect_suppresses_the_created_and_the_populated_token() {
         "reach guard: P1 chose a token to populate"
     );
     assert_eq!(
-        tokens_named(&b.runner, "Bird"),
+        tokens_with_subtype(&b.runner, "Bird"),
         0,
         "no Bird exists anywhere"
     );
     assert_eq!(
-        tokens_named(&b.runner, "Soldier"),
+        tokens_named(&b.runner, "Soldier Token"),
         2,
         "only P1's earlier Soldiers"
     );
@@ -804,7 +814,7 @@ fn departed_redirect_suppresses_a_creation_resumed_from_a_replacement_choice() {
         );
         assert_eq!(soldiers(&b.runner, P1), 0, "P2 first: {p2_first}");
         assert_eq!(
-            tokens_named(&b.runner, "Soldier"),
+            tokens_named(&b.runner, "Soldier Token"),
             0,
             "no Soldier exists anywhere (P2 first: {p2_first})"
         );

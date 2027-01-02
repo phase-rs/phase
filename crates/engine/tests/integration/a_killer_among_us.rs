@@ -201,9 +201,9 @@ fn etb_creates_three_typed_tokens_and_records_chosen_type() {
     assert_eq!(tokens.len(), 3, "ETB must create exactly 3 tokens");
 
     for (name, color) in [
-        ("Human", engine::types::mana::ManaColor::White),
-        ("Merfolk", engine::types::mana::ManaColor::Blue),
-        ("Goblin", engine::types::mana::ManaColor::Red),
+        ("Human Token", engine::types::mana::ManaColor::White),
+        ("Merfolk Token", engine::types::mana::ManaColor::Blue),
+        ("Goblin Token", engine::types::mana::ManaColor::Red),
     ] {
         let id = find_token(&runner, name);
         let obj = &runner.state().objects[&id];
@@ -219,8 +219,11 @@ fn etb_creates_three_typed_tokens_and_records_chosen_type() {
             obj.color
         );
         assert!(
-            obj.card_types.subtypes.iter().any(|s| s == name),
-            "{name} token must have subtype {name}, got {:?}",
+            obj.card_types
+                .subtypes
+                .iter()
+                .any(|s| name == format!("{s} Token")),
+            "{name} must have its subtype, got {:?}",
             obj.card_types.subtypes
         );
     }
@@ -268,7 +271,7 @@ fn named_choice_offers_only_the_printed_three_in_order() {
 /// counters, no Deathtouch.
 #[test]
 fn matching_attacker_gains_three_counters_and_deathtouch_post_sacrifice() {
-    let (runner, killer, goblin) = drive_sacrifice_against("Goblin", "Goblin");
+    let (runner, killer, goblin) = drive_sacrifice_against("Goblin", "Goblin Token");
 
     // The enchantment was sacrificed as a cost — it must be gone from play.
     assert_ne!(
@@ -304,7 +307,7 @@ fn matching_attacker_gains_three_counters_and_deathtouch_post_sacrifice() {
 /// "always apply" parse would still add counters here.
 #[test]
 fn non_matching_attacker_gains_nothing() {
-    let (runner, _killer, human) = drive_sacrifice_against("Goblin", "Human");
+    let (runner, _killer, human) = drive_sacrifice_against("Goblin", "Human Token");
     assert_eq!(
         counters(&runner, human),
         0,
@@ -331,7 +334,7 @@ fn target_requires_an_attacking_token() {
 
     // No attackers declared. Announce the sacrifice ability and inspect the
     // target slot: the non-attacking Goblin token must not be a legal target.
-    let goblin = find_token(&runner, "Goblin");
+    let goblin = find_token(&runner, "Goblin Token");
     let announce = runner.act(GameAction::ActivateAbility {
         source_id: killer,
         ability_index: 0,
@@ -405,7 +408,7 @@ fn multi_authority_read_is_source_scoped() {
             choice: "Goblin".to_string(),
         })
         .expect("A chooses Goblin");
-    let a_goblin = find_token(&runner, "Goblin");
+    let a_goblin = find_token(&runner, "Goblin Token");
 
     // B enters and chooses Merfolk (the LAST choice made).
     cast_to_named_choice(&mut runner, killer_b);
@@ -426,7 +429,7 @@ fn multi_authority_read_is_source_scoped() {
                     .state()
                     .objects
                     .get(id)
-                    .is_some_and(|o| o.is_token && o.name == "Goblin")
+                    .is_some_and(|o| o.is_token && o.name == "Goblin Token")
         })
         .expect("B's Goblin token");
 
