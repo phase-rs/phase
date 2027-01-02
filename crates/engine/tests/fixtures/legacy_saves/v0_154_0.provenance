@@ -1,0 +1,146 @@
+Frozen unedited v0.154.0 save for PR #13250: Touch of Vitae granted
+Experiment Kraj "{0}: Untap this creature. Activate only once.", Kraj spent it,
+then tapped again with its own "{T}: Put a +1/+1 counter on target creature."
+before the save was captured. Kraj is therefore tapped, and the released writer
+keyed the spent use by the plain ability-text fingerprint.
+
+frozen; exported by released v0.154.0; never regenerate with newer engine.
+
+Generating tag and commit: v0.154.0, d344f0583f893192d5f29af56b1df4687c35a3e1
+Toolchain: rustc 1.102.0-nightly (65ce8611f 2026-11-18).
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/kraj_touch_untap_spent.json.gz
+  gzip size: 9504 bytes
+  gzip SHA-256: bdd8285d7fca9d34c50eb6c376416038a7e065b4393449ce0394a144194c1d6d
+  uncompressed JSON: 95080 bytes, SHA-256
+    8ccfc1e925e34ad9a0fdc4f45a714f662481671e5025d82869067bcfcb1512c4
+  compressed with `gzip -9nc` (deterministic header: mtime omitted, no original name).
+
+Two generator runs wrote byte-identical JSON.
+
+Writer: `PersistedGameState::capture(state)` after `state.capture_rng_word_pos()`,
+  serialized with `serde_json::to_string`.
+
+Board and sequence (GameScenario public actions):
+  - PreCombatMain on P0's turn; three green mana in P0's pool; 4 Islands in each library.
+  - P0 controls Experiment Kraj and has Touch of Vitae in hand (both from the
+    v0.154.0 integration fixture card database).
+  - P0 casts Touch of Vitae targeting Kraj and resolves it.
+  - Kraj activates the granted "{0}: Untap this creature. Activate only once."
+    (the saved ledger records one use under the plain text fingerprint).
+  - Kraj activates its own "{T}: Put a +1/+1 counter on target creature" targeting
+    itself, leaving Kraj tapped when the save is captured.
+
+Observed on both runs:
+  kraj=ObjectId(9) untap=1 counter=0
+  the saved ledger fingerprint is the bare ability text with no `@<effect>:<mod>` suffix;
+  the saved installed untap ability has no `activated_ability_grant` field.
+
+Commands:
+  git worktree add --detach /tmp/opencode/phase-v154 v0.154.0
+  # add the generator below as crates/engine/examples/export_154.rs
+  CARGO_TARGET_DIR=<target> cargo run -p phase-engine --example export_154 -- /tmp/opencode/save154
+  gzip -9nc /tmp/opencode/save154/kraj_touch_untap_spent.json > <fixture>.json.gz
+
+Generator source (crates/engine/examples/export_154.rs):
+
+use engine::database::card_db::CardDatabase;
+use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{Effect, TapStateChange};
+use engine::types::game_state::{GameState, PersistedGameState};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+fn green_mana() -> ManaUnit {
+    ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![])
+}
+
+fn ability_index(state: &GameState, source: ObjectId, matches: impl Fn(&Effect) -> bool) -> usize {
+    let object = &state.objects[&source];
+    (0..object.abilities.len())
+        .find(|&index| matches(&object.abilities[index].effect))
+        .expect("expected ability")
+}
+
+fn main() {
+    let out = std::env::args().nth(1).expect("output directory");
+    let db = CardDatabase::from_integration_fixture_cached().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, vec![green_mana(), green_mana(), green_mana()]);
+    for p in [P0, P1] {
+        for _ in 0..4 {
+            scenario.add_real_card(p, "Island", Zone::Library, &db);
+        }
+    }
+    let kraj = scenario.add_real_card(P0, "Experiment Kraj", Zone::Battlefield, &db);
+    let touch = scenario.add_real_card(P0, "Touch of Vitae", Zone::Hand, &db);
+    let mut runner = scenario.build();
+
+    runner.cast(touch).target_object(kraj).resolve();
+    let untap = ability_index(runner.state(), kraj, |effect| {
+        matches!(effect, Effect::SetTapState { state: TapStateChange::Untap, .. })
+    });
+    runner.activate(kraj, untap).resolve();
+    let counter = ability_index(runner.state(), kraj, |effect| {
+        matches!(effect, Effect::PutCounter { .. })
+    });
+    runner.activate(kraj, counter).target_object(kraj).resolve();
+    assert!(runner.state().objects[&kraj].tapped);
+
+    runner.state_mut().capture_rng_word_pos();
+    let json = serde_json::to_string(&PersistedGameState::capture(runner.state().clone())).unwrap();
+    std::fs::write(format!("{out}/kraj_touch_untap_spent.json"), json).unwrap();
+    println!("kraj={kraj:?} untap={untap} counter={counter}");
+}
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/kraj_touch_untap_pending.json.gz
+  gzip size: 8424 bytes
+  gzip SHA-256: 17eb111e7de8a0aef17385dd726bc2ce0b001cd8fcc7086c791e2143a36ebc7f
+  uncompressed JSON: 81630 bytes, SHA-256
+    d841af51ca7c071ddd2965d261fde8c2b5c1404c3d7a293e5c082fc32709b392
+  compressed with `gzip -9nc` (deterministic header: mtime omitted, no original name).
+  Two generator runs wrote byte-identical JSON.
+
+  Same board and Touch-of-Vitae cast as above, then P0 activates the granted
+  "{0}: Untap this creature. Activate only once." with `GameAction::ActivateAbility`
+  (CastPaymentMode::Auto) and saves immediately while that activated ability is
+  still on the stack at Priority. The released writer stores bare-text
+  `announced_usage_key` on the stack entry and in `pending_activations`, plus
+  the same bare-text key in the activation ledger. Generator difference: replace
+  the untap `.resolve()` call with:
+    runner.act(GameAction::ActivateAbility {
+        source_id: kraj,
+        ability_index: untap,
+        payment_mode: CastPaymentMode::Auto,
+    }).unwrap();
+  and write `kraj_touch_untap_pending.json`.
+  Observed: waiting_for=Priority { player: PlayerId(0) }, stack_len=1,
+  kraj=ObjectId(9) untap=1.
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/quicksilver_granted_untap_targeting.json.gz
+  gzip size: 7170 bytes
+  gzip SHA-256: 6fcb1fb3e1a641e9c75188a2fb6e55792f2bcd7e71aeee6b899878457fe8d539
+  uncompressed JSON: 75412 bytes, SHA-256
+    b51dc6a9411f1f047245c288a3d10477b463157d4158ff4062718445a18c8810
+  compressed with `gzip -9nc` (deterministic header: mtime omitted, no original name).
+  Two generator runs wrote byte-identical JSON.
+
+  P0 controls Quicksilver Elemental, a custom Oracle creature "Target Untapper"
+  with "{0}: Untap target creature. Activate only once.", and Grizzly Bears. With
+  one blue mana, Quicksilver activates its printed gain ability targeting the
+  donor and resolves. P0 then announces the granted target-bearing untap ability
+  with `GameAction::ActivateAbility` (CastPaymentMode::Auto) and the save is taken
+  at `WaitingFor::TargetSelection` before a target is chosen. The released writer
+  stores the bare-text `announced_usage_key` in `pending_cast.ability` (and its
+  activation trigger overlay); no ledger entry exists yet.
+  Observed: waiting_for=TargetSelection, quicksilver=ObjectId(9),
+  donor=ObjectId(10), target=ObjectId(11), untap=1.
+  Generator differences from export_154.rs: add `add_real_card` for Quicksilver
+  and Grizzly Bears, add the oracle donor above, activate Quicksilver's printed
+  gain ability targeting the donor, then call `runner.act(GameAction::ActivateAbility
+  { source_id: quicksilver, ability_index: untap, payment_mode: CastPaymentMode::Auto })`
+  and save without choosing the target.

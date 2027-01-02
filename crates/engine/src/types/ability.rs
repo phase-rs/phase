@@ -6692,6 +6692,28 @@ impl ResolvedAbility {
         }
     }
 
+    /// CR 602.2a + CR 602.5c: rewrite a restored legacy save's announced
+    /// activation usage key through every branch of the ability chain.
+    pub(crate) fn remap_announced_usage_key_recursive(
+        &mut self,
+        remap: &mut impl FnMut(
+            &crate::types::game_state::AbilityUsageKey,
+        ) -> Result<
+            Option<crate::types::game_state::AbilityUsageKey>,
+            crate::types::game_state::PersistedRestoreError,
+        >,
+    ) -> Result<(), crate::types::game_state::PersistedRestoreError> {
+        if let Some(key) = self.announced_usage_key.as_deref() {
+            if let Some(new_key) = remap(key)? {
+                self.announced_usage_key = Some(Box::new(new_key));
+            }
+        }
+        for (_, child) in self.child_links_mut() {
+            child.remap_announced_usage_key_recursive(remap)?;
+        }
+        Ok(())
+    }
+
     /// CR 602.2a + CR 607.1: Propagate the announced activated ability's
     /// provenance through every branch of the ability.
     pub fn set_source_ability_provenance_recursive(

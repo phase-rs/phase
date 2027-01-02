@@ -19,11 +19,19 @@
 use crate::support::shared_card_db;
 use engine::game::game_object::ExileSupplier;
 use engine::game::players::linked_exile_cards_for_source;
+use engine::game::printed_cards::{
+    rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
+};
+use engine::game::restrictions::ability_usage_key;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{AbilityCost, AbilityDefinition, AbilityProvenance, Effect};
+use engine::types::ability::{
+    AbilityCost, AbilityDefinition, AbilityProvenance, Effect, TargetFilter, TargetRef,
+};
 use engine::types::actions::GameAction;
-use engine::types::game_state::{CastOfferKind, WaitingFor};
+use engine::types::game_state::{
+    CastOfferKind, CastPaymentMode, PersistedGameState, PersistedRestoreFinalization, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -1182,4 +1190,343 @@ fn experiment_kraj_separately_acquired_touch_untaps_keep_independent_once_budget
             "each Touch untap copy may be activated only once (pair slot {pair_index:?}), got {result:?}"
         );
     }
+}
+
+fn restore_persisted_state(saved: PersistedGameState) -> Result<GameRunner, String> {
+    let db = shared_card_db().expect("the integration card fixture");
+    let state = saved
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .and_then(|prepared| {
+            prepared.finalize_after_rehydration(|state| {
+                rehydrate_game_from_card_db_with_finalization(
+                    state,
+                    db,
+                    CardDbRehydrationFinalization::Defer,
+                );
+                Ok(())
+            })
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(GameRunner::from_state(state))
+}
+
+fn restore_released_save(save: &[u8]) -> GameRunner {
+    let saved: PersistedGameState =
+        serde_json::from_reader(flate2::read::GzDecoder::new(save)).expect("released save decodes");
+    restore_persisted_state(saved).expect("released v0.154.0 save restores through the host path")
+}
+
+/// The frozen v0.154.0 writer save (see
+/// `fixtures/legacy_saves/v0_154_0.provenance`): Touch of Vitae granted
+/// Experiment Kraj "{0}: Untap this creature. Activate only once.", Kraj spent
+/// it, then tapped again to put another counter on itself, and the save was
+/// captured before the grant expired. The released writer keyed the spent use
+/// by the bare ability text; restore's layer pass adds the transient grant
+/// identity, so the restored key must retain the spent budget.
+#[test]
+fn released_v0_154_save_preserves_spent_kraj_touch_untap_limit() {
+    const SAVE: &[u8] =
+        include_bytes!("../fixtures/legacy_saves/v0_154_0/kraj_touch_untap_spent.json.gz");
+    let mut runner = restore_released_save(SAVE);
+    let kraj = runner
+        .state()
+        .objects
+        .values()
+        .find(|object| object.name == "Experiment Kraj")
+        .expect("Experiment Kraj exists in the save")
+        .id;
+    let object = &runner.state().objects[&kraj];
+    assert!(
+        object.tapped,
+        "precondition: the released save tapped Kraj after spending the untap"
+    );
+    let untaps: Vec<usize> = object
+        .abilities
+        .iter()
+        .enumerate()
+        .filter(|(_, definition)| {
+            matches!(
+                &*definition.effect,
+                Effect::SetTapState {
+                    state: engine::types::ability::TapStateChange::Untap,
+                    ..
+                }
+            )
+        })
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(
+        untaps.len(),
+        1,
+        "Kraj has exactly the granted untap ability"
+    );
+    let untap = untaps[0];
+    let key = ability_usage_key(runner.state(), kraj, untap)
+        .expect("the restored untap ability has a usage key");
+    assert_eq!(
+        runner.state().activated_abilities_this_game.get(&key),
+        Some(&1),
+        "the restored layer-stamped grant key must carry the released save's spent budget"
+    );
+    let result = runner.act(GameAction::ActivateAbility {
+        source_id: kraj,
+        ability_index: untap,
+        payment_mode: CastPaymentMode::Auto,
+    });
+    assert!(
+        matches!(
+            result,
+            Err(engine::game::engine::EngineError::ActionNotAllowed(ref message))
+                if message.contains("OnlyOnce")
+        ),
+        "CR 602.5c: the spent Touch untap stays spent after restore, got {result:?}"
+    );
+}
+
+#[test]
+fn current_save_with_printed_and_granted_identical_untap_restores() {
+    const UNTAP: &str = "{0}: Untap this creature. Activate only once.";
+    let db = shared_card_db().expect("the integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        vec![green_mana(), green_mana(), green_mana(), green_mana()],
+    );
+    let creature = scenario
+        .add_creature_from_oracle(P0, "Printed Untapper", 1, 1, UNTAP)
+        .id();
+    let touch = scenario.add_real_card(P0, "Touch of Vitae", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    runner.cast(touch).target_object(creature).resolve();
+    let untaps: Vec<usize> = runner.state().objects[&creature]
+        .abilities
+        .iter()
+        .enumerate()
+        .filter(|(_, definition)| {
+            matches!(
+                &*definition.effect,
+                Effect::SetTapState {
+                    state: engine::types::ability::TapStateChange::Untap,
+                    ..
+                }
+            )
+        })
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(untaps.len(), 2, "printed and granted untap must coexist");
+    let printed = untaps
+        .iter()
+        .copied()
+        .find(|&index| {
+            runner.state().objects[&creature].abilities[index]
+                .activated_ability_grant
+                .is_none()
+        })
+        .expect("printed untap");
+    let granted = untaps
+        .iter()
+        .copied()
+        .find(|&index| {
+            runner.state().objects[&creature].abilities[index]
+                .activated_ability_grant
+                .is_some()
+        })
+        .expect("granted untap");
+    let printed_definition = runner.state().objects[&creature].abilities[printed].clone();
+    let granted_definition = runner.state().objects[&creature].abilities[granted].clone();
+    assert_eq!(
+        printed_definition.clone().without_acquisition(),
+        granted_definition.clone().without_acquisition(),
+        "the printed and granted copies must be identically worded"
+    );
+    assert!(
+        runner
+            .state()
+            .transient_continuous_effects
+            .iter()
+            .flat_map(|effect| effect.modifications.iter())
+            .any(|modification| matches!(
+                modification,
+                engine::types::ability::ContinuousModification::GrantAbility { definition }
+                    if definition.as_ref() == &printed_definition
+            )),
+        "reach: the old legacy detector would mistake this current stamp for a released grant"
+    );
+
+    runner.activate(creature, printed).resolve();
+    let saved = PersistedGameState::capture(runner.state().clone());
+    let value = serde_json::to_value(saved).expect("current save serializes");
+    let decoded: PersistedGameState = serde_json::from_value(value).expect("current save decodes");
+    let restored = restore_persisted_state(decoded)
+        .expect("a current save with an identically worded printed ability must restore");
+    let printed_key =
+        ability_usage_key(restored.state(), creature, printed).expect("restored printed usage key");
+    let granted_key =
+        ability_usage_key(restored.state(), creature, granted).expect("restored granted usage key");
+    assert_ne!(printed_key, granted_key);
+    assert_eq!(
+        restored
+            .state()
+            .activated_abilities_this_game
+            .get(&printed_key),
+        Some(&1),
+        "the printed ability's spent usage key is preserved"
+    );
+    assert_eq!(
+        restored
+            .state()
+            .activated_abilities_this_game
+            .get(&granted_key),
+        None,
+        "the independent granted copy is not marked spent"
+    );
+}
+
+/// Mid-activation released v0.154.0 save (see
+/// `fixtures/legacy_saves/v0_154_0.provenance`): Kraj's granted Touch untap
+/// ability is on the stack and its bare-text usage key also rides the stack
+/// announcement and pending-activation guard. Restore must rewrite those
+/// persisted announced carriers to the layer-stamped key.
+#[test]
+fn released_v0_154_pending_activation_migrates_announced_usage_keys() {
+    const SAVE: &[u8] =
+        include_bytes!("../fixtures/legacy_saves/v0_154_0/kraj_touch_untap_pending.json.gz");
+    let mut runner = restore_released_save(SAVE);
+    let kraj = runner
+        .state()
+        .objects
+        .values()
+        .find(|object| object.name == "Experiment Kraj")
+        .expect("Experiment Kraj exists in the save")
+        .id;
+    let untap = ability_index_by_definition(&runner, kraj, |definition| {
+        matches!(
+            &*definition.effect,
+            Effect::SetTapState {
+                state: engine::types::ability::TapStateChange::Untap,
+                ..
+            }
+        )
+    });
+    let key = ability_usage_key(runner.state(), kraj, untap)
+        .expect("the restored untap ability has a usage key");
+    let pending_ability = runner
+        .state()
+        .stack
+        .get(0)
+        .and_then(|entry| entry.ability())
+        .expect("the pending activation is on the stack");
+    assert_eq!(
+        pending_ability.announced_usage_key.as_deref(),
+        Some(&key),
+        "the persisted announced usage key must migrate with the restored grant key"
+    );
+    assert!(
+        runner.state().pending_activations.contains(&key),
+        "the pending-activation guard must migrate to the restored grant key"
+    );
+
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().activated_abilities_this_game.get(&key),
+        Some(&1),
+        "resolving the pending activation must not split its budget onto the legacy key"
+    );
+    let result = runner.act(GameAction::ActivateAbility {
+        source_id: kraj,
+        ability_index: untap,
+        payment_mode: CastPaymentMode::Auto,
+    });
+    assert!(
+        matches!(
+            result,
+            Err(engine::game::engine::EngineError::ActionNotAllowed(ref message))
+                if message.contains("OnlyOnce")
+        ),
+        "CR 602.5c: the spent untap stays spent after the pending activation resolves, got {result:?}"
+    );
+}
+
+/// Released v0.154.0 save at `WaitingFor::TargetSelection` for a target-bearing
+/// granted old-style `OnlyOnce` ability (see
+/// `fixtures/legacy_saves/v0_154_0.provenance`). Its bare announced usage key
+/// lives only on `pending_cast.ability` (and the activation trigger overlay),
+/// with no ledger entry yet; restore must migrate it before target completion
+/// records the activation.
+#[test]
+fn released_v0_154_target_selection_migrates_granted_announced_usage_key() {
+    const SAVE: &[u8] = include_bytes!(
+        "../fixtures/legacy_saves/v0_154_0/quicksilver_granted_untap_targeting.json.gz"
+    );
+    let mut runner = restore_released_save(SAVE);
+    let quicksilver = runner
+        .state()
+        .objects
+        .values()
+        .find(|object| object.name == "Quicksilver Elemental")
+        .expect("Quicksilver exists in the save")
+        .id;
+    let grizzly_bears = runner
+        .state()
+        .objects
+        .values()
+        .find(|object| object.name == "Grizzly Bears")
+        .expect("Grizzly Bears exists in the save")
+        .id;
+    let untap = ability_index_by_definition(&runner, quicksilver, |definition| {
+        matches!(
+            &*definition.effect,
+            Effect::SetTapState {
+                state: engine::types::ability::TapStateChange::Untap,
+                target,
+                ..
+            } if !matches!(target, TargetFilter::SelfRef)
+        )
+    });
+    let key = ability_usage_key(runner.state(), quicksilver, untap)
+        .expect("the restored granted untap has a usage key");
+    let WaitingFor::TargetSelection { pending_cast, .. } = &runner.state().waiting_for else {
+        panic!(
+            "precondition: the released save is at TargetSelection, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(
+        pending_cast.ability.announced_usage_key.as_deref(),
+        Some(&key),
+        "the persisted TargetSelection announced usage key must migrate to the restored grant key"
+    );
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(grizzly_bears)),
+        })
+        .expect("choose the bearer target");
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        zone_of(&runner, grizzly_bears),
+        Zone::Battlefield,
+        "reach: the granted untap resolved on the chosen target"
+    );
+    assert_eq!(
+        runner.state().activated_abilities_this_game.get(&key),
+        Some(&1),
+        "completing the target completes the activation under the migrated key"
+    );
+    let result = runner.act(GameAction::ActivateAbility {
+        source_id: quicksilver,
+        ability_index: untap,
+        payment_mode: CastPaymentMode::Auto,
+    });
+    assert!(
+        matches!(
+            result,
+            Err(engine::game::engine::EngineError::ActionNotAllowed(ref message))
+                if message.contains("OnlyOnce")
+        ),
+        "CR 602.5c: target completion must not reopen the spent OnlyOnce grant, got {result:?}"
+    );
 }
