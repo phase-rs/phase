@@ -11,7 +11,10 @@ use engine::game::layers::evaluate_layers;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{AbilityCost, TargetRef};
+use engine::types::ability::{
+    AbilityCost, CardPlayMode, CastingPermission, Duration, TargetFilter, TargetRef, TypeFilter,
+    TypedFilter,
+};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{CastPaymentMode, CastingVariant, WaitingFor};
@@ -19,14 +22,64 @@ use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::zones::Zone;
+use engine::types::statics::CastFrequency;
+use engine::types::zones::{EtbTapState, Zone};
 
 use engine::game::casting::{can_cast_object_now, spell_objects_available_to_cast};
 use engine::game::derived_views::{ClientGameStateRef, DerivedViews};
 use engine::game::filter_state_for_viewer;
-use engine::game::perf_counters::take_cost_snapshot;
+use engine::game::perf_counters::{showing_half_reads, take_cost_snapshot};
 
 use crate::support::shared_card_db as load_db;
+
+/// Synthetic permanent: no printed card exiles any card and then permits only
+/// instants from among them.
+const INSTANT_KEEPER: &str = "{0}: Exile target card from a graveyard.\n\
+    You may cast instant spells from among cards you own exiled with this creature.";
+
+/// Activate `keeper`'s ability on `card`.
+fn exile_with(runner: &mut GameRunner, keeper: ObjectId, card: ObjectId) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: keeper,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("activate the exile ability");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(card)),
+        })
+        .expect("target the card");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&card].zone, Zone::Exile);
+}
+
+/// A standing permission for `player` to cast the card it is on if it is an
+/// instant.
+fn instant_grant_to(player: PlayerId) -> CastingPermission {
+    CastingPermission::PlayFromExile {
+        duration: Duration::Permanent,
+        granted_to: player,
+        mode: CardPlayMode::Cast,
+        frequency: CastFrequency::Unlimited,
+        source_id: None,
+        source_name: None,
+        exiled_by_ability_controller: None,
+        mana_spend_permission: None,
+        graveyard_replacement: None,
+        card_filter: Some(TargetFilter::Typed(TypedFilter::new(TypeFilter::Instant))),
+        single_use_group: None,
+        single_use: false,
+        cast_cost_modifier: None,
+        alt_ability_cost: None,
+        without_paying_mana_cost: false,
+        land_enter_tapped: EtbTapState::Unspecified,
+        invalidation: None,
+        play_window: None,
+        provenance: Default::default(),
+    }
+}
 
 const DEJA_VU_ORACLE: &str = "Return target sorcery card from your graveyard to your hand.";
 
@@ -694,6 +747,160 @@ fn listing_castable_split_cards_copies_the_game_at_most_once() {
     );
 }
 
+/// Asking about the other half looks at that card alone, so listing twice as
+/// many split cards reads showing halves twice as often, not four times.
+#[test]
+fn listing_split_cards_in_a_graveyard_reads_each_one_once() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    // `pairs` Commits, offered as they show, and `pairs` Discoveries, each
+    // asked about again.
+    let reads_listing = |pairs: usize| {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_creature_from_oracle(P0, "Permission Source", 1, 1, INSTANTS_FROM_GRAVEYARD);
+        let cards: Vec<ObjectId> = (0..pairs)
+            .flat_map(|_| ["Commit", "Discovery"])
+            .map(|name| scenario.add_real_card(P0, name, Zone::Graveyard, db))
+            .collect();
+        let mut runner = scenario.build();
+        engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+        let before = showing_half_reads();
+        let offered = spell_objects_available_to_cast(runner.state(), P0);
+        let reads = showing_half_reads() - before;
+        for card in &cards {
+            assert!(offered.contains(card), "every card has an instant half");
+        }
+        reads
+    };
+
+    let two = reads_listing(2);
+    assert!(two > 0, "reach: showing halves are read");
+    assert_eq!(reads_listing(4), 2 * two);
+}
+
+/// The same under a permission that reaches an opponent's graveyard.
+///
+/// Synthetic spell: The Great Work grants instants and sorceries from any
+/// graveyard; only instants are granted here.
+#[test]
+fn listing_split_cards_in_any_graveyard_reads_each_one_once() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let reads_listing = |pairs: usize| {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let grant = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Graveyard Grant",
+                false,
+                "Until end of turn, you may cast instant spells from any graveyard.",
+            )
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let cards: Vec<ObjectId> = (0..pairs)
+            .flat_map(|_| ["Commit", "Discovery"])
+            .map(|name| scenario.add_real_card(P1, name, Zone::Graveyard, db))
+            .collect();
+        let mut runner = scenario.build();
+        engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+        runner.cast(grant).commit();
+        runner.advance_until_stack_empty();
+        let before = showing_half_reads();
+        let offered = spell_objects_available_to_cast(runner.state(), P0);
+        let reads = showing_half_reads() - before;
+        for card in &cards {
+            assert!(offered.contains(card), "every card has an instant half");
+        }
+        reads
+    };
+
+    let two = reads_listing(2);
+    assert!(two > 0, "reach: showing halves are read");
+    assert_eq!(reads_listing(4), 2 * two);
+}
+
+/// The same for cards a permanent has exiled.
+#[test]
+fn listing_split_cards_in_exile_reads_each_one_once() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let reads_listing = |pairs: usize| {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let keeper = scenario
+            .add_creature_from_oracle(P0, "Instant Keeper", 1, 1, INSTANT_KEEPER)
+            .id();
+        let cards: Vec<ObjectId> = (0..pairs)
+            .flat_map(|_| ["Commit", "Discovery"])
+            .map(|name| scenario.add_real_card(P0, name, Zone::Graveyard, db))
+            .collect();
+        // A spare, so the last target prompt is not auto-answered.
+        scenario.add_real_card(P0, "Opt", Zone::Graveyard, db);
+        let mut runner = scenario.build();
+        engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+        for &card in &cards {
+            exile_with(&mut runner, keeper, card);
+        }
+        let before = showing_half_reads();
+        let offered = spell_objects_available_to_cast(runner.state(), P0);
+        let reads = showing_half_reads() - before;
+        for card in &cards {
+            assert!(offered.contains(card), "every card has an instant half");
+        }
+        reads
+    };
+
+    let two = reads_listing(2);
+    assert!(two > 0, "reach: showing halves are read");
+    assert_eq!(reads_listing(4), 2 * two);
+}
+
+/// The same for cards that each carry their own permission, in the caster's
+/// exile or in an opponent's graveyard.
+#[test]
+fn listing_split_cards_with_their_own_permissions_reads_each_one_once() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    for (owner, zone) in [(P0, Zone::Exile), (P1, Zone::Graveyard)] {
+        let reads_listing = |pairs: usize| {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let cards: Vec<ObjectId> = (0..pairs)
+                .flat_map(|_| ["Commit", "Discovery"])
+                .map(|name| scenario.add_real_card(owner, name, zone, db))
+                .collect();
+            let mut runner = scenario.build();
+            engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+            // Set directly: only the cost of listing is measured here.
+            for card in &cards {
+                runner
+                    .state_mut()
+                    .objects
+                    .get_mut(card)
+                    .expect("card exists")
+                    .casting_permissions = vec![instant_grant_to(P0)];
+            }
+            let before = showing_half_reads();
+            let offered = spell_objects_available_to_cast(runner.state(), P0);
+            let reads = showing_half_reads() - before;
+            for card in &cards {
+                assert!(offered.contains(card), "{zone:?}: every card is offered");
+            }
+            reads
+        };
+
+        let two = reads_listing(2);
+        assert!(two > 0, "{zone:?}: reach: showing halves are read");
+        assert_eq!(reads_listing(4), 2 * two, "{zone:?}");
+    }
+}
+
 /// Each card is turned back before the next one is asked: with three
 /// Discoveries the other two still count as sorcery cards.
 ///
@@ -1023,14 +1230,7 @@ fn a_permanents_exile_permission_admits_a_split_card_by_its_other_half() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let keeper = scenario
-        .add_creature_from_oracle(
-            P0,
-            "Instant Keeper",
-            1,
-            1,
-            "{0}: Exile target card from a graveyard.\n\
-             You may cast instant spells from among cards you own exiled with this creature.",
-        )
+        .add_creature_from_oracle(P0, "Instant Keeper", 1, 1, INSTANT_KEEPER)
         .id();
     scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
     let discovery = scenario.add_real_card(P0, "Discovery", Zone::Graveyard, db);
@@ -1041,20 +1241,7 @@ fn a_permanents_exile_permission_admits_a_split_card_by_its_other_half() {
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
     assert!(!offered(&runner, discovery), "nothing permits it yet");
 
-    runner
-        .act(GameAction::ActivateAbility {
-            source_id: keeper,
-            ability_index: 0,
-            payment_mode: Default::default(),
-        })
-        .expect("activate the exile ability");
-    runner
-        .act(GameAction::ChooseTarget {
-            target: Some(TargetRef::Object(discovery)),
-        })
-        .expect("target Discovery // Dispersal");
-    runner.advance_until_stack_empty();
-    assert_eq!(runner.state().objects[&discovery].zone, Zone::Exile);
+    exile_with(&mut runner, keeper, discovery);
 
     casts_dispersal_only(&mut runner, discovery);
 }

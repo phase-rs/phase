@@ -1755,10 +1755,9 @@ fn oathbreaker_on_battlefield(state: &GameState, player: PlayerId) -> bool {
 /// only the half being cast, so a split card in a graveyard or exile that the
 /// showing half doesn't earn an offer is asked again as its other half.
 pub fn spell_objects_available_to_cast(state: &GameState, player: PlayerId) -> Vec<ObjectId> {
-    let mut objects = spell_objects_offered_as_showing(state, player);
+    let mut objects = spell_objects_offered_as_showing(state, player, None);
     // Only card types are judged by half here: a card whose halves share them is
-    // offered as it shows. Each one asked again costs another sweep, so cards
-    // that no permission could reach are left out.
+    // offered as it shows. Cards that no permission could reach are left out.
     let graveyard_grants =
         !graveyard_permission_sources(state, player, Some(CardPlayMode::Cast)).is_empty();
     let other_halves: Vec<ObjectId> = state
@@ -1783,27 +1782,41 @@ pub fn spell_objects_available_to_cast(state: &GameState, player: PlayerId) -> V
     if other_halves.is_empty() {
         return objects;
     }
-    // One scratch copy serves every card: each is turned to its other half,
-    // asked, and turned back.
+    // One copy of the game serves every card asked about its other half.
     let mut scratch = Box::new(state.clone());
-    for id in other_halves {
-        let Some(obj) = scratch.objects.get_mut(&id) else {
-            continue;
-        };
-        let showing = obj.clone();
-        simulate_chosen_split_spell_back_face(obj);
-        if spell_objects_offered_as_showing(&scratch, player).contains(&id) {
-            objects.push(id);
-        }
-        if let Some(obj) = scratch.objects.get_mut(&id) {
-            *obj = showing;
-        }
-    }
+    objects.extend(
+        other_halves
+            .into_iter()
+            .filter(|&id| other_half_offered(&mut scratch, id, player)),
+    );
     objects
 }
 
+/// Ask whether `obj_id` is offered as its other half on `scratch`, a copy of the
+/// game, looking at that card alone, and turn it back so the copy can answer for
+/// the next one.
+fn other_half_offered(scratch: &mut GameState, obj_id: ObjectId, player: PlayerId) -> bool {
+    let Some(card) = scratch.objects.get_mut(&obj_id) else {
+        return false;
+    };
+    let showing = card.clone();
+    simulate_chosen_split_spell_back_face(card);
+    let offered = spell_objects_offered_as_showing(scratch, player, Some(obj_id)).contains(&obj_id);
+    if let Some(card) = scratch.objects.get_mut(&obj_id) {
+        *card = showing;
+    }
+    offered
+}
+
 /// [`spell_objects_available_to_cast`], reading each card as it currently shows.
-fn spell_objects_offered_as_showing(state: &GameState, player: PlayerId) -> Vec<ObjectId> {
+/// With `only`, a card in a graveyard or exile, no other card is judged and
+/// nothing else is returned.
+fn spell_objects_offered_as_showing(
+    state: &GameState,
+    player: PlayerId,
+    only: Option<ObjectId>,
+) -> Vec<ObjectId> {
+    let asked = |id: ObjectId| only.is_none_or(|only| only == id);
     let player_data = state
         .players
         .iter()
@@ -1835,30 +1848,39 @@ fn spell_objects_offered_as_showing(state: &GameState, player: PlayerId) -> Vec<
     // unprepares the permanent as the spell becomes cast and rolls that back on
     // cancel; both exile passes exclude it.
     objects.extend(state.exile.iter().copied().filter(|&obj_id| {
-        state.objects.get(&obj_id).is_some_and(|obj| {
-            !crate::game::effects::prepare::is_linked_prepared_copy(obj)
-                && exile_object_castable_by_permission(state, obj, player)
-        })
+        asked(obj_id)
+            && state.objects.get(&obj_id).is_some_and(|obj| {
+                !crate::game::effects::prepare::is_linked_prepared_copy(obj)
+                    && exile_object_castable_by_permission(state, obj, player)
+            })
     }));
 
     // CR 601.2a + CR 611.2a: Opponent's exiled cards with an alt-cost
     // permission are castable only when that same permission authorizes this
     // player and the current cast constraints.
     objects.extend(state.exile.iter().copied().filter(|&obj_id| {
-        state.objects.get(&obj_id).is_some_and(|obj| {
-            obj.owner != player
-                && !crate::game::effects::prepare::is_linked_prepared_copy(obj)
-                && obj.casting_permissions.iter().any(|permission| {
-                    exile_alt_cost_permission_supports_cast(state, obj, player, permission, None)
-                })
-        })
+        asked(obj_id)
+            && state.objects.get(&obj_id).is_some_and(|obj| {
+                obj.owner != player
+                    && !crate::game::effects::prepare::is_linked_prepared_copy(obj)
+                    && obj.casting_permissions.iter().any(|permission| {
+                        exile_alt_cost_permission_supports_cast(
+                            state, obj, player, permission, None,
+                        )
+                    })
+            })
     }));
 
     let permission_sources = graveyard_permission_sources(state, player, Some(CardPlayMode::Cast));
+    // Cloning an `im` vector shares its storage, so the full listing pays little.
+    let mut graveyard = state.graveyard_of(player_data.id).clone();
+    if only.is_some() {
+        graveyard.retain(|&id| asked(id));
+    }
     objects.extend(graveyard_spell_objects_available_to_cast(
         state,
         player,
-        state.graveyard_of(player_data.id),
+        &graveyard,
         &permission_sources,
     ));
 
@@ -1867,7 +1889,7 @@ fn spell_objects_offered_as_showing(state: &GameState, player: PlayerId) -> Vec<
     // walk above, which is scoped to the graveyard `player` reads; see
     // `non_owner_graveyard_play_from_exile_grants`.
     objects.extend(
-        non_owner_graveyard_play_from_exile_grants(state, player, CardPlayMode::Cast)
+        non_owner_graveyard_play_from_exile_grants(state, player, CardPlayMode::Cast, only)
             .into_iter()
             .map(|(obj_id, _source)| obj_id),
     );
@@ -1879,6 +1901,7 @@ fn spell_objects_offered_as_showing(state: &GameState, player: PlayerId) -> Vec<
         state,
         player,
         &permission_sources,
+        only,
     ));
 
     // CR 601.2a + CR 113.6b + CR 118.9: Cards in exile castable via a
@@ -1890,7 +1913,7 @@ fn spell_objects_offered_as_showing(state: &GameState, player: PlayerId) -> Vec<
     // active-player gating, so the same logic covers the rare case of an
     // `Unlimited` printing on either player's turn.
     let exile_permission_ids: BTreeSet<ObjectId> =
-        exile_objects_castable_by_permission(state, player)
+        exile_objects_castable_by_permission(state, player, only)
             .iter()
             .map(|(obj_id, _source_id, _freq)| *obj_id)
             .collect();
@@ -1921,6 +1944,7 @@ fn spell_objects_offered_as_showing(state: &GameState, player: PlayerId) -> Vec<
 
     objects
         .into_iter()
+        .filter(|&obj_id| asked(obj_id))
         .filter(|obj_id| {
             state.objects.get(obj_id).is_some_and(|obj| {
                 !is_blocked_by_cast_only_from_zones(state, obj, player)
@@ -1962,9 +1986,13 @@ fn non_owner_graveyard_play_from_exile_grants(
     state: &GameState,
     player: PlayerId,
     mode: CardPlayMode,
+    only: Option<ObjectId>,
 ) -> Vec<(ObjectId, ObjectId)> {
     let mut results = Vec::new();
     for obj_id in non_owner_graveyard_ids(state, player) {
+        if only.is_some_and(|only| only != obj_id) {
+            continue;
+        }
         let Some(obj) = state.objects.get(&obj_id) else {
             continue;
         };
@@ -2023,6 +2051,7 @@ fn non_owner_graveyard_permission_objects(
     state: &GameState,
     player: PlayerId,
     sources: &[GraveyardPermissionSource<'_>],
+    only: Option<ObjectId>,
 ) -> Vec<ObjectId> {
     // No whose-turn gate, as in the container-scoped walk: a permission's own
     // condition says whose turn it must be (CR 601.3).
@@ -2031,6 +2060,7 @@ fn non_owner_graveyard_permission_objects(
     }
     non_owner_graveyard_ids(state, player)
         .into_iter()
+        .filter(|&obj_id| only.is_none_or(|only| only == obj_id))
         .filter(|&obj_id| {
             state.objects.get(&obj_id).is_some_and(|obj| {
                 graveyard_object_castable_by_permission_sources(state, player, obj_id, obj, sources)
@@ -7493,6 +7523,7 @@ fn exile_permission_sources(state: &GameState, player: PlayerId) -> Vec<ExilePer
 fn exile_objects_castable_by_permission(
     state: &GameState,
     player: PlayerId,
+    only: Option<ObjectId>,
 ) -> Vec<(ObjectId, ObjectId, CastFrequency)> {
     // Hot-path fast exit: this runs once per legal-actions computation (and so
     // once per AI-search node). When no pool scope can offer a card — the
@@ -7523,6 +7554,9 @@ fn exile_objects_castable_by_permission(
         let pile = super::filter::scan_linked_pile(state, source.filter, &ctx);
         let ctx = ctx.scoped_to(&pile);
         for &exiled_id in &pool {
+            if only.is_some_and(|only| only != exiled_id) {
+                continue;
+            }
             // CR 400.7: An exiled card may have left exile since being tagged
             // (e.g. milled into a graveyard by another effect). Re-check zone
             // before offering it for cast.
@@ -9379,6 +9413,7 @@ pub fn graveyard_lands_playable_by_permission(
         state,
         player,
         CardPlayMode::Play,
+        None,
     ));
 
     results.extend(
@@ -50721,7 +50756,7 @@ mod dandan_read_sweep_tests {
     }
 
     fn grants(state: &GameState, caller: PlayerId) -> Vec<ObjectId> {
-        non_owner_graveyard_play_from_exile_grants(state, caller, CardPlayMode::Cast)
+        non_owner_graveyard_play_from_exile_grants(state, caller, CardPlayMode::Cast, None)
             .into_iter()
             .map(|(id, _source)| id)
             .collect()

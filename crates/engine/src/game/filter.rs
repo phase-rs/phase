@@ -6442,6 +6442,8 @@ pub(crate) fn matches_target_filter_as_showing_half(
     if live.is_phased_out() {
         return false;
     }
+    #[cfg(feature = "test-support")]
+    crate::game::perf_counters::record_showing_half_read();
     let mut showing = live.clone();
     showing.cast_face_committed = true;
     let mut controller_lookup = ControllerLookup::LiveOrLki;
