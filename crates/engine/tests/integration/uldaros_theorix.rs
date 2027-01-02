@@ -5,8 +5,10 @@
 
 use engine::ai_support::{candidate_actions, legal_actions};
 use engine::game::game_object::BackFaceData;
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::{apply_card_face_to_back_face, apply_card_face_to_object};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{ChooseFromZoneConstraint, Comparator, TargetRef};
 use engine::types::actions::GameAction;
@@ -16,12 +18,14 @@ use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, TargetSelectionConstraint, WaitingFor};
 use engine::types::identifiers::{ObjectId, TrackedSetId};
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::object_data::AttachTarget;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::resolved_commands::{ObjectProvenanceEdit, ResolvedRulesCommand};
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 /// Verbatim printed Oracle text for Uldaros Theorix (`FRA #159`).
 const ULDAROS_THEORIX: &str = "Flying\nWhen Uldaros Theorix enters, if you cast him, exile up to one target nonland card of each card type from your graveyard. Copy those cards. You may cast any number of spells with total mana value 6 or less from among the copies without paying their mana costs. (Permanent spells cast this way become tokens.)";
@@ -977,6 +981,103 @@ fn uldaros_theorix_total_mv_budget_enforced_and_originals_remain_exiled() {
         WaitingFor::Priority { .. }
     ));
     assert_eq!(decline_runner.state().objects[&bear2].zone, Zone::Exile);
+}
+
+/// CR 707.12 + CR 719.3a: a copy of a prototype card may be cast prototyped, and
+/// the total counts that form. Combat Thresher and Phyrexian Fleshgorger ({7}
+/// each, prototype {2}{W} 1/1 and {1}{B}{B} 3/3) fit the total of 6 together,
+/// but not with a third spell of mana value 1. The exiled cards keep their
+/// printed characteristics (CR 719.4).
+#[test]
+fn uldaros_theorix_casts_copies_of_prototype_cards_as_prototyped_spells() {
+    let db = shared_card_db().expect("the integration card fixture is present");
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.with_mana_pool(P0, uldaros_mana_pool());
+    // Combat Thresher draws a card as it enters.
+    sc.with_library_top(P0, &["Island", "Swamp", "Forest", "Mountain"]);
+    let uldaros = add_uldaros_to_hand(&mut sc, P0);
+    let [thresher, fleshgorger, opt] = ["Combat Thresher", "Phyrexian Fleshgorger", "Opt"]
+        .map(|name| sc.add_real_card(P0, name, Zone::Graveyard, db));
+    let mut runner = sc.build();
+
+    cast_from_hand(&mut runner, uldaros);
+    advance_to_prompt_or_empty_stack(&mut runner);
+    for card in [thresher, fleshgorger, opt] {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(card)),
+            })
+            .expect("target distinct card type");
+    }
+    advance_to_prompt_or_empty_stack(&mut runner);
+    let WaitingFor::ChooseFromZoneChoice { cards, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected ChooseFromZoneChoice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards.len(), 3, "each copy fits the total alone");
+
+    assert!(
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![thresher, fleshgorger, opt],
+            })
+            .is_err(),
+        "the smallest total of the three is 3 + 3 + 1 = 7"
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![thresher, fleshgorger],
+        })
+        .expect("3 + 3 fits the total of 6");
+    advance_to_prompt_or_empty_stack(&mut runner);
+    assert!(runner.state().stack.is_empty());
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "got {:?}",
+        runner.state().waiting_for
+    );
+
+    for (card, name, size, color) in [
+        (thresher, "Combat Thresher", (1, 1), ManaColor::White),
+        (
+            fleshgorger,
+            "Phyrexian Fleshgorger",
+            (3, 3),
+            ManaColor::Black,
+        ),
+    ] {
+        let tokens: Vec<_> = runner
+            .state()
+            .battlefield
+            .iter()
+            .map(|id| &runner.state().objects[id])
+            .filter(|object| object.name == name)
+            .collect();
+        let [token] = tokens[..] else {
+            panic!("one {name} expected, got {}", tokens.len());
+        };
+        assert!(token.is_token, "{name}");
+        assert!(token.prototype_form.is_some(), "{name}");
+        assert_eq!(
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
+            (Some(size.0), Some(size.1)),
+            "{name}"
+        );
+        assert_eq!(token.color, [color], "{name}");
+        assert_eq!(token.effective_mana_value(), 3, "{name}");
+
+        let printed = &runner.state().objects[&card];
+        assert_eq!(printed.zone, Zone::Exile, "{name}");
+        assert!(printed.prototype_form.is_none(), "{name}");
+        assert!(printed.color.is_empty(), "{name}");
+        assert_eq!(printed.effective_mana_value(), 7, "{name}");
+    }
 }
 
 // ---------------------------------------------------------------------------
