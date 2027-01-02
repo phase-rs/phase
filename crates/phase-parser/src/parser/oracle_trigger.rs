@@ -26828,6 +26828,22 @@ pub(crate) fn parse_post_spell_modifier(modifier: &str) -> Option<TargetFilter> 
         ));
     }
 
+    // CR 106.3 + CR 601.2h: "that mana from a Treasure was spent to cast" (Rain of Riches).
+    if let Ok((_, filter)) = all_consuming(delimited(
+        tag("that mana from "),
+        super::oracle_nom::quantity::parse_mana_source_filter,
+        tag(" was spent to cast"),
+    ))
+    .parse(modifier)
+    {
+        let filter = TargetFilter::Typed(TypedFilter::default().properties(vec![
+            FilterProp::CastWithManaFrom {
+                filter: Box::new(filter),
+            },
+        ]));
+        return spell_history_filter_is_evaluable(&filter).then_some(filter);
+    }
+
     if all_consuming(tag::<_, _, OracleError<'_>>("with the chosen name"))
         .parse(modifier)
         .is_ok()

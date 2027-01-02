@@ -195,10 +195,6 @@ vi.mock("../../network/connection", () => ({
   joinRoom: art.joinRoom,
 }));
 
-vi.mock("../../pwa/updateMarker", () => ({
-  consumeRecentAutoUpdateMarker: vi.fn(),
-}));
-
 vi.mock("../../services/aiDeckCatalog", () => ({
   buildLegalAiDeckCatalog: vi.fn(),
 }));
@@ -253,7 +249,6 @@ vi.mock("../../stores/gameStore", () => ({
   clearGame: vi.fn(),
   clearP2PHostSession: vi.fn(),
   loadActiveGame: vi.fn(),
-  loadGame: (id: string) => loadGame(id).catch(() => null),
   loadP2PHostSession: (id: string) => loadP2PHostSession(id).catch(() => null),
   nextGameSessionGeneration: vi.fn(),
   saveActiveGame: vi.fn(),

@@ -1,6 +1,6 @@
 use crate::game::conditions::eval_is_monarch;
 use crate::game::cost_payability::AbilityCostPayability;
-use crate::game::game_object::{CastOrigin, GameObject};
+use crate::game::game_object::{CastOrigin, GameObject, ObjectIncarnationRefExt};
 use crate::game::object_reads::Reader;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityTag, ActivationRestriction, CastTimingPermission,
@@ -11,13 +11,17 @@ use crate::types::ability::{
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
 use crate::types::game_state::{
-    AbilityResolutionKey, AbilityUsageKey, BattlefieldEntryRecord, CastOccurrence, CastTimingRoute,
-    CastingVariant, EntryTokenStatus,
+    AbilityResolutionKey, AbilityUsageKey, AssistState, BattlefieldEntryRecord, CastOccurrence,
+    CastTimingRoute, CastingVariant, EntryTokenStatus, GameState, PendingCastOwner,
+    PersistedRestoreError, StackEntryKind,
 };
 use crate::types::keywords::Keyword;
 use crate::types::mana::{ManaColor, ManaCost};
 use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
+use crate::types::resolved_commands::{
+    ManaPaymentRecipient, ResolvedManaSpendCommand, ResolvedRulesCommand,
+};
 use crate::types::statics::{StaticMode, StaticModeKind};
 use crate::types::zones::Zone;
 use crate::types::SpellCastRecord;
@@ -25,7 +29,7 @@ use crate::types::SpellCastRecord;
 use super::engine::EngineError;
 use crate::game::functioning_abilities::{active_static_definitions, static_kind_present};
 use crate::types::events::GameEvent;
-use crate::types::identifiers::ObjectId;
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 
 /// CR 101.2: Check membership in a runtime prohibition's affected-player scope.
 pub(crate) fn restriction_scope_matches_player(
@@ -569,6 +573,141 @@ pub(crate) fn spell_cast_record_for(
         // live candidate seam projects the linked copy while it still waits in
         // exile, and that object can only be cast as a prepare spell.
         prepared_copy_source: obj.prepared_copy_source,
+        mana_source_types: Some(obj.mana_source_types()),
+    }
+}
+
+fn lacks_mana_sources(state: &GameState) -> bool {
+    let mut players = state.players.iter();
+    players.all(|player| player.mana_pool.lacks_sources())
+}
+
+/// The mana the journal shows was spent on an object this turn.
+fn mana_payments(
+    state: &GameState,
+) -> impl Iterator<Item = (ObjectIncarnationRef, &ResolvedManaSpendCommand)> {
+    let entries = state.resolved_rules_journal.entries().iter();
+    entries.filter_map(|entry| match entry.command.as_ref()? {
+        ResolvedRulesCommand::ManaSpend(spend) => match spend.recipient {
+            ManaPaymentRecipient::Object(object) => Some((object, spend)),
+            ManaPaymentRecipient::Player(_) => None,
+        },
+        _ => None,
+    })
+}
+
+/// CR 601.2h + CR 702.132a: records what an assisting player paid for a spell still being
+/// cast, which versions before mana sources were recorded left to the journal alone.
+pub(crate) fn restore_or_refuse_legacy_assist_payments(
+    state: &mut GameState,
+) -> Result<(), PersistedRestoreError> {
+    let unfinished = state.stack.iter().find_map(|entry| {
+        let spell = state.objects.get(&entry.id)?;
+        (matches!(entry.kind, StackEntryKind::Spell { .. }) && spell.zone != Zone::Stack)
+            .then(|| (entry.controller, ObjectIncarnationRef::from_object(spell)))
+    });
+    let Some((caster, spell)) = unfinished.filter(|_| lacks_mana_sources(state)) else {
+        return Ok(());
+    };
+    let (own, helped): (Vec<_>, Vec<_>) = mana_payments(state)
+        .filter_map(|(object, spend)| (object == spell).then_some(spend))
+        .partition(|spend| spend.payer == caster);
+    let own = own.iter().map(|spend| spend.units.len() as u32).sum();
+    let helper = helped.first().map(|spend| spend.payer);
+    let units = helped.iter().flat_map(|spend| &spend.units);
+    let units: Vec<_> = units.map(|spent| spent.unit.clone()).collect();
+    let generic = units.len() as u32;
+    if let Some(helper) = helper {
+        super::casting::stamp_mana_spent_to_cast(state, helper, spell.object_id, &units, own);
+    }
+    for owner in PendingCastOwner::ALL {
+        let cast = state.pending_cast_at(owner);
+        let cast = cast.filter(|cast| cast.object_id == spell.object_id);
+        match (cast, helper) {
+            (Some(_), Some(helper)) => {
+                let paid = AssistState::Paid { helper, generic };
+                state.edit_pending_cast_at(owner, |cast| cast.assist_state = paid);
+            }
+            // Assist is older than the journal's record of payments.
+            (Some(cast), None) if cast.assist_state.helper_mana() > 0 => {
+                return Err(PersistedRestoreError::LegacyCastManaSourcesNotRestorable);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// CR 702.132a: whether something may still read the amount spent on a spell already cast this
+/// turn, from which an old save left an assisting player's mana out.
+fn lacks_assisting_mana(state: &GameState) -> bool {
+    // Only assist lets another player pay for the spell, but an opponent can also pay for the
+    // ability of a permanent cast this turn, such as Rhystic Study's.
+    let helped = |caster: PlayerId, record: &SpellCastRecord| {
+        record.keywords.contains(&Keyword::Assist) // allow-raw-authority: the cast's keyword snapshot
+            && mana_payments(state).any(|(object, spend)| {
+                spend.payer != caster
+                    && record.spell_object_id == Some(object.object_id)
+                    && !object.is_current(state)
+            })
+    };
+    let mut casts = state.spells_cast_this_turn_by_player.iter();
+    (!state.stack.is_empty() || super::engine::resolution_owned_work_is_live(state))
+        && casts.any(|(caster, records)| records.iter().any(|record| helped(*caster, record)))
+}
+
+/// CR 106.3 + CR 601.2i: refuse a save that lacks the sources of the mana spent on a spell
+/// this turn, or of mana still in a pool, when an ability in the game, or on a card it can
+/// bring in, may ask. Mana in a pool may be from an earlier turn. A spell still being cast
+/// counts whether or not mana was spent on it yet. CR 702.132a: such a save also lacks what
+/// another player paid for a spell, which any ability may ask.
+pub(crate) fn validate_legacy_mana_sources(
+    state: &crate::types::game_state::GameState,
+    outside: super::effects::deal_damage::OutsideCards<'_>,
+) -> Result<(), crate::types::game_state::PersistedRestoreError> {
+    use super::effects::deal_damage::{game_has_history_reader, HistoryReaderProbe};
+    use crate::types::ability::{
+        quantity_expr_grammar_any, FilterGrammarNode, FilterProp, StaticCondition,
+    };
+
+    let unrecorded_cast = state
+        .spells_cast_this_turn_by_player
+        .values()
+        .flatten()
+        .any(|record| record.mana_source_types.is_none());
+    // CR 601.2a: a spell is on the stack from the start of its casting, before anything is paid.
+    let casting = state
+        .stack
+        .iter()
+        .any(|entry| matches!(entry.kind, StackEntryKind::Spell { .. }));
+    let mut pools = state.players.iter().map(|player| &player.mana_pool);
+    let old = lacks_mana_sources(state);
+    let unrecorded_mana = old && (casting || pools.any(|pool| !pool.is_empty()));
+    let probe = HistoryReaderProbe {
+        static_condition: Some(|condition| {
+            condition.any_leaf(|leaf| {
+                let StaticCondition::QuantityComparison { lhs, rhs, .. } = leaf else {
+                    return false;
+                };
+                [lhs, rhs].into_iter().any(|side| {
+                    quantity_expr_grammar_any(side, &|node| {
+                        matches!(
+                            node,
+                            FilterGrammarNode::Prop(FilterProp::CastWithManaFrom { .. })
+                        )
+                    })
+                })
+            })
+        }),
+        trigger_condition: None,
+        outside: Some(outside),
+    };
+    if old && lacks_assisting_mana(state)
+        || (unrecorded_cast || unrecorded_mana) && game_has_history_reader(state, probe)
+    {
+        Err(crate::types::game_state::PersistedRestoreError::LegacyCastManaSourcesNotRestorable)
+    } else {
+        Ok(())
     }
 }
 
@@ -5137,6 +5276,7 @@ mod tests {
                 spell_object_id: None,
                 from_outside_game: false,
                 prepared_copy_source: None,
+                mana_source_types: None,
             }]),
         );
 
@@ -5178,6 +5318,7 @@ mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
+                    mana_source_types: None,
                 },
                 crate::types::game_state::SpellCastRecord {
                     linked_exile: Vec::new(),
@@ -5197,6 +5338,7 @@ mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
+                    mana_source_types: None,
                 },
                 crate::types::game_state::SpellCastRecord {
                     linked_exile: Vec::new(),
@@ -5216,6 +5358,7 @@ mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
+                    mana_source_types: None,
                 },
             ]),
         );

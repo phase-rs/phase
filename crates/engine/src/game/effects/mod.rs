@@ -99,6 +99,7 @@ mod arrange_library_top;
 pub mod arrange_planar_deck;
 pub mod attach;
 pub mod attractions;
+pub(crate) mod auction;
 pub mod awaken;
 pub mod become_blocked;
 pub mod become_copy;
@@ -1028,17 +1029,17 @@ fn player_control_count_compares_in_trigger_context(
     )
 }
 
-/// Whether `attr` is a spell-count attr that [`candidate_player_scalar`] can
-/// read off a candidate `Player` (the unfiltered last-turn snapshot). The single
-/// predicate shared by the reader arm and by `coverage`'s nested-attr
-/// classifier, so a spell attr the reader fails closed on can never be
-/// classified supported.
+/// Whether `attr` is a spell-count attr that
+/// [`candidate_player_scalar_with_state`] can read for a candidate: an
+/// unfiltered count over either window. `coverage`'s nested-attr classifier
+/// asks this, so a spell attr the reader fails closed on is never classified
+/// supported.
 pub(crate) fn candidate_scalar_reads_spell_attr(attr: &QuantityRef) -> bool {
     matches!(
         attr,
         QuantityRef::SpellsCast {
             filter: None,
-            window: TurnWindow::LastTurn,
+            window: TurnWindow::ThisTurn | TurnWindow::LastTurn,
             ..
         }
     )
@@ -1062,10 +1063,9 @@ pub(crate) fn candidate_player_scalar(p: &Player, attr: &QuantityRef) -> Option<
         })),
         // CR 601.2i + CR 603.4: spells the candidate cast during the previous
         // turn, read from the per-player snapshot latched at the turn boundary
-        // ("a player cast two or more spells last turn"). Gated by
-        // `candidate_scalar_reads_spell_attr`: every other spell attr (a
-        // filtered last-turn count, any this-turn count) has no per-candidate
-        // reader and falls to `None`, failing the candidate closed.
+        // ("a player cast two or more spells last turn"). The this-turn count
+        // needs the game state; a filtered count has no per-candidate reader
+        // and fails the candidate closed (`candidate_scalar_reads_spell_attr`).
         QuantityRef::SpellsCast {
             filter: None,
             window: TurnWindow::LastTurn,
@@ -1112,7 +1112,8 @@ pub(crate) fn candidate_player_scalar(p: &Player, attr: &QuantityRef) -> Option<
 }
 
 /// Read a `PlayerFilter::PlayerAttribute` for the candidate. Game state
-/// supplies team totals, shared zones and the battlefield entry ledger.
+/// supplies team totals, shared zones and this turn's cast and battlefield
+/// entry ledgers.
 pub(crate) fn candidate_player_scalar_with_state(
     state: &crate::types::game_state::GameState,
     candidate: &Player,
@@ -1165,6 +1166,18 @@ pub(crate) fn candidate_player_scalar_with_state(
             };
             Some(crate::game::arithmetic::usize_to_i32_saturating(len))
         }
+        // CR 601.2i: spells the candidate has cast this turn ("an opponent cast
+        // three or more spells this turn").
+        QuantityRef::SpellsCast {
+            filter: None,
+            window: TurnWindow::ThisTurn,
+            ..
+        } => Some(crate::game::arithmetic::usize_to_i32_saturating(
+            state
+                .spells_cast_this_turn_by_player
+                .get(&candidate.id)
+                .map_or(0, |casts| casts.len()),
+        )),
         QuantityRef::BattlefieldEntriesThisTurn { filter, .. } => {
             Some(crate::game::arithmetic::usize_to_i32_saturating(
                 state
@@ -8232,6 +8245,7 @@ pub(super) fn waits_for_instruction_choice(waiting_for: &WaitingFor) -> bool {
             ..
         }
         | WaitingFor::PairChoice { .. }
+        | WaitingFor::AuctionBid { .. }
         // CR 608.2c: the "if you win" rider reads the result after the contest settles.
         | WaitingFor::PhysicalContest { .. }
         | WaitingFor::TimeTravelChoice { .. }
@@ -8405,16 +8419,21 @@ pub(crate) fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
 }
 
 /// CR 601.2a-h: the object of the spell whose casting is in progress, if any —
-/// its face election (`ModalFaceChoice`, before any `PendingCast` exists), or
-/// the announcement held by any live `PendingCastOwner`.
+/// its face election (`ModalFaceChoice`) or the prototype choice of a cast made
+/// during a resolution, before any `PendingCast` exists, or the announcement
+/// held by any live `PendingCastOwner`.
 fn spell_cast_in_flight(state: &GameState) -> Option<ObjectId> {
     match &state.waiting_for {
         WaitingFor::ModalFaceChoice { object_id, .. } => Some(*object_id),
-        _ => state
-            .live_pending_cast_owners()
-            .first()
-            .and_then(|owner| state.pending_cast_at(*owner))
-            .map(|pending| pending.object_id),
+        prompt => crate::game::casting::resolution_owned_election_permission(state, prompt)
+            .map(|(object_id, _)| object_id)
+            .or_else(|| {
+                state
+                    .live_pending_cast_owners()
+                    .first()
+                    .and_then(|owner| state.pending_cast_at(*owner))
+                    .map(|pending| pending.object_id)
+            }),
     }
 }
 
@@ -8759,6 +8778,7 @@ fn effect_enters_battlefield(effect: &Effect) -> bool {
         | Effect::LoseAllPlayerCounters { .. }
         | Effect::ExileFromTopUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -9427,6 +9447,7 @@ impl MovedObjectsSource {
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Heist { .. }
             | Effect::HeistExile
@@ -9917,6 +9938,7 @@ fn effect_may_name_moved_objects(effect: &Effect, source: MovedObjectsSource) ->
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -10358,6 +10380,7 @@ fn node_with_entry_modifications(
         | Effect::PayCost { .. }
         | Effect::PhaseIn { .. }
         | Effect::PhaseOut { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Planeswalk
         | Effect::Populate
@@ -12974,6 +12997,7 @@ fn audit_later_instruction(effect: &Effect) -> LaterInstructionAudit<'_> {
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -14199,6 +14223,7 @@ fn effect_fields_read_filter_population(
                     .is_some_and(|(filter, _)| has_filter(filter))
         }
         Effect::Discover { player, .. } => has_filter(player),
+        Effect::BidLife { bidders, .. } => has_player(bidders),
         Effect::PhysicalContest { contestant, .. } => has_filter(contestant),
         Effect::Heist { target, .. } => has_filter(target),
         Effect::PutAtLibraryPosition {
@@ -18882,6 +18907,9 @@ fn resolve_effect_node(
                 },
             })
         }
+        Effect::BidLife { bidders, opening } => {
+            auction::resolve(state, ability, bidders, *opening, events)
+        }
         Effect::Clash => {
             let clash = clash::resolve(state, ability, events)?;
             Ok(finish_clash_resolution(state, ability, clash))
@@ -19098,6 +19126,9 @@ fn resolve_legacy_effect(
         Effect::EndTheTurn => end_the_turn::resolve(state, ability, events),
         Effect::EndCombatPhase => end_combat_phase::resolve(state, ability, events),
         Effect::Populate => populate::resolve(state, ability, events),
+        Effect::BidLife { .. } => {
+            unreachable!("native auction dispatch precedes the legacy adapter")
+        }
         Effect::Clash => unreachable!("native Clash dispatch precedes the legacy adapter"),
         Effect::DealDamage { .. }
         | Effect::DamageAll { .. }
@@ -19943,6 +19974,32 @@ pub(crate) fn rebind_departed_controllers_instructions(state: &mut GameState) ->
                 .chain
                 .as_mut(),
         )
+    })
+}
+
+/// CR 109.5 + CR 800.4a: an open "you may cast" of a resolving spell whose recorded
+/// controller has left the game is made to the player who controls the spell now.
+/// Rebinds the parked offer and returns that player. `None` in the cases
+/// [`rebind_departed_controllers_instructions`] leaves alone, and for any other "you
+/// may" (its options were gathered for the departed player).
+pub(crate) fn rebind_departed_controllers_cast_offer(state: &mut GameState) -> Option<PlayerId> {
+    let entry = state
+        .resolving_stack_entry
+        .as_ref()
+        .filter(|entry| matches!(entry.kind, StackEntryKind::Spell { .. }))?;
+    let live = crate::game::stack::resolving_object_controller(state, entry);
+    let frame = state.active_optional_effect_frame()?;
+    if frame.ability.source_id != entry.source_id
+        || !matches!(frame.ability.effect, Effect::CastFromZone { .. })
+        || frame.ability.scoped_player.is_some()
+        || frame.parked_poll.is_some()
+        || crate::game::players::is_alive(state, frame.ability.controller)
+        || !crate::game::players::is_alive(state, live)
+    {
+        return None;
+    }
+    rebind_parked_ability_to_live_controller(state, |state| {
+        Some(state.active_optional_effect_frame_mut()?.ability.as_mut())
     })
 }
 
@@ -23846,6 +23903,7 @@ fn drive_empty_reciprocal_producer(
                 purpose: ZoneOpponentChooserPurpose::BindReciprocalConsume,
                 outside_game_subset: None,
                 suspended_vote: None,
+                suspended_auction: None,
             });
             return Ok(Some(ResolutionProgress::Waiting));
         }
@@ -25161,7 +25219,7 @@ fn is_mandatory_direct_zone_pick(effect: &Effect) -> bool {
 }
 
 /// The instruction-level arms of [`OptionalFeasibility::optional_effect_is_infeasible`].
-fn optional_instruction_is_infeasible(
+pub(crate) fn optional_instruction_is_infeasible(
     state: &GameState,
     ability: &ResolvedAbility,
     pending: Option<&crate::types::game_state::StackEntry>,
@@ -93388,7 +93446,7 @@ mod saturating_amount_tests {
 mod last_turn_candidate_scalar_tests {
     use super::*;
     use crate::types::ability::{CountScope, TypedFilter};
-    use crate::types::game_state::GameState;
+    use crate::types::game_state::{GameState, SpellCastRecord};
 
     fn spells(filter: Option<TargetFilter>, window: TurnWindow) -> QuantityRef {
         QuantityRef::SpellsCast {
@@ -93399,12 +93457,12 @@ mod last_turn_candidate_scalar_tests {
     }
 
     /// CR 601.2i + CR 603.4: the per-candidate reader behind
-    /// `PlayerFilter::PlayerAttribute` answers the unfiltered last-turn spell count off each
-    /// candidate's own snapshot (Gatstaf Howler: "a player cast two or more spells last turn")
-    /// and fails closed (`None`) for every spell attr it cannot answer: a last-turn count with a
-    /// spell filter (no per-spell data survives the turn boundary) and any this-turn count.
+    /// `PlayerFilter::PlayerAttribute` answers each candidate's own unfiltered spell count, from
+    /// the last-turn snapshot (Gatstaf Howler: "a player cast two or more spells last turn") or
+    /// this turn's cast ledger (Mindbreak Trap: "an opponent cast three or more spells this
+    /// turn"), and fails closed (`None`) for a count with a spell filter over either window.
     #[test]
-    fn candidate_reads_each_players_last_turn_spell_snapshot_and_fails_closed_otherwise() {
+    fn candidate_reads_each_players_spell_count_and_fails_closed_on_a_filter() {
         let mut state = GameState::new_two_player(3);
         state.players[0].spells_cast_last_turn = 2;
         state.players[1].spells_cast_last_turn = 0;
@@ -93412,17 +93470,22 @@ mod last_turn_candidate_scalar_tests {
         assert_eq!(candidate_player_scalar(&state.players[0], &attr), Some(2));
         assert_eq!(candidate_player_scalar(&state.players[1], &attr), Some(0));
         assert!(candidate_scalar_reads_spell_attr(&attr));
-        for unreadable in [
-            spells(
-                Some(TargetFilter::Typed(TypedFilter::creature())),
-                TurnWindow::LastTurn,
-            ),
-            spells(None, TurnWindow::ThisTurn),
-        ] {
-            assert_eq!(
-                candidate_player_scalar(&state.players[0], &unreadable),
-                None
-            );
+
+        let casts = crate::im::Vector::from(vec![SpellCastRecord::default(); 3]);
+        state
+            .spells_cast_this_turn_by_player
+            .insert(PlayerId(1), casts);
+        let read = |seat: usize, attr: &QuantityRef| {
+            candidate_player_scalar_with_state(&state, &state.players[seat], PlayerId(0), attr)
+        };
+        let attr = spells(None, TurnWindow::ThisTurn);
+        assert_eq!(read(0, &attr), Some(0));
+        assert_eq!(read(1, &attr), Some(3));
+        assert!(candidate_scalar_reads_spell_attr(&attr));
+
+        for window in [TurnWindow::ThisTurn, TurnWindow::LastTurn] {
+            let unreadable = spells(Some(TargetFilter::Typed(TypedFilter::creature())), window);
+            assert_eq!(read(1, &unreadable), None);
             assert!(!candidate_scalar_reads_spell_attr(&unreadable));
         }
     }

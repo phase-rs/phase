@@ -10,8 +10,8 @@ use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::Supertype;
 use engine::types::counter::CounterType;
-use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, ShardChoice, WaitingFor};
+use engine::types::events::{GameEvent, StackResolutionOutcome};
+use engine::types::game_state::{CastPaymentMode, ShardChoice, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
@@ -539,6 +539,303 @@ fn reversal_on_shock(staffs: usize) -> (GameRunner, ObjectId, Settled) {
     runner.cast(reversal).target_object(shock).commit();
     let settled = settle(&mut runner);
     (runner, shock, settled)
+}
+
+fn reversal_with_bears(staffs: usize) -> (GameRunner, ObjectId, ObjectId, [ObjectId; 2]) {
+    let (mut s, ids) = reversal_scenario(staffs, &["Shock", REVERSAL]);
+    let bears = [(); 2].map(|_| {
+        s.add_real_card(
+            P0,
+            "Phantasmal Bear",
+            Zone::Battlefield,
+            shared_card_db().unwrap(),
+        )
+    });
+    (s.build(), ids[0], ids[1], bears)
+}
+
+fn copy_targets(events: &[GameEvent], copy: ObjectId) -> Vec<TargetRef> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::BecomesTarget {
+                source_id, target, ..
+            } if *source_id == copy => Some(target.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn pending_shock(r: &GameRunner, events: &[GameEvent]) -> ObjectId {
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id,
+        ..
+    } = r.state().waiting_for
+    else {
+        panic!("expected Shock copy choice")
+    };
+    // CR 707.10c: The copy's targets are still undecided.
+    assert!(copy_targets(events, copy_id).is_empty());
+    assert!(!r
+        .state()
+        .deferred_triggers
+        .iter()
+        .any(|ctx| ctx.trigger_events.iter().any(
+            |e| matches!(e, GameEvent::BecomesTarget { source_id, .. } if *source_id == copy_id)
+        )));
+    copy_id
+}
+
+fn start_reversal(
+    r: &mut GameRunner,
+    shock: ObjectId,
+    reversal: ObjectId,
+) -> (ObjectId, Vec<GameEvent>) {
+    r.cast(reversal).target_object(shock).commit();
+    let mut events = r.pass_holding_team().unwrap();
+    events.extend(r.pass_holding_team().unwrap());
+    (pending_shock(r, &events), events)
+}
+
+fn bear_trigger(r: &GameRunner, index: usize, bear: ObjectId, spell: ObjectId) {
+    let entry = &r.state().stack[index];
+    assert_eq!(entry.source_id, bear);
+    assert!(matches!(
+        &entry.kind,
+        StackEntryKind::TriggeredAbility {
+            trigger_event: Some(GameEvent::BecomesTarget {
+                source_id, target: TargetRef::Object(id), ..
+            }),
+            ..
+        } if *source_id == spell && *id == bear
+    ));
+}
+
+fn returned_shock(r: &GameRunner, shock: ObjectId, reversal: ObjectId, events: &[GameEvent]) {
+    assert_eq!(bounces(events, Some(reversal)), 1);
+    assert_eq!(r.state().objects[&shock].zone, Zone::Hand);
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+}
+
+fn reversal_targeting_bear(choice: impl FnOnce(ObjectId, ObjectId) -> (GameAction, ObjectId)) {
+    let (mut r, shock, reversal, [a, b]) = reversal_with_bears(0);
+    let (action, expected) = choice(a, b);
+    r.cast(shock).target_object(a).commit();
+    assert_eq!(r.state().stack.len(), 2);
+    bear_trigger(&r, 1, a, shock);
+    let original_trigger = r.state().stack[1].id;
+    let (copy, mut events) = start_reversal(&mut r, shock, reversal);
+    assert_eq!(r.state().stack.len(), 3);
+    assert_eq!(r.state().stack[1].id, original_trigger);
+    assert_eq!(r.state().stack[2].id, copy);
+    events.extend(r.act(action).unwrap().events);
+    returned_shock(&r, shock, reversal, &events);
+    assert_eq!(copy_targets(&events, copy), [TargetRef::Object(expected)]);
+    // CR 603.3: The new trigger goes above the copy. The original trigger is still waiting.
+    assert_eq!(r.state().stack.len(), 3);
+    assert_eq!(r.state().stack[0].id, original_trigger);
+    assert_eq!(r.state().stack[1].id, copy);
+    bear_trigger(&r, 2, expected, copy);
+}
+
+#[test]
+fn reversal_copy_keeps_bear() {
+    reversal_targeting_bear(|a, _| (GameAction::KeepAllCopyTargets, a));
+}
+
+#[test]
+fn reversal_copy_changes_bear() {
+    reversal_targeting_bear(|_, b| {
+        (
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(b)),
+            },
+            b,
+        )
+    });
+}
+
+#[test]
+fn reversal_copy_keeps_player() {
+    let (mut r, shock, reversal, _) = reversal_with_bears(0);
+    r.cast(shock).target_player(P1).commit();
+    let (copy, mut events) = start_reversal(&mut r, shock, reversal);
+    events.extend(r.act(GameAction::KeepAllCopyTargets).unwrap().events);
+    returned_shock(&r, shock, reversal, &events);
+    assert_eq!(r.state().stack.back().unwrap().id, copy);
+    assert_eq!(copy_targets(&events, copy), [TargetRef::Player(P1)]);
+}
+
+// CR 707.10c + CR 115.9b: The copy can keep its target even though the Bear has left.
+#[test]
+fn reversal_copy_keeps_stale_target() {
+    let (mut r, shock, reversal, [a, _]) = reversal_with_bears(0);
+    r.cast(shock).target_object(a).commit();
+    bear_trigger(&r, 1, a, shock);
+    r.resolve_top();
+    assert_eq!(r.state().objects[&a].zone, Zone::Graveyard);
+    assert_eq!(r.state().stack.back().unwrap().id, shock);
+    let (copy, mut events) = start_reversal(&mut r, shock, reversal);
+    events.extend(r.act(GameAction::KeepAllCopyTargets).unwrap().events);
+    returned_shock(&r, shock, reversal, &events);
+    assert_eq!(r.state().stack.back().unwrap().id, copy);
+    assert!(copy_targets(&events, copy).is_empty());
+    // CR 608.2b: Shock's sole target is illegal.
+    let mut resolved = r.pass_holding_team().unwrap();
+    resolved.extend(r.pass_holding_team().unwrap());
+    assert!(resolved.iter().any(|e| matches!(
+        e,
+        GameEvent::StackResolved {
+            object_id,
+            outcome: StackResolutionOutcome::AllTargetsIllegal,
+        } if *object_id == copy
+    )));
+    assert!(
+        r.state().stack.is_empty() && matches!(r.state().waiting_for, WaitingFor::Priority { .. })
+    );
+}
+
+// CR 707.10c + CR 702.26b: The copy keeps a phased-out target without announcing it.
+#[test]
+fn guildmage_copy_keeps_phased_out_target() {
+    let (mut scenario, ids) = reversal_scenario(0, &["Shock", "Slip Out the Back"]);
+    let (shock, slip) = (ids[0], ids[1]);
+    let guildmage = scenario.add_real_card(
+        P0,
+        "Nivix Guildmage",
+        Zone::Battlefield,
+        shared_card_db().unwrap(),
+    );
+    let mut r = scenario.build();
+    r.cast(shock).target_object(guildmage).commit();
+    // Shock is the only instant or sorcery spell the Guildmage can copy.
+    r.act(GameAction::ActivateAbility {
+        source_id: guildmage,
+        ability_index: 1,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    r.cast(slip).target_object(guildmage).commit();
+    r.resolve_top();
+    assert!(r.state().objects[&guildmage].is_phased_out());
+
+    let mut events = r.pass_holding_team().unwrap();
+    events.extend(r.pass_holding_team().unwrap());
+    // CR 707.10c: The copy can keep Shock's now-illegal target.
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id: copy,
+        can_keep_rest: true,
+        ..
+    } = r.state().waiting_for
+    else {
+        panic!("expected the choice to keep Shock's target")
+    };
+    events.extend(r.act(GameAction::KeepAllCopyTargets).unwrap().events);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        GameEvent::SpellCopied { original_id, object_id, .. }
+            if *original_id == shock && *object_id == copy
+    )));
+    let entry = r.state().stack.back().unwrap();
+    assert_eq!(entry.id, copy);
+    assert_eq!(
+        declared_targets_in_chain(entry.ability().unwrap()),
+        [TargetRef::Object(guildmage)]
+    );
+    // CR 702.26b: The phased-out Guildmage cannot become a target now.
+    assert!(r.state().objects[&guildmage].is_phased_out());
+    assert_eq!(
+        copy_targets(&events, copy),
+        [],
+        "the copy announced a phased-out target"
+    );
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        GameEvent::BecomesTarget { target: TargetRef::Object(id), .. } if *id == guildmage
+    )));
+
+    // CR 608.2b: Neither Shock resolves with its only target phased out.
+    for spell in [copy, shock] {
+        let mut resolved = r.pass_holding_team().unwrap();
+        resolved.extend(r.pass_holding_team().unwrap());
+        assert!(resolved.iter().any(|e| matches!(
+            e,
+            GameEvent::StackResolved {
+                object_id,
+                outcome: StackResolutionOutcome::AllTargetsIllegal,
+            } if *object_id == spell
+        )));
+        assert!(!resolved
+            .iter()
+            .any(|e| matches!(e, GameEvent::DamageDealt { .. })));
+    }
+    assert!(
+        r.state().stack.is_empty() && matches!(r.state().waiting_for, WaitingFor::Priority { .. })
+    );
+    // CR 702.26d: Phasing preserves the permanent and Slip's counter.
+    let object = &r.state().objects[&guildmage];
+    assert_eq!(object.zone, Zone::Battlefield);
+    assert!(object.is_phased_out());
+    assert_eq!(plus_counters(&r, guildmage), 1);
+    assert_eq!(object.damage_marked(Reader::Outside), 0);
+}
+
+// CR 603.2c + CR 603.3: Collect each sacrifice as it triggers and place both after Reversal.
+#[test]
+fn reversal_copy_waits_for_staff_choice() {
+    let (mut r, shock, reversal, [a, b]) = reversal_with_bears(1);
+    r.cast(shock).target_player(P1).commit();
+    let (first, mut events) = start_reversal(&mut r, shock, reversal);
+    let choose = |id| GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(id)),
+    };
+    events.extend(r.act(choose(a)).unwrap().events);
+    let second = pending_shock(&r, &events);
+    assert_ne!(first, second);
+    assert_eq!(copy_targets(&events, first), [TargetRef::Object(a)]);
+    let waiting = &r.state().deferred_triggers;
+    let [observer] = &waiting[..] else {
+        panic!("first Bear observer must wait through the second choice")
+    };
+    assert_eq!(observer.pending.source_id, a);
+    assert!(matches!(
+        observer.trigger_events.as_slice(),
+        [GameEvent::BecomesTarget { source_id, target: TargetRef::Object(id), .. }]
+            if *source_id == first && *id == a
+    ));
+    let stack = &r.state().stack;
+    assert_eq!(stack.len(), 3);
+    assert_eq!(
+        [stack[0].id, stack[1].id, stack[2].id],
+        [shock, first, second]
+    );
+    events.extend(r.act(choose(b)).unwrap().events);
+    if let WaitingFor::OrderTriggers {
+        player: P0,
+        triggers,
+    } = &r.state().waiting_for
+    {
+        assert_eq!(triggers.len(), 2);
+        events.extend(
+            r.act(GameAction::OrderTriggers { order: vec![0, 1] })
+                .unwrap()
+                .events,
+        );
+    }
+    returned_shock(&r, shock, reversal, &events);
+    assert_eq!(copies_of(&events, shock), 2);
+    assert_eq!(copy_targets(&events, first), [TargetRef::Object(a)]);
+    assert_eq!(copy_targets(&events, second), [TargetRef::Object(b)]);
+    let stack = &r.state().stack;
+    assert_eq!(stack.len(), 4);
+    assert_eq!([stack[0].id, stack[1].id], [first, second]);
+    for (bear, spell) in [(a, first), (b, second)] {
+        let index = stack.iter().position(|e| e.source_id == bear).unwrap();
+        assert!(index >= 2);
+        bear_trigger(&r, index, bear, spell);
+    }
 }
 
 #[test]

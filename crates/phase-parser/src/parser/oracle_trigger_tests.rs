@@ -45994,11 +45994,11 @@ fn per_player_spells_cast_last_turn_guard_lowers_to_the_existential() {
     );
 }
 
-/// I2 (strict failure): a per-player last-turn spell guard the representation
-/// cannot express fails the trigger closed as an `unparsed_condition` gap, with
-/// the head recognized and no condition hoisted: a this-turn existential (no
-/// per-candidate reader), the "since your last turn ended" window (its own
-/// per-player counter family), a last-turn count with a spell filter or
+/// I2 (strict failure): a per-player spell guard the parser does not lower
+/// fails the trigger closed as an `unparsed_condition` gap, with the head
+/// recognized and no condition hoisted: an all-players this-turn existential
+/// (this grammar reads only last turn), the "since your last turn ended" window
+/// (its own per-player counter family), a last-turn count with a spell filter or
 /// unconsumed trailing text (no per-spell data survives the boundary), and a
 /// subject that does not resolve ("they").
 #[test]

@@ -3849,6 +3849,7 @@ fn is_admissible_zone_card_count_property(property: &FilterProp) -> bool {
         | FilterProp::Transformed
         | FilterProp::TargetsOnly { .. }
         | FilterProp::Targets { .. }
+        | FilterProp::CastWithManaFrom { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
         | FilterProp::HasXInManaCost
         | FilterProp::HasXInActivationCost
@@ -7007,6 +7008,25 @@ fn parse_for_each_energy_paid_or_lost_this_turn(input: &str) -> OracleResult<'_,
     Ok((rest, QuantityRef::EnergyPaidOrLostThisTurn))
 }
 
+/// CR 109.5 + CR 102.3 + CR 601.2i: "spell[s] your opponents have cast this
+/// turn" counts the spells that became cast by the controller's opponents
+/// (Delightful Discovery).
+fn parse_for_each_opponent_spells_cast_this_turn(input: &str) -> OracleResult<'_, QuantityRef> {
+    value(
+        QuantityRef::SpellsCast {
+            scope: CountScope::Opponents,
+            filter: None,
+            window: TurnWindow::ThisTurn,
+        },
+        (
+            tag("spell"),
+            opt(tag("s")),
+            tag(" your opponents have cast this turn"),
+        ),
+    )
+    .parse(input)
+}
+
 /// CR 106.4: "unspent [color] mana you have" counts floating mana in the
 /// controller's mana pool.
 fn parse_for_each_unspent_mana(input: &str) -> OracleResult<'_, QuantityRef> {
@@ -7139,6 +7159,34 @@ pub(crate) fn parse_cards_named_like_cost_modified_spell(
             filter: TargetFilter::Typed(typed),
         },
     ))
+}
+
+/// "other spell[s] cast this turn": the phrase only. Each caller lowers it for
+/// the moment it is read: before the spell's own cast is recorded (CR 601.2f)
+/// or after (CR 601.2i).
+pub(crate) fn parse_other_spells_cast_this_turn(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (tag("other spell"), opt(tag("s")), tag(" cast this turn")),
+    )
+    .parse(input)
+}
+
+/// CR 601.2f + CR 601.2i: in a spell cost modifier the spell being cast has not
+/// become cast yet, so every spell cast this turn is an "other" spell (Thrasta,
+/// Tempest's Roar). An earlier cast of the same card counts (CR 400.7).
+pub(crate) fn parse_other_spells_cast_at_cost_determination(
+    input: &str,
+) -> OracleResult<'_, QuantityRef> {
+    value(
+        QuantityRef::SpellsCast {
+            scope: CountScope::All,
+            filter: None,
+            window: TurnWindow::ThisTurn,
+        },
+        parse_other_spells_cast_this_turn,
+    )
+    .parse(input)
 }
 
 /// CR 108.3 + CR 400.1 + CR 716.2a: "card[s] you own in <zone> [and in
@@ -7440,6 +7488,7 @@ fn parse_for_each_clause_ref_with_they_controller<'a>(
             parse_for_each_unspent_mana,
             parse_for_each_energy_paid_or_lost_this_turn,
             parse_for_each_energy_paid_this_way,
+            parse_for_each_opponent_spells_cast_this_turn,
         )),
         parse_for_each_distinct_colors_among_permanents,
         // CR 122.1: "kind of counter on/among <filter>" (Bribe Taker). Placed
@@ -7489,7 +7538,7 @@ fn parse_for_each_clause_ref_with_they_controller<'a>(
         // an unconsumed remainder, dropping the quantity (Skycat Sovereign, Aven
         // Gagglemaster, Aerial Assault, Alert Heedbonder, Overgrown Battlement).
         parse_for_each_controlled_type_with_keyword,
-        parse_for_each_object_spell_could_target,
+        |i| parse_for_each_object_spell_could_target(i, &PlayerAntecedents::default()),
         parse_for_each_controlled_type,
         // CR 201.2: "for each [other] <type> named <CardName> you control"
         // (Seven Dwarves). The `named X` qualifier sits between the type word
@@ -9616,23 +9665,26 @@ fn difference_expr_for_direct_property(property: &FilterProp) -> Option<Quantity
     })
 }
 
-/// CR 115.1 + CR 707.10: "[other] <type> [you control] [on the battlefield] that
+/// CR 115.1 + CR 707.10d: "[other] <type> [you/they control] [on the battlefield] that
 /// [the] spell could target" — Zada ("other creature you control that the spell
 /// could target"), Ink-Treader Nephilim ("other creature that spell could target"),
 /// Precursor Golem ("other Golem on the battlefield that the spell could target").
 /// Optional "other"/"another" excludes the trigger source;
 /// `CouldBeTargetedByTriggeringSpell` gates on spell legality at runtime.
-fn parse_for_each_object_spell_could_target(input: &str) -> OracleResult<'_, QuantityRef> {
+pub(crate) fn parse_for_each_object_spell_could_target<'a>(
+    input: &'a str,
+    antecedents: &PlayerAntecedents,
+) -> OracleResult<'a, QuantityRef> {
     let (rest, has_other) = opt(alt((
         value((), tag::<_, _, OracleError<'_>>("other ")),
         value((), tag("another ")),
     )))
     .parse(input)?;
     let (rest, tf) = parse_type_filter_word(rest)?;
-    let (rest, controller) = opt(map(
-        alt((tag(" you already control"), tag(" you control"))),
-        |_| ControllerRef::You,
-    ))
+    let (rest, controller) = opt(alt((
+        value(ControllerRef::You, tag(" you already control")),
+        preceded(tag(" "), |i| controller_you_or_they(i, antecedents)),
+    )))
     .parse(rest)?;
     let (rest, _) = opt(tag(" on the battlefield")).parse(rest)?;
     let (rest, _) = alt((
@@ -10667,10 +10719,74 @@ mod tests {
         }
     }
 
+    const THEY_POPULATION: &str = "other creature they control that the spell could target";
+
+    #[test]
+    fn copy_population_requires_a_bound_player() {
+        assert!(parse_for_each_object_spell_could_target(
+            THEY_POPULATION,
+            &PlayerAntecedents::default()
+        )
+        .is_err());
+        assert!(all_consuming(parse_for_each_clause_ref)
+            .parse(THEY_POPULATION)
+            .is_err());
+    }
+
+    fn copier_antecedents() -> PlayerAntecedents {
+        PlayerAntecedents {
+            third_person: Some(ControllerRef::TriggeringPlayer),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn copy_population_preserves_controller_readings() {
+        for (phrase, controller) in [
+            (
+                "other creature you already control that the spell could target",
+                Some(ControllerRef::You),
+            ),
+            (
+                "other creature you control that the spell could target",
+                Some(ControllerRef::You),
+            ),
+            ("other creature that spell could target", None),
+        ] {
+            for ctx in [PlayerAntecedents::default(), copier_antecedents()] {
+                assert!(
+                    matches!(parse_for_each_object_spell_could_target(phrase, &ctx),
+                Ok(("", QuantityRef::ObjectCount { filter: TargetFilter::Typed(tf) })) if tf.controller == controller)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn copy_population_binds_the_copier() {
+        let (_, qty) =
+            parse_for_each_object_spell_could_target(THEY_POPULATION, &copier_antecedents())
+                .expect("bound copy population");
+        assert_eq!(
+            qty,
+            QuantityRef::ObjectCount {
+                filter: TargetFilter::Typed(TypedFilter {
+                    type_filters: vec![TypeFilter::Creature],
+                    controller: Some(ControllerRef::TriggeringPlayer),
+                    properties: vec![
+                        FilterProp::CouldBeTargetedByTriggeringSpell,
+                        FilterProp::Another
+                    ],
+                })
+            }
+        );
+    }
+
     #[test]
     fn parse_for_each_object_spell_could_target_covers_zada_and_ink_treader() {
         let zada = parse_for_each_object_spell_could_target(
             "other creature you control that the spell could target",
+            &PlayerAntecedents::default(),
         )
         .expect("zada for-each count");
         assert!(matches!(
@@ -10686,9 +10802,11 @@ mod tests {
                 && properties.contains(&FilterProp::CouldBeTargetedByTriggeringSpell)
         ));
 
-        let ink_treader =
-            parse_for_each_object_spell_could_target("other creature that spell could target")
-                .expect("ink-treader for-each count");
+        let ink_treader = parse_for_each_object_spell_could_target(
+            "other creature that spell could target",
+            &PlayerAntecedents::default(),
+        )
+        .expect("ink-treader for-each count");
         assert!(matches!(
             ink_treader.1,
             QuantityRef::ObjectCount {
