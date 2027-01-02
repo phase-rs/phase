@@ -262,14 +262,22 @@ pub fn init_logging(
         }
         None => {
             // Stdout mode — preserves current behavior for local dev.
+            // A piped stdout/stderr can lose its reader (for example when the
+            // parent process dies). tracing-subscriber's internal-error path
+            // uses `eprintln!`, which panics when stderr is also a dead pipe,
+            // so a failed log write must not be escalated here.
             if json {
                 tracing_subscriber::fmt()
                     .json()
                     .with_env_filter(env_filter)
                     .with_target(true)
+                    .log_internal_errors(false)
                     .init();
             } else {
-                tracing_subscriber::fmt().with_env_filter(env_filter).init();
+                tracing_subscriber::fmt()
+                    .with_env_filter(env_filter)
+                    .log_internal_errors(false)
+                    .init();
             }
             (None, Arc::new(GameFileCache::disabled()))
         }

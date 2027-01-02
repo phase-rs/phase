@@ -4727,8 +4727,11 @@ fn stdin_close_watchdog(enabled: bool) -> Option<oneshot::Receiver<()>> {
             loop {
                 match stdin.read(&mut buffer).await {
                     Ok(0) => {
-                        info!("stdin closed; shutting down");
+                        // Signal before logging: the parent may already be gone,
+                        // so writing to a dead stdout pipe can fail or panic.
+                        // Shutdown must not depend on the log write succeeding.
                         let _ = sender.send(());
+                        info!("stdin closed; shutting down");
                         return;
                     }
                     Ok(_) => {}
