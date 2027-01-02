@@ -10103,6 +10103,7 @@ fn project_out_player_consumables(p: &mut Player) {
         poison_counters,
         energy,
         player_counters,
+        generic_player_counters: _,
         life_gained_this_turn,
         life_lost_this_turn,
         energy_paid_or_lost_this_turn,
@@ -10831,6 +10832,7 @@ fn projected_player_axes(p: &Player) -> Vec<i64> {
         life: _,
         mana_pool: _,
         player_counters: _,
+        generic_player_counters: _,
         // Strict-equality fields, no-`..`:
         id: _,
         library: _,
@@ -10899,6 +10901,7 @@ fn projected_player_maps(
         life_gained_this_turn: _,
         life_lost_this_turn: _,
         energy_paid_or_lost_this_turn: _,
+        generic_player_counters: _,
         cards_drawn_this_turn: _,
         cards_drawn_this_step: _,
         id: _,
