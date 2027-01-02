@@ -7013,6 +7013,25 @@ fn parse_for_each_energy_paid_or_lost_this_turn(input: &str) -> OracleResult<'_,
     Ok((rest, QuantityRef::EnergyPaidOrLostThisTurn))
 }
 
+/// CR 109.5 + CR 102.3 + CR 601.2i: "spell[s] your opponents have cast this
+/// turn" counts the spells that became cast by the controller's opponents
+/// (Delightful Discovery).
+fn parse_for_each_opponent_spells_cast_this_turn(input: &str) -> OracleResult<'_, QuantityRef> {
+    value(
+        QuantityRef::SpellsCast {
+            scope: CountScope::Opponents,
+            filter: None,
+            window: TurnWindow::ThisTurn,
+        },
+        (
+            tag("spell"),
+            opt(tag("s")),
+            tag(" your opponents have cast this turn"),
+        ),
+    )
+    .parse(input)
+}
+
 /// CR 106.4: "unspent [color] mana you have" counts floating mana in the
 /// controller's mana pool.
 fn parse_for_each_unspent_mana(input: &str) -> OracleResult<'_, QuantityRef> {
@@ -7145,6 +7164,34 @@ pub(crate) fn parse_cards_named_like_cost_modified_spell(
             filter: TargetFilter::Typed(typed),
         },
     ))
+}
+
+/// "other spell[s] cast this turn": the phrase only. Each caller lowers it for
+/// the moment it is read: before the spell's own cast is recorded (CR 601.2f)
+/// or after (CR 601.2i).
+pub(crate) fn parse_other_spells_cast_this_turn(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (tag("other spell"), opt(tag("s")), tag(" cast this turn")),
+    )
+    .parse(input)
+}
+
+/// CR 601.2f + CR 601.2i: in a spell cost modifier the spell being cast has not
+/// become cast yet, so every spell cast this turn is an "other" spell (Thrasta,
+/// Tempest's Roar). An earlier cast of the same card counts (CR 400.7).
+pub(crate) fn parse_other_spells_cast_at_cost_determination(
+    input: &str,
+) -> OracleResult<'_, QuantityRef> {
+    value(
+        QuantityRef::SpellsCast {
+            scope: CountScope::All,
+            filter: None,
+            window: TurnWindow::ThisTurn,
+        },
+        parse_other_spells_cast_this_turn,
+    )
+    .parse(input)
 }
 
 /// CR 108.3 + CR 400.1 + CR 716.2a: "card[s] you own in <zone> [and in
@@ -7451,6 +7498,7 @@ fn parse_for_each_clause_ref_with_they_controller<'a>(
             parse_for_each_unspent_mana,
             parse_for_each_energy_paid_or_lost_this_turn,
             parse_for_each_energy_paid_this_way,
+            parse_for_each_opponent_spells_cast_this_turn,
         )),
         parse_for_each_distinct_colors_among_permanents,
         // CR 122.1: "kind of counter on/among <filter>" (Bribe Taker). Placed
