@@ -33204,7 +33204,8 @@ pub enum ProtectionSourceRead {
     /// controller relative to the protected side.
     SourceIntrinsic,
     /// Some part reads state the protection check does not have (counters,
-    /// the granting object's choices, other objects, the zone, ...).
+    /// the granting object's choices, other objects, a zone other than the
+    /// stack, ...).
     Unsupported,
 }
 
@@ -33319,6 +33320,9 @@ fn filter_prop_protection_read(prop: &FilterProp) -> ProtectionSourceRead {
             comparator: _,
             count: _,
         } => ProtectionSourceRead::SourceIntrinsic,
+        // CR 112.1: whether the source is a spell is read from the source
+        // itself (live, or latched as it left the stack).
+        FilterProp::InZone { zone: Zone::Stack } => ProtectionSourceRead::SourceIntrinsic,
         // CR 202.3: only a fixed threshold; a dynamic quantity reads state.
         FilterProp::Cmc {
             comparator: _,

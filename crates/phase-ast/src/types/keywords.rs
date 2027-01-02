@@ -25,6 +25,7 @@ use super::player::PlayerId;
 use super::text_grammar::{
     parse_companion_creature_restriction, parse_dash_separator, parse_number, OracleError,
 };
+use super::zones::Zone;
 
 pub use super::text_grammar::craft_materials_default;
 
@@ -4004,9 +4005,45 @@ pub fn parse_protection_target(s: &str) -> ProtectionTarget {
             if let Some(filter) = parse_protection_mana_value_filter(&lower) {
                 return ProtectionTarget::Filter(TargetFilter::Typed(filter));
             }
+            // CR 702.16a + CR 112.1: "spells" qualities only match spells.
+            if let Some(filter) = parse_protection_spell_filter(&lower) {
+                return ProtectionTarget::Filter(TargetFilter::Typed(filter));
+            }
             ProtectionTarget::CardType(lower)
         }
     }
+}
+
+/// CR 702.16a + CR 112.1: "spells", "instant spells", "sorcery spells", each
+/// optionally "that are one or more colors" (CR 105.2). A spell is an object on
+/// the stack, so the quality carries the stack zone.
+fn parse_protection_spell_filter(s: &str) -> Option<TypedFilter> {
+    type E<'a> = nom::error::Error<&'a str>;
+
+    let (_, (type_filter, _, colored, _)) = all_consuming((
+        opt(alt((
+            value(TypeFilter::Instant, tag::<_, _, E<'_>>("instant ")),
+            value(TypeFilter::Sorcery, tag("sorcery ")),
+        ))),
+        tag("spells"),
+        opt(tag(" that are one or more colors")),
+        opt(tag(".")),
+    ))
+    .parse(s)
+    .ok()?;
+    let mut properties = Vec::new();
+    if colored.is_some() {
+        properties.push(FilterProp::ColorCount {
+            comparator: Comparator::GE,
+            count: 1,
+        });
+    }
+    properties.push(FilterProp::InZone { zone: Zone::Stack });
+    Some(TypedFilter {
+        type_filters: type_filter.into_iter().collect(),
+        controller: None,
+        properties,
+    })
 }
 
 /// CR 702.16i: Parse a qualified color set, read live from the board or fixed at
@@ -5830,6 +5867,50 @@ mod tests {
         assert_eq!(Keyword::from_str("Afflict:1").unwrap(), Keyword::Afflict(1));
         // Bare "afflict" without param defaults to 1
         assert_eq!(Keyword::from_str("afflict").unwrap(), Keyword::Afflict(1));
+    }
+
+    /// CR 702.16a + CR 112.1: spell qualities carry the stack zone.
+    #[test]
+    fn parse_protection_spell_qualities() {
+        let spells = |type_filters: Vec<TypeFilter>, properties: Vec<FilterProp>| {
+            ProtectionTarget::Filter(TargetFilter::Typed(TypedFilter {
+                type_filters,
+                controller: None,
+                properties,
+            }))
+        };
+        let stack = FilterProp::InZone { zone: Zone::Stack };
+        let colored = FilterProp::ColorCount {
+            comparator: Comparator::GE,
+            count: 1,
+        };
+        for (text, expected) in [
+            ("spells", spells(vec![], vec![stack.clone()])),
+            (
+                "instant spells",
+                spells(vec![TypeFilter::Instant], vec![stack.clone()]),
+            ),
+            (
+                "sorcery spells.",
+                spells(vec![TypeFilter::Sorcery], vec![stack.clone()]),
+            ),
+            (
+                "spells that are one or more colors",
+                spells(vec![], vec![colored, stack.clone()]),
+            ),
+        ] {
+            let parsed = parse_protection_target(text);
+            assert_eq!(parsed, expected, "{text}");
+            let json = serde_json::to_string(&parsed).unwrap();
+            assert_eq!(
+                serde_json::from_str::<ProtectionTarget>(&json).unwrap(),
+                parsed
+            );
+        }
+        assert_eq!(
+            parse_protection_target("spells that were kicked"),
+            ProtectionTarget::CardType("spells that were kicked".to_string())
+        );
     }
 
     #[test]

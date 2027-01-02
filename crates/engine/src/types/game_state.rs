@@ -1380,6 +1380,12 @@ pub struct LKISnapshot {
     /// `#[serde(default)]` ⇒ pre-existing saved states deserialize to `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ring_bearer_of: Option<PlayerId>,
+    /// CR 112.1 + CR 608.2h: whether the object was a spell as it last existed,
+    /// so a "protection from [...] spells" check still recognizes a source that
+    /// has left the stack. `#[serde(default)]` ⇒ pre-existing saved states
+    /// deserialize to `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub was_spell: bool,
     /// CR 608.2h + CR 400.7: Attachments (Auras/Equipment) as they last existed on
     /// the battlefield. A departing battlefield permanent keeps none of its own
     /// attachments — the departure sever unattaches them the instant the host
@@ -58569,6 +58575,7 @@ impl GameState {
                 tapped: _,
                 is_suspected: _,
                 was_prepared: _,
+                was_spell: _,
                 ring_bearer_of: _,
                 attachments,
                 produceable_mana_types: _,
@@ -75746,6 +75753,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                was_spell: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -75871,6 +75879,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                was_spell: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -76332,6 +76341,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 tapped: true,
                 is_suspected: false,
                 was_prepared: false,
+                was_spell: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -80959,6 +80969,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 tapped: true,
                 is_suspected: false,
                 was_prepared: false,
+                was_spell: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -81294,6 +81305,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             tapped: true,
             is_suspected: false,
             was_prepared: false,
+            was_spell: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),

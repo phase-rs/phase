@@ -1124,6 +1124,20 @@ pub(crate) fn protection_prevents_from_source(
     })
 }
 
+/// CR 702.16a + CR 112.1: whether `object` has a protection quality that
+/// matches only spells.
+pub(crate) fn has_spell_protection(object: &GameObject) -> bool {
+    use crate::types::ability::FilterProp;
+
+    protection_qualities(object).any(|quality| {
+        matches!(
+            quality,
+            ProtectionTarget::Filter(TargetFilter::Typed(filter))
+                if filter.properties.contains(&FilterProp::InZone { zone: Zone::Stack })
+        )
+    })
+}
+
 /// CR 702.16: The bearer a protection quality is evaluated for. Object
 /// protection reads the protected permanent's own chosen attributes; player
 /// protection has no `GameObject`, so the chosen-attribute arms are inert for
@@ -1149,6 +1163,16 @@ pub enum ProtectionSourceRef<'a> {
 }
 
 impl ProtectionSourceRef<'_> {
+    /// CR 112.1 + CR 601.2a: the source is a spell, or was one as it last
+    /// existed. An announced spell counts while it keeps its stored zone.
+    fn is_spell(&self) -> bool {
+        match self {
+            Self::Live(object) => object.zone == Zone::Stack || object.spell_announcement.is_some(),
+            Self::Lki(lki) => lki.was_spell,
+            Self::NameOnly => false,
+        }
+    }
+
     pub(crate) fn core_types(&self) -> &[crate::types::card_type::CoreType] {
         match self {
             Self::Live(object) => &object.card_types.core_types,
@@ -1992,6 +2016,9 @@ fn protection_prop_matches(
             .iter()
             .any(|inner| protection_prop_matches(inner, source)),
         FilterProp::Not { prop } => !protection_prop_matches(prop, source),
+        // CR 112.1 + CR 702.16a + CR 608.2h: a spell is a source on the stack,
+        // live or as it last existed there.
+        FilterProp::InZone { zone: Zone::Stack } => source.is_spell(),
         FilterProp::Cmc { .. }
         | FilterProp::CardTypeCount { .. }
         | FilterProp::Token
@@ -4888,9 +4915,32 @@ mod typed_protection_quality_tests {
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            was_spell: false,
             attachments: Vec::new(),
             intensity: 0,
             produceable_mana_types: Vec::new(),
+        }
+    }
+
+    /// CR 702.16b + CR 608.2h: a departed source counts as a spell only if it
+    /// left the stack, and colored only if it was.
+    #[test]
+    fn a_departed_colored_spell_matches_a_colored_spell_quality() {
+        let bearer = object(1, OWNER, &[CoreType::Creature], &[]);
+        let quality =
+            crate::types::keywords::parse_protection_target("spells that are one or more colors");
+        for (was_spell, colors, expected) in [
+            (true, vec![ManaColor::Red], true),
+            (true, vec![], false),
+            (false, vec![ManaColor::Red], false),
+        ] {
+            let mut source = lki(OPPONENT, &[CoreType::Sorcery], &[]);
+            source.was_spell = was_spell;
+            source.colors = colors;
+            assert_eq!(
+                matches(&quality, &bearer, ProtectionSourceRef::Lki(&source)).is_some(),
+                expected
+            );
         }
     }
 

@@ -24996,9 +24996,21 @@ fn continue_cast_after_face_choice(
                 _ => None,
             }) {
                 let mutate_target_filter = mutate_target_filter(obj.owner);
-                let has_legal_mutate_target =
-                    !targeting::find_legal_targets(state, &mutate_target_filter, player, object_id)
-                        .is_empty();
+                // CR 702.16a + CR 601.2c: judge a spell-scoped protection
+                // against the announced spell.
+                let projected = protection_may_read_spell_status(state)
+                    .then(|| project_spell_on_stack(state, player, object_id, None))
+                    .flatten();
+                let target_state = projected
+                    .as_ref()
+                    .map_or(&*state, |(announced, _)| &**announced);
+                let has_legal_mutate_target = !targeting::find_legal_targets(
+                    target_state,
+                    &mutate_target_filter,
+                    player,
+                    object_id,
+                )
+                .is_empty();
                 // CR 601.2f + CR 118.9d: affordability and displayed costs reflect
                 // active cost modifiers — applied to BOTH the printed cost and the
                 // mutate alternative cost.
@@ -26956,6 +26968,7 @@ fn cast_offer_needs_target_projection(
                 .any(|effect| !transient_preserves_cast_offer_targets(state, obj.id, effect))
             || static_kind_present(state, StaticModeKind::CantBeTargeted)
             || static_kind_present(state, StaticModeKind::IgnoreHexproof)
+            || protection_may_read_spell_status(state)
             || super::layers::static_layer_dependency_for_zone_transition(
                 state,
                 obj.id,
@@ -26963,6 +26976,19 @@ fn cast_offer_needs_target_projection(
                 Zone::Stack,
             )
             || reads_transition())
+}
+
+/// CR 702.16a + CR 112.1: whether something on the battlefield may have
+/// "protection from [...] spells". The card in its origin zone is not yet a
+/// spell, so such a quality only answers correctly for the announced spell.
+fn protection_may_read_spell_status(state: &GameState) -> bool {
+    static_kind_present(state, StaticModeKind::PlayerProtection)
+        || state.battlefield.iter().any(|id| {
+            state
+                .objects
+                .get(id)
+                .is_some_and(super::keywords::has_spell_protection)
+        })
 }
 
 /// CR 611.2a + CR 611.2c: The admitted characteristic changes have fixed

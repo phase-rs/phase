@@ -37,6 +37,7 @@ use engine::types::keywords::{
     WardCost,
 };
 use engine::types::mana::{ManaColor, ManaCost};
+use engine::types::zones::Zone;
 
 use super::text::{mana_cost_text, one_line};
 
@@ -604,8 +605,11 @@ fn protection_filter_text(filter: &TargetFilter) -> Option<String> {
     let TargetFilter::Typed(typed) = filter else {
         return None;
     };
+    // CR 112.1: the stack zone is printed as the noun "spells", not as a
+    // property word.
+    let spells = FilterProp::InZone { zone: Zone::Stack };
     let mut words = Vec::new();
-    for prop in &typed.properties {
+    for prop in typed.properties.iter().filter(|prop| **prop != spells) {
         words.push(protection_property_text(prop)?);
     }
     let type_line = TypedFilter {
@@ -615,8 +619,16 @@ fn protection_filter_text(filter: &TargetFilter) -> Option<String> {
     // A type line with no single printed word (an `AnyOf` or `Any` member)
     // would print a phrase naming a wider set than the quality, so it prints
     // no phrase at all.
-    if !typed.type_filters.is_empty() {
-        words.push(plural_word(&type_line_words(&type_line)?));
+    let type_words = if typed.type_filters.is_empty() {
+        None
+    } else {
+        Some(type_line_words(&type_line)?)
+    };
+    if typed.properties.contains(&spells) {
+        words.extend(type_words);
+        words.push("spells".to_string());
+    } else {
+        words.extend(type_words.map(|phrase| plural_word(&phrase)));
     }
     match &typed.controller {
         None => {}
@@ -943,6 +955,28 @@ mod tests {
 mod protection_quality_text_tests {
     use super::*;
     use engine::types::card_type::Supertype;
+
+    #[test]
+    fn a_spell_quality_prints_the_noun_spells() {
+        let quality = |type_filters: Vec<TypeFilter>, mut properties: Vec<FilterProp>| {
+            properties.push(FilterProp::InZone { zone: Zone::Stack });
+            protection_filter_text(&TargetFilter::Typed(TypedFilter {
+                type_filters,
+                controller: None,
+                properties,
+            }))
+        };
+        let colored = FilterProp::ColorCount {
+            comparator: Comparator::GE,
+            count: 1,
+        };
+        assert_eq!(quality(vec![], vec![colored]).unwrap(), "colored spells");
+        assert_eq!(
+            quality(vec![TypeFilter::Instant], vec![]).unwrap(),
+            "instant spells"
+        );
+        assert_eq!(quality(vec![], vec![]).unwrap(), "spells");
+    }
 
     fn protection(filter: TypedFilter) -> Keyword {
         Keyword::Protection(ProtectionTarget::Filter(TargetFilter::Typed(filter)))

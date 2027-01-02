@@ -5543,11 +5543,9 @@ mod tests {
             &["protection".to_string()],
         )
         .unwrap();
-        assert!(
-            keywords.contains(&Keyword::Protection(ProtectionTarget::CardType(
-                "spells".to_string()
-            )))
-        );
+        assert!(keywords.contains(&Keyword::Protection(
+            crate::types::keywords::parse_protection_target("spells")
+        )));
         assert!(
             keywords.contains(&Keyword::Protection(ProtectionTarget::CardType(
                 "permanents that were cast this turn".to_string()

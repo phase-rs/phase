@@ -15,6 +15,7 @@
 
 mod copied_card_data_replay;
 mod empty_declaration_settlement;
+mod emrakul_colored_spell_protection;
 mod fizzle_resolution_outcome;
 pub mod support;
 

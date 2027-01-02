@@ -4534,6 +4534,8 @@ impl GameObject {
             // object-only snapshot cannot read; the protection matcher reads a
             // departed source's exit snapshot (`zones::capture_exit_lki`), not this.
             ring_bearer_of: None,
+            // CR 112.1: a card or copy on the stack is a spell.
+            was_spell: self.zone == Zone::Stack,
             // Empty by construction, NOT by choice: classifying an attachment as
             // Aura/Equipment requires looking each attached object up in `GameState`
             // (see `zones::capture_attachment_snapshot`), and this method has only
