@@ -893,4 +893,79 @@ describe("DeckBuilder scope transitions", () => {
     await findVisibleText("0 results", { timeout: 8000 });
     expect(queryVisibleText("Searching...")).toHaveLength(0);
   }, 30000);
+
+  it("a superseded text query cannot mark its replacement complete during debounce", async () => {
+    // F1 (round-8): with the panel open and compatibility ready, query A is
+    // in flight when a text-only edit schedules query B under the same legal
+    // scope. Scheduling B aborts A, so A's completion during B's debounce is
+    // ignored and the header shows progress until B's own batch settles.
+    // Pre-fix, A stayed live until B dispatched, and its batch cleared the
+    // pending flag mid-debounce.
+    const user = userEvent.setup();
+    seedDeck("Krenko Deck", [{ name: "Mountain", count: 1 }], ["Krenko, Mob Boss"]);
+    const resolvers: ((value: { cards: ScryfallCard[]; total: number }) => void)[] = [];
+    engineMocks.searchCards.mockImplementation(
+      async () =>
+        new Promise<{ cards: ScryfallCard[]; total: number }>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    compatMock.mockResolvedValue(fixedNoChoiceAnswer(["Red"]));
+    render(
+      <Harness
+        initialDeckName="Krenko Deck"
+        initialFilters={{ text: "zzz-no-match", colors: [], type: "", sets: [], browseFormat: "Commander" }}
+      />,
+    );
+
+    // Open the panel immediately: the visible owner schedules and dispatches
+    // query A (the hidden owner's pending timer is cleared on unmount).
+    await user.click(screen.getByRole("button", { name: "Search" }));
+    await waitFor(
+      () => {
+        expect(engineMocks.searchCards).toHaveBeenCalled();
+      },
+      { timeout: 10000 },
+    );
+    const inFlight = engineMocks.searchCards.mock.calls.length;
+
+    // Edit only the text: same legal scope, so B is scheduled while A is
+    // still in flight. Releasing every held query lands A's completion
+    // inside B's debounce window.
+    act(() => {
+      setFiltersRef.current!((filters) => ({ ...filters, text: "zzz-no-match-2" }));
+    });
+    await act(async () => {
+      resolvers.forEach((resolve) => resolve({ cards: [], total: 0 }));
+    });
+
+    // A's stale batch must not settle the header: B is still outstanding.
+    // (The open panel renders its own progress text alongside the header,
+    // so presence — not an exact count — is asserted here.)
+    await waitFor(
+      () => {
+        expect(queryVisibleText("Searching...").length).toBeGreaterThanOrEqual(1);
+      },
+      { timeout: 8000 },
+    );
+    expect(queryVisibleText("0 results")).toHaveLength(0);
+
+    // B dispatches after the debounce and settles the header on release.
+    await waitFor(
+      () => {
+        expect(engineMocks.searchCards).toHaveBeenCalledTimes(inFlight + 1);
+      },
+      { timeout: 10000 },
+    );
+    await act(async () => {
+      resolvers[resolvers.length - 1]!({ cards: [], total: 0 });
+    });
+    await waitFor(
+      () => {
+        expect(queryVisibleText("0 results").length).toBeGreaterThanOrEqual(1);
+      },
+      { timeout: 8000 },
+    );
+    expect(queryVisibleText("Searching...")).toHaveLength(0);
+  }, 30000);
 });

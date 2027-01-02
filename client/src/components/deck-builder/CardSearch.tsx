@@ -263,6 +263,11 @@ export function CardSearch({
       if (hasSearchCriteria(nextFilters)) {
         onSearchTrigger?.();
       }
+      // Invalidate superseded work at schedule time, not dispatch time: the
+      // previous query stays live through the debounce otherwise, and a
+      // completion in that window would clear the pending flag (and show its
+      // count) while the replacement is still outstanding.
+      abortRef.current?.abort();
       if (timerRef.current) clearTimeout(timerRef.current);
       timerRef.current = setTimeout(
         () => doSearch(
