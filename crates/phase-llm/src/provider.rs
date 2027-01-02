@@ -23,6 +23,10 @@ pub enum LlmProvider {
     /// fixed root, with bare pool ids (`claude-sonnet-5`, `deepseek-v4-pro`,
     /// ...) that Opper routes per request.
     Opper,
+    /// TrustedRouter's AI gateway. Speaks the OpenAI chat-completions contract
+    /// at a fixed root, with vendor-prefixed model ids
+    /// (`anthropic/claude-sonnet-5.6`, `deepseek/deepseek-v4-pro`, ...).
+    TrustedRouter,
     /// Any third-party endpoint implementing OpenAI's `/chat/completions`
     /// contract (Ollama, LM Studio, vLLM, Together, Groq, ...).
     OpenAiCompatible,
@@ -38,8 +42,8 @@ pub enum LlmProvider {
 /// so an OpenAI-compatible vendor needs no parser of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WireProtocol {
-    /// `POST {base}/chat/completions` — OpenAI, DeepSeek, OpenRouter, Opper, and
-    /// every OpenAI-compatible endpoint.
+    /// `POST {base}/chat/completions` — OpenAI, DeepSeek, OpenRouter, Opper,
+    /// TrustedRouter, and every OpenAI-compatible endpoint.
     OpenAiChat,
     /// `POST {base}/messages` — Anthropic.
     AnthropicMessages,
@@ -106,6 +110,7 @@ pub const ACCEPTED_PROVIDER_LABELS: &[&str] = &[
     "DeepSeek",
     "OpenRouter",
     "Opper",
+    "TrustedRouter",
     "OpenAiCompatible",
     "Jev",
 ];
@@ -132,6 +137,7 @@ impl LlmProvider {
             "deepseek" => LlmProvider::DeepSeek,
             "openrouter" => LlmProvider::OpenRouter,
             "opper" => LlmProvider::Opper,
+            "trustedrouter" => LlmProvider::TrustedRouter,
             "jev" | "typesafe" | "systemone" => LlmProvider::Jev,
             _ => LlmProvider::OpenAiCompatible,
         }
@@ -146,6 +152,7 @@ impl LlmProvider {
             LlmProvider::DeepSeek => "DeepSeek",
             LlmProvider::OpenRouter => "OpenRouter",
             LlmProvider::Opper => "Opper",
+            LlmProvider::TrustedRouter => "TrustedRouter",
             LlmProvider::OpenAiCompatible => "OpenAiCompatible",
             LlmProvider::Jev => "Jev",
         }
@@ -160,6 +167,7 @@ impl LlmProvider {
             LlmProvider::DeepSeek => "DeepSeek",
             LlmProvider::OpenRouter => "OpenRouter",
             LlmProvider::Opper => "Opper",
+            LlmProvider::TrustedRouter => "TrustedRouter",
             LlmProvider::OpenAiCompatible => "OpenAI-compatible endpoint",
             LlmProvider::Jev => "Jev (TypeSafe)",
         }
@@ -171,6 +179,7 @@ impl LlmProvider {
             | LlmProvider::DeepSeek
             | LlmProvider::OpenRouter
             | LlmProvider::Opper
+            | LlmProvider::TrustedRouter
             | LlmProvider::OpenAiCompatible => WireProtocol::OpenAiChat,
             LlmProvider::Anthropic => WireProtocol::AnthropicMessages,
             LlmProvider::Gemini => WireProtocol::GeminiGenerateContent,
@@ -188,6 +197,7 @@ impl LlmProvider {
             LlmProvider::DeepSeek => Some("https://api.deepseek.com/v1"),
             LlmProvider::OpenRouter => Some("https://openrouter.ai/api/v1"),
             LlmProvider::Opper => Some("https://api.opper.ai/v3/compat"),
+            LlmProvider::TrustedRouter => Some("https://api.trustedrouter.com/v1"),
             // The relay is a phase-server, which the display layer knows (the
             // multiplayer server the player is connected to), not a vendor.
             LlmProvider::OpenAiCompatible | LlmProvider::Jev => None,
@@ -525,6 +535,24 @@ mod tests {
     }
 
     #[test]
+    fn trusted_router_resolves_to_its_own_provider_and_default_root() {
+        for label in [
+            "TrustedRouter",
+            "trustedrouter",
+            "Trusted-Router",
+            " trusted_router ",
+        ] {
+            assert_eq!(LlmProvider::from_label(label), LlmProvider::TrustedRouter);
+        }
+        assert_eq!(LlmProvider::TrustedRouter.wire(), WireProtocol::OpenAiChat);
+        assert_eq!(
+            LlmProvider::TrustedRouter.default_base_url(),
+            Some("https://api.trustedrouter.com/v1")
+        );
+        assert!(LlmProvider::TrustedRouter.requires_api_key());
+    }
+
+    #[test]
     fn every_variant_appears_in_the_accepted_labels() {
         // Wildcard-free so a new variant fails to compile here rather than
         // silently escaping the accepted-label list.
@@ -535,6 +563,7 @@ mod tests {
             LlmProvider::DeepSeek,
             LlmProvider::OpenRouter,
             LlmProvider::Opper,
+            LlmProvider::TrustedRouter,
             LlmProvider::OpenAiCompatible,
             LlmProvider::Jev,
         ] {
@@ -545,6 +574,7 @@ mod tests {
                 LlmProvider::DeepSeek => "DeepSeek",
                 LlmProvider::OpenRouter => "OpenRouter",
                 LlmProvider::Opper => "Opper",
+                LlmProvider::TrustedRouter => "TrustedRouter",
                 LlmProvider::OpenAiCompatible => "OpenAiCompatible",
                 LlmProvider::Jev => "Jev",
             };

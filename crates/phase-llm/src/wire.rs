@@ -34,6 +34,10 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// thread sends exactly this one, and no request outside a thread sends it.
 const MESSAGE_THREADS_BETA: &str = "message-threads-2026-08-12";
 
+/// App name sent to TrustedRouter in `X-Title`. Fixed, so it says nothing about
+/// the player, and sent to no other provider.
+const TRUSTED_ROUTER_APP_TITLE: &str = "phase.rs";
+
 const JSON_CONTENT_TYPE: &str = "application/json";
 
 /// The relay reads its envelope from the body of a CORS *simple request*, which
@@ -76,6 +80,9 @@ pub fn build_chat_request(
                     "authorization",
                     format!("Bearer {api_key}"),
                 ));
+            }
+            if config.provider == LlmProvider::TrustedRouter {
+                headers.push(HttpHeader::new("x-title", TRUSTED_ROUTER_APP_TITLE));
             }
             let mut body = json!({
                 "model": model,
@@ -697,6 +704,7 @@ mod tests {
             LlmProvider::DeepSeek,
             LlmProvider::OpenRouter,
             LlmProvider::Opper,
+            LlmProvider::TrustedRouter,
         ] {
             let spec = build_chat_request(&config(provider), &prompt()).unwrap();
             assert_eq!(spec.redirect, RedirectPolicy::Follow, "{provider:?}");
@@ -715,6 +723,27 @@ mod tests {
             config.base_url = Some("https://relay.example".to_string());
             let spec = build_chat_request(&config, &prompt()).unwrap();
             assert_eq!(spec.redirect, RedirectPolicy::Error, "{provider:?}");
+        }
+    }
+
+    #[test]
+    fn only_trusted_router_requests_carry_the_app_title() {
+        let spec = build_chat_request(&config(LlmProvider::TrustedRouter), &prompt()).unwrap();
+        assert_eq!(
+            spec.url,
+            "https://api.trustedrouter.com/v1/chat/completions"
+        );
+        assert_eq!(header(&spec, "authorization"), Some("Bearer secret"));
+        assert_eq!(header(&spec, "x-title"), Some("phase.rs"));
+
+        for provider in [
+            LlmProvider::OpenAi,
+            LlmProvider::DeepSeek,
+            LlmProvider::OpenRouter,
+            LlmProvider::Opper,
+        ] {
+            let spec = build_chat_request(&config(provider), &prompt()).unwrap();
+            assert_eq!(header(&spec, "x-title"), None, "{provider:?}");
         }
     }
 
@@ -1480,6 +1509,7 @@ mod tests {
             LlmProvider::Jev,
             LlmProvider::OpenRouter,
             LlmProvider::Opper,
+            LlmProvider::TrustedRouter,
         ] {
             let config = golden_config(provider, DecisionContext::MessageThread);
             assert!(
