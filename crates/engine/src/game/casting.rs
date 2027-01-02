@@ -1751,7 +1751,73 @@ fn oathbreaker_on_battlefield(state: &GameState, player: PlayerId) -> bool {
     })
 }
 
+/// The cards `player` may be offered a cast of. CR 709.3a: a permission judges
+/// only the half being cast, so a split card in a graveyard or exile that the
+/// showing half doesn't earn an offer is asked again as its other half.
 pub fn spell_objects_available_to_cast(state: &GameState, player: PlayerId) -> Vec<ObjectId> {
+    let mut objects = spell_objects_offered_as_showing(state, player, None);
+    // Only card types are judged by half here: a card whose halves share them is
+    // offered as it shows. Cards that no permission could reach are left out.
+    let graveyard_grants =
+        !graveyard_permission_sources(state, player, Some(CardPlayMode::Cast)).is_empty();
+    let other_halves: Vec<ObjectId> = state
+        .players
+        .iter()
+        .flat_map(|p| p.graveyard.iter())
+        .chain(state.exile.iter())
+        .copied()
+        .filter(|id| {
+            !objects.contains(id)
+                && state.objects.get(id).is_some_and(|obj| {
+                    matches!(obj.effective_core_types(), std::borrow::Cow::Owned(_))
+                        && (!obj.casting_permissions.is_empty()
+                            || match obj.zone {
+                                Zone::Graveyard => graveyard_grants,
+                                _ => !exile_permission_pools_cannot_offer(state, *id),
+                            })
+                        && cast_spell_face_choice_offered_from_zone(state, player, obj)
+                })
+        })
+        .collect();
+    if other_halves.is_empty() {
+        return objects;
+    }
+    // One copy of the game serves every card asked about its other half.
+    let mut scratch = Box::new(state.clone());
+    objects.extend(
+        other_halves
+            .into_iter()
+            .filter(|&id| other_half_offered(&mut scratch, id, player)),
+    );
+    objects
+}
+
+/// Ask whether `obj_id` is offered as its other half on `scratch`, a copy of the
+/// game, looking at that card alone, and turn it back so the copy can answer for
+/// the next one.
+fn other_half_offered(scratch: &mut GameState, obj_id: ObjectId, player: PlayerId) -> bool {
+    let Some(card) = scratch.objects.get_mut(&obj_id) else {
+        return false;
+    };
+    let showing = card.clone();
+    simulate_chosen_split_spell_back_face(card);
+    let offered = spell_objects_offered_as_showing(scratch, player, Some(obj_id)).contains(&obj_id);
+    if let Some(card) = scratch.objects.get_mut(&obj_id) {
+        *card = showing;
+    }
+    offered
+}
+
+/// [`spell_objects_available_to_cast`], reading each card as it currently shows.
+/// With `only`, a card in a graveyard or exile, no other graveyard or exile card
+/// is judged and nothing else is returned. The top of the library is still looked
+/// at.
+fn spell_objects_offered_as_showing(
+    state: &GameState,
+    player: PlayerId,
+    only: Option<ObjectId>,
+) -> Vec<ObjectId> {
+    let asked = |id: ObjectId| only.is_none_or(|only| only == id);
     let player_data = state
         .players
         .iter()
@@ -1783,30 +1849,39 @@ pub fn spell_objects_available_to_cast(state: &GameState, player: PlayerId) -> V
     // unprepares the permanent as the spell becomes cast and rolls that back on
     // cancel; both exile passes exclude it.
     objects.extend(state.exile.iter().copied().filter(|&obj_id| {
-        state.objects.get(&obj_id).is_some_and(|obj| {
-            !crate::game::effects::prepare::is_linked_prepared_copy(obj)
-                && exile_object_castable_by_permission(state, obj, player)
-        })
+        asked(obj_id)
+            && state.objects.get(&obj_id).is_some_and(|obj| {
+                !crate::game::effects::prepare::is_linked_prepared_copy(obj)
+                    && exile_object_castable_by_permission(state, obj, player)
+            })
     }));
 
     // CR 601.2a + CR 611.2a: Opponent's exiled cards with an alt-cost
     // permission are castable only when that same permission authorizes this
     // player and the current cast constraints.
     objects.extend(state.exile.iter().copied().filter(|&obj_id| {
-        state.objects.get(&obj_id).is_some_and(|obj| {
-            obj.owner != player
-                && !crate::game::effects::prepare::is_linked_prepared_copy(obj)
-                && obj.casting_permissions.iter().any(|permission| {
-                    exile_alt_cost_permission_supports_cast(state, obj, player, permission, None)
-                })
-        })
+        asked(obj_id)
+            && state.objects.get(&obj_id).is_some_and(|obj| {
+                obj.owner != player
+                    && !crate::game::effects::prepare::is_linked_prepared_copy(obj)
+                    && obj.casting_permissions.iter().any(|permission| {
+                        exile_alt_cost_permission_supports_cast(
+                            state, obj, player, permission, None,
+                        )
+                    })
+            })
     }));
 
     let permission_sources = graveyard_permission_sources(state, player, Some(CardPlayMode::Cast));
+    // Cloning an `im` vector shares its storage, so the full listing pays little.
+    let mut graveyard = state.graveyard_of(player_data.id).clone();
+    if only.is_some() {
+        graveyard.retain(|&id| asked(id));
+    }
     objects.extend(graveyard_spell_objects_available_to_cast(
         state,
         player,
-        state.graveyard_of(player_data.id),
+        &graveyard,
         &permission_sources,
     ));
 
@@ -1815,7 +1890,7 @@ pub fn spell_objects_available_to_cast(state: &GameState, player: PlayerId) -> V
     // walk above, which is scoped to the graveyard `player` reads; see
     // `non_owner_graveyard_play_from_exile_grants`.
     objects.extend(
-        non_owner_graveyard_play_from_exile_grants(state, player, CardPlayMode::Cast)
+        non_owner_graveyard_play_from_exile_grants(state, player, CardPlayMode::Cast, only)
             .into_iter()
             .map(|(obj_id, _source)| obj_id),
     );
@@ -1827,6 +1902,7 @@ pub fn spell_objects_available_to_cast(state: &GameState, player: PlayerId) -> V
         state,
         player,
         &permission_sources,
+        only,
     ));
 
     // CR 601.2a + CR 113.6b + CR 118.9: Cards in exile castable via a
@@ -1838,7 +1914,7 @@ pub fn spell_objects_available_to_cast(state: &GameState, player: PlayerId) -> V
     // active-player gating, so the same logic covers the rare case of an
     // `Unlimited` printing on either player's turn.
     let exile_permission_ids: BTreeSet<ObjectId> =
-        exile_objects_castable_by_permission(state, player)
+        exile_objects_castable_by_permission(state, player, only)
             .iter()
             .map(|(obj_id, _source_id, _freq)| *obj_id)
             .collect();
@@ -1869,6 +1945,7 @@ pub fn spell_objects_available_to_cast(state: &GameState, player: PlayerId) -> V
 
     objects
         .into_iter()
+        .filter(|&obj_id| asked(obj_id))
         .filter(|obj_id| {
             state.objects.get(obj_id).is_some_and(|obj| {
                 !is_blocked_by_cast_only_from_zones(state, obj, player)
@@ -1910,9 +1987,13 @@ fn non_owner_graveyard_play_from_exile_grants(
     state: &GameState,
     player: PlayerId,
     mode: CardPlayMode,
+    only: Option<ObjectId>,
 ) -> Vec<(ObjectId, ObjectId)> {
     let mut results = Vec::new();
     for obj_id in non_owner_graveyard_ids(state, player) {
+        if only.is_some_and(|only| only != obj_id) {
+            continue;
+        }
         let Some(obj) = state.objects.get(&obj_id) else {
             continue;
         };
@@ -1971,6 +2052,7 @@ fn non_owner_graveyard_permission_objects(
     state: &GameState,
     player: PlayerId,
     sources: &[GraveyardPermissionSource<'_>],
+    only: Option<ObjectId>,
 ) -> Vec<ObjectId> {
     // No whose-turn gate, as in the container-scoped walk: a permission's own
     // condition says whose turn it must be (CR 601.3).
@@ -1979,6 +2061,7 @@ fn non_owner_graveyard_permission_objects(
     }
     non_owner_graveyard_ids(state, player)
         .into_iter()
+        .filter(|&obj_id| only.is_none_or(|only| only == obj_id))
         .filter(|&obj_id| {
             state.objects.get(&obj_id).is_some_and(|obj| {
                 graveyard_object_castable_by_permission_sources(state, player, obj_id, obj, sources)
@@ -5997,6 +6080,39 @@ fn play_from_exile_permission_source_with_index(
         })
 }
 
+/// CR 709.3a + CR 601.3e + CR 702.127a: a permission to cast evaluates only the
+/// half being cast, never the card types of both halves that a split card has
+/// off the stack (CR 709.4c). Until a half is elected, `filter` reads the card
+/// as its showing half. With `zone`, "you" is read as
+/// [`super::filter::matches_target_filter_for_zone`] reads it.
+/// [`spell_objects_available_to_cast`] asks again with the other half for a
+/// graveyard or exile card; the hand-only lists that come here don't. A cast
+/// offered during a resolution judges each half itself, and filters that aren't
+/// a permission to cast don't come here.
+pub(crate) fn matches_as_cast_half(
+    state: &GameState,
+    object_id: ObjectId,
+    zone: Option<Zone>,
+    filter: &TargetFilter,
+    ctx: &super::filter::FilterContext<'_>,
+) -> bool {
+    let has_both_halves_types = state
+        .objects
+        .get(&object_id)
+        .is_some_and(|obj| matches!(obj.effective_core_types(), std::borrow::Cow::Owned(_)));
+    if has_both_halves_types {
+        return super::filter::matches_target_filter_as_showing_half(
+            state, object_id, zone, filter, ctx,
+        );
+    }
+    match zone {
+        Some(zone) => {
+            super::filter::matches_target_filter_for_zone(state, object_id, zone, filter, ctx)
+        }
+        None => super::filter::matches_target_filter(state, object_id, filter, ctx),
+    }
+}
+
 /// CR 601.2a: Validate one exact object-attached exile-play permission without
 /// consulting sibling vector order. Discovery callers scan indices; an
 /// announced cast calls this directly for its already-elected authority.
@@ -6013,7 +6129,7 @@ fn play_from_exile_permission_source_at_index(
     // filter, evaluated without source/controller context.
     if let Some(filter) = card_filter {
         let ctx = crate::game::filter::FilterContext::neutral();
-        if !crate::game::filter::matches_target_filter(state, obj.id, filter, &ctx) {
+        if !matches_as_cast_half(state, obj.id, None, filter, &ctx) {
             return None;
         }
     }
@@ -6472,7 +6588,7 @@ pub(crate) fn single_use_play_from_exile_group(
             }
             if let Some(filter) = card_filter {
                 let ctx = crate::game::filter::FilterContext::neutral();
-                if !crate::game::filter::matches_target_filter(state, obj.id, filter, &ctx) {
+                if !matches_as_cast_half(state, obj.id, None, filter, &ctx) {
                     return None;
                 }
             }
@@ -6990,13 +7106,7 @@ impl GraveyardPermissionSource<'_> {
         // died under an opponent's control is the THIEF -- excluding the card
         // from its own owner's permission. `matches_target_filter_for_zone` is
         // the single authority for that substitution.
-        super::filter::matches_target_filter_for_zone(
-            state,
-            obj_id,
-            Zone::Graveyard,
-            self.filter,
-            &ctx,
-        )
+        matches_as_cast_half(state, obj_id, Some(Zone::Graveyard), self.filter, &ctx)
     }
 
     /// CR 118.9b: can a cast made by `method` (`None` = the printed cost; else
@@ -7414,6 +7524,7 @@ fn exile_permission_sources(state: &GameState, player: PlayerId) -> Vec<ExilePer
 fn exile_objects_castable_by_permission(
     state: &GameState,
     player: PlayerId,
+    only: Option<ObjectId>,
 ) -> Vec<(ObjectId, ObjectId, CastFrequency)> {
     // Hot-path fast exit: this runs once per legal-actions computation (and so
     // once per AI-search node). When no pool scope can offer a card — the
@@ -7444,6 +7555,9 @@ fn exile_objects_castable_by_permission(
         let pile = super::filter::scan_linked_pile(state, source.filter, &ctx);
         let ctx = ctx.scoped_to(&pile);
         for &exiled_id in &pool {
+            if only.is_some_and(|only| only != exiled_id) {
+                continue;
+            }
             // CR 400.7: An exiled card may have left exile since being tagged
             // (e.g. milled into a graveyard by another effect). Re-check zone
             // before offering it for cast.
@@ -7453,7 +7567,7 @@ fn exile_objects_castable_by_permission(
             if !exile_object_can_enter_cast_path(obj) {
                 continue;
             }
-            if super::filter::matches_target_filter(state, exiled_id, source.filter, &ctx) {
+            if matches_as_cast_half(state, exiled_id, None, source.filter, &ctx) {
                 results.push((exiled_id, source.source_id, source.frequency));
             }
         }
@@ -7563,7 +7677,7 @@ fn exile_cast_permission_source_matching(
     exile_permission_grants(state, player, exiled_id).find_map(|source| {
         let ctx =
             super::filter::FilterContext::from_source_with_controller(source.source_id, player);
-        if !super::filter::matches_target_filter(state, exiled_id, source.filter, &ctx) {
+        if !matches_as_cast_half(state, exiled_id, None, source.filter, &ctx) {
             return None;
         }
         if !source_ok(&source) {
@@ -7609,7 +7723,7 @@ fn exile_cast_permission_source_full(
         }
         let ctx =
             super::filter::FilterContext::from_source_with_controller(source.source_id, player);
-        super::filter::matches_target_filter(state, exiled_id, source.filter, &ctx)
+        matches_as_cast_half(state, exiled_id, None, source.filter, &ctx)
     })
 }
 
@@ -8780,9 +8894,7 @@ impl TopOfLibraryGrant<'_> {
             Some(face) => {
                 super::filter::matches_target_filter_on_object(state, face, self.affected, &ctx)
             }
-            None => {
-                super::filter::matches_target_filter(state, self.object_id, self.affected, &ctx)
-            }
+            None => matches_as_cast_half(state, self.object_id, None, self.affected, &ctx),
         }
     }
 
@@ -9302,6 +9414,7 @@ pub fn graveyard_lands_playable_by_permission(
         state,
         player,
         CardPlayMode::Play,
+        None,
     ));
 
     results.extend(
@@ -9679,12 +9792,8 @@ fn cast_free_permission_from_source(
             return None;
         }
         let filter = s.affected.as_ref()?;
-        if super::filter::matches_target_filter(
-            state,
-            obj.id,
-            filter,
-            &super::filter::FilterContext::from_source_with_controller(source_id, player),
-        ) {
+        let ctx = super::filter::FilterContext::from_source_with_controller(source_id, player);
+        if matches_as_cast_half(state, obj.id, None, filter, &ctx) {
             Some(frequency)
         } else {
             None
@@ -9756,12 +9865,9 @@ fn transient_cast_free_permission(
             if !cast_free_origin_admits_object(state, player, obj, *origin) {
                 continue;
             }
-            if super::filter::matches_target_filter(
-                state,
-                obj.id,
-                &tce.affected,
-                &super::filter::FilterContext::from_source_with_controller(tce.source_id, player),
-            ) {
+            let ctx =
+                super::filter::FilterContext::from_source_with_controller(tce.source_id, player);
+            if matches_as_cast_half(state, obj.id, None, &tce.affected, &ctx) {
                 return Some((tce.source_id, *frequency));
             }
         }
@@ -21173,12 +21279,13 @@ pub(crate) fn spell_face_is_castable(
 }
 
 /// CR 709.3a: whether the face prompt for `object_id` lists, and accepts, only the
-/// faces castable now. From a library or a graveyard the permission can cover one
-/// face and not the other: a top-of-library grant's filter, or an aftermath half's
-/// own graveyard permission (CR 702.127a).
+/// faces castable now. From a library, graveyard or exile a permission can cover
+/// one face and not the other: a grant's card filter, or an aftermath half's own
+/// graveyard permission (CR 702.127a).
 pub(crate) fn spell_face_choice_is_filtered(state: &GameState, object_id: ObjectId) -> bool {
     state.objects.get(&object_id).is_some_and(|obj| {
-        matches!(obj.zone, Zone::Library | Zone::Graveyard) && cast_spell_face_choice_available(obj)
+        matches!(obj.zone, Zone::Library | Zone::Graveyard | Zone::Exile)
+            && cast_spell_face_choice_available(obj)
     })
 }
 
@@ -21617,6 +21724,7 @@ pub(crate) fn clear_prototype_form(obj: &mut crate::game::game_object::GameObjec
     obj.mana_cost = obj.base_mana_cost.clone();
     obj.reset_pt_to_base();
     obj.color = obj.base_color.clone();
+    obj.colors_replaced = false;
 }
 
 /// CR 702.160a: Player chose the normal or prototyped cast path for a Prototype
@@ -27750,7 +27858,7 @@ pub fn hand_cast_free_candidates_with_probe(
                 continue;
             }
             let ctx = super::filter::FilterContext::from_source_with_controller(*src_id, player);
-            if !super::filter::matches_target_filter(state, hand_id, filter, &ctx) {
+            if !matches_as_cast_half(state, hand_id, None, filter, &ctx) {
                 continue;
             }
             if can_cast_for_free_now_with_probe(state, player, hand_id, *src_id, *frequency, probe)
@@ -50649,7 +50757,7 @@ mod dandan_read_sweep_tests {
     }
 
     fn grants(state: &GameState, caller: PlayerId) -> Vec<ObjectId> {
-        non_owner_graveyard_play_from_exile_grants(state, caller, CardPlayMode::Cast)
+        non_owner_graveyard_play_from_exile_grants(state, caller, CardPlayMode::Cast, None)
             .into_iter()
             .map(|(id, _source)| id)
             .collect()

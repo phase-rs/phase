@@ -261,12 +261,12 @@ pub(super) fn capture_exit_lki(
         // CR 208.4b + CR 613.4b: keep both current and layer-7b base values.
         base_power: (obj.effective_base_power(Reader::Bookkeeping)).into(),
         base_toughness: (obj.effective_base_toughness(Reader::Bookkeeping)).into(),
-        // CR 202.3d + CR 709.4d + CR 709.5: reuse the zone-aware
+        // CR 202.3d + CR 709.4c + CR 709.4d + CR 709.5: reuse the zone-aware
         // characteristic readers, including fused spells and unlocked Rooms.
         mana_value: obj.effective_mana_value(),
         controller: obj.controller,
         owner: obj.owner,
-        card_types: obj.card_types.core_types.clone(),
+        card_types: obj.effective_core_types().into_owned(),
         subtypes: obj.card_types.subtypes.clone(),
         supertypes: obj.card_types.supertypes.clone(),
         keywords: obj.keywords.clone(),

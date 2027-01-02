@@ -425,12 +425,13 @@ enum CharacteristicMember {
 
 impl<'a> CharacteristicView<'a> {
     /// CR 205.2a: the member's card types.
-    pub(super) fn core_types(&self) -> &[CoreType] {
+    pub(super) fn core_types(&self) -> Cow<'_, [CoreType]> {
         match self {
-            CharacteristicView::Object(obj) => &obj.card_types.core_types,
-            CharacteristicView::Lki(lki) => &lki.card_types,
-            CharacteristicView::AttackDeclaration(record) => &record.lki.card_types,
-            CharacteristicView::SpellRecord(record) => &record.core_types,
+            // CR 709.4c: a split card off the stack has both halves' types.
+            CharacteristicView::Object(obj) => obj.effective_core_types(),
+            CharacteristicView::Lki(lki) => Cow::Borrowed(&lki.card_types),
+            CharacteristicView::AttackDeclaration(record) => Cow::Borrowed(&record.lki.card_types),
+            CharacteristicView::SpellRecord(record) => Cow::Borrowed(&record.core_types),
         }
     }
 
@@ -445,12 +446,13 @@ impl<'a> CharacteristicView<'a> {
     }
 
     /// CR 105.2: the member's colors. An object with no color contributes none.
-    fn colors(&self) -> &[ManaColor] {
+    fn colors(&self) -> Cow<'_, [ManaColor]> {
         match self {
-            CharacteristicView::Object(obj) => &obj.color,
-            CharacteristicView::Lki(lki) => &lki.colors,
-            CharacteristicView::AttackDeclaration(record) => &record.lki.colors,
-            CharacteristicView::SpellRecord(record) => &record.colors,
+            // CR 709.4b: a split card off the stack has both halves' colors.
+            CharacteristicView::Object(obj) => Cow::Owned(obj.effective_colors()),
+            CharacteristicView::Lki(lki) => Cow::Borrowed(&lki.colors),
+            CharacteristicView::AttackDeclaration(record) => Cow::Borrowed(&record.lki.colors),
+            CharacteristicView::SpellRecord(record) => Cow::Borrowed(&record.colors),
         }
     }
 
@@ -700,9 +702,11 @@ fn visit_characteristic_leaf<'s>(
                                 obj.owner,
                             );
                         if owner_matches {
-                            if let Some(view) = characteristic_view_for_object(state, obj_id) {
-                                visit(CharacteristicMember::Object(obj_id), view, false);
-                            }
+                            visit(
+                                CharacteristicMember::Object(obj_id),
+                                CharacteristicView::Object(obj),
+                                false,
+                            );
                         }
                     }
                 }
@@ -710,8 +714,12 @@ fn visit_characteristic_leaf<'s>(
             ZoneRef::Graveyard | ZoneRef::Library | ZoneRef::Hand => {
                 for player in scoped_zone_holders(state, zone, scope, ctx, controller) {
                     for &obj_id in zone_container(state, zone, player) {
-                        if let Some(view) = characteristic_view_for_object(state, obj_id) {
-                            visit(CharacteristicMember::Object(obj_id), view, false);
+                        if let Some(obj) = state.objects.get(&obj_id) {
+                            visit(
+                                CharacteristicMember::Object(obj_id),
+                                CharacteristicView::Object(obj),
+                                false,
+                            );
                         }
                     }
                 }
@@ -719,8 +727,12 @@ fn visit_characteristic_leaf<'s>(
         },
         CardTypeSetSource::ExiledBySource => {
             for linked in linked_exile_for_context(state, &ctx) {
-                if let Some(view) = characteristic_view_for_object(state, linked.exiled_id) {
-                    visit(CharacteristicMember::Object(linked.exiled_id), view, false);
+                if let Some(obj) = state.objects.get(&linked.exiled_id) {
+                    visit(
+                        CharacteristicMember::Object(linked.exiled_id),
+                        CharacteristicView::Object(obj),
+                        false,
+                    );
                 }
             }
         }
@@ -6827,7 +6839,7 @@ fn resolve_ref_exact(
                 controller,
                 controller,
                 &mut |_, view, _| {
-                    for ct in view.core_types() {
+                    for ct in view.core_types().iter() {
                         seen.insert(*ct);
                     }
                 },
@@ -6846,7 +6858,7 @@ fn resolve_ref_exact(
             };
             let subject_types: HashSet<CoreType> =
                 characteristic_view_for_object(state, subject_id)
-                    .map(|view| view.core_types().to_vec())
+                    .map(|view| view.core_types().into_owned())
                     .unwrap_or_default()
                     .into_iter()
                     .collect();
@@ -6862,7 +6874,7 @@ fn resolve_ref_exact(
                 controller,
                 controller,
                 &mut |_, view, _| {
-                    for ct in view.core_types() {
+                    for ct in view.core_types().iter() {
                         if subject_types.contains(ct) {
                             shared.insert(*ct);
                         }
@@ -7390,7 +7402,7 @@ fn resolve_ref_exact(
                 controller,
                 controller,
                 &mut |_, view, _| {
-                    for color in view.colors() {
+                    for color in view.colors().iter() {
                         seen.insert(*color);
                     }
                 },

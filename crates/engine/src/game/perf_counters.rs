@@ -80,6 +80,23 @@ pub fn reset_pt_publication_scans() {
     PT_PUBLICATION_SCANS.with(|count| count.set(0));
 }
 
+#[cfg(feature = "test-support")]
+thread_local! {
+    static SHOWING_HALF_READS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// CR 709.3a: count a split card read as the half it shows, each of which
+/// copies that card (`filter::matches_target_filter_as_showing_half`).
+#[cfg(feature = "test-support")]
+pub(crate) fn record_showing_half_read() {
+    SHOWING_HALF_READS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(feature = "test-support")]
+pub fn showing_half_reads() -> u64 {
+    SHOWING_HALF_READS.with(Cell::get)
+}
+
 // CR 702.14c + CR 805.10e: attacker-vector resolutions of the landwalk defending
 // player (`combat::defending_player_for_landwalk`). Kept a standalone thread-local
 // rather than a `PerfCounterSnapshot` field: that struct is destructured

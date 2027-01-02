@@ -6425,6 +6425,58 @@ pub fn matches_target_filter_for_zone(
     }
 }
 
+/// CR 709.3a + CR 601.3e: whether `filter` matches a split card read as only the
+/// half it shows, not with both halves' card types (CR 709.4c). With `zone`, the
+/// player axis is read as [`matches_target_filter_for_zone`] reads it. Only the
+/// one card is copied.
+pub(crate) fn matches_target_filter_as_showing_half(
+    state: &GameState,
+    object_id: ObjectId,
+    zone: Option<Zone>,
+    filter: &TargetFilter,
+    ctx: &FilterContext<'_>,
+) -> bool {
+    let Some(live) = state.objects.get(&object_id) else {
+        return false;
+    };
+    if live.is_phased_out() {
+        return false;
+    }
+    #[cfg(feature = "test-support")]
+    crate::game::perf_counters::record_showing_half_read();
+    let mut showing = live.clone();
+    showing.cast_face_committed = true;
+    let mut controller_lookup = ControllerLookup::LiveOrLki;
+    // CR 108.4a: also when the card already names its owner, so that a stale
+    // last-known controller isn't consulted.
+    if zone.is_some_and(is_owner_scoped_zone) {
+        showing.controller = showing.owner;
+        controller_lookup = ControllerLookup::OwnerZone;
+    }
+    filter_inner_for_object(
+        state,
+        &showing,
+        object_id,
+        filter,
+        ctx.source_id,
+        ctx.source_controller,
+        ctx.ability,
+        ctx.trigger_source,
+        ctx.recipient_id,
+        ctx.scoped_iteration_player,
+        ctx.triggering_object,
+        ctx.stack_trigger_context,
+        ctx.declared_slot_view,
+        ctx.granting_object,
+        controller_lookup,
+        ctx.ability_targets,
+        ctx.linked_pile,
+        ctx.last_created_set,
+        ctx.threshold_binding,
+        HeldObject::Live,
+    )
+}
+
 /// The object a battlefield entry is about to deliver, as currently staged:
 /// the liminal projection when one exists, otherwise the live object. Shared
 /// by every entry-projection arm below so the resolution logic cannot drift.
@@ -14539,7 +14591,7 @@ fn matches_filter_prop(
         }
         // CR 205.2a: distinct card types of the candidate object.
         FilterProp::CardTypeCount { comparator, count } => comparator.evaluate(
-            distinct_core_type_count(&obj.card_types.core_types),
+            distinct_core_type_count(&obj.effective_core_types()),
             i32::from(*count),
         ),
         FilterProp::HasSupertype { value } => obj.card_types.supertypes.contains(value),
@@ -14639,11 +14691,11 @@ fn matches_filter_prop(
                 || crate::game::game_object::chosen_card_type_of(&source.chosen_attributes),
                 |binding| binding.answer,
             )
-            .is_some_and(|chosen| obj.card_types.core_types.contains(&chosen)),
+            .is_some_and(|chosen| obj.effective_core_types().contains(&chosen)),
         FilterProp::MatchesLastChosenCardPredicate => matches_last_chosen_card_predicate(
             &state.last_named_choice,
-            &obj.card_types.core_types,
-            &obj.color,
+            &obj.effective_core_types(),
+            &obj.effective_colors(),
         ),
         // CR 701.60b: Match creatures with the suspected designation.
         FilterProp::Suspected => obj.is_suspected,
@@ -16279,7 +16331,7 @@ fn object_shared_quality_values(
             // CR 202.3d + CR 202.3e: combined MV off the stack, chosen half (with
             // announced X) on the stack.
             mana_value: obj.effective_mana_value(),
-            core_types: &obj.card_types.core_types,
+            core_types: &obj.effective_core_types(),
             subtypes: &obj.card_types.subtypes,
             colors: &effective_colors,
             keywords: &obj.keywords,

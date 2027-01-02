@@ -3541,17 +3541,13 @@ fn selected_cards_cover_distinct_card_types(
 ) -> bool {
     let Some(core_types) = chosen
         .iter()
-        .map(|id| {
-            state
-                .objects
-                .get(id)
-                .map(|obj| obj.card_types.core_types.as_slice())
-        })
+        // CR 709.4c: a split card can cover a type from either half.
+        .map(|id| state.objects.get(id).map(|obj| obj.effective_core_types()))
         .collect::<Option<Vec<_>>>()
     else {
         return false;
     };
-    objects_cover_distinct_card_types(core_types, categories)
+    objects_cover_distinct_card_types(core_types.iter().map(AsRef::as_ref), categories)
 }
 
 fn assign_distinct_categories(card_options: &[Vec<usize>], used: &mut [bool], idx: usize) -> bool {

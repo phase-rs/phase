@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
@@ -1403,6 +1404,11 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleave_variant: Option<crate::types::card::CleaveVariant>,
     pub color: Vec<ManaColor>,
+    /// CR 105.3 + CR 613.1e: a continuous effect has replaced this object's
+    /// colors, so a split card's other half no longer adds its printed ones.
+    /// Reset together with `color`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub colors_replaced: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub printed_ref: Option<PrintedCardRef>,
     /// The printing of the physical card this object represents, as its owner chose it.
@@ -2461,6 +2467,8 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         static_grant_timestamps: _,
         cleave_variant: _,
         color: _,
+        // Reset and rewritten with `color` by the same layer pass.
+        colors_replaced: _,
         printed_ref: _,
         // OMITTED, DISPLAY-ONLY: CR 203.1 + CR 206.1, a printing has no effect on game play, and
         // `DisplayOnly` is always equal, so no comparator could tell two printings apart.
@@ -3805,16 +3813,10 @@ impl GameObject {
         combine.then_some(bf)
     }
 
-    /// CR 709.4c: whether this object has card type `core`, on either half for
-    /// a split card. Once a half is elected for a cast, only that half is
-    /// evaluated (CR 709.3a). A face-down object keeps its own type line: its
-    /// real face is only stashed in `back_face`.
+    /// CR 709.4c: whether [`effective_core_types`](Self::effective_core_types)
+    /// holds `core`.
     pub(super) fn has_core_type(&self, core: CoreType) -> bool {
-        self.card_types.core_types.contains(&core)
-            || (!self.face_down && !self.cast_face_committed)
-                .then(|| self.split_half_to_combine(self.zone))
-                .flatten()
-                .is_some_and(|half| half.card_types.core_types.contains(&core))
+        self.effective_core_types().contains(&core)
     }
 
     /// CR 709.3a + CR 709.4b: An elected split half may lose the other
@@ -3871,6 +3873,34 @@ impl GameObject {
         }
     }
 
+    /// CR 709.4c + CR 709.4d: This object's card types accounting for the split
+    /// card rule. Off the stack, a split card has each card type on either half;
+    /// a non-fused split spell on the stack has only the chosen half's (a fused
+    /// spell's union is already in `card_types`, see
+    /// `restore_fused_split_characteristics`).
+    ///
+    /// CR 709.3a + CR 601.3e: once a half is elected (`cast_face_committed`),
+    /// only that half is evaluated, even while the card is still in the zone it
+    /// is being cast from.
+    pub fn effective_core_types(&self) -> Cow<'_, [CoreType]> {
+        let own = &self.card_types.core_types;
+        let half = self
+            .split_half_to_combine(self.zone)
+            .filter(|_| !self.face_down && !self.cast_face_committed);
+        match half {
+            Some(half) if half.card_types.core_types.iter().any(|t| !own.contains(t)) => {
+                let mut combined = own.clone();
+                for core_type in &half.card_types.core_types {
+                    if !combined.contains(core_type) {
+                        combined.push(*core_type);
+                    }
+                }
+                Cow::Owned(combined)
+            }
+            _ => Cow::Borrowed(own),
+        }
+    }
+
     pub(crate) fn with_effective_colors<T>(&self, read: impl FnOnce(&[ManaColor]) -> T) -> T {
         self.with_effective_colors_in_zone(self.zone, read)
     }
@@ -3894,9 +3924,9 @@ impl GameObject {
         &'a self,
         half: &'a BackFaceData,
     ) -> impl Iterator<Item = ManaColor> + 'a {
-        ManaColor::ALL
-            .into_iter()
-            .filter(move |color| self.color.contains(color) || half.color.contains(color))
+        ManaColor::ALL.into_iter().filter(move |color| {
+            self.color.contains(color) || (!self.colors_replaced && half.color.contains(color))
+        })
     }
 
     /// The other Split half to combine when this object is being cast as a FUSED
@@ -3983,10 +4013,7 @@ impl GameObject {
     /// The public [`spell_colors`](Self::spell_colors) delegates with the marker.
     pub fn spell_colors_for(&self, fused: bool) -> Vec<ManaColor> {
         match self.fused_split_half_for(fused) {
-            Some(bf) => ManaColor::ALL
-                .into_iter()
-                .filter(|c| self.color.contains(c) || bf.color.contains(c))
-                .collect(),
+            Some(bf) => self.combined_split_colors(bf).collect(),
             None => self.color.clone(),
         }
     }
@@ -4042,7 +4069,7 @@ impl GameObject {
                 }
             }
             for color in colors {
-                if !self.color.contains(&color) {
+                if !self.colors_replaced && !self.color.contains(&color) {
                     self.color.push(color);
                 }
             }
@@ -4062,7 +4089,7 @@ impl GameObject {
         crate::types::game_state::ZoneChangeRecord {
             object_id,
             name: self.name.clone(),
-            core_types: self.card_types.core_types.clone(),
+            core_types: self.effective_core_types().into_owned(),
             subtypes: self.card_types.subtypes.clone(),
             supertypes: self.card_types.supertypes.clone(),
             keywords: self.keywords.clone(),
@@ -4356,6 +4383,7 @@ impl GameObject {
             static_definitions: Definitions::default(),
             static_grant_timestamps: smallvec::SmallVec::new(),
             color: Vec::new(),
+            colors_replaced: false,
             printed_ref: None,
             printing: DisplayOnly::default(),
             base_printed_ref: None,
@@ -4523,7 +4551,7 @@ impl GameObject {
             mana_value: self.effective_mana_value(),
             controller: self.controller,
             owner: self.owner,
-            card_types: self.card_types.core_types.clone(),
+            card_types: self.effective_core_types().into_owned(),
             subtypes: self.card_types.subtypes.clone(),
             supertypes: self.card_types.supertypes.clone(),
             keywords: self.keywords.clone(),
@@ -5202,6 +5230,7 @@ impl GameObject {
         self.static_definitions = Arc::clone(&self.base_static_definitions).into();
         self.static_grant_timestamps.clear();
         self.color = self.base_color.clone();
+        self.colors_replaced = false;
         self.printed_ref = self.base_printed_ref.clone();
         self.controller = self.base_controller.unwrap_or(self.owner);
         self.damage_assignment_basis = None;

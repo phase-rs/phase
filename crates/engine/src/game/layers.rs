@@ -3927,6 +3927,7 @@ fn seed_live_characteristics_from_base(obj: &mut crate::game::game_object::GameO
     obj.layer1_copy_effect = None;
     reset_ability_characteristics_to_base(obj);
     obj.color = obj.base_color.clone();
+    obj.colors_replaced = false;
     // Reset the display-identity pointer to its baseline; the Copy layer
     // re-applies the copied source's `printed_ref` below for objects
     // under a copy effect, so a temporary copy's art reverts on expiry.
@@ -4131,6 +4132,7 @@ fn reset_remote_layer_recipients(
         }
         object.card_types = object.base_card_types.clone();
         object.color = object.base_color.clone();
+        object.colors_replaced = false;
         object.set_power(object.copiable_base_power(Reader::Bookkeeping));
         object.set_toughness(object.copiable_base_toughness(Reader::Bookkeeping));
         object.reset_layer_base_pt();
@@ -16448,6 +16450,15 @@ pub(crate) fn apply_type_or_color_modification(
     all_creature_types: &[String],
     characteristic_defining: bool,
 ) -> TypeColorModification {
+    // CR 105.3: setting colors replaces them all; adding one keeps the rest.
+    let replaces_colors = match modification {
+        ContinuousModification::SetColor { .. } => true,
+        ContinuousModification::AddChosenColor {
+            mode: crate::types::ability::ColorChangeMode::Set,
+        } => chosen_color.is_some(),
+        _ => false,
+    };
+    obj.colors_replaced |= replaces_colors;
     apply_type_or_color_values(
         &mut obj.card_types,
         &mut obj.color,

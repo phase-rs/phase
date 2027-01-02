@@ -9,6 +9,8 @@
 use std::sync::Arc;
 
 use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
+use engine::game::scenario::GameScenario;
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::create_object;
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, Effect, QuantityExpr, TargetFilter, TriggerDefinition,
@@ -250,6 +252,18 @@ fn distinct_graveyard_types_counts_each_core_type_once() {
     let mut state = state();
     seed_graveyard_types(&mut state, 3);
     assert_eq!(distinct_graveyard_types(&state, AI), 3);
+}
+
+/// CR 709.4c: Commit // Memory is both an instant and a sorcery card.
+#[test]
+fn distinct_graveyard_types_counts_both_halves_of_a_split_card() {
+    let db = crate::test_support::shared_integration_card_db();
+    let mut scenario = GameScenario::new();
+    scenario.add_real_card(AI, "Commit", Zone::Graveyard, db);
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    assert_eq!(distinct_graveyard_types(runner.state(), AI), 2);
 }
 
 // ─── verdict: threshold race (CR 205.2a) ────────────────────────────────────

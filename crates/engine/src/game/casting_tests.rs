@@ -48919,12 +48919,12 @@ fn exile_permission_pools_empty_short_circuits_counter_linked_scope() {
 
     // Empty exile: the predicate holds and discovery offers nothing.
     assert!(exile_permission_pools_empty(&state));
-    assert!(exile_objects_castable_by_permission(&state, player).is_empty());
+    assert!(exile_objects_castable_by_permission(&state, player, None).is_empty());
 
     // Non-empty exile WITHOUT counters: still empty (the counter clause).
     let exiled = add_exiled_card(&mut state, player, "Exiled Bear");
     assert!(exile_permission_pools_empty(&state));
-    assert!(exile_objects_castable_by_permission(&state, player).is_empty());
+    assert!(exile_objects_castable_by_permission(&state, player, None).is_empty());
     assert!(
         !spell_objects_available_to_cast(&state, player).contains(&exiled),
         "a counterless exiled card must not be offered"
@@ -48939,7 +48939,7 @@ fn exile_permission_pools_empty_short_circuits_counter_linked_scope() {
         .insert(CounterType::Generic("stash".to_string()), 1);
     assert!(!exile_permission_pools_empty(&state));
     assert!(
-        exile_objects_castable_by_permission(&state, player)
+        exile_objects_castable_by_permission(&state, player, None)
             .iter()
             .any(|(id, src, _)| *id == exiled && *src == source),
         "the stashed card must be offered through the live source"
@@ -48957,7 +48957,7 @@ fn exile_permission_pools_empty_short_circuits_counter_linked_scope() {
         .counters_mut(Reader::Outside)
         .remove(&CounterType::Generic("stash".to_string()));
     assert!(exile_permission_pools_empty(&state));
-    assert!(exile_objects_castable_by_permission(&state, player).is_empty());
+    assert!(exile_objects_castable_by_permission(&state, player, None).is_empty());
 }
 
 /// CR 406.2 + CR 122.1 + CR 400.7 (S1-card-exit):
@@ -49124,7 +49124,7 @@ fn persistent_permission_c1_elsewhere_admission_refuses_while_discovery_offers()
     // Leg B: discovery still offers the candidate, through the flickered
     // source only — the positive reach-guard proving the successor-LKI pile
     // is live and matchable, so leg A cannot pass vacuously.
-    let offered: Vec<_> = exile_objects_castable_by_permission(&state, player)
+    let offered: Vec<_> = exile_objects_castable_by_permission(&state, player, None)
         .into_iter()
         .filter(|(id, _, _)| *id == candidate)
         .collect();
@@ -49157,7 +49157,7 @@ fn persistent_permission_c1_elsewhere_admission_refuses_while_discovery_offers()
         "departed-only LKI must still refuse admission"
     );
     assert!(
-        exile_objects_castable_by_permission(&state, player).is_empty(),
+        exile_objects_castable_by_permission(&state, player, None).is_empty(),
         "departed-only LKI must empty discovery"
     );
 }
@@ -60008,6 +60008,50 @@ fn resolution_spell_face_mana_values_are_per_half_and_skip_aftermath_outside_gra
         vec![3],
         "an aftermath half can't be cast from exile, so it isn't a face here"
     );
+}
+
+/// CR 108.4a + CR 709.3a: reading a split card's showing half in a graveyard
+/// still answers "you" with its owner, whoever the object or the last-known
+/// record names as controller, and shows no type of the other half.
+#[test]
+fn a_showing_half_in_a_graveyard_is_read_under_its_owner() {
+    let mut state = setup_game_at_main_phase();
+    let spell = resolution_test_two_spell_faces(&mut state, CoreType::Sorcery, CoreType::Instant);
+    mark_resolution_test_back_face_as_aftermath(&mut state, spell);
+    state
+        .objects
+        .get_mut(&spell)
+        .expect("fixture spell exists")
+        .controller = PlayerId(1);
+    let ctx = crate::game::filter::FilterContext::from_source_with_controller(spell, PlayerId(0));
+    let yours = |type_filter| {
+        TargetFilter::Typed(TypedFilter::new(type_filter).controller(ControllerRef::You))
+    };
+
+    let sorcery = yours(TypeFilter::Sorcery);
+    let graveyard = Some(Zone::Graveyard);
+    assert!(matches_as_cast_half(
+        &state, spell, graveyard, &sorcery, &ctx
+    ));
+    assert!(!matches_as_cast_half(&state, spell, None, &sorcery, &ctx));
+    let instant = yours(TypeFilter::Instant);
+    assert!(!matches_as_cast_half(
+        &state, spell, graveyard, &instant, &ctx
+    ));
+
+    // An opponent cast it last: the card names its owner again, but the
+    // last-known record still names the opponent.
+    let last_known = state.objects[&spell].snapshot_public_characteristics();
+    assert_eq!(last_known.controller, PlayerId(1));
+    state.lki_cache.insert(spell, last_known);
+    state
+        .objects
+        .get_mut(&spell)
+        .expect("fixture spell exists")
+        .controller = PlayerId(0);
+    assert!(matches_as_cast_half(
+        &state, spell, graveyard, &sorcery, &ctx
+    ));
 }
 
 /// Combat Thresher ({7}, prototype {2}{W}) in exile on its owner's main phase.

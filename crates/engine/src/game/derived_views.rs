@@ -54,9 +54,9 @@ use crate::game::topology::{self, Side};
 use crate::game::turn_control::DecisionBinding;
 use crate::types::ability::{
     keyed_target_pin_is_current, AbilityCost, AbilityDefinition, AbilityKind, AbilityProvenance,
-    AbilityTag, ActivationRestriction, CharacteristicSetRef, ContinuousModification,
-    CounterCostSelection, Duration, Effect, GameRestriction, KeywordAction, ProhibitedActivity,
-    RestrictionPlayerScope, TargetFilter, TargetRef,
+    AbilityTag, ActivationRestriction, CharacteristicSetRef, ChooseFromZoneConstraint,
+    ContinuousModification, CounterCostSelection, Duration, Effect, GameRestriction, KeywordAction,
+    ProhibitedActivity, RestrictionPlayerScope, TargetFilter, TargetRef,
 };
 use crate::types::actions::GameAction;
 use crate::types::attribution::EffectRef;
@@ -2846,6 +2846,11 @@ pub struct DerivedViews {
     pub choice_presentation: Option<ChoicePresentation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choice_source: Option<ChoiceSourceView>,
+    /// CR 205.2a + CR 709.4c: the card types each card offered by a
+    /// distinct-card-type choice counts as, for the chooser only. A split card
+    /// has both halves' types, which its serialized `card_types` don't show.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub choice_card_types: BTreeMap<ObjectId, Vec<CoreType>>,
     /// Where the viewer's next pass leads. Serialized as an explicit `null` when
     /// the engine withholds it, so a display can tell "withheld" apart from an
     /// older writer that never carried the field.
@@ -5672,6 +5677,7 @@ pub fn derive_filtered_views(
     if let Some(seat) = viewer.filter(|seat| Some(*seat) == views.unique_authorized_submitter) {
         views.choice_presentation = choice_presentation(authoritative_state, filtered_state, seat);
         views.choice_source = choice_source(authoritative_state, filtered_state);
+        views.choice_card_types = choice_card_types(authoritative_state, filtered_state);
     }
     views.departed_copy_order_details =
         departed_copy_order_details(authoritative_state, filtered_state, viewer);
@@ -6721,6 +6727,24 @@ pub(super) fn live_source_printed_ref(object: &GameObject) -> Option<&PrintedCar
     } else {
         object.printed_ref.as_ref()
     }
+}
+
+fn choice_card_types(state: &GameState, filtered: &GameState) -> BTreeMap<ObjectId, Vec<CoreType>> {
+    let WaitingFor::ChooseFromZoneChoice {
+        cards,
+        constraint: Some(ChooseFromZoneConstraint::DistinctCardTypes { .. }),
+        ..
+    } = &state.waiting_for
+    else {
+        return BTreeMap::new();
+    };
+    cards
+        .iter()
+        .filter_map(|id| {
+            let object = filtered.objects.get(id)?;
+            Some((*id, object.effective_core_types().into_owned()))
+        })
+        .collect()
 }
 
 fn choice_source(state: &GameState, filtered: &GameState) -> Option<ChoiceSourceView> {

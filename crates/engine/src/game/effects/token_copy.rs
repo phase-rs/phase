@@ -1144,6 +1144,7 @@ pub(crate) fn fold_copy_exceptions_into_face(
     );
     pruned.restore_mana_cost_colors(&mut scratch.base_color, &scratch.base_mana_cost);
     scratch.color = scratch.base_color.clone();
+    scratch.colors_replaced = false;
     scratch.base_static_definitions = Arc::new(pruned.definitions.clone());
     scratch.static_definitions = Arc::new(pruned.definitions).into();
     scratch.replace_keywords(scratch.base_keywords.clone());
