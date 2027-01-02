@@ -5414,7 +5414,16 @@ fn parse_search_outside_game_ast(
 
     let (_, (filter_text, count, up_to, destination, source_pool, reveal, selection_constraint)) =
         parse_clause(lower).ok()?;
-    let filter = super::search::parse_search_filter(filter_text, ctx);
+    // A quality is read together with its noun: alone, "multicolored" would be
+    // taken for a subtype.
+    let filter = if filter_text.is_empty() {
+        TargetFilter::Any
+    } else {
+        super::search::parse_search_filter(
+            &super::choose_filter_search_text(filter_text.trim_end()),
+            ctx,
+        )
+    };
     Some(SearchCreationImperativeAst::SearchOutsideGame {
         filter,
         count,
@@ -25536,6 +25545,60 @@ mod tests {
             }
             other => panic!("expected SearchOutsideGame, got {other:?}"),
         }
+    }
+
+    /// CR 105.2 + CR 202.2a: The outside-game reader treats multicolored and white as color
+    /// qualities. The white row is synthetic: Wizened Arbiter is the nearest
+    /// printed card, and the checked Oracle corpus has no standalone white reveal
+    /// instruction of this form. This row isolates the reveal grammar. The full
+    /// Arbiter trigger is covered separately by the exchange fence regression.
+    #[test]
+    fn parse_outside_game_color_qualities() {
+        for (text, quality) in [
+            (
+                "You may reveal a multicolored card you own from outside the game and put it into your hand. Exile ~.",
+                FilterProp::ColorCount {
+                    comparator: crate::types::ability::Comparator::GE,
+                    count: 2,
+                },
+            ),
+            (
+                "You may reveal a white card you own from outside the game.",
+                FilterProp::HasColor {
+                    color: crate::types::mana::ManaColor::White,
+                },
+            ),
+        ] {
+            let ability = super::super::parse_effect_chain(text, AbilityKind::Spell);
+            let Effect::SearchOutsideGame { filter, .. } = &*ability.effect else {
+                panic!("{text}: {:?}", ability.effect);
+            };
+            assert_eq!(
+                *filter,
+                TargetFilter::Typed(TypedFilter::card().properties(vec![quality])),
+                "{text}"
+            );
+        }
+    }
+
+    /// CR 701.12a: Wizened Arbiter's exchange isn't supported, so its reveal must not
+    /// bring the card to hand on its own.
+    #[test]
+    fn parse_outside_game_exchange_is_unimplemented() {
+        let ability = super::super::parse_effect_chain(
+            "You may reveal a white card you own from outside the game. If you do, exchange that card with a card in your hand.",
+            AbilityKind::Spell,
+        );
+        assert!(
+            matches!(&*ability.effect, Effect::Unimplemented { name, .. } if name == "outside_game_exchange"),
+            "{:?}",
+            ability.effect
+        );
+        assert!(
+            std::iter::successors(Some(&ability), |def| def.sub_ability.as_deref())
+                .all(|def| !matches!(*def.effect, Effect::SearchOutsideGame { .. })),
+            "{ability:?}"
+        );
     }
 
     /// Regression (issue #1976): Wish (AFR) — "You may play a card you own from

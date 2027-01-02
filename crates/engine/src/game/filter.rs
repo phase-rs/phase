@@ -5850,8 +5850,48 @@ pub fn matches_target_filter_including_phased_out(
 /// live object (controller scope, counters, combat state, LKI) cannot match a
 /// face and yields `false`. Use the object-based `matches_target_filter` family
 /// instead whenever an `ObjectId` exists.
+///
+/// CR 709.4: every caller asks about a card that is not on the stack, so a split card
+/// is matched as its two halves combined. A caller that asks about a spell uses
+/// [`matches_target_filter_against_face_scoped`], which reads only the face it is given
+/// (CR 709.3b).
 pub(crate) fn matches_target_filter_against_face(face: &CardFace, filter: &TargetFilter) -> bool {
-    matches_target_filter_against_face_scoped(face, filter, FaceControllerScope::Reject)
+    matches_target_filter_against_face_scoped(
+        &off_stack_characteristics(face),
+        filter,
+        FaceControllerScope::Reject,
+    )
+}
+
+/// CR 709.4b + CR 709.4c + CR 710.2 + CR 712.8a + CR 715.4: the characteristics a card
+/// has while it is not on the stack or the battlefield, as one face: a split card's
+/// combined mana cost and card types, or the front face of a double-faced, flip or
+/// adventurer card. They are recorded by `DeckEntry::from_resolved_face`; a face without
+/// that record is returned as it is.
+fn off_stack_characteristics(face: &CardFace) -> Cow<'_, CardFace> {
+    let metadata = &face.metadata;
+    if let Some(front) = metadata.off_stack_face.as_deref() {
+        return Cow::Borrowed(front);
+    }
+    let combined_cost = metadata
+        .off_stack_mana_costs
+        .iter()
+        .cloned()
+        .reduce(|combined, half| combined.plus(&half));
+    if combined_cost.is_none() && metadata.off_stack_card_type.is_none() {
+        return Cow::Borrowed(face);
+    }
+    let mut whole = face.clone();
+    if let Some(cost) = combined_cost {
+        // CR 709.4b: a split card's colors come from its combined mana cost, not
+        // from the colors recorded for one half.
+        whole.mana_cost = cost;
+        whole.color_override = None;
+    }
+    if let Some(card_type) = &metadata.off_stack_card_type {
+        whole.card_type = card_type.clone();
+    }
+    Cow::Owned(whole)
 }
 
 /// CR 109.5: how a bare-`CardFace` match treats a filter's controller axis.
@@ -16170,39 +16210,8 @@ pub(crate) fn face_shared_quality_values(
     quality: &SharedQuality,
     all_creature_types: &[String],
 ) -> HashSet<String> {
-    let eff = face.metadata.off_stack_face.as_deref().unwrap_or(face);
-    let card_type = face
-        .metadata
-        .off_stack_card_type
-        .as_ref()
-        .unwrap_or(&eff.card_type);
-    // CR 105.2 + CR 202.2 + CR 604.3 + CR 709.4b: Explicit color override wins;
-    // otherwise split cards union colors across all off-stack halves, and single
-    // faces read `face_colors`.
-    let colors: Vec<ManaColor> = if let Some(override_colors) = &eff.color_override {
-        override_colors.clone()
-    } else if !face.metadata.off_stack_mana_costs.is_empty() {
-        [
-            ManaColor::White,
-            ManaColor::Blue,
-            ManaColor::Black,
-            ManaColor::Red,
-            ManaColor::Green,
-        ]
-        .into_iter()
-        .filter(|color| {
-            face.metadata.off_stack_mana_costs.iter().any(|cost| {
-                matches!(
-                    cost,
-                    ManaCost::Cost { shards, .. }
-                        if shards.iter().any(|shard| shard.contributes_to(*color))
-                )
-            })
-        })
-        .collect()
-    } else {
-        face_colors(eff)
-    };
+    let whole = off_stack_characteristics(face);
+    let colors = face_colors(&whole);
     // CR 208.1 + CR 208.2a: Variable (`*`) power/toughness outside the game
     // evaluates to 0 without live board state.
     let resolve_pt = |pt: &Option<crate::types::ability::PtValue>| -> Option<i32> {
@@ -16221,18 +16230,18 @@ pub(crate) fn face_shared_quality_values(
             .map(String::as_str)
             .collect()
     } else {
-        smallvec::smallvec![eff.name.as_str()]
+        smallvec::smallvec![whole.name.as_str()]
     };
     shared_quality_values(
         SharedQualitySource {
             names,
-            power: resolve_pt(&eff.power),
-            toughness: resolve_pt(&eff.toughness),
+            power: resolve_pt(&whole.power),
+            toughness: resolve_pt(&whole.toughness),
             mana_value: face_effective_mana_value(face),
-            core_types: &card_type.core_types,
-            subtypes: &card_type.subtypes,
+            core_types: &whole.card_type.core_types,
+            subtypes: &whole.card_type.subtypes,
             colors: &colors,
-            keywords: &eff.keywords,
+            keywords: &whole.keywords,
         },
         quality,
         all_creature_types,

@@ -4440,6 +4440,22 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         if let Some(scope) = clause_ir.player_scope.clone() {
             def.player_scope = Some(scope);
         }
+        // CR 701.12a: if the entire exchange can't be completed, no part of it occurs. The
+        // exchange of a card revealed from outside the game (Wizened Arbiter) isn't
+        // supported, so the reveal must not bring the card to hand on its own.
+        if matches!(*def.effect, Effect::SearchOutsideGame { reveal: true, .. })
+            && ir.clauses.get(clause_index + 1).is_some_and(|next| {
+                scan_contains_phrase(
+                    &next.source.fragment().unwrap_or_default().to_lowercase(),
+                    "exchange that card with ",
+                )
+            })
+        {
+            *def.effect = Effect::unimplemented(
+                "outside_game_exchange",
+                clause_ir.source.fragment().unwrap_or_default(),
+            );
+        }
         // CR 101.4 + CR 800.4: Stamp the turn-order override from the chunk's
         // "Starting with you, " prefix (Join Forces). The iteration site reads
         // this via `players::apnap_order_from(state, starting_with, controller)`
