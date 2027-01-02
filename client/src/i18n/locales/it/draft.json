@@ -353,7 +353,7 @@
     "stacks": { "rail": "Riepilogo del mazzo", "otherLands": "Altre terre" },
     "filters": {
       "label": "Filtri",
-      "search": "Cerca nomi delle carte",
+      "search": "Cerca nomi, tipi e testo delle regole",
       "colors": "Colori",
       "types": "Tipi",
       "rarities": "Rarità",
@@ -489,6 +489,7 @@
     "basicLand": "Terra base",
     "total": "Totale",
     "suggestDeck": "Suggerisci mazzo",
+    "keepSubmittedDeck": "Mantieni il mazzo inviato",
     "deckSuggested": "Mazzo suggerito",
     "submitDeck": "Invia mazzo",
     "validationTitle": "Il mazzo richiede attenzione",
@@ -754,6 +755,21 @@
     "roomNameHelp": "Mostrato ai giocatori che sfogliano la lobby.",
     "roomNamePlaceholder": "es. Cube del venerdì sera"
   },
+  "sampleHand": {
+    "open": "Mano di prova",
+    "title": "Mano iniziale di prova",
+    "hand": "Mano di prova",
+    "newHand": "Nuova mano",
+    "mulligan": "Mulligan",
+    "draw": "Pesca una carta",
+    "chooseBottom_one": "Scegli {{count}} carta da mettere in fondo al tuo grimorio.",
+    "chooseBottom_few": "Scegli {{count}} carte da mettere in fondo al tuo grimorio.",
+    "chooseBottom_many": "Scegli {{count}} carte da mettere in fondo al tuo grimorio.",
+    "chooseBottom_other": "Scegli {{count}} carte da mettere in fondo al tuo grimorio.",
+    "bottomCard": "Metti {{name}} in fondo",
+    "summary": "{{hand}} in mano, {{library}} nel grimorio",
+    "unavailable": "Le mani di prova non sono disponibili al momento."
+  },
   "podPhaseView": {
     "tournamentPairings": "Accoppiamenti torneo",
     "matchesInProgress": "Partite in corso",
@@ -932,6 +948,9 @@
     "seatStatus": "{{seat}}: {{status}}"
   },
   "draftLog": {
+    "copyLog": "Copia registro",
+    "copied": "Copiato",
+    "saveLog": "Salva registro",
     "openButton": "Registro draft",
     "title": "Registro draft",
     "close": "Chiudi",

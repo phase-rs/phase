@@ -80,18 +80,21 @@ import { BASIC_LAND_NAMES } from "../constants/game";
 import { autosaveDraftDeck } from "../services/draftDeckAutosave";
 import {
   cleanupQuickDraftLifecycle,
+  DraftLaunchConflictError,
   drainQuickDraftPersistence,
   inspectActiveQuickDraftLifecycle,
   loadDraftRun,
   loadQuickDraftSession,
+  persistDraftDeckRevision,
+  type PersistDraftDeckRevisionResult,
   persistQuickDraftSnapshot,
   publishInitialDraftMatch,
   publishStagedDraftMatch,
   recordDraftMatchResult,
+  replaceDraftRun,
   resolveDraftRunOpponentSeat,
   runLimits,
   sameAcceptedPrintings,
-  saveDraftRun,
   validMainPrintings,
   type ActiveQuickDraftMeta,
   type DraftMatchPayload,
@@ -179,6 +182,18 @@ export type PendingDraftPickIntent =
     }
   | { kind: "auto-pick"; destination: typeof DEFAULT_PHYSICAL_DRAFT_ZONE };
 
+/**
+ * A submitted deck reopened between matches. The session, the saved record and
+ * the run all keep the submitted deck until a revision is accepted, so leaving
+ * the edit, or the page, plays on with it.
+ */
+export interface SubmittedDeckEdit {
+  /** The workspace the submitted deck was built in. */
+  readonly submittedWorkspace: DraftWorkspaceState;
+  /** The run phase the edit was opened from, and returns to. */
+  readonly returnPhase: "launching" | "playing";
+}
+
 interface DraftStoreState {
   draftId: string | null;
   adapter: DraftAdapter | null;
@@ -206,6 +221,26 @@ interface DraftStoreState {
   poolPanelOpen: boolean;
   runFormat: DraftRunFormat;
   runState: DraftRunState | null;
+  submittedDeckEdit: SubmittedDeckEdit | null;
+  /**
+   * The saved deck revision this tab's session holds; 0 before a deck is
+   * submitted. Every save names it, and is refused once storage holds another.
+   */
+  durableDeckRevision: number;
+  /**
+   * An engine-accepted deck revision whose durable save failed. Must be
+   * persisted (session + workspace + run together) before publishing any match,
+   * and carries the pre-revision baseline so a cross-tab conflict can reconcile
+   * the local engine and workspace back to the accepted durable deck.
+   */
+  pendingDeckRevision: {
+    returnPhase: "deckbuilding" | "launching" | "playing";
+    expectedRun: DraftRunState | null;
+    expectedDeckRevision: number;
+    previousSessionJson: string | null;
+    previousWorkspace: DraftWorkspaceState;
+    previousView: DraftPlayerView;
+  } | null;
   /**
    * Each LLM drafter's progress on the pack in front of the pod. Empty when no
    * LLM is drafting this step (not opted in, or every pick is forced).
@@ -252,6 +287,10 @@ interface DraftStoreActions {
   autoSuggestDeck(arrange?: WorkspaceArrangement): Promise<WorkspaceCommit | undefined>;
   autoSuggestLands(): Promise<void>;
   submitDeck(commanders?: string[], companion?: string | null): Promise<void>;
+  /** Reopen the submitted deck between matches (`submittedDeckEditable`). */
+  editSubmittedDeck(): void;
+  /** Leave the edit and play on with the deck as submitted. */
+  discardDeckEdit(): void;
   setPoolSortMode(mode: PoolSortMode): void;
   togglePoolPanel(): void;
   setDifficulty(difficulty: number): void;
@@ -285,6 +324,9 @@ const initialState: DraftStoreState = {
   poolPanelOpen: true,
   runFormat: "run",
   runState: null,
+  submittedDeckEdit: null,
+  durableDeckRevision: 0,
+  pendingDeckRevision: null,
   llmDrafters: [],
   awaitingDrafters: false,
 };
@@ -423,7 +465,13 @@ async function persistDraft(
   options: { propagateFailure?: boolean; canPersist?: () => boolean } = {},
 ): Promise<void> {
   const state = useDraftStore.getState();
-  const { adapter, runtime, draftId, view, workspaceState, selectedSet, phase } = state;
+  const { adapter, runtime, draftId, view, selectedSet, submittedDeckEdit, pendingDeckRevision } = state;
+  // An unsubmitted edit is never saved and must never rewrite storage over
+  // another tab's newer session or started run. A pending revision is flushed
+  // exclusively by `persistDraftDeckRevision`.
+  if (submittedDeckEdit !== null || pendingDeckRevision !== null) return;
+  const workspaceState = state.workspaceState;
+  const phase = state.phase;
   if (!adapter || !runtime || !draftId || !view || !workspaceState || !selectedSet
     || phase === "setup" || phase === "playing" || phase === "complete"
     || endRunOwnsExclusive()
@@ -450,6 +498,7 @@ async function persistDraft(
       poolSortMode: state.poolSortMode,
       poolPanelOpen: state.poolPanelOpen,
       workspace: workspaceState,
+      deckRevision: state.durableDeckRevision,
     }, makeMeta(state, phase));
   } catch (error) {
     if (options.propagateFailure) throw error;
@@ -457,6 +506,238 @@ async function persistDraft(
       console.warn("[persistDraft] failed:", error);
     }
   }
+}
+
+/**
+ * What a draft holds when only its run can be used: no engine session, view or
+ * workspace, and nothing left of an edit or a revision made in one. The run
+ * carries its own decks, so its matches can still be launched.
+ */
+function runOnlyState(run: DraftRunState) {
+  return {
+    adapter: null,
+    runtime: null,
+    view: null,
+    workspaceState: null,
+    submittedDeckEdit: null,
+    pendingDeckRevision: null,
+    phase: draftRunPhase(run),
+    runFormat: run.format,
+    runState: run,
+  } satisfies Partial<DraftStoreState>;
+}
+
+/**
+ * Bring the local engine runtime, player view, and workspace back to the saved
+ * revision after storage refused a write from this tab as stale. Every refused
+ * submission and launch ends here, so a superseded deck never remains in local
+ * state where a retry could publish it, and the next launch opens what storage
+ * holds. When the saved session cannot be restored, a sound saved run goes on
+ * alone, as it does on resume: this tab's own sessions predate what was saved.
+ */
+async function reconcileWithSavedRevision(params: {
+  draftId: string;
+  runtime: LocalDraftRuntime;
+  difficulty: number;
+  currentRun: DraftRunState | null;
+  fallbackReturnPhase: DraftPhase;
+  fallbackSessionJson: string | null;
+  fallbackWorkspace: DraftWorkspaceState;
+  fallbackView: DraftPlayerView;
+  fallbackDeckRevision: number;
+  isOwned: () => boolean;
+  beforeInstall?: () => void;
+}): Promise<void> {
+  const {
+    draftId,
+    runtime,
+    difficulty,
+    currentRun,
+    fallbackReturnPhase,
+    fallbackSessionJson,
+    fallbackWorkspace,
+    fallbackView,
+    fallbackDeckRevision,
+    isOwned,
+    beforeInstall,
+  } = params;
+  let savedSnapshot: Awaited<ReturnType<typeof loadQuickDraftSession>> = null;
+  try {
+    savedSnapshot = await loadQuickDraftSession(draftId);
+  } catch (loadError) {
+    console.warn("[reconcileWithSavedRevision] failed to load saved session:", loadError);
+  }
+  if (!isOwned()) return;
+
+  const { selectedSet } = useDraftStore.getState();
+  const soundRun = currentRun !== null && selectedSet !== null && validDifficulty(difficulty)
+    && validRun(currentRun, draftId, selectedSet) ? currentRun : null;
+  const restoreCandidates: string[] = [];
+  if (savedSnapshot?.sessionJson) restoreCandidates.push(savedSnapshot.sessionJson);
+  if (soundRun === null && fallbackSessionJson && fallbackSessionJson !== savedSnapshot?.sessionJson) {
+    restoreCandidates.push(fallbackSessionJson);
+  }
+
+  let restoredRuntime = runtime;
+  let restoredView = fallbackView;
+  let restoredFromSession = false;
+  // Only the saved session holds the saved revision. A fallback session keeps
+  // the older revision it was accepted as, so storage goes on refusing it.
+  let restoredSnapshot: typeof savedSnapshot = null;
+  for (const candidateJson of restoreCandidates) {
+    try {
+      const imported = await withDraftEngineOperation((lease) => {
+        if (runtime.kind === "legacy") {
+          const view = lease.importSession(candidateJson, difficulty);
+          return { runtime, view };
+        }
+        const restored = lease.importLocalFifoSession(candidateJson, difficulty);
+        return {
+          runtime: { kind: "local-fifo" as const, owner: restored.owner },
+          view: restored.view,
+        };
+      });
+      restoredRuntime = imported.runtime;
+      restoredView = imported.view;
+      restoredFromSession = true;
+      if (candidateJson === savedSnapshot?.sessionJson) restoredSnapshot = savedSnapshot;
+      break;
+    } catch (restoreError) {
+      console.warn("[reconcileWithSavedRevision] failed to restore session:", restoreError);
+    }
+  }
+  if (!isOwned()) return;
+
+  if (soundRun !== null && restoredSnapshot === null) {
+    beforeInstall?.();
+    invalidateWorkspaceDependents();
+    useDraftStore.setState(runOnlyState(soundRun));
+    return;
+  }
+
+  const resolvedPhase: DraftPhase = currentRun
+    ? draftRunPhase(currentRun)
+    : phaseForView(restoredView, fallbackReturnPhase);
+  const restoredWorkspace = restoredSnapshot?.workspace
+    ? restoredSnapshot.workspace
+    : (restoredSnapshot
+        && (restoredSnapshot.mainDeck.length > 0 || Object.keys(restoredSnapshot.landCounts).length > 0))
+      ? migrateLegacyWorkspace(restoredView.pool, restoredSnapshot)
+      : fallbackWorkspace;
+
+  beforeInstall?.();
+  installWorkspace({
+    kind: "state",
+    authoritativeView: restoredView,
+    baseWorkspace: restoredWorkspace,
+    patch: {
+      runtime: restoredRuntime,
+      phase: resolvedPhase,
+      submittedDeckEdit: null,
+      // Only clear pendingDeckRevision once the rejected deck has been replaced
+      // by the durable (or pre-edit) session in the local engine.
+      ...(restoredFromSession || restoreCandidates.length === 0 ? { pendingDeckRevision: null } : {}),
+      runState: currentRun,
+      // The durable run is authoritative for the format: a Sealed run may be a
+      // 7W/3L ladder even though the picker default is a single match.
+      ...(currentRun ? { runFormat: currentRun.format } : {}),
+      durableDeckRevision: restoredSnapshot === null
+        ? fallbackDeckRevision
+        : restoredSnapshot.deckRevision ?? 0,
+      ...(restoredSnapshot
+        ? { poolSortMode: restoredSnapshot.poolSortMode, poolPanelOpen: restoredSnapshot.poolPanelOpen }
+        : {}),
+    },
+    persistence: "skip",
+  });
+}
+
+/**
+ * Save the deck revision the engine accepted while storage was failing, before
+ * a match is staged with it: session, workspace and run together.
+ */
+async function flushPendingDeckRevision(state: DraftStoreState, fresh: () => boolean): Promise<void> {
+  const { pendingDeckRevision: pending, runtime, view, workspaceState, draftId } = state;
+  if (pending === null || !runtime || !view || !workspaceState || !draftId) return;
+  const requireFresh = () => {
+    if (!fresh()) throw new Error("Stale draft match launch");
+  };
+  const sessionJson = await withDraftEngineOperation((lease) => {
+    requireFresh();
+    return lease.quickSession(runtime).exportSession();
+  });
+  requireFresh();
+  const outcome = await persistDraftDeckRevision({
+    draftId,
+    sessionJson,
+    snapshot: {
+      phase: pending.returnPhase,
+      ...workspaceFacades(workspaceState, view),
+      poolSortMode: state.poolSortMode,
+      poolPanelOpen: state.poolPanelOpen,
+      workspace: workspaceState,
+    },
+    expectedRun: pending.expectedRun,
+    expectedDeckRevision: pending.expectedDeckRevision,
+    deck: acceptedDeckFromView(view, projectDeckNames(workspaceState, view.pool)),
+    makeMeta: (savedRun) => makeMeta({ ...state, runState: savedRun }, pending.returnPhase),
+  });
+  requireFresh();
+  if (outcome.status === "conflict") {
+    await reconcileWithSavedRevision({
+      draftId,
+      runtime,
+      difficulty: state.difficulty,
+      currentRun: outcome.currentRun,
+      fallbackReturnPhase: pending.returnPhase,
+      fallbackSessionJson: pending.previousSessionJson,
+      fallbackWorkspace: pending.previousWorkspace,
+      fallbackView: pending.previousView,
+      fallbackDeckRevision: pending.expectedDeckRevision,
+      isOwned: fresh,
+    });
+    throw new Error(i18n.t("draft:run.startUnavailable"));
+  }
+  useDraftStore.setState({
+    pendingDeckRevision: null,
+    runState: outcome.run,
+    durableDeckRevision: outcome.deckRevision,
+  });
+}
+
+/**
+ * After a refused launch, show what storage holds instead, so the next click
+ * launches from it. `launched` is the state the launch was prepared from.
+ */
+async function recoverFromLaunchConflict(
+  launched: DraftStoreState,
+  { currentRun }: DraftLaunchConflictError,
+  isOwned: () => boolean,
+): Promise<void> {
+  const { draftId, runtime, view, workspaceState } = launched;
+  if (!draftId || !isOwned()) return;
+  if (!runtime || !view || !workspaceState) {
+    // A run-only resume holds no session; the run is all there is to restore.
+    if (currentRun) {
+      useDraftStore.setState({
+        phase: draftRunPhase(currentRun), runState: currentRun, runFormat: currentRun.format,
+      });
+    }
+    return;
+  }
+  await reconcileWithSavedRevision({
+    draftId,
+    runtime,
+    difficulty: launched.difficulty,
+    currentRun,
+    fallbackReturnPhase: "launching",
+    fallbackSessionJson: null,
+    fallbackWorkspace: workspaceState,
+    fallbackView: view,
+    // A pending revision may have been saved since `launched` was captured.
+    fallbackDeckRevision: useDraftStore.getState().durableDeckRevision,
+    isOwned,
+  });
 }
 
 function makeMeta(state: DraftStoreState, phase: ActiveQuickDraftMeta["phase"], gameId?: string): ActiveQuickDraftMeta {
@@ -496,7 +777,7 @@ function phaseForView(view: DraftPlayerView, persistedPhase: DraftPhase): DraftP
  * win/loss limits, otherwise `playing`. Single authority for run terminality —
  * recordMatchResult's meta, launchNextMatch's guard, and resumeDraft all read
  * this. The run is authoritative over the persisted metadata: the run and the
- * meta are written as separate operations (publishInitialDraftMatch /
+ * meta are written as separate operations (staging a match and
  * recordDraftMatchResult save the run before the meta), so a crash between
  * them leaves stale metadata that resume must not trust. Mirrors CR-adjacent
  * ladder semantics (7 wins / 3 losses) owned by `runLimits` in
@@ -1561,6 +1842,54 @@ function withBoosterPackPool(
   };
 }
 
+/**
+ * Whether the submitted deck may be reopened now: the engine still takes a
+ * submission, and no launched match is waiting for its result, since a relaunch
+ * must replay that match's exact deck.
+ */
+export function submittedDeckEditable(
+  state: Pick<DraftStoreState, "phase" | "runtime" | "view" | "workspaceState" | "runState">,
+): boolean {
+  return (state.phase === "launching" || state.phase === "playing")
+    && state.runtime !== null && state.workspaceState !== null
+    && state.view?.deck_submission_open === true
+    && state.runState?.activeMatch === undefined;
+}
+
+/**
+ * The run with the deck the session accepted last. The session is the authority
+ * for the submitted deck and the run holds the copy its next match is launched
+ * with; a run whose match is already staged keeps that match's deck.
+ */
+function acceptedDeckFromView(view: DraftPlayerView, fallbackMainDeck: string[]): {
+  playerDeck: string[];
+  playerMainPrintings?: DeckPrinting[];
+  companion: string | null;
+} {
+  const printings = view.submitted_main_printings;
+  return {
+    playerDeck: view.submitted_main_deck ?? fallbackMainDeck,
+    ...(printings === undefined ? {} : { playerMainPrintings: printings }),
+    companion: view.submitted_companion ?? null,
+  };
+}
+
+function withAcceptedDeck(run: DraftRunState, view: DraftPlayerView | null): DraftRunState {
+  const accepted = view?.submitted_main_deck;
+  if (accepted === undefined || run.activeMatch !== undefined) return run;
+  const printings = view?.submitted_main_printings;
+  const companion = view?.submitted_companion ?? null;
+  if (arraysEqual(run.playerDeck, accepted) && sameAcceptedPrintings(run.playerMainPrintings, printings)
+    && (run.companion ?? null) === companion) return run;
+  const { playerMainPrintings: _replaced, ...rest } = run;
+  return {
+    ...rest,
+    playerDeck: accepted,
+    ...(printings === undefined ? {} : { playerMainPrintings: printings }),
+    companion,
+  };
+}
+
 /** The name-only payload a Quick Draft launch publishes; the solo launch consumer validates it exactly. */
 export function matchPayload(run: DraftRunState): DraftMatchPayload {
   return {
@@ -1821,11 +2150,12 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
         return unavailable(i18n.t("draft:run.resumeUnavailable"));
       }
       set({
-        draftId: meta.id, adapter: null, runtime: null, view: null, workspaceState: null,
+        ...runOnlyState(run),
+        draftId: meta.id,
         localFifoSessionId: meta.localFifoSessionId ?? null,
-        phase: draftRunPhase(run), difficulty: meta.difficulty,
+        difficulty: meta.difficulty,
         selectedSet: meta.setCode, selectedSetName: meta.setName ?? null,
-        kind: meta.kind ?? "Quick", runFormat: run.format, runState: run,
+        kind: meta.kind ?? "Quick",
       });
       return { status: "resumed", draftId: meta.id };
     };
@@ -1884,13 +2214,16 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
           return unavailable(i18n.t("draft:run.resumeUnavailable"));
         }
         if (upgraded !== run) {
-          await saveDraftRun(meta.id, upgraded);
+          // Refused when another tab has moved the run on since it was read. The
+          // upgrade then stays local: every later write is checked against the
+          // saved run again.
+          await replaceDraftRun(meta.id, run, upgraded);
           if (lifecycle !== lifecycleGeneration) return { status: "none" };
           run = upgraded;
         }
       }
       // The durable run is authoritative for run phases: the run and the meta
-      // are persisted as separate writes (publishInitialDraftMatch /
+      // are persisted as separate writes (staging a match and
       // recordDraftMatchResult save the run first), so a crash between them
       // leaves the meta stale — it may still say "launching" for an already
       // active run, or "playing" for a terminal one. The run's results vs its
@@ -1924,6 +2257,8 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
           // so fall back to the meta's remembered choice, then the kind default.
           runFormat: run?.format ?? meta.runFormat ?? (meta.kind === "Sealed" ? "single" : "run"),
           runState: run,
+          durableDeckRevision: saved.deckRevision ?? 0,
+          pendingDeckRevision: null,
         },
         persistence: "skip",
       });
@@ -2157,6 +2492,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
     const lifecycle = lifecycleGeneration;
     const revision = workspaceRevision;
     const partition = projectWorkspaceSubmission(state.workspaceState, state.view.pool);
+    const edit = state.submittedDeckEdit;
     const fresh = () => isExclusive(token, "submit")
       && lifecycle === lifecycleGeneration && revision === workspaceRevision
       && get().adapter === state.adapter && get().draftId === state.draftId
@@ -2176,22 +2512,105 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       const reason = gateReason(verdict);
       if (reason) throw new Error(reason);
       if (!fresh()) throw new Error("Stale draft deck submission");
+      // The session an edit falls back to. A first submission has none to keep.
+      const previousSessionJson = edit !== null
+        ? await withDraftEngineOperation((lease) => {
+            if (!fresh()) throw new Error("Stale draft deck submission");
+            return lease.quickSession(runtime).exportSession();
+          })
+        : null;
+      if (!fresh()) throw new Error("Stale draft deck submission");
       const view = await withDraftEngineOperation((lease) => {
         if (!fresh()) throw new Error("Stale draft deck submission");
         return lease.quickSession(runtime).submitDeck(
           partition.mainDeck, commanders, Date.now(), companion, partition.mainCopySelection,
         );
       });
-      if (!isExclusive(token, "submit") || lifecycle !== lifecycleGeneration) return;
+      const owned = () => isExclusive(token, "submit") && lifecycle === lifecycleGeneration;
+      if (!owned()) return;
+      const returnPhase = edit?.returnPhase
+        ?? (view.status === "Deckbuilding" ? "deckbuilding" : "launching");
+      let runState = state.runState && withAcceptedDeck(state.runState, view);
+      let deckRevision = state.durableDeckRevision;
+      // Every accepted deck, the first one included, is saved as a revision, so
+      // a tab that never saw it cannot save or launch over it. What an earlier
+      // failed save expected of storage still holds for this one.
+      const baseline: NonNullable<DraftStoreState["pendingDeckRevision"]> = {
+        ...(state.pendingDeckRevision ?? {
+          expectedRun: state.runState,
+          expectedDeckRevision: state.durableDeckRevision,
+          previousSessionJson,
+          previousWorkspace: edit?.submittedWorkspace ?? state.workspaceState,
+          previousView: state.view,
+        }),
+        returnPhase,
+      };
+      let pendingDeckRevision: DraftStoreState["pendingDeckRevision"] = null;
+      const { workspaceState, draftId, poolSortMode, poolPanelOpen } = state;
+      cancelScheduledPersistence();
+      let outcome: PersistDraftDeckRevisionResult | null = null;
+      try {
+        const sessionJson = await withDraftEngineOperation((lease) => {
+          if (!owned()) throw new Error("Stale draft deck submission");
+          return lease.quickSession(runtime).exportSession();
+        });
+        if (!owned()) return;
+        outcome = await persistDraftDeckRevision({
+          draftId: draftId!,
+          sessionJson,
+          snapshot: {
+            phase: returnPhase,
+            ...workspaceFacades(workspaceState, view),
+            poolSortMode,
+            poolPanelOpen,
+            workspace: workspaceState,
+          },
+          expectedRun: baseline.expectedRun,
+          expectedDeckRevision: baseline.expectedDeckRevision,
+          deck: acceptedDeckFromView(view, partition.mainDeck),
+          makeMeta: (savedRun) => makeMeta({ ...state, view, runState: savedRun }, returnPhase),
+        });
+      } catch (error) {
+        // Transient storage failure: keep the accepted engine revision pending
+        // so the next match launch flushes session + workspace + run together
+        // before publishing any match.
+        console.warn("[persistDraftDeckRevision] failed:", error);
+        pendingDeckRevision = baseline;
+      }
+      if (!owned()) return;
+      if (outcome?.status === "conflict") {
+        await reconcileWithSavedRevision({
+          draftId: draftId!,
+          runtime,
+          difficulty: state.difficulty,
+          currentRun: outcome.currentRun,
+          fallbackReturnPhase: returnPhase,
+          fallbackSessionJson: baseline.previousSessionJson,
+          fallbackWorkspace: baseline.previousWorkspace,
+          fallbackView: baseline.previousView,
+          fallbackDeckRevision: baseline.expectedDeckRevision,
+          isOwned: owned,
+          beforeInstall: () => retireExclusive(token),
+        });
+        throw new Error(i18n.t("draft:run.startUnavailable"));
+      }
+      if (outcome !== null) {
+        runState = outcome.run;
+        deckRevision = outcome.deckRevision;
+      }
       retireExclusive(token);
       installWorkspace({
         kind: "state",
         authoritativeView: view,
         baseWorkspace: state.workspaceState,
         patch: {
-          phase: view.status === "Deckbuilding" ? "deckbuilding" : "launching",
+          phase: returnPhase,
+          submittedDeckEdit: null,
+          durableDeckRevision: deckRevision,
+          pendingDeckRevision,
+          runState,
         },
-        persistence: "schedule",
+        persistence: "skip",
       });
       // CR 100.4b: the saved deck is the registration, as the engine resolves
       // it for these exact copies (no autosave while it is not prepared).
@@ -2205,6 +2624,31 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       retireExclusive(token);
       throw error;
     }
+  },
+
+  editSubmittedDeck: () => {
+    const state = get();
+    if (exclusiveToken || !submittedDeckEditable(state)) return;
+    set({
+      phase: "deckbuilding",
+      submittedDeckEdit: {
+        submittedWorkspace: state.workspaceState!,
+        returnPhase: state.phase === "playing" ? "playing" : "launching",
+      },
+    });
+  },
+
+  discardDeckEdit: () => {
+    const { submittedDeckEdit: edit, view } = get();
+    if (exclusiveToken || !edit || !view) return;
+    cancelScheduledPersistence();
+    installWorkspace({
+      kind: "state",
+      authoritativeView: view,
+      baseWorkspace: edit.submittedWorkspace,
+      patch: { phase: edit.returnPhase, submittedDeckEdit: null },
+      persistence: "skip",
+    });
   },
 
   setPoolSortMode: (poolSortMode) => { set({ poolSortMode }); schedulePersistence(); },
@@ -2252,7 +2696,9 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
     let publicationSucceeded = false;
     let launchError: unknown = null;
     let launchFailed = false;
+    let conflicted = false;
     try {
+      if (state.pendingDeckRevision !== null) await flushPendingDeckRevision(state, fresh);
       durableRun = await loadDraftRun(state.draftId);
       if (!fresh()) throw new Error("Stale draft match launch");
       const codes = draftSetCodes(durableRun, state.view);
@@ -2265,7 +2711,12 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
           durableRun, state.draftId, selectedRunFormat, playerDeck,
           acceptedDeck === undefined ? durableRun.playerMainPrintings : playerMainPrintings,
         )
-          || durableRun.results.length !== 0) throw new Error(i18n.t("draft:run.startUnavailable"));
+          || durableRun.results.length !== 0) {
+          // A sound run this tab did not stage was started in another one.
+          throw validRun(durableRun, state.draftId, state.selectedSet)
+            ? new DraftLaunchConflictError(durableRun)
+            : new Error(i18n.t("draft:run.startUnavailable"));
+        }
         const boosterPackPool = await withDraftEngineOperation(
           (lease) => lease.quickSession(runtime).boosterPackPoolForGame(),
         );
@@ -2333,46 +2784,47 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       }
       if (!fresh()) throw new Error("Stale draft match launch");
       publicationStarted = true;
+      const snapshot = {
+        phase: state.phase,
+        ...legacyFacades,
+        poolSortMode: state.poolSortMode,
+        poolPanelOpen: state.poolPanelOpen,
+        workspace: state.workspaceState,
+        deckRevision: get().durableDeckRevision,
+      };
+      const publication = { draftId: state.draftId, run, gameId, payload, meta };
       if (sessionJson !== null) {
-        await publishInitialDraftMatch({
-          draftId: state.draftId,
-          sessionJson,
-          snapshot: {
-            phase: state.phase,
-            ...legacyFacades,
-            poolSortMode: state.poolSortMode,
-            poolPanelOpen: state.poolPanelOpen,
-            workspace: state.workspaceState,
-          },
-          run,
-          gameId,
-          payload,
-          meta,
-        });
+        await publishInitialDraftMatch({ ...publication, sessionJson, snapshot });
       } else {
+        const stagedSessionJson = await withDraftEngineOperation((lease) => {
+          if (!fresh()) throw new Error("Stale draft match launch");
+          return lease.quickSession(runtime).exportSession();
+        });
+        if (!fresh()) throw new Error("Stale draft match launch");
         await publishStagedDraftMatch({
-          draftId: state.draftId,
-          run: run !== durableRun ? run : undefined,
-          gameId,
-          payload,
-          meta,
+          ...publication,
+          expectedRun: durableRun!,
+          session: { sessionJson: stagedSessionJson, snapshot },
         });
       }
       publicationSucceeded = true;
       if (!fresh()) return;
-      set({ phase: "playing", runState: run });
+      set({ phase: "playing", runState: run, pendingDeckRevision: null });
       navigateToMatch({ ...get(), runState: run }, gameId, selectedMatchType, navigate);
     } catch (error) {
       launchError = error;
       launchFailed = true;
+      if (error instanceof DraftLaunchConflictError) {
+        conflicted = true;
+        await recoverFromLaunchConflict(state, error, fresh);
+      }
     } finally {
       const owned = isExclusive(token, "launch");
       retireExclusive(token);
-      if (owned && durableRun === null && !publicationSucceeded && samePreRunSession()) {
+      if (owned && !conflicted && durableRun === null && !publicationSucceeded && samePreRunSession()) {
         try {
-          // The initial publication writes the session before the run. A
-          // rejected write may therefore have cancelled the format debounce
-          // without leaving any durable run for resume to read.
+          // The launch cancelled the format debounce. If it left no durable run
+          // for resume to read, save the choice now.
           const publishedRun = publicationStarted ? await loadDraftRun(state.draftId) : null;
           if (publishedRun === null && samePreRunSession()) {
             await persistDraft(persistenceGeneration, {
@@ -2443,11 +2895,15 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       && get().draftId === state.draftId && get().adapter === state.adapter
       && get().runFormat === selectedRunFormat;
     try {
+      if (state.pendingDeckRevision !== null) await flushPendingDeckRevision(state, fresh);
       const savedRun = await loadDraftRun(state.draftId);
       if (!savedRun) throw new Error(i18n.t("draft:run.resumeUnavailable"));
       const boosterPackPool = runOnly ? undefined
         : await withDraftEngineOperation((lease) => lease.quickSession(state.runtime!).boosterPackPoolForGame());
       if (!fresh()) return;
+      // The durable run is the accepted registration: any revision must already
+      // have passed `persistDraftDeckRevision` above. Never copy an unpersisted
+      // or rejected local view onto `savedRun` before validating the match.
       const durableRun = withBoosterPackPool(savedRun, boosterPackPool, state.view, state.draftId);
       if (!validRun(durableRun, state.draftId, state.selectedSet)
         || (runOnly && !validDifficulty(state.difficulty))) {
@@ -2456,14 +2912,17 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       const codes = draftSetCodes(durableRun, state.view);
       const acceptedDeck = runOnly ? undefined : state.view?.submitted_main_deck;
       const playerDeck = durableRun.playerDeck;
-      if (acceptedDeck !== undefined && (!arraysEqual(playerDeck, acceptedDeck)
-        || !sameAcceptedPrintings(durableRun.playerMainPrintings, state.view?.submitted_main_printings))) {
-        throw new Error(i18n.t("draft:run.startUnavailable"));
+      if (acceptedDeck !== undefined && (
+        !arraysEqual(playerDeck, acceptedDeck)
+        || !sameAcceptedPrintings(durableRun.playerMainPrintings, state.view?.submitted_main_printings)
+        || (durableRun.companion ?? null) !== (state.view?.submitted_companion ?? null)
+      )) {
+        // Another tab revised the deck since this one read it.
+        throw new DraftLaunchConflictError(savedRun);
       }
       if (draftRunPhase(durableRun) === "complete") throw new Error(i18n.t("draft:run.runComplete"));
-      if (durableRun.format !== selectedRunFormat) throw new Error(i18n.t("draft:run.startUnavailable"));
+      if (durableRun.format !== selectedRunFormat) throw new DraftLaunchConflictError(savedRun);
       let run = durableRun;
-      let saveRun = durableRun !== savedRun;
       if (!durableRun.activeMatch) {
         const retainedSeat = resolveDraftRunOpponentSeat(durableRun, state.draftId);
         if (runOnly && retainedSeat === undefined) throw new Error(i18n.t("draft:run.resumeUnavailable"));
@@ -2497,7 +2956,6 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
             opponentMainPrintings,
           },
         };
-        saveRun = true;
       }
       const gameId = run.activeMatch!.gameId;
       const meta = makeMeta({ ...state, runState: run }, "playing", gameId);
@@ -2508,9 +2966,34 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
         );
       }
       if (!fresh()) return;
+      // Persist the accepted session together with the run before publishing
+      // the match, so a resumed run never pairs a stale session with a newer
+      // accepted revision. A run-only resume has no local engine session to
+      // export; its durable session was saved when the deck was accepted.
+      const stagedSessionJson = !runOnly
+        ? await withDraftEngineOperation((lease) => {
+            if (!fresh()) throw new Error("Stale next match launch");
+            return lease.quickSession(state.runtime!).exportSession();
+          })
+        : null;
+      if (!fresh()) return;
       await publishStagedDraftMatch({
         draftId: state.draftId,
-        run: saveRun ? run : undefined,
+        expectedRun: savedRun,
+        run,
+        session: stagedSessionJson === null
+          ? null
+          : {
+              sessionJson: stagedSessionJson,
+              snapshot: {
+                phase: state.phase,
+                ...workspaceFacades(state.workspaceState!, state.view!),
+                poolSortMode: state.poolSortMode,
+                poolPanelOpen: state.poolPanelOpen,
+                workspace: state.workspaceState!,
+                deckRevision: get().durableDeckRevision,
+              },
+            },
         gameId,
         payload,
         meta,
@@ -2518,6 +3001,9 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       if (!fresh()) return;
       set({ phase: "playing", runState: run });
       navigateToMatch({ ...get(), runState: run }, gameId, selectedMatchType, navigate);
+    } catch (error) {
+      if (error instanceof DraftLaunchConflictError) await recoverFromLaunchConflict(state, error, fresh);
+      throw error;
     } finally {
       retireExclusive(token);
     }

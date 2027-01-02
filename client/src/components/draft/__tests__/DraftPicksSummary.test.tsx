@@ -45,7 +45,7 @@ function answer(
 ): DraftWorkspaceDeckAnalysis {
   return {
     additions: [], total: creatures + spells, basic_land_ids: [], basic_land_count: 0, stack_counts: [],
-    virtual_spells: [], nonbasic_physical_deck_ids: [], removable_virtual_ids: [], unresolved_ids: [], land_ids: [],
+    virtual_spells: [], sample_deck: [], nonbasic_physical_deck_ids: [], removable_virtual_ids: [], unresolved_ids: [], land_ids: [],
     statistics: {
       lands: 0, spells: creatures + spells, basic_lands: 0, curve, mean_mana_value: 0, type_rows: [],
       color_pips: [0, 0, 0, 0, 0],

@@ -1162,6 +1162,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     };
     const draftHooks = { "components/draft/DraftCardFace.tsx": 1 };
     const expectedDraftCarriers = {
+      "components/draft/DraftCardTile.tsx": 1,
       "components/draft/DraftLogModal.tsx": 1,
       "components/draft/PackDisplay.tsx": 1,
       "components/draft/SealedPackOpening.tsx": 1,

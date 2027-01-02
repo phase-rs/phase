@@ -347,16 +347,23 @@ describe("Set draft to real bot match", () => {
         lease.quickSession(runtime).submitDeck(mainDeck, [], PROOF_NOW_MS, null, mainCopySelection));
       const submittedStatus = sealed ? "Pairing" : "Complete";
       expect(accepted.status).toBe(submittedStatus);
-      expect(accepted.deck_submission_open).toBe(false);
+      expect(accepted.deck_submission_open).toBe(true);
       expect(accepted.submitted_main_deck).toEqual(mainDeck);
       const rows = accepted.submitted_main_printings!;
       expect(rows).toHaveLength(2);
       expect(rows.find((row) => row.name === corpse.name)?.printing).toEqual({
         set_code: code, collector_number: "126", ...(foil ? { finish: { foil: "standard" } } : {}),
       });
-      await expect(withDraftEngineOperation((lease) =>
-        lease.quickSession(runtime).submitDeck(mainDeck, [], PROOF_NOW_MS, null, mainCopySelection)))
-        .rejects.toThrow(`invalid transition from ${submittedStatus}: SubmitDeck`);
+      // A solo run's deck may be revised between its matches.
+      const revised = await withDraftEngineOperation((lease) =>
+        lease.quickSession(runtime).submitDeck([...mainDeck, "Forest"], [], PROOF_NOW_MS, null, [...mainCopySelection, null]));
+      expect(revised).toMatchObject({ status: submittedStatus, submitted_main_deck: [...mainDeck, "Forest"] });
+      await withDraftEngineOperation((lease) =>
+        lease.quickSession(runtime).submitDeck(mainDeck, [], PROOF_NOW_MS, null, mainCopySelection));
+      // Seat 0's published draft log holds its pool, pick by pick (a Sealed event drafts nothing).
+      const picked = revised.draft_log?.seats.find((seat) => seat.seat_index === 0)?.packs
+        .flatMap((pack) => pack.picks.flatMap((pick) => pick.picked_instance_ids)) ?? [];
+      expect(picked).toEqual(sealed ? [] : view.pool.map((card) => card.instance_id));
       expect(await withDraftEngineOperation((lease) => started ? lease.localFifoView(started.owner) : lease.getView()))
         .toMatchObject({ status: submittedStatus, submitted_main_printings: rows });
 

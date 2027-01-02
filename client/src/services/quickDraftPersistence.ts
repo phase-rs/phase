@@ -1,6 +1,7 @@
 import { del, get, set } from "idb-keyval";
 import type { DeckPrinting } from "../adapter/types";
 
+import i18n from "i18next";
 import { ACTIVE_QUICK_DRAFT_KEY, DRAFT_RUN_KEY_PREFIX, QUICK_DRAFT_KEY_PREFIX } from "../constants/storage";
 import {
   validateWorkspaceState,
@@ -83,6 +84,8 @@ interface PersistedQuickDraftSession {
   poolSortMode: PoolSortMode;
   poolPanelOpen: boolean;
   workspace?: unknown;
+  /** Monotonic revision counter bumped on each accepted deck revision. */
+  deckRevision?: number;
 }
 
 export interface QuickDraftSnapshot {
@@ -92,6 +95,7 @@ export interface QuickDraftSnapshot {
   poolSortMode: PoolSortMode;
   poolPanelOpen: boolean;
   workspace: DraftWorkspaceState | null;
+  deckRevision?: number;
 }
 
 export interface QuickDraftSnapshotInput {
@@ -101,6 +105,15 @@ export interface QuickDraftSnapshotInput {
   poolSortMode: PoolSortMode;
   poolPanelOpen: boolean;
   workspace?: DraftWorkspaceState;
+}
+
+/**
+ * A snapshot together with the accepted deck revision its session holds. It may
+ * only replace a saved session of that same revision; a new revision is only
+ * ever issued by `persistDraftDeckRevision`.
+ */
+export interface RevisionedQuickDraftSnapshot extends QuickDraftSnapshotInput {
+  deckRevision: number;
 }
 
 export interface DraftMatchPayload {
@@ -200,12 +213,12 @@ function rawDeleteMetaIfMatching(raw: string | null, draftId?: string): void {
   }
 }
 
-async function rawSaveQuickDraftSession(
-  id: string,
+async function quickDraftSessionRecord(
   sessionJson: string,
-  uiState: QuickDraftSnapshotInput,
-): Promise<void> {
-  const data: PersistedQuickDraftSession = {
+  uiState: QuickDraftSnapshotInput & { deckRevision?: number },
+): Promise<PersistedQuickDraftSession> {
+  const { deckRevision } = uiState;
+  return {
     compressedSessionJson: await compressString(sessionJson),
     compressed: HAS_COMPRESSION,
     mainDeck: uiState.mainDeck,
@@ -213,7 +226,16 @@ async function rawSaveQuickDraftSession(
     poolSortMode: uiState.poolSortMode,
     poolPanelOpen: uiState.poolPanelOpen,
     workspace: uiState.workspace,
+    ...(deckRevision === undefined ? {} : { deckRevision }),
   };
+}
+
+async function rawSaveQuickDraftSession(
+  id: string,
+  sessionJson: string,
+  uiState: QuickDraftSnapshotInput & { deckRevision?: number },
+): Promise<void> {
+  const data = await quickDraftSessionRecord(sessionJson, uiState);
   await set(QUICK_DRAFT_KEY_PREFIX + id, data, getDraftStore());
 }
 
@@ -227,6 +249,7 @@ async function rawLoadQuickDraftSession(id: string): Promise<QuickDraftSnapshot 
     poolSortMode: data.poolSortMode,
     poolPanelOpen: data.poolPanelOpen,
     workspace: parseWorkspace(data.workspace),
+    ...(data.deckRevision === undefined ? {} : { deckRevision: data.deckRevision }),
   };
 }
 
@@ -274,7 +297,7 @@ export function clearActiveQuickDraft(): void {
 export function saveQuickDraftSession(
   id: string,
   sessionJson: string,
-  uiState: QuickDraftSnapshotInput,
+  uiState: QuickDraftSnapshotInput & { deckRevision?: number },
 ): Promise<void> {
   return enqueuePersistence(() => rawSaveQuickDraftSession(id, sessionJson, uiState));
 }
@@ -332,48 +355,285 @@ export function cleanupQuickDraftLifecycle(id: string): Promise<void> {
   });
 }
 
+/** What the draft's two durable records hold, as one transaction reads them. */
+interface DurableDraftRecords {
+  run: DraftRunState | null;
+  deckRevision: number;
+}
+
+/** The records a decision replaces; an absent key leaves its record alone. */
+interface DraftRecordWrites {
+  session?: PersistedQuickDraftSession;
+  /** `null` deletes the run. */
+  run?: DraftRunState | null;
+}
+
+/**
+ * Read a draft's saved run and deck revision and write what `decide` makes of
+ * them, all in one IndexedDB `readwrite` transaction, so no other tab can
+ * commit between the check and the write. `decide` is synchronous: anything
+ * that awaits (compression) is done before calling this.
+ */
+function transactDraftRecords<T>(
+  draftId: string,
+  decide: (current: DurableDraftRecords) => { result: T; writes?: DraftRecordWrites },
+): Promise<T> {
+  const runKey = DRAFT_RUN_KEY_PREFIX + draftId;
+  const sessionKey = QUICK_DRAFT_KEY_PREFIX + draftId;
+  return getDraftStore()("readwrite", (objectStore) => new Promise<T>((resolve, reject) => {
+    const tx = objectStore.transaction;
+    tx.onabort = () => reject(tx.error ?? new Error("Draft record transaction aborted"));
+    tx.onerror = () => reject(tx.error ?? new Error("Draft record transaction failed"));
+    const runRequest = objectStore.get(runKey);
+    const sessionRequest = objectStore.get(sessionKey);
+    // Requests of one transaction complete in order, so the run is read by now.
+    sessionRequest.onsuccess = () => {
+      try {
+        const session = sessionRequest.result as PersistedQuickDraftSession | undefined;
+        const { result, writes = {} } = decide({
+          run: (runRequest.result as DraftRunState | undefined) ?? null,
+          deckRevision: session?.deckRevision ?? 0,
+        });
+        if (writes.session !== undefined) objectStore.put(writes.session, sessionKey);
+        if (writes.run === null) objectStore.delete(runKey);
+        else if (writes.run !== undefined) objectStore.put(writes.run, runKey);
+        tx.oncomplete = () => resolve(result);
+      } catch (error) {
+        reject(error);
+        try { tx.abort(); } catch { /* already finished */ }
+      }
+    };
+  }));
+}
+
+/**
+ * Whether storage still holds exactly the run a writer read: its deck, its
+ * progress and its staged match. The stored copy keeps its key order, so the
+ * serialized forms compare.
+ */
+function sameRun(current: DraftRunState | null, expected: DraftRunState | null): boolean {
+  return JSON.stringify(current) === JSON.stringify(expected);
+}
+
+/**
+ * Autosave a draft that has no run yet. Writes nothing, neither the session nor
+ * the metadata, once another tab has started the run or saved another deck
+ * revision than the one this session holds.
+ */
 export function persistQuickDraftSnapshot(
   id: string,
   sessionJson: string,
-  uiState: QuickDraftSnapshotInput,
+  uiState: RevisionedQuickDraftSnapshot,
   meta: ActiveQuickDraftMeta,
 ): Promise<void> {
   return enqueuePersistence(async () => {
-    await rawSaveQuickDraftSession(id, sessionJson, uiState);
-    rawWriteMeta(meta);
+    const session = await quickDraftSessionRecord(sessionJson, uiState);
+    const saved = await transactDraftRecords(id, (current) => (
+      current.run === null && current.deckRevision === uiState.deckRevision
+        ? { result: true, writes: { session } }
+        : { result: false }
+    ));
+    if (saved) rawWriteMeta(meta);
   });
 }
 
-export function publishInitialDraftMatch(input: {
+/** Replace the run only while storage still holds the one it was derived from. */
+export function replaceDraftRun(
+  id: string,
+  expectedRun: DraftRunState,
+  run: DraftRunState,
+): Promise<boolean> {
+  return enqueuePersistence(() => transactDraftRecords(id, (current) => (
+    sameRun(current.run, expectedRun) ? { result: true, writes: { run } } : { result: false }
+  )));
+}
+
+/**
+ * A launch was refused because storage no longer holds the deck revision or the
+ * run it was prepared from. `currentRun` is the run storage holds instead.
+ */
+export class DraftLaunchConflictError extends Error {
+  readonly currentRun: DraftRunState | null;
+
+  constructor(currentRun: DraftRunState | null) {
+    super(i18n.t("draft:run.startUnavailable"));
+    this.name = "DraftLaunchConflictError";
+    this.currentRun = currentRun;
+  }
+}
+
+interface DraftMatchPublication {
   draftId: string;
-  sessionJson: string;
-  snapshot: QuickDraftSnapshotInput;
+  /** The run to save, with its staged match. */
   run: DraftRunState;
   gameId: string;
   payload: DraftMatchPayload;
   meta: ActiveQuickDraftMeta;
-}): Promise<void> {
+}
+
+interface DraftSessionPublication {
+  sessionJson: string;
+  snapshot: RevisionedQuickDraftSnapshot;
+}
+
+/**
+ * Stage a match: save the run, and the session when there is one, then publish
+ * the metadata and the payload. Refused with `DraftLaunchConflictError`, and
+ * nothing written, unless storage still holds both the run and the deck revision
+ * the launch was prepared from.
+ */
+function publishDraftMatch(
+  input: DraftMatchPublication,
+  expectedRun: DraftRunState | null,
+  accepted: DraftSessionPublication | null,
+): Promise<void> {
   return enqueuePersistence(async () => {
-    await rawSaveQuickDraftSession(input.draftId, input.sessionJson, input.snapshot);
-    await rawSaveDraftRun(input.draftId, input.run);
+    const session = accepted === null
+      ? undefined
+      : await quickDraftSessionRecord(accepted.sessionJson, accepted.snapshot);
+    const conflict = await transactDraftRecords<{ currentRun: DraftRunState | null } | null>(
+      input.draftId,
+      (current) => (
+        sameRun(current.run, expectedRun)
+          && (accepted === null || current.deckRevision === accepted.snapshot.deckRevision)
+          ? { result: null, writes: { session, run: input.run } }
+          : { result: { currentRun: current.run } }
+      ),
+    );
+    if (conflict !== null) throw new DraftLaunchConflictError(conflict.currentRun);
+    rawWriteMeta(input.meta);
     rawPublishPayloadIfMissing(input.gameId, input.payload);
-    const current = rawReadMeta().meta;
-    if (JSON.stringify(current) !== JSON.stringify(input.meta)) rawWriteMeta(input.meta);
   });
 }
 
-export function publishStagedDraftMatch(input: {
-  draftId: string;
-  run?: DraftRunState;
-  gameId: string;
-  payload: DraftMatchPayload;
-  meta: ActiveQuickDraftMeta;
+/** Stage the first match of a draft: storage must hold no run at all. */
+export function publishInitialDraftMatch(
+  input: DraftMatchPublication & DraftSessionPublication,
+): Promise<void> {
+  return publishDraftMatch(input, null, input);
+}
+
+/**
+ * Stage the next match of a run, or publish its unresolved match again. Either
+ * way storage must hold exactly `expectedRun`, the run the launch read, so a
+ * stage that another tab replaced or settled is refused.
+ */
+export function publishStagedDraftMatch(input: DraftMatchPublication & {
+  expectedRun: DraftRunState;
+  /**
+   * `null` for a run-only resume, which holds no engine session. The run's own
+   * deck then stands for the accepted revision, and `expectedRun` guards it.
+   */
+  session: DraftSessionPublication | null;
 }): Promise<void> {
+  return publishDraftMatch(input, input.expectedRun, input.session);
+}
+
+/** Only the deck fields a deck revision owns on a durable run. */
+export interface DraftDeckRevisionDeck {
+  playerDeck: string[];
+  playerMainPrintings?: DeckPrinting[];
+  companion: string | null;
+}
+
+export type DraftDeckRevisionConflictReason =
+  | "pending-match"
+  | "stale-run"
+  | "stale-session"
+  | "run-complete"
+  | "run-missing"
+  | "run-started";
+
+export type PersistDraftDeckRevisionResult =
+  | { status: "saved"; run: DraftRunState | null; deckRevision: number }
+  | { status: "conflict"; reason: DraftDeckRevisionConflictReason; currentRun: DraftRunState | null };
+
+function isRunComplete(run: DraftRunState): boolean {
+  const { maxWins, maxLosses } = runLimits(run.format);
+  let wins = 0;
+  let losses = 0;
+  for (const entry of run.results) {
+    if (entry.result === "win") wins += 1;
+    else if (entry.result === "loss") losses += 1;
+  }
+  return wins >= maxWins || losses >= maxLosses;
+}
+
+function sameRunProgress(current: DraftRunState, expected: DraftRunState): boolean {
+  return current.format === expected.format
+    && current.results.length === expected.results.length
+    && current.results.every((entry, index) => (
+      entry.gameId === expected.results[index]?.gameId
+      && entry.result === expected.results[index]?.result
+    ))
+    && current.usedBotSeats.length === expected.usedBotSeats.length
+    && current.usedBotSeats.every((seat, index) => seat === expected.usedBotSeats[index])
+    && current.lastOpponentSeat === expected.lastOpponentSeat;
+}
+
+/**
+ * Save an accepted deck, submitted first or revised later, as the next deck
+ * revision. The one place a revision is issued. Refuses stale cross-tab
+ * submissions (another revision, a pending match, a newly recorded result,
+ * changed opponent history, a completed or removed run), and merges only the
+ * deck fields onto the current run so match state and results owned by another
+ * tab can never be overwritten.
+ */
+export function persistDraftDeckRevision(input: {
+  draftId: string;
+  sessionJson: string;
+  snapshot: QuickDraftSnapshotInput;
+  expectedRun: DraftRunState | null;
+  expectedDeckRevision: number;
+  deck: DraftDeckRevisionDeck;
+  makeMeta: (run: DraftRunState | null) => ActiveQuickDraftMeta;
+}): Promise<PersistDraftDeckRevisionResult> {
   return enqueuePersistence(async () => {
-    if (input.run) await rawSaveDraftRun(input.draftId, input.run);
-    rawPublishPayloadIfMissing(input.gameId, input.payload);
-    const current = rawReadMeta().meta;
-    if (JSON.stringify(current) !== JSON.stringify(input.meta)) rawWriteMeta(input.meta);
+    const { draftId, expectedRun, expectedDeckRevision, deck } = input;
+    const baseSession = await quickDraftSessionRecord(input.sessionJson, input.snapshot);
+    const outcome = await transactDraftRecords<PersistDraftDeckRevisionResult>(draftId, (current) => {
+      const currentRun = current.run;
+      const conflict = (reason: DraftDeckRevisionConflictReason) => ({
+        result: { status: "conflict" as const, reason, currentRun },
+      });
+      if (currentRun?.activeMatch !== undefined) return conflict("pending-match");
+      if (expectedRun === null) {
+        if (currentRun !== null && (currentRun.results.length > 0 || currentRun.usedBotSeats.length > 0)) {
+          return conflict("run-started");
+        }
+      } else {
+        if (currentRun === null) return conflict("run-missing");
+        if (isRunComplete(currentRun)) return conflict("run-complete");
+        if (!sameRunProgress(currentRun, expectedRun)) return conflict("stale-run");
+      }
+      if (current.deckRevision !== expectedDeckRevision) return conflict("stale-session");
+
+      const deckRevision = current.deckRevision + 1;
+      const session = { ...baseSession, deckRevision };
+      if (expectedRun === null || currentRun === null) {
+        // An abandoned pre-match run with no active match or history is cleared.
+        return { result: { status: "saved", run: null, deckRevision }, writes: { session, run: null } };
+      }
+      const { playerMainPrintings: _replaced, ...rest } = currentRun;
+      const run: DraftRunState = {
+        ...rest,
+        playerDeck: deck.playerDeck,
+        ...(deck.playerMainPrintings === undefined ? {} : { playerMainPrintings: deck.playerMainPrintings }),
+        companion: deck.companion,
+      };
+      return { result: { status: "saved", run, deckRevision }, writes: { session, run } };
+    });
+    if (outcome.status === "saved") {
+      // The revision is durable from here on. Reporting it unsaved would leave
+      // the tab expecting the revision before its own, so a metadata failure
+      // only leaves the metadata stale until the launch writes it again.
+      try {
+        rawWriteMeta(input.makeMeta(outcome.run));
+      } catch (error) {
+        console.warn("[persistDraftDeckRevision] metadata write failed:", error);
+      }
+    }
+    return outcome;
   });
 }
 
@@ -432,24 +692,26 @@ export function recordDraftMatchResult(input: {
   makeMeta: (run: DraftRunState) => ActiveQuickDraftMeta;
 }): Promise<{ run: DraftRunState; meta: ActiveQuickDraftMeta } | null> {
   return enqueuePersistence(async () => {
-    const run = await rawLoadDraftRun(input.draftId);
-    if (!run) return null;
-    if (run.activeMatch && run.activeMatch.gameId !== input.gameId) {
-      throw new Error("Match result does not match the active draft game");
-    }
-    const alreadyRecorded = run.results.some((entry) => entry.gameId === input.gameId);
-    const { activeMatch: _resolvedMatch, ...resolvedRun } = run;
-    const lastOpponentSeat = resolveDraftRunOpponentSeat(run, input.draftId);
-    const nextRun: DraftRunState = {
-      ...resolvedRun,
-      ...(lastOpponentSeat === undefined ? {} : { lastOpponentSeat }),
-      results: alreadyRecorded
-        ? run.results
-        : [...run.results, { gameId: input.gameId, result: input.result }],
-    };
-    if (!alreadyRecorded || run.activeMatch !== undefined || nextRun.lastOpponentSeat !== run.lastOpponentSeat) {
-      await rawSaveDraftRun(input.draftId, nextRun);
-    }
+    const nextRun = await transactDraftRecords<DraftRunState | null>(input.draftId, ({ run }) => {
+      if (!run) return { result: null };
+      if (run.activeMatch && run.activeMatch.gameId !== input.gameId) {
+        throw new Error("Match result does not match the active draft game");
+      }
+      const alreadyRecorded = run.results.some((entry) => entry.gameId === input.gameId);
+      const { activeMatch: _resolvedMatch, ...resolvedRun } = run;
+      const lastOpponentSeat = resolveDraftRunOpponentSeat(run, input.draftId);
+      const settled: DraftRunState = {
+        ...resolvedRun,
+        ...(lastOpponentSeat === undefined ? {} : { lastOpponentSeat }),
+        results: alreadyRecorded
+          ? run.results
+          : [...run.results, { gameId: input.gameId, result: input.result }],
+      };
+      const changed = !alreadyRecorded || run.activeMatch !== undefined
+        || settled.lastOpponentSeat !== run.lastOpponentSeat;
+      return changed ? { result: settled, writes: { run: settled } } : { result: settled };
+    });
+    if (nextRun === null) return null;
     const meta = input.makeMeta(nextRun);
     rawWriteMeta(meta);
     return { run: nextRun, meta };

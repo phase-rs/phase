@@ -353,7 +353,7 @@
     "stacks": { "rail": "Podsumowanie talii", "otherLands": "Inne krainy" },
     "filters": {
       "label": "Filtry",
-      "search": "Szukaj nazw kart",
+      "search": "Szukaj nazw, typów i tekstu zasad",
       "colors": "Kolory",
       "types": "Typy",
       "rarities": "Rzadkości",
@@ -489,6 +489,7 @@
     "basicLand": "Ziemia podstawowa",
     "total": "Razem",
     "suggestDeck": "Zaproponuj talię",
+    "keepSubmittedDeck": "Zachowaj zatwierdzoną talię",
     "deckSuggested": "Zaproponowano talię",
     "submitDeck": "Zatwierdź talię",
     "validationTitle": "Talia wymaga uwagi",
@@ -754,6 +755,21 @@
     "roomNameHelp": "Wyświetlana graczom przeglądającym poczekalnię.",
     "roomNamePlaceholder": "np. Piątkowy wieczór Cube"
   },
+  "sampleHand": {
+    "open": "Próbna ręka",
+    "title": "Próbna ręka początkowa",
+    "hand": "Próbna ręka",
+    "newHand": "Nowa ręka",
+    "mulligan": "Mulligan",
+    "draw": "Dobierz kartę",
+    "chooseBottom_one": "Wybierz {{count}} kartę, którą położysz na spodzie biblioteki.",
+    "chooseBottom_few": "Wybierz {{count}} karty, które położysz na spodzie biblioteki.",
+    "chooseBottom_many": "Wybierz {{count}} kart, które położysz na spodzie biblioteki.",
+    "chooseBottom_other": "Wybierz {{count}} karty, które położysz na spodzie biblioteki.",
+    "bottomCard": "Połóż {{name}} na spodzie",
+    "summary": "{{hand}} w ręce, {{library}} w bibliotece",
+    "unavailable": "Próbne ręce są teraz niedostępne."
+  },
   "podPhaseView": {
     "tournamentPairings": "Pary turniejowe",
     "matchesInProgress": "Trwające mecze",
@@ -932,6 +948,9 @@
     "seatStatus": "{{seat}}: {{status}}"
   },
   "draftLog": {
+    "copyLog": "Kopiuj dziennik",
+    "copied": "Skopiowano",
+    "saveLog": "Zapisz dziennik",
     "openButton": "Dziennik draftu",
     "title": "Dziennik draftu",
     "close": "Zamknij",

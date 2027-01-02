@@ -196,13 +196,56 @@ export interface ManaValueRange {
 
 /** Typed filter contract mirroring `draft_core::view::PoolFilter` (#7546):
  * the display sends WHAT it asks for; the engine decides WHICH instances
- * match. Empty axis = unconstrained. */
+ * match. Empty axis = unconstrained. `query` searches names, type lines and
+ * rules text. */
 export interface PoolFilter {
   query: string;
   types: DraftPoolGroupKind[];
   colors: DraftPoolGroupKind[];
   rarities: DraftPoolGroupKind[];
   mana_value?: ManaValueRange | null;
+}
+
+/** One card of a sampled deck (`draft_core::sample_hand::SampleDeckCard`). */
+export interface SampleDeckCard {
+  instance_id: string;
+  name: string;
+  set_code?: string;
+  collector_number?: string;
+  printing?: CardPrinting;
+}
+
+/** Engine-owned state of a sample opening hand (`draft_core::sample_hand::SampleHandState`). */
+export interface SampleHandState {
+  seed: number;
+  mulligans: number;
+  bottomed_ids: string[];
+  draws: number;
+}
+
+/** Typed action dispatched against a sample opening hand (`draft_core::sample_hand::SampleHandAction`). */
+export type SampleHandAction =
+  | { kind: "new_hand"; seed: number }
+  | { kind: "mulligan" }
+  | { kind: "put_on_bottom"; instance_id: string }
+  | { kind: "draw" };
+
+/** A deck, optional prior engine state, and the typed action (`draft_core::sample_hand::SampleHandRequest`). */
+export interface SampleHandRequest {
+  kind: DraftKind;
+  deck: SampleDeckCard[];
+  commanders: string[];
+  state?: SampleHandState | null;
+  action: SampleHandAction;
+}
+
+/** The hand a request leaves, its updated state, and typed legal actions (`draft_core::sample_hand::SampleHand`). */
+export interface SampleHand {
+  state: SampleHandState;
+  hand: SampleDeckCard[];
+  cards_to_bottom: number;
+  available_actions: SampleHandAction[];
+  library_count: number;
 }
 
 /** One display request for a listing (`draft_core::view::PoolListingRequest`). */
@@ -1729,6 +1772,7 @@ export interface DraftWorkspaceDeckAnalysis {
   basic_land_count: number;
   stack_counts: [number, number][];
   virtual_spells: DraftCardInstance[];
+  sample_deck: SampleDeckCard[];
   nonbasic_physical_deck_ids: string[];
   removable_virtual_ids: string[];
   unresolved_ids: string[];
@@ -1945,13 +1989,13 @@ export function fetchDraftCardDatabase(): Promise<Uint8Array> {
 }
 
 /**
- * The engine's classification and statistics for a workspace's Deck. Loads the
- * card export into the draft engine first when no database is installed; the
- * fetch happens outside the operation queue and readiness is re-checked inside it.
+ * One operation that needs the card database. Loads the card export into the
+ * draft engine first when none is installed; the fetch happens outside the
+ * operation queue and readiness is re-checked inside it.
  */
-export async function analyzeWorkspaceDeck(
-  request: DraftWorkspaceDeckRequest,
-): Promise<DraftWorkspaceDeckAnalysis> {
+async function withDraftCardDatabase<T>(
+  work: (lease: DraftEngineOperationLease) => T,
+): Promise<T> {
   const loaded = await withDraftEngineOperation((lease) => lease.cardDatabaseLoaded());
   const database = loaded ? null : await fetchDraftCardDatabase();
   return withDraftEngineOperation((lease) => {
@@ -1959,8 +2003,20 @@ export async function analyzeWorkspaceDeck(
       if (database === null) throw new Error("Card database is not loaded");
       lease.loadCardDatabase(database);
     }
-    return lease.analyzeWorkspaceDeck(request);
+    return work(lease);
   });
+}
+
+/** The engine's classification and statistics for a workspace's Deck. */
+export function analyzeWorkspaceDeck(
+  request: DraftWorkspaceDeckRequest,
+): Promise<DraftWorkspaceDeckAnalysis> {
+  return withDraftCardDatabase((lease) => lease.analyzeWorkspaceDeck(request));
+}
+
+/** A sample opening hand for a deck under construction. Needs no draft session. */
+export function drawSampleHand(request: SampleHandRequest): Promise<SampleHand> {
+  return withDraftEngineOperation((lease) => lease.sampleHand(request));
 }
 
 /**
@@ -1968,18 +2024,10 @@ export async function analyzeWorkspaceDeck(
  * cards their abilities return to the pack) onto the drafter's pool, returning
  * the projected analysis and engine-computed signed deltas.
  */
-export async function analyzePickPreview(
+export function analyzePickPreview(
   request: DraftPickPreviewRequest,
 ): Promise<DraftPickPreviewAnalysis> {
-  const loaded = await withDraftEngineOperation((lease) => lease.cardDatabaseLoaded());
-  const database = loaded ? null : await fetchDraftCardDatabase();
-  return withDraftEngineOperation((lease) => {
-    if (!lease.cardDatabaseLoaded()) {
-      if (database === null) throw new Error("Card database is not loaded");
-      lease.loadCardDatabase(database);
-    }
-    return lease.analyzePickPreview(request);
-  });
+  return withDraftCardDatabase((lease) => lease.analyzePickPreview(request));
 }
 
 export class DraftEngineOperationLease {
@@ -2261,6 +2309,11 @@ export class DraftEngineOperationLease {
       JSON.stringify(listing),
       JSON.stringify(request),
     ) as PoolListingProjection;
+  }
+
+  sampleHand(request: SampleHandRequest): SampleHand {
+    this.assertActive();
+    return this.wasm.sample_hand(JSON.stringify(request)) as SampleHand;
   }
 
   poolFilterOptions(pool: readonly DraftCardInstance[]): PoolFilterOptions {
@@ -3140,11 +3193,17 @@ export class DraftAdapter {
    * primary group, each group in its final order, with the listing's matching
    * and total counts. Stateless — usable by P2P guests; no draft session is
    * required.
+   *
+   * A query searches rules text, which only the card database holds, so one is
+   * loaded first. If it cannot be, the engine searches names and type lines.
    */
   async projectPoolListing(
     listing: readonly DraftCardInstance[],
     request: PoolListingRequest,
   ): Promise<PoolListingProjection> {
+    if (request.filter.query.trim() !== "") {
+      await withDraftCardDatabase(() => undefined).catch(() => undefined);
+    }
     return this.execute((lease) => lease.projectPoolListing(listing, request), "stateless");
   }
 

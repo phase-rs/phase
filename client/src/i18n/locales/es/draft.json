@@ -353,7 +353,7 @@
     "stacks": { "rail": "Resumen del mazo", "otherLands": "Otras tierras" },
     "filters": {
       "label": "Filtros",
-      "search": "Buscar nombres de cartas",
+      "search": "Buscar nombres, tipos y texto de reglas",
       "colors": "Colores",
       "types": "Tipos",
       "rarities": "Rarezas",
@@ -489,6 +489,7 @@
     "basicLand": "Tierra básica",
     "total": "Total",
     "suggestDeck": "Sugerir mazo",
+    "keepSubmittedDeck": "Conservar el mazo enviado",
     "deckSuggested": "Mazo sugerido",
     "submitDeck": "Enviar mazo",
     "validationTitle": "El mazo necesita atención",
@@ -754,6 +755,21 @@
     "roomNameHelp": "Se muestra a los jugadores que exploran la sala de espera.",
     "roomNamePlaceholder": "p. ej. Cube del viernes por la noche"
   },
+  "sampleHand": {
+    "open": "Mano de prueba",
+    "title": "Mano inicial de prueba",
+    "hand": "Mano de prueba",
+    "newHand": "Nueva mano",
+    "mulligan": "Mulligan",
+    "draw": "Robar una carta",
+    "chooseBottom_one": "Elige {{count}} carta para ponerla en el fondo de tu biblioteca.",
+    "chooseBottom_few": "Elige {{count}} cartas para ponerlas en el fondo de tu biblioteca.",
+    "chooseBottom_many": "Elige {{count}} cartas para ponerlas en el fondo de tu biblioteca.",
+    "chooseBottom_other": "Elige {{count}} cartas para ponerlas en el fondo de tu biblioteca.",
+    "bottomCard": "Poner {{name}} en el fondo",
+    "summary": "{{hand}} en la mano, {{library}} en la biblioteca",
+    "unavailable": "Las manos de prueba no están disponibles ahora."
+  },
   "podPhaseView": {
     "tournamentPairings": "Emparejamientos del torneo",
     "matchesInProgress": "Partidas en curso",
@@ -932,6 +948,9 @@
     "seatStatus": "{{seat}}: {{status}}"
   },
   "draftLog": {
+    "copyLog": "Copiar registro",
+    "copied": "Copiado",
+    "saveLog": "Guardar registro",
     "openButton": "Registro del draft",
     "title": "Registro del draft",
     "close": "Cerrar",

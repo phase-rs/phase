@@ -12,6 +12,10 @@ import { useUiStore } from "../../../stores/uiStore";
 import { DraftLogModal } from "../DraftLogModal";
 
 const draftCardFaceSpy = vi.fn();
+const copyText = vi.hoisted(() => vi.fn(async (_text: string) => true));
+const downloadBlob = vi.hoisted(() => vi.fn(async (_name: string, _blob: Blob) => {}));
+vi.mock("../../../services/copyText", () => ({ copyText }));
+vi.mock("../../../services/fileDownload", () => ({ downloadBlob }));
 
 vi.mock("../DraftCardFace", () => ({
   useDraftCardFace: (
@@ -118,6 +122,41 @@ function makeView(overrides: Partial<DraftPlayerViewFields> = {}): DraftPlayerVi
 }
 
 describe("DraftLogModal", () => {
+  it("copies and saves the log of the seat on screen", async () => {
+    const seatLog = (seatIndex: number, id: string) => ({
+      seat_index: seatIndex,
+      packs: [{
+        pack_number: 0,
+        picks: [{
+          pack_number: 0, pick_number: 0,
+          pack_cards: [{ instance_id: id, picked: true }], picked_instance_ids: [id],
+        }],
+      }],
+    });
+    render(<DraftLogModal onClose={() => {}} view={makeView({
+      status: "Complete",
+      draft_log: {
+        visibility: "AllSeats",
+        seats: [seatLog(0, "c1"), seatLog(1, "c2")],
+        cards: { c1: makeCard("c1", "Lightning Bolt"), c2: makeCard("c2", "Grizzly Bears") },
+      },
+    })} />);
+    const dialog = screen.getByRole("dialog", { name: "Draft Log" });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Copy log" }));
+    expect(await within(dialog).findByRole("button", { name: "Copied" })).toBeInTheDocument();
+    expect(copyText).toHaveBeenLastCalledWith(expect.stringContaining("--> Lightning Bolt"));
+
+    fireEvent.click(within(dialog).getByRole("tab", { name: /Bot 1/ }));
+    // Another seat's log has not been copied.
+    expect(within(dialog).getByRole("button", { name: "Copy log" })).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save log" }));
+    expect(downloadBlob).toHaveBeenLastCalledWith("draft-log.txt", expect.any(Blob));
+    const saved = await downloadBlob.mock.lastCall![1].text();
+    expect(saved).toContain("--> Grizzly Bears");
+    expect(saved).not.toContain("Lightning Bolt");
+  });
+
   it("renders engine-supplied pack groups, picked annotations, pluralized pack counts, and OwnSeatUntilComplete notice", async () => {
     const bolt = makeCard("c1", "Lightning Bolt");
     const bear = makeCard("c2", "Grizzly Bears");
@@ -410,16 +449,22 @@ describe("DraftLogModal", () => {
     const closeButton = within(dialog).getByRole("button", { name: "Close" });
     await waitFor(() => expect(closeButton).toHaveFocus());
 
-    // Shift+Tab from the first tabbable wraps to the last tabbable inside the dialog.
+    // Shift+Tab walks back over the export controls, then wraps from the first
+    // tabbable to the last one inside the dialog.
+    const copyButton = within(dialog).getByRole("button", { name: "Copy log" });
+    await user.tab({ shift: true });
+    expect(within(dialog).getByRole("button", { name: "Save log" })).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(copyButton).toHaveFocus();
     await user.tab({ shift: true });
     const lastTile = dialog.querySelector<HTMLElement>('[data-draft-log-card="c2"]')!;
     expect(lastTile).toHaveFocus();
     expect(outsideBefore).not.toHaveFocus();
     expect(outsideAfter).not.toHaveFocus();
 
-    // Forward Tab from the last tabbable wraps back to the first tabbable (Close).
+    // Forward Tab from the last tabbable wraps back to the first tabbable.
     await user.tab();
-    expect(closeButton).toHaveFocus();
+    expect(copyButton).toHaveFocus();
     expect(outsideBefore).not.toHaveFocus();
     expect(outsideAfter).not.toHaveFocus();
 

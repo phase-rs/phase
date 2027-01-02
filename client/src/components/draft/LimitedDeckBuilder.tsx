@@ -34,6 +34,7 @@ import { HoverCardPreview } from "../card/HoverCardPreview";
 import { ManaCurve } from "./ManaCurve";
 import { AverageManaCost, DeckStatistics } from "./DeckStatistics";
 import { DraftLogModal } from "./DraftLogModal";
+import { SampleHandControl } from "./SampleHandControl";
 import { DraftWorkspace } from "./workspace/DraftWorkspace";
 import { DeckTextList, type DeckTextListRow, type DeckTextListSection } from "./workspace/DeckTextList";
 import { CardInspector } from "./workspace/CardInspector";
@@ -790,6 +791,8 @@ export type LocalDeckBuilderController = WorkspaceDeckBuilderControllerBase & {
    */
   onAutoSuggestDeck?: (arrange: WorkspaceArrangement) => Promise<WorkspaceCommit | undefined>;
   onAutoSuggestLands?: () => void | Promise<void>;
+  /** Set while a submitted deck is reopened: leave it as it was submitted. */
+  onKeepSubmittedDeck?: () => void;
 };
 
 export type WorkspaceDeckBuilderController = LocalDeckBuilderController
@@ -927,6 +930,8 @@ function WorkspaceDeckBuilder({
     ),
     [workspace],
   );
+  // Sample-hand copies are projected by the engine in `analyze_workspace_deck`
+  // (`currentDeckAnalysis.sample_deck`), never assembled in React.
   const deckNames = useMemo(() => projectDeckNames(workspace, pool), [workspace, pool]);
   const commanderDeckEntries = useMemo(() => countProjectedNames(deckNames), [deckNames]);
   const commandersRequired = view.commanders_required;
@@ -1571,7 +1576,9 @@ function WorkspaceDeckBuilder({
       disabled={!suggestDeckEnabled}
       className={menuButtonClass({
         tone: "emerald",
-        size: "sm",
+        // The desktop rail wraps its controls: one height keeps them inside a
+        // 720px window, where Submit must stay in view.
+        size: responsiveLayout === "desktop" ? "xs" : "sm",
         disabled: !suggestDeckEnabled,
         className: phoneLayout ? "min-h-11" : undefined,
       })}
@@ -1606,45 +1613,53 @@ function WorkspaceDeckBuilder({
     </PopoverMenu>
   ) : null;
   const hasDraftLog = (view.draft_log?.seats.length ?? 0) > 0;
-  const draftLogControl = hasDraftLog ? (
-    <button
-      type="button"
-      onClick={(event) => {
-        draftLogOpenerRef.current = event.currentTarget;
-        setDraftLogOpen(true);
-      }}
-      className={menuButtonClass({
-        tone: "neutral",
-        size: "xs",
-        className: responsiveLayout === "desktop" ? undefined : "min-h-11",
-      })}
-    >
-      {t("draftLog.openButton")}
-    </button>
-  ) : null;
-  const exportControl = (
-    <ExportDeckControl
-      deck={exportableDeck}
-      triggerClassName={(disabled) => menuButtonClass({
-        tone: "neutral",
-        size: "xs",
-        disabled,
-        className: responsiveLayout === "desktop" ? undefined : "min-h-11",
-      })}
-    />
+  const deckToolClass = (disabled = false) => menuButtonClass({
+    tone: "neutral",
+    size: "xs",
+    disabled,
+    className: responsiveLayout === "desktop" ? undefined : "min-h-11",
+  });
+  // The tools that read the Deck without changing it, and the way out of a
+  // reopened deck: every layout shows them together.
+  const deckTools = (
+    <>
+      {hasDraftLog && (
+        <button
+          type="button"
+          onClick={(event) => {
+            draftLogOpenerRef.current = event.currentTarget;
+            setDraftLogOpen(true);
+          }}
+          className={deckToolClass()}
+        >
+          {t("draftLog.openButton")}
+        </button>
+      )}
+      <ExportDeckControl deck={exportableDeck} triggerClassName={deckToolClass} />
+      <SampleHandControl
+        kind={view.kind}
+        deck={deckAnalysis?.sample_deck ?? []}
+        commanders={designationRequired ? commanders : []}
+        triggerClassName={deckToolClass}
+      />
+      {editableController?.onKeepSubmittedDeck && (
+        <button type="button" onClick={editableController.onKeepSubmittedDeck} disabled={isSubmitting}
+          className={deckToolClass(isSubmitting)}
+        >{t("limitedDeck.keepSubmittedDeck")}</button>
+      )}
+    </>
   );
   const desktopDeckControls = responsiveLayout === "desktop" ? (
     <div data-desktop-deck-controls className="flex flex-wrap items-center gap-1">
       {landControls}
       {autoLandsControl}
       {deckStatsControl}
-      {draftLogControl}
-      {exportControl}
+      {deckTools}
       {suggestDeckControl}
       {clearControl}
       {cardDataNotice}
     </div>
-  ) : <>{landControls}{autoLandsControl}{draftLogControl}{exportControl}{clearControl}{cardDataNotice}</>;
+  ) : <>{landControls}{autoLandsControl}{deckTools}{clearControl}{cardDataNotice}</>;
 
   const compactLandControls = landPicker(
     (phoneLayout || tabletLayout) ? pickerLabel : offersNonlands ? t("limitedDeck.cards") : t("limitedDeck.lands"),
@@ -1788,12 +1803,12 @@ function WorkspaceDeckBuilder({
       deckControls={desktopDeckRail
         ? <>{desktopDeckControls}{undoFeedback}{emptyDeckHint}</>
         : desktopDeckControls}
-      compactDeckControls={<>{compactLandControls}{autoLandsControl}{draftLogControl}{exportControl}</>}
+      compactDeckControls={<>{compactLandControls}{autoLandsControl}{deckTools}</>}
       responsiveLayout={responsiveLayout}
       responsiveContext="builder"
       fixedPool={!poolChangesEnabled}
       deckOnlyIds={deckOnlyIds}
-      phoneActions={<div className="flex flex-wrap gap-1 p-2">{suggestDeckControl}{compactLandControls}{autoLandsControl}{draftLogControl}{clearControl}{exportControl}{undoFeedback}{cardDataNotice}</div>}
+      phoneActions={<div className="flex flex-wrap gap-1 p-2">{suggestDeckControl}{compactLandControls}{autoLandsControl}{clearControl}{deckTools}{undoFeedback}{cardDataNotice}</div>}
       phoneDeckBasicIds={basicLandIds}
       phoneDeckSection={phoneDeckSection}
       phoneAnalysis={(
@@ -2214,7 +2229,7 @@ function WorkspaceDeckBuilder({
                   </section>
                 )}
                 <div className="flex flex-wrap gap-1">
-                  {suggestDeckControl}{compactLandControls}{autoLandsControl}{draftLogControl}{clearControl}{exportControl}{undoFeedback}{cardDataNotice}
+                  {suggestDeckControl}{compactLandControls}{autoLandsControl}{clearControl}{deckTools}{undoFeedback}{cardDataNotice}
                 </div>
               </div>
             </section>

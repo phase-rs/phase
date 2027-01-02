@@ -353,7 +353,7 @@
     "stacks": { "rail": "Deck-Übersicht", "otherLands": "Weitere Länder" },
     "filters": {
       "label": "Filter",
-      "search": "Kartennamen suchen",
+      "search": "Namen, Typen und Regeltext durchsuchen",
       "colors": "Farben",
       "types": "Typen",
       "rarities": "Seltenheiten",
@@ -489,6 +489,7 @@
     "basicLand": "Standardland",
     "total": "Gesamt",
     "suggestDeck": "Deck vorschlagen",
+    "keepSubmittedDeck": "Eingereichtes Deck behalten",
     "deckSuggested": "Deck vorgeschlagen",
     "submitDeck": "Deck einreichen",
     "validationTitle": "Das Deck benötigt Aufmerksamkeit",
@@ -754,6 +755,21 @@
     "roomNameHelp": "Wird Spielern angezeigt, die die Lobby durchsuchen.",
     "roomNamePlaceholder": "z. B. Freitagabend-Cube"
   },
+  "sampleHand": {
+    "open": "Probehand",
+    "title": "Starthand testen",
+    "hand": "Probehand",
+    "newHand": "Neue Hand",
+    "mulligan": "Mulligan",
+    "draw": "Karte ziehen",
+    "chooseBottom_one": "Wähle {{count}} Karte, die du unter deine Bibliothek legst.",
+    "chooseBottom_few": "Wähle {{count}} Karten, die du unter deine Bibliothek legst.",
+    "chooseBottom_many": "Wähle {{count}} Karten, die du unter deine Bibliothek legst.",
+    "chooseBottom_other": "Wähle {{count}} Karten, die du unter deine Bibliothek legst.",
+    "bottomCard": "{{name}} unter die Bibliothek legen",
+    "summary": "{{hand}} auf der Hand, {{library}} in der Bibliothek",
+    "unavailable": "Probehände sind derzeit nicht verfügbar."
+  },
   "podPhaseView": {
     "tournamentPairings": "Turnierpaarungen",
     "matchesInProgress": "Laufende Partien",
@@ -932,6 +948,9 @@
     "seatStatus": "{{seat}}: {{status}}"
   },
   "draftLog": {
+    "copyLog": "Protokoll kopieren",
+    "copied": "Kopiert",
+    "saveLog": "Protokoll speichern",
     "openButton": "Draft-Protokoll",
     "title": "Draft-Protokoll",
     "close": "Schließen",

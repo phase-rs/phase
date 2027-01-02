@@ -12,7 +12,7 @@
       "name": "Snow-Covered Wastes",
       "rarity": "cube",
       "set_code": "CUBE",
-      "type_line": "Land"
+      "type_line": "Basic Snow Land"
     },
     {
       "cmc": 0,
@@ -23,7 +23,7 @@
       "name": "Barry's Land",
       "rarity": "cube",
       "set_code": "CUBE",
-      "type_line": "Land — Cloud"
+      "type_line": "Basic Land — Cloud"
     },
     {
       "cmc": 0,

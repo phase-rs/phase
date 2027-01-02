@@ -70,7 +70,7 @@ const persistence = vi.hoisted(() => ({
   drainQuickDraftPersistence: vi.fn(async () => undefined),
   inspectActiveQuickDraftLifecycle: vi.fn<() => Promise<unknown>>(async () => null),
   loadDraftRun: vi.fn<() => Promise<unknown>>(async () => null),
-  saveDraftRun: vi.fn(async (_id: string, _run: DraftRunState) => undefined),
+  replaceDraftRun: vi.fn(async (_id: string, _expected: DraftRunState, _run: DraftRunState) => true),
   loadQuickDraftSession: vi.fn<() => Promise<unknown>>(async () => null),
   persistQuickDraftSnapshot: vi.fn(async () => undefined),
   scheduleQuickDraftPersistence: vi.fn(),

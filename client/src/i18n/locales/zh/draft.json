@@ -276,6 +276,7 @@
     "spellCount_many": "{{count}} 个咒语",
     "spellCount_one": "{{count}} 个咒语",
     "spellCount_other": "{{count}} 个咒语",
+    "keepSubmittedDeck": "保留已提交的套牌",
     "submitDeck": "提交套牌",
     "submitFailed": "无法提交套牌",
     "suggestDeck": "推荐套牌",
@@ -588,6 +589,21 @@
   },
   "scoreBadge": {
     "label": "战绩：{{count}} 胜"
+  },
+  "sampleHand": {
+    "open": "起手模拟",
+    "title": "模拟起手手牌",
+    "hand": "模拟手牌",
+    "newHand": "重新发牌",
+    "mulligan": "再调度",
+    "draw": "抓一张牌",
+    "chooseBottom_one": "选择 {{count}} 张牌置于牌库底。",
+    "chooseBottom_few": "选择 {{count}} 张牌置于牌库底。",
+    "chooseBottom_many": "选择 {{count}} 张牌置于牌库底。",
+    "chooseBottom_other": "选择 {{count}} 张牌置于牌库底。",
+    "bottomCard": "将 {{name}} 置于牌库底",
+    "summary": "手牌 {{hand}} 张，牌库 {{library}} 张",
+    "unavailable": "目前无法模拟手牌。"
   },
   "sealedOpening": {
     "buildDeck": "构筑套牌",
@@ -930,7 +946,7 @@
     },
     "filters": {
       "label": "筛选",
-      "search": "搜索卡牌名称",
+      "search": "搜索名称、类别和规则文字",
       "colors": "颜色",
       "types": "类别",
       "rarities": "稀有度",
@@ -966,6 +982,9 @@
     }
   },
   "draftLog": {
+    "copyLog": "复制记录",
+    "copied": "已复制",
+    "saveLog": "保存记录",
     "openButton": "轮抽记录",
     "title": "轮抽记录",
     "close": "关闭",

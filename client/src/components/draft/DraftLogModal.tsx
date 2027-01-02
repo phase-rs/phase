@@ -13,6 +13,9 @@ import { useTranslation } from "react-i18next";
 
 import type { DraftCardInstance, DraftPlayerView } from "../../adapter/draft-adapter";
 import { useLongPress } from "../../hooks/useLongPress";
+import { copyText } from "../../services/copyText";
+import { formatDraftPickLog } from "../../services/draftPickLogExport";
+import { downloadBlob } from "../../services/fileDownload";
 import { menuButtonClass } from "../menu/buttonStyles";
 import type { CardHoverInfo } from "../card/CardPreview";
 import { HoverCardPreview } from "../card/HoverCardPreview";
@@ -209,6 +212,9 @@ export function DraftLogModal({ view, onClose, returnFocusRef }: DraftLogModalPr
   const [activePreview, setActivePreview] = useState<ActiveCardPreview | null>(null);
   const dismissedTouchRef = useRef<{ event: Event; instanceId: string } | null>(null);
 
+  // The text last copied, so the label resets once another seat's log is shown.
+  const [copiedText, setCopiedText] = useState<string | null>(null);
+
   const dismissPreview = useCallback(() => {
     setActivePreview(null);
   }, []);
@@ -240,6 +246,19 @@ export function DraftLogModal({ view, onClose, returnFocusRef }: DraftLogModalPr
     [seatLogs, selectedSeatIndex],
   );
   const packs = useMemo(() => activeSeatLog?.packs ?? [], [activeSeatLog]);
+  // The export is the log on screen: the selected seat, as far as it is visible.
+  const exportText = useMemo(
+    () => (draftLog && activeSeatLog ? formatDraftPickLog(activeSeatLog, draftLog.cards) : ""),
+    [draftLog, activeSeatLog],
+  );
+  const handleCopy = async () => {
+    setCopiedText((await copyText(exportText)) ? exportText : null);
+  };
+  const handleSave = () => {
+    // A cancelled save dialog rejects; there is nothing to report.
+    downloadBlob("draft-log.txt", new Blob([exportText], { type: "text/plain" }))
+      .catch(() => undefined);
+  };
   const clampedPackIdx = packs.length > 0 ? Math.min(selectedPackIdx, packs.length - 1) : 0;
   const activePack = packs[clampedPackIdx] ?? null;
   const picksInActivePack = activePack?.picks ?? [];
@@ -382,14 +401,34 @@ export function DraftLogModal({ view, onClose, returnFocusRef }: DraftLogModalPr
                     </span>
                   )}
                 </div>
-                <button
-                  ref={closeButtonRef}
-                  type="button"
-                  onClick={onClose}
-                  className={menuButtonClass({ tone: "neutral", size: "sm" })}
-                >
-                  {t("draftLog.close")}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {exportText !== "" && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => { void handleCopy(); }}
+                        className={menuButtonClass({ tone: "neutral", size: "sm" })}
+                      >
+                        {copiedText === exportText ? t("draftLog.copied") : t("draftLog.copyLog")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSave}
+                        className={menuButtonClass({ tone: "neutral", size: "sm" })}
+                      >
+                        {t("draftLog.saveLog")}
+                      </button>
+                    </>
+                  )}
+                  <button
+                    ref={closeButtonRef}
+                    type="button"
+                    onClick={onClose}
+                    className={menuButtonClass({ tone: "neutral", size: "sm" })}
+                  >
+                    {t("draftLog.close")}
+                  </button>
+                </div>
               </div>
 
               {/* Seat switcher (when multiple seats are visible) */}

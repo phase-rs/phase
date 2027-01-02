@@ -5,6 +5,7 @@ import { motion } from "framer-motion";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 
 import {
+  submittedDeckEditable,
   useDraftStore,
   type DraftPackChoice,
   type DraftPickDestination,
@@ -100,6 +101,23 @@ function subscribePickInteraction(listener: () => void): () => void {
   });
 }
 
+/** Reopens the submitted deck, whenever the engine still takes a revision. */
+function EditDeckButton({ pending }: { pending: boolean }) {
+  const { t } = useTranslation("draft");
+  const editable = useDraftStore(submittedDeckEditable);
+  if (!editable) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => useDraftStore.getState().editSubmittedDeck()}
+      disabled={pending}
+      className={menuButtonClass({ tone: "neutral", size: "md", disabled: pending })}
+    >
+      {t("podPhaseView.editDeck")}
+    </button>
+  );
+}
+
 function FormatPicker({
   onLaunch, onEnd, supportsBo3, pending, error, endError,
 }: { onLaunch: () => void; onEnd: () => void; supportsBo3: boolean; pending: boolean; error: string | null; endError: boolean }) {
@@ -174,6 +192,7 @@ function FormatPicker({
             {t("draftLog.openButton")}
           </button>
         )}
+        <EditDeckButton pending={pending} />
         <button
           type="button"
           onClick={onEnd}
@@ -247,6 +266,7 @@ function BetweenMatches({
             {t("draftLog.openButton")}
           </button>
         )}
+        <EditDeckButton pending={pending} />
         <button
           type="button"
           onClick={onEnd}
@@ -472,6 +492,7 @@ export function DraftPage() {
   const pendingPickIntent = useDraftStore((s) => s.pendingPickIntent);
   const interactionGeneration = useDraftStore((s) => s.interactionGeneration);
   const pickInteractionLocked = useDraftStore((s) => s.pickInteractionLocked);
+  const editingSubmittedDeck = useDraftStore((s) => s.submittedDeckEdit !== null);
   const draftCardPreviewMode = usePreferencesStore((s) => s.draftCardPreviewMode);
   const draftDoubleClickConfirmPick = usePreferencesStore((s) => s.draftDoubleClickConfirmPick);
   const reset = useDraftStore((s) => s.reset);
@@ -1004,6 +1025,14 @@ export function DraftPage() {
               onAutoSuggestDeck: (arrange) => useDraftStore.getState().autoSuggestDeck(arrange),
               onAutoSuggestLands: () => useDraftStore.getState().autoSuggestLands(),
               onSubmitDeck: (commanders, companion) => useDraftStore.getState().submitDeck(commanders, companion),
+              // Preselect the companion from the last accepted submission.
+              initialCompanion: draftView.submitted_companion,
+              onKeepSubmittedDeck: editingSubmittedDeck
+                ? () => {
+                    setLaunchError(null);
+                    useDraftStore.getState().discardDeckEdit();
+                  }
+                : undefined,
               onCardHover: setHoveredCard,
             }}
           />

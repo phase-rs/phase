@@ -353,7 +353,7 @@
     "stacks": { "rail": "Deck summary", "otherLands": "Other lands" },
     "filters": {
       "label": "Filters",
-      "search": "Search card names",
+      "search": "Search names, types and rules text",
       "colors": "Colors",
       "types": "Types",
       "rarities": "Rarities",
@@ -489,6 +489,7 @@
     "basicLand": "Basic Land",
     "total": "Total",
     "suggestDeck": "Suggest Deck",
+    "keepSubmittedDeck": "Keep submitted deck",
     "deckSuggested": "Deck suggested",
     "submitDeck": "Submit Deck",
     "validationTitle": "Deck needs attention",
@@ -754,6 +755,21 @@
     "roomNameHelp": "Shown to players browsing the lobby.",
     "roomNamePlaceholder": "e.g. Friday Night Cube"
   },
+  "sampleHand": {
+    "open": "Sample Hand",
+    "title": "Sample opening hand",
+    "hand": "Sample hand",
+    "newHand": "New hand",
+    "mulligan": "Mulligan",
+    "draw": "Draw a card",
+    "chooseBottom_one": "Choose {{count}} card to put on the bottom of your library.",
+    "chooseBottom_few": "Choose {{count}} cards to put on the bottom of your library.",
+    "chooseBottom_many": "Choose {{count}} cards to put on the bottom of your library.",
+    "chooseBottom_other": "Choose {{count}} cards to put on the bottom of your library.",
+    "bottomCard": "Put {{name}} on the bottom",
+    "summary": "{{hand}} in hand, {{library}} in library",
+    "unavailable": "Sample hands are unavailable right now."
+  },
   "podPhaseView": {
     "tournamentPairings": "Tournament Pairings",
     "matchesInProgress": "Matches In Progress",
@@ -932,6 +948,9 @@
     "seatStatus": "{{seat}}: {{status}}"
   },
   "draftLog": {
+    "copyLog": "Copy log",
+    "copied": "Copied",
+    "saveLog": "Save log",
     "openButton": "Draft Log",
     "title": "Draft Log",
     "close": "Close",

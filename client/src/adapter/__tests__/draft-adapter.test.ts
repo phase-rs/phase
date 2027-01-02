@@ -16,6 +16,8 @@ const wasm = vi.hoisted(() => ({
   local_fifo_resolve_llm_pick: vi.fn(),
   local_fifo_suggest_deck: vi.fn(),
   local_fifo_suggest_lands: vi.fn(),
+  project_pool_listing: vi.fn(),
+  card_database_loaded: vi.fn(() => false),
   local_fifo_bot_deck: vi.fn(),
   local_fifo_booster_pack_pool_for_game: vi.fn(),
   submit_deck_for_seat: vi.fn(),
@@ -62,6 +64,31 @@ describe("DraftAdapter engine coordinator", () => {
   beforeEach(async () => {
     await drainDraftEngineOperations();
     vi.clearAllMocks();
+  });
+
+  it("loads the card database a rules-text query searches, and searches without it when it cannot", async () => {
+    vi.stubGlobal("__CARD_DATA_URL__", "test://card-data");
+    const request = (query: string) => ({
+      grouping: "type" as const, order: null, filter: { query, types: [], colors: [], rarities: [] },
+    });
+    const fetchCards = vi.fn(async () => new Response("db"));
+    vi.stubGlobal("fetch", fetchCards);
+    try {
+      const adapter = new DraftAdapter();
+      await adapter.projectPoolListing([], request("  "));
+      expect(fetchCards).not.toHaveBeenCalled();
+
+      await adapter.projectPoolListing([], request("flying"));
+      expect(wasm.load_card_database.mock.invocationCallOrder[0])
+        .toBeLessThan(wasm.project_pool_listing.mock.invocationCallOrder[1]);
+
+      fetchCards.mockRejectedValueOnce(new Error("offline"));
+      await adapter.projectPoolListing([], request("elf"));
+      expect(wasm.load_card_database).toHaveBeenCalledOnce();
+      expect(wasm.project_pool_listing).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("serializes local leases with host-facing public operations", async () => {

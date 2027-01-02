@@ -877,7 +877,7 @@ describe("LimitedDeckBuilder", () => {
     expect(screen.queryByText("Average Mana Cost")).not.toBeInTheDocument();
     const controls = screen.getByRole("button", { name: "Deck Stats" }).closest("[data-desktop-deck-controls]")!;
     expect(Array.from(controls.querySelectorAll("button")).map((button) => button.textContent))
-      .toEqual(["Add Lands", "Deck Stats", "Export", "Clear deck"]);
+      .toEqual(["Add Lands", "Deck Stats", "Export", "Sample Hand", "Clear deck"]);
 
     fireEvent.click(screen.getByRole("button", { name: "Deck Stats" }));
 
@@ -959,7 +959,7 @@ describe("LimitedDeckBuilder", () => {
 
     const deckControls = container.querySelector<HTMLElement>("[data-desktop-deck-controls]")!;
     expect(Array.from(deckControls.querySelectorAll("button")).map((button) => button.textContent))
-      .toEqual(["Add Lands", "Deck Stats", "Export", "Suggest Deck", "Clear deck"]);
+      .toEqual(["Add Lands", "Deck Stats", "Export", "Sample Hand", "Suggest Deck", "Clear deck"]);
     const deckRail = container.querySelector<HTMLElement>("[data-builder-deck-rail]")!;
     const heading = within(deckRail).getByRole("heading", { name: "Deck (1 card)" });
     const deckScroll = deckRail.querySelector("[data-builder-deck-scroll]")!;
@@ -1022,7 +1022,7 @@ describe("LimitedDeckBuilder", () => {
     expect(within(toolbar).getByRole("button", { name: "Group by" })).toBeInTheDocument();
     const deckControls = toolbar.querySelector<HTMLElement>("[data-desktop-deck-controls]")!;
     expect(Array.from(deckControls.querySelectorAll("button")).map((button) => button.textContent))
-      .toEqual(["Add Lands", "Deck Stats", "Export", "Clear deck"]);
+      .toEqual(["Add Lands", "Deck Stats", "Export", "Sample Hand", "Clear deck"]);
     const deckStatus = toolbar.querySelector("[data-deck-status]")!;
     const submit = within(toolbar).getByRole("button", { name: "Submit Deck" });
     expect(deckControls.compareDocumentPosition(deckStatus) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
@@ -6114,7 +6114,7 @@ describe("issue #12343: live Lands dialog, top-level Auto Lands, Deck Stats Sour
 
     const controls = screen.getByRole("button", { name: "Deck Stats" }).closest<HTMLElement>("[data-desktop-deck-controls]")!;
     expect(Array.from(controls.querySelectorAll("button")).map((button) => button.textContent))
-      .toEqual(["Add Lands", "Auto Lands", "Deck Stats", "Export", "Clear deck"]);
+      .toEqual(["Add Lands", "Auto Lands", "Deck Stats", "Export", "Sample Hand", "Clear deck"]);
     fireEvent.click(within(controls).getByRole("button", { name: "Auto Lands" }));
     expect(suggestLands).toHaveBeenCalledOnce();
 

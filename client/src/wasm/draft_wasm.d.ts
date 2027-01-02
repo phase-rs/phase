@@ -441,7 +441,8 @@ export function prepare_bot_deck(bot_seat: number, main_deck_json: string, copy_
  * typed filter); it renders exactly the returned groups, order and counts.
  * Each instance is classified inside draft-core, so wire-delivered groups (of
  * any protocol vintage) are not an input. Stateless — usable by P2P guests
- * without a draft session.
+ * without a draft session. The filter's query searches rules text too once a
+ * card database is loaded.
  */
 export function project_pool_listing(listing_json: string, request_json: string): any;
 
@@ -480,6 +481,12 @@ export function resolve_workspace_policy(request_json: string): any;
  * quiescence. Returns every delta committed, the bots' included.
  */
 export function resume_draft_clock(owner: number, now_ms: bigint): any;
+
+/**
+ * A sample opening hand for a deck under construction
+ * (`draft_core::sample_hand::sample_hand`). Stateless and database-free.
+ */
+export function sample_hand(request_json: string): any;
 
 /**
  * Opt bots and auto-pick in or out of the built-in draft-guide pick
@@ -709,6 +716,7 @@ export interface InitOutput {
     readonly resolve_shared_stack_bot_turns: () => [number, number, number];
     readonly resolve_workspace_policy: (a: number, b: number) => [number, number, number];
     readonly resume_draft_clock: (a: number, b: bigint) => [number, number, number];
+    readonly sample_hand: (a: number, b: number) => [number, number, number];
     readonly set_draft_pick_enhancements: (a: number) => void;
     readonly set_seat_connected: (a: number, b: number) => [number, number, number];
     readonly shared_stack_forced_decision: (a: number) => [number, number, number];

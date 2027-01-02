@@ -387,7 +387,7 @@
     },
     "filters": {
       "label": "フィルター",
-      "search": "カード名を検索",
+      "search": "カード名・タイプ・ルール文を検索",
       "colors": "色",
       "types": "タイプ",
       "rarities": "レアリティ",
@@ -523,6 +523,7 @@
     "basicLand": "基本土地",
     "total": "合計",
     "suggestDeck": "デッキを提案",
+    "keepSubmittedDeck": "提出済みのデッキを使う",
     "deckSuggested": "デッキを提案しました",
     "submitDeck": "デッキを提出",
     "validationTitle": "デッキを確認してください",
@@ -788,6 +789,21 @@
     "roomNameHelp": "ロビーを閲覧するプレイヤーに表示されます。",
     "roomNamePlaceholder": "例: 金曜夜のキューブ"
   },
+  "sampleHand": {
+    "open": "サンプル手札",
+    "title": "サンプル初手",
+    "hand": "サンプル手札",
+    "newHand": "新しい手札",
+    "mulligan": "マリガン",
+    "draw": "カードを1枚引く",
+    "chooseBottom_one": "ライブラリーの一番下に置くカードを{{count}}枚選んでください。",
+    "chooseBottom_few": "ライブラリーの一番下に置くカードを{{count}}枚選んでください。",
+    "chooseBottom_many": "ライブラリーの一番下に置くカードを{{count}}枚選んでください。",
+    "chooseBottom_other": "ライブラリーの一番下に置くカードを{{count}}枚選んでください。",
+    "bottomCard": "{{name}}を一番下に置く",
+    "summary": "手札{{hand}}枚、ライブラリー{{library}}枚",
+    "unavailable": "サンプル手札は現在利用できません。"
+  },
   "podPhaseView": {
     "tournamentPairings": "大会の組み合わせ",
     "matchesInProgress": "進行中の対戦",
@@ -966,6 +982,9 @@
     "seatStatus": "{{seat}}：{{status}}"
   },
   "draftLog": {
+    "copyLog": "記録をコピー",
+    "copied": "コピーしました",
+    "saveLog": "記録を保存",
     "openButton": "ドラフトログ",
     "title": "ドラフトログ",
     "close": "閉じる",
