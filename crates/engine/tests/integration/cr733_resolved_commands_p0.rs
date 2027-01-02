@@ -168,6 +168,15 @@ fn authority_matrix() -> Value {
             "derivability": "DisplayOnly notes of what brought each player closer to a loss since the last check, for the end screen. No rule reads them. Written where a life loss settles and where commander damage is credited. A gain first notes an already unsafe life total if nothing has noted it this window, so a later hit does not get credit. A check empties the notes if the game continues; the terminal check retains them. The viewer projection clears them on its clone.",
             "rebuild_entry": "crate::game::game_record::note_life_loss"
         }));
+    // The compressed P0 snapshot also predates the journals kept for an older recording's check.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "emptied_journals",
+            "classification": "provenance_sink",
+            "reason": "Resolved-rules journals a turn boundary emptied, kept only while ReplayPlayer checks one step of an older recording. They are copies of the recording sink itself, no rule reads them, and they are never serialized, so they must never receive a command family."
+        }));
     matrix["fields"]
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")
