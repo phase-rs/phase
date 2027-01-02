@@ -495,6 +495,10 @@ None.
 ## CI Failures
 None.
 <!-- Replace with the unresolved CI failure and its evidence. -->
+
+## Process effort
+None reported.
+<!-- Copy /engine-implementer's Final Report item 14: minutes and dispatches per kind, design rounds, input and output tokens per kind when your harness reports them. -->
 ```
 
 **Labels classify behavior; they do not grant authority.** The upstream workflows and maintainer apply type labels (`bug`, `enhancement`, `feature`, `test`, or `refactor`), `needs-maintainer` for operational attention, and the existing `quality` label only after manual evidence review. Fork PRs must not pass `--label` to `gh pr create`. No label waives artifact or architecture scope gates.
