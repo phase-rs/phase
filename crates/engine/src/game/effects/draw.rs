@@ -961,8 +961,8 @@ pub(crate) fn plan_simultaneous_draw(
     plan_coordinated_draw(state, seats)
 }
 
-/// CR 121.2a + CR 608.2e: Settle all drawers' counts before the first card
-/// moves. The dealer reads the appropriate library for each scheduled draw.
+/// CR 608.2h: Settle the eligible draw counts before the first card moves.
+/// The dealer reads the appropriate library for each scheduled draw.
 pub(super) fn plan_coordinated_draw(
     state: &GameState,
     seats: &[(crate::types::player::PlayerId, ResolvedAbility)],
