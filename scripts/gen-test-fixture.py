@@ -102,6 +102,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "mages' contest",
     "moku, meandering drummer",
     "momentary blink",
+    "obelisk of undoing",
     "obscura confluence",
     "optimus prime, inspiring leader",
     "orcish captain",

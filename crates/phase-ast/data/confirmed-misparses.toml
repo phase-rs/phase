@@ -1134,7 +1134,6 @@ face = [
   { key = "oath of scholars", class = "target_wrong", clauses = ["At the beginning of each player's upkeep, that player chooses target player who has more cards in hand than they do and is their opponent."] },
   { key = "oathsworn knight", class = "condition_wrong", clauses = ["If damage would be dealt to this creature while it has a +1/+1 counter on it, prevent that damage and remove a +1/+1 counter from it."] },
   { key = "ob nixilis, the adversary", class = "cost_wrong", clauses = ["Casualty X."] },
-  { key = "obelisk of undoing", class = "dropped_qualifier", clauses = ["{6}, {T}: Return target permanent you both own and control to your hand."] },
   { key = "obosh, the preypiercer", class = "dropped_qualifier", clauses = ["If a source you control with an odd mana value would deal damage to a permanent or player, it deals double that damage to that permanent or player instead."] },
   { key = "obsidian charmaw", class = "dropped_qualifier", clauses = ["This spell costs {1} less to cast for each land your opponents control that could produce {C}."] },
   { key = "oddly uneven", class = "dropped_qualifier", clauses = ["Destroy each creature with an odd number of words in its name.", "Destroy each creature with an even number of words in its name."] },

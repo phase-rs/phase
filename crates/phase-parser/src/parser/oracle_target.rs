@@ -10758,15 +10758,18 @@ fn parse_ownership_or_controller_suffix(
 ) -> usize {
     let own_ctrl = text.trim_start();
     let own_ctrl_offset = text.len() - own_ctrl.len();
-    if tag::<_, _, OracleError<'_>>("you own and control")
+    // CR 108.3 + CR 110.2: ownership and control are independent restrictions.
+    // CR 109.5: "you" supplies the player for both, with or without "both".
+    if let Ok((rest, _)) = (tag("you "), opt(tag("both ")), |i| {
+        parse_word_bounded(i, "own and control")
+    })
         .parse(own_ctrl)
-        .is_ok()
     {
         *controller = Some(ControllerRef::You);
         properties.push(FilterProp::Owned {
             controller: ControllerRef::You,
         });
-        return own_ctrl_offset + "you own and control".len();
+        return text.len() - rest.len();
     }
     // CR 108.3 + CR 102.2 + CR 102.3: "you own but don't control" — ownership
     // without control (Jon Irenicus, Shattered One; Coveted Falcon). The
@@ -20647,6 +20650,104 @@ mod tests {
                         },
                     ])
             )
+        );
+    }
+
+    #[test]
+    fn own_and_control_suffix_consumes_only_the_complete_conjunction() {
+        // SHAPE: preserve the destination, list separator, or sentence boundary.
+        for (text, tail) in [
+            (" you both own and control to your hand.", " to your hand."),
+            (" you both own and control, all auras", ", all auras"),
+            (" you own and control.", "."),
+        ] {
+            let mut properties = Vec::new();
+            let mut controller = None;
+            let consumed = parse_ownership_or_controller_suffix(
+                text,
+                &mut properties,
+                &mut controller,
+                &mut ParseContext::default(),
+            );
+            assert_eq!(&text[consumed..], tail);
+            // CR 110.2 + CR 109.5: both independent restrictions refer to "you".
+            assert_eq!(controller, Some(ControllerRef::You));
+            assert_eq!(
+                properties,
+                [FilterProp::Owned {
+                    controller: ControllerRef::You
+                }]
+            );
+        }
+
+        // Truncated grammar input must not partially bind either restriction.
+        let mut properties = vec![FilterProp::Another];
+        let mut controller = Some(ControllerRef::Opponent);
+        let consumed = parse_ownership_or_controller_suffix(
+            " you both own",
+            &mut properties,
+            &mut controller,
+            &mut ParseContext::default(),
+        );
+        assert_eq!(consumed, 0);
+        assert_eq!(properties, [FilterProp::Another]);
+        assert_eq!(controller, Some(ControllerRef::Opponent));
+    }
+
+    #[test]
+    fn obelisk_of_undoing_targets_a_permanent_you_both_own_and_control() {
+        let card = crate::parser::oracle::parse_oracle_text(
+            "{6}, {T}: Return target permanent you both own and control to your hand.",
+            "Obelisk of Undoing",
+            &[],
+            &[],
+            &[],
+        );
+        // SHAPE — CR 115.1c + CR 608.2c: "and" joins restrictions on one target.
+        let [ability] = card.abilities.as_slice() else {
+            panic!("expected one activated ability")
+        };
+        assert_eq!(ability.kind, AbilityKind::Activated);
+        let Effect::Bounce {
+            target: TargetFilter::Typed(typed),
+            selection: crate::types::ability::BounceSelection::Targeted,
+            ..
+        } = &*ability.effect
+        else {
+            panic!("expected a targeted bounce, got {:?}", ability.effect)
+        };
+        assert_eq!(typed.type_filters, [TypeFilter::Permanent]);
+        assert_eq!(typed.controller, Some(ControllerRef::You));
+        assert_eq!(
+            typed.properties,
+            [FilterProp::Owned {
+                controller: ControllerRef::You
+            }]
+        );
+        assert!(ability.sub_ability.is_none());
+    }
+
+    #[test]
+    fn remove_enchantments_first_set_requires_both_ownership_and_control() {
+        let card = crate::parser::oracle::parse_oracle_text(
+            "Return to your hand all enchantments you both own and control, all Auras you own attached to permanents you control, and all Auras you own attached to attacking creatures your opponents control. Then destroy all other enchantments you control, all other Auras attached to permanents you control, and all other Auras attached to attacking creatures your opponents control.",
+            "Remove Enchantments", &[], &["Instant".into()], &[],
+        );
+        // SHAPE — CR 109.2 + CR 115.10a: the first set is a nontargeted population.
+        let Effect::BounceAll {
+            target: TargetFilter::Typed(typed),
+            ..
+        } = &*card.abilities[0].effect
+        else {
+            panic!("expected a mass bounce, got {:?}", card.abilities[0].effect)
+        };
+        assert_eq!(typed.type_filters, [TypeFilter::Enchantment]);
+        assert_eq!(typed.controller, Some(ControllerRef::You));
+        assert_eq!(
+            typed.properties,
+            [FilterProp::Owned {
+                controller: ControllerRef::You
+            }]
         );
     }
 
