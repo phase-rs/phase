@@ -1886,7 +1886,7 @@ fn strip(value: &mut serde_json::Value, tag: &str, fields: &[&str]) -> usize {
 }
 
 const VOTE_FIELDS: &[&str] = &["voter_scope", "candidate_filter", "withdrawn_candidates"];
-const OPEN_VOTE_REFUSAL: &str = "legacy open vote snapshot";
+const OPEN_VOTE_REFUSAL: &str = "RESTORE_INCOMPATIBLE_OPEN_VOTE: legacy open vote snapshot";
 
 /// Expropriate's voting is over and P1's money ballot is being carried out.
 fn open_ballot_board() -> GameRunner {

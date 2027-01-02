@@ -96,16 +96,13 @@ fn untargeted_battlefield_pool(
 
 /// CR 400.3 + CR 112.1: the moves that return `targets` to `destination`. An object
 /// on the battlefield or in a graveyard can be returned. A spell on the stack
-/// or a card explicitly targeted in exile can be returned to hand.
+/// can be returned to hand.
 fn return_requests(
     state: &GameState,
     source_id: ObjectId,
     targets: Vec<ObjectId>,
-    target_filter: &TargetFilter,
     destination: Zone,
 ) -> Vec<ZoneMoveRequest> {
-    let returns_from_exile =
-        destination == Zone::Hand && target_filter.population_zones().contains(&Zone::Exile);
     targets
         .into_iter()
         .filter_map(|obj_id| {
@@ -114,9 +111,7 @@ fn return_requests(
                 return None;
             }
             let current_zone = state.objects.get(&obj_id).map(|o| o.zone);
-            let move_dest = if matches!(current_zone, Some(Zone::Battlefield | Zone::Graveyard))
-                || (returns_from_exile && current_zone == Some(Zone::Exile))
-            {
+            let move_dest = if matches!(current_zone, Some(Zone::Battlefield | Zone::Graveyard)) {
                 Some(destination)
             } else if current_zone == Some(Zone::Stack) && destination == Zone::Hand {
                 stack::stack_spell_casting_variant(state, obj_id)
@@ -264,7 +259,7 @@ fn return_slot_requests(state: &GameState, slot: &ResolvedAbility) -> Option<Vec
                 TargetRef::Player(_) => None,
             })
             .collect();
-        return_requests(state, slot.source_id, targets, target, Zone::Hand)
+        return_requests(state, slot.source_id, targets, Zone::Hand)
             .into_iter()
             .map(|request| {
                 // CR 608.2c: the controller performs the return. A saved ChangeZone
@@ -648,13 +643,7 @@ pub fn resolve(
     // approved as a group before it reaches this resolver
     // (`prepare_joined_return_run`). A batch that pauses returns before
     // `EffectResolved`.
-    let reqs = return_requests(
-        state,
-        ability.source_id,
-        targets,
-        target_filter,
-        destination,
-    );
+    let reqs = return_requests(state, ability.source_id, targets, destination);
 
     if !reqs.is_empty() {
         match zone_pipeline::move_objects_simultaneously(state, reqs, events) {

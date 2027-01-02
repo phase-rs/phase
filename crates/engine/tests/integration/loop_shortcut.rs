@@ -4981,9 +4981,10 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
     // 152: + `ChooseDrawStepOrder`, which carries no `DecisionTemplate`.
     // 153: + `EntryBlockingAttackerChoice { player, object_id, valid_attackers }`, which
     // carries no `DecisionTemplate` (zero matches in its body).
+    // 154: + `AuctionBid`, which carries no `DecisionTemplate`.
     assert_eq!(
-        total, 153,
-        "`WaitingFor` has 153 variants at this tip, read off the `syn` parse. This number is \
+        total, 154,
+        "`WaitingFor` has 154 variants at this tip, read off the `syn` parse. This number is \
          pinned so a variant REMOVED is as visible as one added; if you added a variant and it \
          carries no `DecisionTemplate`, update this number. A wildly different count means the \
          reader lost its anchor, and every assertion below would then be measuring an empty enum"
@@ -6106,8 +6107,9 @@ fn a_wire_proposal_without_a_proved_capacity_fails_the_load() {
     .expect_err("an omitted capacity proves nothing and must fail the load")
     .to_string();
     assert!(
-        omitted.contains("deliverable_capacity"),
-        "the rejection must name the field, got: {omitted}"
+        omitted.contains("RESTORE_INCOMPATIBLE_SHORTCUT_CAPACITY")
+            && omitted.contains("deliverable_capacity"),
+        "the rejection must name the field and an earlier version's save, got: {omitted}"
     );
 
     let zero = serde_json::from_value::<engine::types::game_state::PersistedGameState>(
@@ -6116,7 +6118,8 @@ fn a_wire_proposal_without_a_proved_capacity_fails_the_load() {
     .expect_err("a stated zero capacity proves no count and must fail the load")
     .to_string();
     assert!(
-        zero.contains("deliverable_capacity"),
+        zero.contains("deliverable_capacity")
+            && !engine::types::game_state::is_incompatible_save_refusal(&zero),
         "the rejection must name the field, got: {zero}"
     );
 

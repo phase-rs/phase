@@ -38,15 +38,14 @@
 
 use crate::game::players;
 use crate::types::ability::{
-    ContinuousModification, DelayedTriggerCondition, DelayedTriggerKind, Duration, Effect,
-    EffectError, EffectKind, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
-    TokenAttackDestination,
+    DelayedTriggerCondition, DelayedTriggerKind, Duration, Effect, EffectError, EffectKind,
+    QuantityExpr, ResolvedAbility, TargetFilter, TargetRef, TokenAttackDestination,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{DelayedTrigger, GameState};
 use crate::types::keywords::Keyword;
 use crate::types::phase::Phase;
-use crate::types::statics::{RequiredDefender, StaticMode};
+use crate::types::token_spec::{RequiredTokenAttack, TokenAttackDefender};
 
 /// CR 702.141a: Resolve a card's Encore ability — for each opponent of the
 /// activating player, create a haste-bearing token copy of the exiled source
@@ -89,20 +88,15 @@ pub fn resolve(
         // CR 702.141a + CR 508.1d: each token created for this opponent "attacks
         // that opponent this turn if able." Bind a `MustAttackDefender` requirement
         // to the freshly-created token(s) for the rest of the turn.
+        // CR 611.2: snapshot the specific opponent at resolution.
+        let requirement = RequiredTokenAttack {
+            defender: TokenAttackDefender::Named(opponent),
+            duration: Duration::UntilEndOfTurn,
+            source_id: ability.source_id,
+            controller: ability.controller,
+        };
         for token_id in state.last_created_token_ids.clone() {
-            state.add_transient_continuous_effect(
-                ability.source_id,
-                ability.controller,
-                Duration::UntilEndOfTurn,
-                TargetFilter::SpecificObject { id: token_id },
-                vec![ContinuousModification::AddStaticMode {
-                    // CR 611.2: snapshot the specific opponent at resolution.
-                    mode: StaticMode::MustAttackDefender {
-                        defender: RequiredDefender::Fixed { player: opponent },
-                    },
-                }],
-                None,
-            );
+            super::token::install_required_attack(state, token_id, Some(&requirement));
             created.push(token_id);
         }
     }

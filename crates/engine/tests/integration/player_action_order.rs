@@ -17,7 +17,8 @@ use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::replay::{
-    ReplayHeader, ReplayLog, REPLAY_FORMAT_VERSION, STACK_EXIT_EXILE_FORMAT_VERSION,
+    ReplayHeader, ReplayLog, LIFE_AUCTION_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
+    STACK_EXIT_EXILE_FORMAT_VERSION,
 };
 use engine::types::zones::Zone;
 
@@ -404,6 +405,7 @@ fn timetwister_replay_preserves_the_recorded_order() {
     let (runner, spell, commander) = timetwister_commander_board();
     for (version, before_answer, final_hand) in [
         (STACK_EXIT_EXILE_FORMAT_VERSION, 7, 7),
+        (LIFE_AUCTION_FORMAT_VERSION, 7, 7),
         (REPLAY_FORMAT_VERSION, 0, 14),
     ] {
         let mut log = ReplayLog::new(ReplayHeader {

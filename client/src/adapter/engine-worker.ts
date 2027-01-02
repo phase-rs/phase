@@ -61,6 +61,7 @@ import init, {
   project_seat_view,
   export_game_state_json,
   clear_game_state,
+  is_multiplayer_mode,
   set_multiplayer_mode,
   estimate_bracket_for_deck,
   deck_signals_for_deck,
@@ -89,6 +90,7 @@ import {
   type AiActionProposal,
   type GameAction,
   type GameEvent,
+  restoreGameStateInline,
   resumeLocalGameInline,
   runLocalMutationInline,
   type LocalMutationRequest,
@@ -108,6 +110,7 @@ import type {
 } from "./generated/interaction";
 import type { BracketDeckRequest, BracketEstimateRequest } from "../types/bracketEstimate";
 import { classifyInitFailure, type InitFailure } from "./init-envelope";
+import { callLocalRestore, EngineRestoreRefusal, isIncompatibleSaveRefusal } from "./restore-refusal";
 import { ENGINE_QUERIES, runEngineQuery, type EngineQueryName } from "./engine-queries";
 import { StateCodecRuntime } from "./state-codec-runtime";
 
@@ -257,6 +260,8 @@ type EngineResponse =
       message: string;
       bracketViolation?: true;
       engineOccupied?: true;
+      restoreIncompatible?: true;
+      restoreRefused?: true;
       actionRejection?: ActionRejection;
     };
 
@@ -886,8 +891,12 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
 
       case "restoreState": {
-        if (msg.source === "external") import_game_state(msg.stateJson);
-        else restore_game_state(msg.stateJson);
+        restoreGameStateInline(
+          msg.source,
+          () => restore_game_state(msg.stateJson),
+          () => import_game_state(msg.stateJson),
+          clear_game_state,
+        );
         result(msg.id, null);
         break;
       }
@@ -902,11 +911,12 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
 
       case "resumeLocalGame": {
         result(msg.id, resumeLocalGameInline(
-          () => restore_game_state(msg.stateJson!),
-          () => resume_restored_game_state() as RestoredStackAutomationPresentation,
+          () => callLocalRestore(() => restore_game_state(msg.stateJson!)),
+          () => callLocalRestore(() => resume_restored_game_state()) as RestoredStackAutomationPresentation,
           (position) => readLocalSnapshot(msg.viewerId, position),
           () => eligible_local_checkpoints(msg.checkpoints) as number[],
           (position) => capture_local_checkpoint(position) as LocalCaptureWire,
+          () => { if (!is_multiplayer_mode()) clear_game_state(); },
           msg.recovery && {
             intent: msg.recovery, hasTrustedState: msg.stateJson !== null,
             position: () => local_game_position() as LocalGamePosition | null,
@@ -969,7 +979,8 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
           ));
           break;
         }
-        clear_game_state();
+        // Only a host's release may clear a hosted game, and it turns the flag off first.
+        if (!is_multiplayer_mode()) clear_game_state();
         result(msg.id, null);
         break;
       }
@@ -1107,6 +1118,14 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
     }
   } catch (err) {
+    if (isIncompatibleSaveRefusal(err)) {
+      respond({ type: "error", id: msg.id, message: err.message, restoreIncompatible: true });
+      return;
+    }
+    if (err instanceof EngineRestoreRefusal) {
+      respond({ type: "error", id: msg.id, message: err.message, restoreRefused: true });
+      return;
+    }
     error(msg.id, err instanceof Error ? err.message : String(err));
   }
 };

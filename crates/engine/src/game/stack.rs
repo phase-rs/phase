@@ -5,9 +5,8 @@ use crate::game::period_batch::{apply_slice_settling, with_tally};
 use crate::types::ability::{
     cost_paid_object_snapshot_ids_eq, AbilityKind, ContinuousEffectOnset, ContinuousModification,
     CopyCountStatus, DetachedRemainder, Duration, Effect, EffectKind, IllegalTargetsDisposition,
-    InstructionJoin, KeywordAction, PlayerFilter, QuantityExpr, ReplacementPurpose,
-    ResolvedAbility, SiblingCondition, SpellContext, SpellStackToGraveyardReplacement,
-    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef,
+    InstructionJoin, KeywordAction, PlayerFilter, QuantityExpr, ResolvedAbility, SiblingCondition,
+    SpellContext, SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef,
     TargetSelectionMode, TriggerCondition, TriggerDefinitionRef,
 };
 use crate::types::card_type::CoreType;
@@ -21,7 +20,6 @@ use crate::types::game_state::{
     StackPaidSnapshot, TargetSelectionSlot, TriggerSourceContext, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TriggerFiring};
-use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::resolution::ResolutionFrame;
 use crate::types::resolved_commands::{
@@ -238,6 +236,15 @@ pub(super) fn abandon_active_resolution_carrier(
             state.liminal_entries.clear();
             state.pending_liminal_entry_resume = None;
         }
+    }
+    // CR 800.4a: so does the rest of the token event those tokens belong to, with the
+    // projection of the token that asked, which has not entered (CR 614.12a).
+    if super::effects::counters::parked_token_event_delivery_is_ready(state) {
+        let _ = state
+            .take_active_counter_additions()
+            .expect("the checked token event delivery is the active frame");
+        state.liminal_entries.clear();
+        state.pending_liminal_entry_resume = None;
     }
     // CR 800.4a: so does the copy-token instruction whose token asked the abandoned
     // as-enters question (CR 614.12a).
@@ -1402,7 +1409,6 @@ fn deliver_resolved_spell_off_stack(
     spell_id: ObjectId,
     spell_controller: PlayerId,
     dest: Zone,
-    ability: Option<&ResolvedAbility>,
     events: &mut Vec<GameEvent>,
 ) -> ZoneMoveTerminalResult {
     let stack_exile_link_source = stack_exile_linked_source(state, spell_id);
@@ -1414,25 +1420,6 @@ fn deliver_resolved_spell_off_stack(
         .objects
         .get(&spell_id)
         .and_then(|o| o.exile_from_stack_rider.clone());
-    // CR 702.27a + CR 616.1: paid buyback applies to the final move of a
-    // resolving spell and competes with other redirects of that move.
-    if dest == Zone::Graveyard && ability.is_some_and(|a| a.context.additional_cost_paid) {
-        if let Some(spell) = state.objects.get_mut(&spell_id).filter(|spell| {
-            // allow-raw-authority: Buyback has no KeywordKind. Read the resolving spell's keywords.
-            spell
-                .keywords
-                .iter()
-                .any(|keyword| matches!(keyword, Keyword::Buyback(_)))
-        }) {
-            let mut buyback = super::casting_costs::spell_graveyard_replacement_def(
-                SpellStackToGraveyardReplacement::Hand,
-            );
-            buyback.source_object = Some(spell_id);
-            buyback.purpose = Some(ReplacementPurpose::PaidBuyback);
-            buyback.description = Some("Buyback: return it to its owner's hand instead".into());
-            spell.install_resolution_replacement(buyback);
-        }
-    }
     let req = ZoneMoveRequest::spell_resolution_default(spell_id, dest);
     let result = zone_pipeline::move_object_with_terminal(state, req, &[], events);
     if matches!(
@@ -1845,6 +1832,24 @@ pub(crate) fn is_spell_copy(state: &GameState, entry: &StackEntry) -> bool {
             .is_some_and(|object| !object.is_represented_by_a_card())
 }
 
+/// CR 109.5 + CR 800.4a: when a controller leaves, their control effect
+/// can end mid-resolution. Keep the recorded controller for substitute
+/// choices if no matching resolution is available.
+pub(crate) fn live_resolving_controller(
+    state: &GameState,
+    source_id: ObjectId,
+    recorded: PlayerId,
+) -> PlayerId {
+    if super::players::is_alive(state, recorded) {
+        return recorded;
+    }
+    state
+        .resolving_stack_entry
+        .as_ref()
+        .filter(|entry| entry.source_id == source_id)
+        .map_or(recorded, |entry| resolving_object_controller(state, entry))
+}
+
 /// CR 109.4 + CR 113.8 + CR 400.7 + CR 608.2h + CR 608.2m + CR 613.1b: the
 /// controller of the object a resolution carrier (`state.resolving_stack_entry`)
 /// records, read now — for a decision the object owes after its resolution began
@@ -2250,28 +2255,9 @@ pub(crate) fn bind_resolving_ability_referents(
         }
     }
 
-    // CR 109.4 + CR 115.10a/b (issue #6505): "Target opponent exiles a creature
-    // they control and their graveyard" (Strategic Betrayal). The spell targets
-    // ONLY the opponent (CR 115.1a); that opponent then CHOOSES a creature they
-    // control and exiles their graveyard — so a `ScopedPlayer`-scoped move-object
-    // filter must resolve its acting/choosing player against the resolved single
-    // player target, not the caster. Sibling of the DamageDealt/AttackersDeclared
-    // scoped-player stamp above: bind `scoped_player` from the ability's lone
-    // `TargetRef::Player` before the change_zone choosers run at resolution.
-    if ability.scoped_player.is_none() {
-        let single_player_target = ability
-            .targets
-            .iter()
-            .filter(|target| matches!(target, TargetRef::Player(_)))
-            .count()
-            == 1;
-        if single_player_target
-            && crate::game::effects::ability_uses_relative_controller_scoped(ability)
-        {
-            let actor = ability.target_player();
-            ability.set_scoped_player_recursive(actor);
-        }
-    }
+    let slots = mode_player_slots(ability);
+    ability.clear_scoped_player_target_slot_recursive();
+    bind_lone_player_targets(ability, &mut slots.into_iter());
 
     // CR 608.2c: Re-stamp ParentTarget anaphora from the stack entry's trigger
     // event at resolution time (Stationed/VehicleCrewed/Saddled/attack batches).
@@ -2289,6 +2275,79 @@ pub(crate) fn bind_resolving_ability_referents(
             event_ref,
             super::triggers::EventContextSeedTiming::ResolutionFallback,
         );
+    }
+}
+
+/// CR 700.2 + CR 601.2c: the declared slot of the first player each chosen mode
+/// announced, in the order the modes hang below one another. A chain without modes
+/// is one entry.
+fn mode_player_slots(root: &ResolvedAbility) -> Vec<Option<usize>> {
+    std::iter::successors(Some(root), |node| node.sub_ability.as_deref())
+        .enumerate()
+        .filter(|(depth, node)| *depth == 0 || effects::crosses_modal_boundary(node))
+        .map(|(_, node)| crate::game::ability_utils::declared_player_slot_of(root, node))
+        .collect()
+}
+
+/// The last `sub_ability` node before the next chosen mode, or of the chain.
+fn last_node_of_mode(ability: &mut ResolvedAbility) -> &mut ResolvedAbility {
+    let mut node = ability;
+    while node
+        .sub_ability
+        .as_ref()
+        .is_some_and(|sub| !crate::game::effects::crosses_modal_boundary(sub))
+    {
+        node = node
+            .sub_ability
+            .as_deref_mut()
+            .expect("the loop condition found it");
+    }
+    node
+}
+
+/// CR 109.4 + CR 115.10a + CR 608.2d (issue #6505): "Target opponent exiles a creature
+/// they control and their graveyard" (Strategic Betrayal). The spell targets
+/// ONLY the opponent (CR 115.1a); that opponent then CHOOSES a creature they
+/// control and exiles their graveyard — so a `ScopedPlayer`-scoped move-object
+/// filter must resolve its acting/choosing player against the resolved single
+/// player target, not the caster. Sibling of the DamageDealt/AttackersDeclared
+/// scoped-player stamp in [`bind_resolving_ability_referents`]: bind
+/// `scoped_player` from the lone `TargetRef::Player` before the change_zone
+/// choosers run at resolution.
+///
+/// CR 700.2: each chosen mode is its own instruction with its own targets, so
+/// "their" in one mode never names another mode's player (Donnie & April,
+/// Adorkable Duo). `build_chained_resolved` hangs a mode below the previous one;
+/// it is detached here while the previous one is bound.
+///
+/// `slots` holds each mode's [`mode_player_slots`] entry, this mode's first; the
+/// bound nodes keep it, so a player who became an illegal target is recognized by
+/// that slot's own verdict (CR 608.2b).
+fn bind_lone_player_targets(
+    ability: &mut ResolvedAbility,
+    slots: &mut impl Iterator<Item = Option<usize>>,
+) {
+    let slot = slots.next().flatten();
+    let next_mode = last_node_of_mode(ability).sub_ability.take();
+
+    if ability.scoped_player.is_none() {
+        let single_player_target = ability
+            .targets
+            .iter()
+            .filter(|target| matches!(target, TargetRef::Player(_)))
+            .count()
+            == 1;
+        if single_player_target
+            && crate::game::effects::ability_uses_relative_controller_scoped(ability)
+        {
+            let actor = ability.target_player();
+            ability.set_target_bound_player_recursive(actor, slot);
+        }
+    }
+
+    if let Some(mut next_mode) = next_mode {
+        bind_lone_player_targets(&mut next_mode, slots);
+        last_node_of_mode(ability).sub_ability = Some(next_mode);
     }
 }
 
@@ -2548,6 +2607,7 @@ pub(crate) fn stack_exit_exile_applies(state: &GameState, object_id: ObjectId, t
 fn resolved_spell_destination(
     state: &GameState,
     entry_id: ObjectId,
+    ability: Option<&ResolvedAbility>,
     casting_variant: CastingVariant,
     arming: OnResolutionArming,
 ) -> Zone {
@@ -2577,6 +2637,21 @@ fn resolved_spell_destination(
     } else if is_permanent_spell(state, entry_id) {
         // CR 608.3: Permanent spells enter the battlefield.
         Zone::Battlefield
+    } else if ability.is_some_and(|ability| ability.context.additional_cost_paid)
+        && state.objects.get(&entry_id).is_some_and(|object| {
+            // allow-raw-authority: buyback keeps reading the announced spell's keyword list.
+            object
+                .keywords
+                .iter()
+                .any(|keyword| matches!(keyword, crate::types::keywords::Keyword::Buyback(_)))
+        })
+        && !casting_variant.replaces_stack_to_graveyard_with_exile()
+        && !super::casting::aftermath_spell_cast_from_graveyard(state, entry_id)
+    {
+        // CR 702.27a + CR 614.1a: preserve buyback's resolution destination.
+        // Casts that already take precedence over buyback propose a graveyard
+        // move so the exile replacement can apply.
+        Zone::Hand
     } else {
         // CR 608.2n: Non-permanent spells are put into owner's graveyard.
         Zone::Graveyard
@@ -2854,18 +2929,12 @@ pub(super) fn finish_deferred_spell_resolution(
         state.resolving_stack_outcome = Some(StackReportDebt::Instructions { entry: owed.spell });
         return DeferredFinalPart::Parked;
     };
-    let dest = resolved_spell_destination(state, entry.id, casting_variant, arming);
+    let dest =
+        resolved_spell_destination(state, entry.id, ability.as_ref(), casting_variant, arming);
     // `spell_awaiting_final_part` admits only a spell still on the stack, so
     // the inline path's stack-residency guard holds here by construction.
     let start = events.len();
-    match deliver_resolved_spell_off_stack(
-        state,
-        entry.id,
-        entry.controller,
-        dest,
-        ability.as_ref(),
-        events,
-    ) {
+    match deliver_resolved_spell_off_stack(state, entry.id, entry.controller, dest, events) {
         ZoneMoveTerminalResult::Completed(_) => {
             finish_spell_stack_exit(state, entry.id, casting_variant, events);
             let owed = take_final_part(state, entry.id);
@@ -3643,7 +3712,13 @@ fn finish_stack_resolution(
             }
         )
     {
-        let dest = resolved_spell_destination(state, entry.id, casting_variant, arming);
+        let dest = resolved_spell_destination(
+            state,
+            entry.id,
+            ability.as_deref(),
+            casting_variant,
+            arming,
+        );
         if dest == Zone::Battlefield {
             // CR 707.10f + CR 608.3f: A copy of a permanent spell becomes a token
             // permanent AS it resolves onto the battlefield — BEFORE the ETB
@@ -4184,7 +4259,6 @@ fn finish_stack_resolution(
                     entry.id,
                     entry.controller,
                     dest,
-                    ability.as_deref(),
                     events,
                 ) {
                     ZoneMoveTerminalResult::Completed(_) => {}
@@ -6046,6 +6120,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         controller: _,
         original_controller,
         scoped_player,
+        scoped_player_target_slot,
         kind,
         sub_ability,
         else_ability,
@@ -6076,6 +6151,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         forward_result,
         unless_pay,
         distribution,
+        distribution_order: _,
         distribute,
         player_scope,
         starting_with,
@@ -6085,6 +6161,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         cost_paid_objects,
         effect_context_object,
         amassed_army_object,
+        sacrificed_object,
         ability_index,
         may_trigger_origin,
         target_selection_mode,
@@ -6128,6 +6205,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         && trigger_definition_ref.is_none()
         && original_controller.is_none()
         && scoped_player.is_none()
+        && scoped_player_target_slot.is_none()
         && matches!(kind, AbilityKind::Spell | AbilityKind::Database)
         && sub_ability.is_none()
         && else_ability.is_none()
@@ -6184,6 +6262,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         && cost_paid_objects.is_empty()
         && effect_context_object.is_none()
         && amassed_army_object.is_none()
+        && sacrificed_object.is_none()
         && ability_index.is_none()
         && may_trigger_origin.is_none()
         && *target_selection_mode == TargetSelectionMode::Chosen
@@ -6320,6 +6399,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         controller: _,
         original_controller: _,
         scoped_player,
+        scoped_player_target_slot,
         kind,
         sub_ability,
         else_ability,
@@ -6350,6 +6430,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         forward_result,
         unless_pay,
         distribution,
+        distribution_order: _,
         distribute,
         player_scope,
         starting_with,
@@ -6359,6 +6440,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         cost_paid_objects,
         effect_context_object,
         amassed_army_object,
+        sacrificed_object,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode,
@@ -6396,6 +6478,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         && reads_return_result.is_none()
         && cast_occurrence.is_none()
         && scoped_player.is_none()
+        && scoped_player_target_slot.is_none()
         && matches!(kind, AbilityKind::Spell | AbilityKind::Database)
         && sub_ability.is_none()
         && else_ability.is_none()
@@ -6437,6 +6520,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         && cost_paid_objects.is_empty()
         && effect_context_object.is_none()
         && amassed_army_object.is_none()
+        && sacrificed_object.is_none()
         && *target_selection_mode == TargetSelectionMode::Chosen
         && target_chooser.is_none()
         && chosen_players.is_empty()
@@ -6573,6 +6657,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         controller: _,
         original_controller: _,
         scoped_player,
+        scoped_player_target_slot,
         kind,
         sub_ability,
         else_ability,
@@ -6603,6 +6688,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         forward_result,
         unless_pay,
         distribution,
+        distribution_order: _,
         distribute,
         player_scope,
         starting_with,
@@ -6612,6 +6698,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         cost_paid_objects,
         effect_context_object,
         amassed_army_object,
+        sacrificed_object,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode,
@@ -6654,6 +6741,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         && reads_return_result.is_none()
         && cast_occurrence.is_none()
         && scoped_player.is_none()
+        && scoped_player_target_slot.is_none()
         && matches!(kind, AbilityKind::Spell | AbilityKind::Database)
         && sub_ability.is_none()
         && else_ability.is_none()
@@ -6695,6 +6783,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         && cost_paid_objects.is_empty()
         && effect_context_object.is_none()
         && amassed_army_object.is_none()
+        && sacrificed_object.is_none()
         && *target_selection_mode == TargetSelectionMode::Chosen
         && target_chooser.is_none()
         && chosen_players.is_empty()
@@ -7050,6 +7139,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         controller: a_controller,
         original_controller: _,
         scoped_player: a_scoped_player,
+        scoped_player_target_slot: a_scoped_player_target_slot,
         kind: a_kind,
         sub_ability: a_sub_ability,
         else_ability: a_else_ability,
@@ -7091,6 +7181,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         forward_result: a_forward_result,
         unless_pay: a_unless_pay,
         distribution: a_distribution,
+        distribution_order: a_distribution_order,
         distribute: a_distribute,
         player_scope: a_player_scope,
         starting_with: a_starting_with,
@@ -7100,6 +7191,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         cost_paid_objects: a_cost_paid_objects,
         effect_context_object: a_effect_context_object,
         amassed_army_object: a_amassed_army_object,
+        sacrificed_object: a_sacrificed_object,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode: a_target_selection_mode,
@@ -7153,6 +7245,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         controller: b_controller,
         original_controller: _,
         scoped_player: b_scoped_player,
+        scoped_player_target_slot: b_scoped_player_target_slot,
         kind: b_kind,
         sub_ability: b_sub_ability,
         else_ability: b_else_ability,
@@ -7194,6 +7287,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         forward_result: b_forward_result,
         unless_pay: b_unless_pay,
         distribution: b_distribution,
+        distribution_order: b_distribution_order,
         distribute: b_distribute,
         player_scope: b_player_scope,
         starting_with: b_starting_with,
@@ -7203,6 +7297,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         cost_paid_objects: b_cost_paid_objects,
         effect_context_object: b_effect_context_object,
         amassed_army_object: b_amassed_army_object,
+        sacrificed_object: b_sacrificed_object,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode: b_target_selection_mode,
@@ -7286,6 +7381,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         && a_declared_player_target_slots == b_declared_player_target_slots
         && a_controller == b_controller
         && a_scoped_player == b_scoped_player
+        && a_scoped_player_target_slot == b_scoped_player_target_slot
         && a_kind == b_kind
         && match (a_sub_ability, b_sub_ability) {
             (None, None) => true,
@@ -7322,6 +7418,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         && a_forward_result == b_forward_result
         && a_unless_pay == b_unless_pay
         && a_distribution == b_distribution
+        && a_distribution_order == b_distribution_order
         && a_distribute == b_distribute
         && a_player_scope == b_player_scope
         && a_starting_with == b_starting_with
@@ -7339,6 +7436,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         && cost_paid_object_snapshot_ids_eq(a_cost_paid_objects, b_cost_paid_objects)
         && a_effect_context_object == b_effect_context_object
         && a_amassed_army_object == b_amassed_army_object
+        && a_sacrificed_object == b_sacrificed_object
         && a_target_selection_mode == b_target_selection_mode
         && a_target_chooser == b_target_chooser
         && a_chosen_players == b_chosen_players
@@ -7479,7 +7577,7 @@ fn execute_effect(
     ) {
         return;
     }
-    // Use resolve_ability_chain to support SubAbility/Execute chaining
+    let _fresh_damage = super::game_record::FreshStackDamage::enter(state, ability.source_id);
     let _ = effects::resolve_ability_chain(state, ability, events, 0);
 }
 
@@ -7883,7 +7981,7 @@ mod tests {
         PendingCast, StackPaidSnapshot, WaitingFor,
     };
     use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TriggerFiring};
-    use crate::types::keywords::Keyword;
+    use crate::types::keywords::{BuybackCost, Keyword};
     use crate::types::mana::ManaCost;
     use crate::types::phase::Phase;
     use crate::types::player::PlayerId;
@@ -11915,8 +12013,6 @@ mod tests {
     /// a `Keyword::Buyback` on the game object. `buyback_paid` controls
     /// `ability.context.additional_cost_paid`. Returns the spell's object id.
     fn push_buyback_spell(state: &mut GameState, buyback_paid: bool) -> ObjectId {
-        use crate::types::keywords::{BuybackCost, Keyword};
-        use crate::types::mana::ManaCost;
         let spell_id = create_object(
             state,
             CardId(300),
@@ -12328,6 +12424,7 @@ mod tests {
         /// A bare Insect Token effect: 1/1 green Insect, Fixed count.
         fn insect_token_effect() -> Effect {
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Insect".to_string(),
                 power: PtValue::Fixed(1),
@@ -14688,6 +14785,7 @@ mod tests {
         #[test]
         fn spec_emits_only_etb_pair_field_exclusions() {
             let base = TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),

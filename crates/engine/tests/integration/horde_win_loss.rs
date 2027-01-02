@@ -403,6 +403,7 @@ fn phased_out_creature_does_not_keep_horde_alive() {
     let ability = ResolvedAbility::new(
         Effect::PhaseOut {
             target: TargetFilter::SpecificObject { id: zombie },
+            scope: engine::types::ability::EffectScope::Single,
         },
         vec![TargetRef::Object(zombie)],
         ripple,

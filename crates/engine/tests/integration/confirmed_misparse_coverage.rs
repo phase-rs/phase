@@ -1583,6 +1583,17 @@ fn assert_released_census_row_retired(key: &str, class: MisparseClass) {
     assert_eq!(stamped_export(&marked, committed), raw, "{key}");
 }
 
+#[test]
+fn chaos_mutation_census_row_is_retired() {
+    assert_released_census_row_retired("chaos mutation", MisparseClass::WrongZone);
+}
+
+/// Runtime witnesses live in `rain_of_riches_mana_source_ordinal.rs`.
+#[test]
+fn rain_of_riches_census_row_is_retired() {
+    assert_released_census_row_retired("rain of riches", MisparseClass::DroppedQualifier);
+}
+
 /// Runtime witnesses live in `census_release_counter_cards.rs`.
 #[test]
 fn counter_card_census_rows_are_retired() {
@@ -1642,6 +1653,119 @@ fn cost_card_census_rows_are_retired() {
     ] {
         assert_released_census_row_retired(key, class);
     }
+}
+
+/// Runtime witnesses live in `census_release_damage_cards_c.rs`.
+#[test]
+fn damage_card_c_census_rows_are_retired() {
+    for (key, class) in [
+        ("manticore of the gauntlet", MisparseClass::TargetWrong),
+        ("spirit en-kor", MisparseClass::WrongDuration),
+        ("vine snare", MisparseClass::TargetWrong),
+        ("wall of souls", MisparseClass::TargetWrong),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `census_release_damage_cards_b.rs`.
+#[test]
+fn damage_card_b_census_rows_are_retired() {
+    for (key, class) in [
+        ("festival of the guildpact", MisparseClass::WrongCount),
+        ("fireblade artist", MisparseClass::TargetWrong),
+        ("flames of the raze-boar", MisparseClass::WrongPlayer),
+        ("frilled deathspitter", MisparseClass::TargetWrong),
+        ("hakka, whispering raven", MisparseClass::WrongObject),
+        ("ill-gotten inheritance", MisparseClass::TargetWrong),
+        ("jeska and kamahl", MisparseClass::TargetWrong),
+        ("lancers en-kor", MisparseClass::WrongDuration),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `census_release_damage_cards_a.rs`.
+#[test]
+fn damage_card_a_census_rows_are_retired() {
+    for (key, class) in [
+        ("angel of suffering", MisparseClass::MissingEffect),
+        ("arm with aether", MisparseClass::TriggerWrong),
+        ("black widow, intel expert", MisparseClass::TriggerWrong),
+        ("blind fury", MisparseClass::MissingEffect),
+        ("caldera breaker", MisparseClass::WrongPlayer),
+        ("cinder seer", MisparseClass::DroppedQualifier),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `memory_jar_delayed_end_step.rs`.
+#[test]
+fn jar_census_rows_are_retired() {
+    for key in [
+        "memory jar",
+        "magus of the jar",
+        "bottled cloister",
+        "moonring mirror",
+    ] {
+        assert_released_census_row_retired(key, MisparseClass::DroppedQualifier);
+    }
+}
+
+/// Runtime witnesses live in `face_a_dilemma.rs`, `dilemma_real_cards.rs`,
+/// `dilemma_history_readers.rs`, `prototype_resolution_cast.rs`, and
+/// `tell_me_what_you_see_etb.rs`.
+#[test]
+fn dilemma_card_census_rows_are_retired() {
+    for key in [
+        "captain benjamin sisko",
+        "elim garak, simple tailor",
+        "gabriel lorca, mirror menace",
+        "jett reno, problem solver",
+        "melkotian adjudicator",
+        "obsidian order operative",
+        "seven of nine",
+        "tell me what you see",
+        "the caretaker",
+    ] {
+        assert_released_census_row_retired(key, MisparseClass::Other);
+    }
+}
+
+/// Runtime witnesses live in `census_release_massacre_girl.rs`.
+#[test]
+fn massacre_girl_census_row_is_retired() {
+    assert_released_census_row_retired("massacre girl", MisparseClass::WrongDuration);
+}
+
+/// Runtime witnesses live in `census_release_energy_damage.rs`.
+#[test]
+fn energy_damage_card_census_rows_are_retired() {
+    for (key, class) in [
+        ("galvanic discharge", MisparseClass::WrongObject),
+        ("harnessed lightning", MisparseClass::TargetWrong),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `bramblewood_paragon_entry_types.rs`.
+#[test]
+fn enters_with_counter_lord_census_rows_are_retired() {
+    for key in [
+        "bloodspore thrinax",
+        "bramblewood paragon",
+        "oona's blackguard",
+    ] {
+        assert_released_census_row_retired(key, MisparseClass::WrongObject);
+    }
+}
+
+/// Runtime witnesses live in `energy_paid_for_each.rs`.
+#[test]
+fn die_young_census_row_is_retired() {
+    assert_released_census_row_retired("die young", MisparseClass::TargetWrong);
 }
 
 /// The one `[−X]` cost of the fixture face `key`.

@@ -297,6 +297,7 @@ fn redact_paid_cast_cleanup_authority(waiting_for: &mut WaitingFor) {
         | WaitingFor::ChooseAnnouncingOpponent { .. }
         | WaitingFor::ClashCardPlacement { .. }
         | WaitingFor::PhysicalContest { .. }
+        | WaitingFor::AuctionBid { .. }
         | WaitingFor::VoteChoice { .. }
         | WaitingFor::SeparatePilesChooseOpponent { .. }
         | WaitingFor::SeparatePilesPartition { .. }
@@ -2012,6 +2013,7 @@ pub(super) fn begin_foreign_library_look_boundary(
         | GameAction::ChooseStartingPlayer { .. }
         | GameAction::ChooseDrawStepPlayer { .. }
         | GameAction::ChooseOption { .. }
+        | GameAction::SubmitBid { .. }
         | GameAction::SubmitVoteCandidate { .. }
         | GameAction::SubmitSpellbookDraft { .. }
         | GameAction::SubmitPilePartition { .. }
@@ -2230,6 +2232,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered.game_record = Default::default();
     // No viewer receives the running count; a finished game's record holds the best of it.
     filtered.damage_tally = Default::default();
+    // Running loss notes are private; recorded departures are public.
+    filtered.loss_notes = Default::default();
     filtered.settled_discards_this_way = None;
     filtered.spell_cast_reversal = None;
     filtered.activation_reversal = None;
@@ -2830,6 +2834,12 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             );
         }
     }
+    // CR 106.3 + CR 400.2: a pool names the sources of its mana too.
+    for player in filtered.players.iter_mut() {
+        for source in player.mana_pool.sources_mut() {
+            redact_payment_source_snapshots(std::slice::from_mut(source), &hidden_zone_change_ids);
+        }
+    }
     // CR 400.2 + CR 402.3: stack trigger events retain independent LKI records.
     // Apply the same hidden-object decision used by the zone-change journal
     // before either the state or its derived stack context reaches a client.
@@ -2931,6 +2941,19 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .union(&face_down_observed_ids)
         .copied()
         .collect();
+    // CR 400.2 + CR 406.3a: a form choice made during a resolution comes before the
+    // card is turned face up or shown, and it can be cancelled. Its costs would
+    // identify a card this viewer can't see, so everyone but the submitter still
+    // sees ordinary priority.
+    let hidden_card_chooser =
+        crate::game::casting::resolution_owned_election_permission(state, &state.waiting_for)
+            .filter(|(card, _)| hidden_identity_ids.contains(card))
+            .and_then(|_| state.waiting_for.acting_player());
+    if let Some(player) = hidden_card_chooser {
+        if viewer != Some(turn_control::authorized_submitter_for_player(state, player)) {
+            filtered.waiting_for = WaitingFor::Priority { player };
+        }
+    }
     // CR 708.5: mask the printed card_id carried by a face-down or hidden spell's stack entry.
     for entry in filtered
         .stack
@@ -6549,7 +6572,7 @@ fn redact_ability_triggered_causes(event: &mut GameEvent, hidden_ids: &HashSet<O
 }
 
 /// CR 601.2h + CR 106.3 + CR 400.2 (and, for the linked-exile vector, CR 406.3 + CR 406.3a +
-/// CR 607.2a): a spell's payment snapshots name the source of each mana spent, as that source existed when the mana was paid. The cast object stays public,
+/// CR 607.2a): a spell's payment snapshots name the source of each mana spent, as that source was when it made the mana. The cast object stays public,
 /// but a source that has since moved into a zone the viewer cannot see is a hidden card: its
 /// entry keeps `source_id` and its slot (vector length and order are payment facts), and
 /// only its last-known identity (`lki`) is blanked. Entries naming a visible source are
@@ -6808,6 +6831,7 @@ fn redact_pending_cast_payment(
     selection_is_private: &impl Fn(ObjectId) -> bool,
 ) {
     redact_ability_payment(&mut pending.ability, hidden_ids);
+    pending.unpaid_spell_costs.clear();
     pending.linked_exile.clear();
     pending.prepaid_finalization = None;
     // CR 400.2 + CR 402.3: a hand card held for a deferred exile cost stays
@@ -7600,6 +7624,8 @@ fn redact_spell_cast_record(record: &mut crate::types::game_state::SpellCastReco
         spell_object_id,
         // An id-only link kept as-is; stable-id tracking is out of scope.
         prepared_copy_source: _,
+        // Type lines with no id or name, public when the mana was made.
+        mana_source_types: _,
     } = record;
     *name = HIDDEN_CARD_NAME.to_string();
     *spell_object_id = None;
@@ -7976,20 +8002,24 @@ fn redact_hidden_library_event(event: &mut GameEvent, hidden_library: &HashSet<O
     }
 }
 
-/// CR 400.2 + CR 401.2: a resolved ability's `effect_context_object` (the "that
-/// card" referent) pairs its object id with that card's last-known identity.
+/// CR 400.2 + CR 401.2: Effect and sacrifice snapshots pair an object id
+/// with the card's last-known identity.
 /// When the object is a hidden library occurrence, a viewer copy drops the
 /// snapshot, across the whole sub/else chain. The rules state keeps it.
 fn redact_hidden_library_ability(
     ability: &mut crate::types::ability::ResolvedAbility,
     hidden_library: &HashSet<ObjectId>,
 ) {
-    if ability
-        .effect_context_object
-        .as_ref()
-        .is_some_and(|snapshot| hidden_library.contains(&snapshot.object_id))
-    {
-        ability.effect_context_object = None;
+    for slot in [
+        &mut ability.effect_context_object,
+        &mut ability.sacrificed_object,
+    ] {
+        if slot
+            .as_ref()
+            .is_some_and(|snapshot| hidden_library.contains(&snapshot.object_id))
+        {
+            *slot = None;
+        }
     }
     for (_, child) in ability.child_links_mut() {
         redact_hidden_library_ability(child, hidden_library);
@@ -10744,6 +10774,7 @@ mod tests {
                     purpose: Default::default(),
                     outside_game_subset: None,
                     suspended_vote: None,
+                    suspended_auction: None,
                 }),
             ),
             (
@@ -11925,6 +11956,7 @@ mod tests {
             origin_zone: crate::types::zones::Zone::Hand,
             additional_cost_flow: None,
             deferred_required_additional_cost: None,
+            unpaid_spell_costs: Default::default(),
             additional_cost_queue: Vec::new(),
             additional_cost_prompt: None,
             paying_additional_cost: None,
@@ -12416,6 +12448,7 @@ mod tests {
         state.liminal_entries.insert(
             entry_ref,
             crate::types::game_state::LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: crate::types::game_state::LiminalEntrant::Token(
@@ -15756,6 +15789,7 @@ mod tests {
         state.liminal_entries.insert(
             ObjectId(900),
             LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: LiminalEntrant::Token(TokenProjection::materialize(
@@ -20815,8 +20849,9 @@ mod tests {
     /// CR 400.2 + CR 401.2: an `EffectResolved` subject naming a hidden library
     /// occurrence is dropped from the viewer copy of the event stream and of
     /// every projected event carrier, and a ResolvedAbility's library
-    /// `effect_context_object` is dropped from the projection; a battlefield
-    /// subject is untouched in both. The authoritative state keeps all of it.
+    /// `effect_context_object` and `sacrificed_object` are dropped from the
+    /// projection; a battlefield subject is untouched in both. The authoritative
+    /// state keeps all of it.
     #[test]
     fn hidden_library_identity_is_dropped_from_viewer_event_and_ability_carriers() {
         use crate::types::game_state::StackEntry;
@@ -20860,6 +20895,7 @@ mod tests {
                 object,
                 object.snapshot_public_characteristics(),
             ));
+            ability.sacrificed_object = ability.effect_context_object.clone();
             ability
         };
         for (id, object, event) in [
@@ -20973,7 +21009,8 @@ mod tests {
                         trigger_event,
                         ..
                     } => (
-                        ability.effect_context_object.as_ref().map(|s| s.object_id),
+                        [&ability.effect_context_object, &ability.sacrificed_object]
+                            .map(|slot| slot.as_ref().map(|s| s.object_id)),
                         trigger_event.clone(),
                     ),
                     _ => unreachable!(),
@@ -20982,8 +21019,8 @@ mod tests {
             assert_eq!(
                 carried,
                 vec![
-                    (None, Some(stripped(&library_event))),
-                    (Some(permanent), Some(permanent_event.clone())),
+                    ([None; 2], Some(stripped(&library_event))),
+                    ([Some(permanent); 2], Some(permanent_event.clone())),
                 ],
                 "stack carriers, viewer {viewer:?}"
             );
@@ -22059,6 +22096,7 @@ mod tests {
             optional: false,
             decline_runs_continuation: false,
             cardinality: ObjectSelectionCardinality::AnyNumber,
+            purpose: crate::types::game_state::RevealChoicePurpose::SelectCardsToReveal,
             pending_mana_ability: None,
         };
 
