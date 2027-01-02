@@ -23858,6 +23858,7 @@ fn holds_unbound_opponent_restriction(value: &serde_json::Value, installed: bool
 /// CR 702.16i + CR 109.5: earlier versions stored "protection from each of your opponents"
 /// (Figure of Fable) as a grant that follows the permanent's controller. Binds each to the
 /// opponents of the player whose ability granted it, as it is bound when it is created.
+/// A payment's recovery state is decoded through the same path, so it is bound there.
 fn bind_restored_protection_from_opponents(state: &mut GameState) {
     let bound: Vec<_> = state
         .transient_continuous_effects
@@ -23881,13 +23882,6 @@ fn bind_restored_protection_from_opponents(state: &mut GameState) {
             effect.modifications = modifications;
             state.layers_dirty.mark_full();
         }
-    }
-    if let Some(checkpoint) = state
-        .payment_transaction
-        .as_deref_mut()
-        .and_then(|transaction| transaction.recovered.as_deref_mut())
-    {
-        bind_restored_protection_from_opponents(&mut checkpoint.state);
     }
 }
 
@@ -23921,8 +23915,9 @@ fn is_teammate(state: &GameState, player: PlayerId, other: PlayerId) -> bool {
 
 /// CR 700.3: whether an open separation into piles ("an opponent separates", "each opponent
 /// separates") has asked, or will ask, a teammate of the player who chooses the piles. On every
-/// printed card that player controls the spell or ability. A player with nothing to separate
-/// loses nothing by having been asked.
+/// printed card with those words that player controls the spell or ability; where an opponent
+/// chooses instead (Choose Your Demise), its controller separates. A player with nothing to
+/// separate loses nothing by having been asked.
 fn restored_piles_include_teammate(state: &GameState) -> bool {
     let answered = |you: PlayerId, pile: &PileResult| {
         !(pile.pile_a.is_empty() && pile.pile_b.is_empty()) && is_teammate(state, you, pile.subject)

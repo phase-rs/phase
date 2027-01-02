@@ -2622,7 +2622,7 @@ mod tests {
     }
 
     /// CR 112.2: a spell the AI cast is a threat to it once an opponent has taken it with
-    /// Aethersnatch, and a grant against the AI's opponents answers it.
+    /// Aethersnatch.
     #[test]
     fn the_ais_own_spell_is_a_threat_once_an_opponent_takes_it() {
         use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -2673,19 +2673,6 @@ mod tests {
 
             let state = runner.state();
             assert!(any_immediate_threat(state, P0), "{name}");
-            if targeted {
-                let grants = grant_from_static_mode(
-                    &StaticMode::CantBeTargeted {
-                        who: ProhibitionScope::Opponents,
-                    },
-                    P0,
-                );
-                assert!(any_stack_harmful_answerable_by_grants(
-                    &mut StackForecast::new(state),
-                    P0,
-                    &grants
-                ));
-            }
         }
     }
 

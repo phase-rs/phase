@@ -989,6 +989,8 @@ fn restored_restrictions_on_unnamed_opponents_are_refused_in_a_team_game() {
             .from_oracle_text_with_keywords(&["Flashback"], "Draw a card.\nFlashback {2}{U} (You may cast this card from your graveyard for its flashback cost. Then exile it.)")
             .id();
         let mut runner = scenario.build();
+        // The archenemy has the first turn.
+        pass_priority_to(&mut runner, P0);
         runner.cast(spell).commit();
         if resolved {
             resolve_top_through_priority(&mut runner);
@@ -1209,8 +1211,13 @@ fn answer(runner: &mut GameRunner) {
             pile_a: eligible.iter().copied().collect(),
         },
         WaitingFor::SeparatePilesChoice { .. } => GameAction::ChoosePile { pile: PileSide::A },
+        // Seize the Spotlight: fortune. Capital Punishment: death.
         WaitingFor::VoteChoice { options, .. } => GameAction::ChooseOption {
-            choice: options[0].clone(),
+            choice: options
+                .iter()
+                .find(|option| *option == "fortune")
+                .unwrap_or(&options[0])
+                .clone(),
         },
         other => panic!("unexpected prompt {other:?}"),
     };
@@ -1271,13 +1278,30 @@ fn a_restored_make_an_example_that_asks_a_teammate_is_refused() {
     }
 }
 
-/// CR 102.3: "Each opponent chooses ..." — v0.153.0 asked a teammate too, and Seize the Spotlight
-/// then takes a creature from whoever chose fame.
+/// A card whose owner may mill instead of drawing, so a draw stops the game at a prompt.
+fn stinkweed_imp(scenario: &mut GameScenario, player: PlayerId) {
+    scenario.with_library_top(player, &["Forest"; 20]);
+    scenario
+        .add_creature_to_graveyard(player, "Stinkweed Imp", 1, 2)
+        .from_oracle_text_with_keywords(&["Flying", "Dredge"], "Flying\nWhenever this creature deals combat damage to a creature, destroy that creature.\nDredge 5 (If you would draw a card, you may mill five cards instead. If you do, return this card from your graveyard to your hand.)");
+}
+
+/// Whether Seize the Spotlight is being carried out: a player is asked to dredge.
+fn may_dredge(runner: &GameRunner) -> bool {
+    runner.state().resolving_stack_entry.is_some()
+        && matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        )
+}
+
+/// CR 102.3: "Each opponent chooses ..." — v0.153.0 asked a teammate too. Seize the Spotlight then
+/// pays its controller for the teammate's choice.
 #[test]
 fn a_restored_seize_the_spotlight_that_asks_a_teammate_is_refused() {
     let mut scenario = free_for_all();
-    for player in [P1, P1, P2, P2, P3, P3] {
-        scenario.add_vanilla(player, 2, 2);
+    for player in [P0, P1, P2, P3] {
+        stinkweed_imp(&mut scenario, player);
     }
     let spell = scenario
         .add_spell_to_hand_from_oracle(P0, "Seize the Spotlight", false, SEIZE_THE_SPOTLIGHT)
@@ -1293,11 +1317,7 @@ fn a_restored_seize_the_spotlight_that_asks_a_teammate_is_refused() {
         answer(&mut runner);
     }
     assert_eq!(voters, vec![P1, P2, P3]);
-    // P0 is choosing whose creature to take.
-    assert!(!matches!(
-        runner.state().waiting_for,
-        WaitingFor::Priority { .. }
-    ));
+    assert!(may_dredge(&runner));
     for format in team_formats() {
         assert_refused(released_team_game(runner.state(), &format));
     }
@@ -1334,6 +1354,9 @@ fn a_game_saved_now_loads_during_each_opponents_choices() {
         for player in [P0, P0, P1, P1, P2, P2, P3, P3] {
             scenario.add_vanilla(player, 2, 2);
         }
+        for player in [P0, P1, P2, P3] {
+            stinkweed_imp(&mut scenario, player);
+        }
         let spell = scenario
             .add_spell_to_hand_from_oracle(P0, name, false, oracle)
             .id();
@@ -1359,5 +1382,8 @@ fn a_game_saved_now_loads_during_each_opponents_choices() {
             answer(&mut runner);
         }
         assert_eq!(seen, asked, "{name}, taken {taken}");
+        if name == "Seize the Spotlight" {
+            assert!(may_dredge(&runner), "taken {taken}");
+        }
     }
 }
