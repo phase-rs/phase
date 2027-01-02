@@ -187,13 +187,13 @@ fn unstoppable_plan_untaps_after_deferred_end_step_entry() {
 
     let mut runner = scenario.build();
 
-    // Two retention handlers force a ReplacementChoice while entering End step.
-    for (n, color) in [(1u64, ManaColor::Green), (2, ManaColor::Blue)] {
+    // Two recoloring handlers force a ReplacementChoice while entering End step.
+    for (n, becomes) in [(1u64, ManaType::Colorless), (2, ManaType::Black)] {
         let source = engine::game::zones::create_object(
             runner.state_mut(),
             engine::types::identifiers::CardId(100 + n),
             P0,
-            format!("Retention {n}"),
+            format!("Recolorer {n}"),
             Zone::Battlefield,
         );
         runner
@@ -204,8 +204,8 @@ fn unstoppable_plan_untaps_after_deferred_end_step_entry() {
             .static_definitions
             .push(
                 StaticDefinition::new(StaticMode::StepEndUnspentMana {
-                    filter: Some(color),
-                    action: engine::types::mana::StepEndManaAction::Retain,
+                    filter: None,
+                    action: engine::types::mana::StepEndManaAction::Transform(becomes),
                 })
                 .affected(TargetFilter::Controller),
             );
@@ -230,7 +230,7 @@ fn unstoppable_plan_untaps_after_deferred_end_step_entry() {
         vec![],
     ));
 
-    // Leave postcombat main — entering End step pauses on mana retention choice.
+    // Leave postcombat main — entering End step pauses on the mana choice.
     runner
         .act(GameAction::PassPriority)
         .expect("P0 pass from postcombat main");
@@ -243,7 +243,7 @@ fn unstoppable_plan_untaps_after_deferred_end_step_entry() {
             runner.state().waiting_for,
             EngineWaitingFor::ReplacementChoice { .. }
         ),
-        "expected mana-retention choice entering end step, got {:?}",
+        "expected a mana choice entering end step, got {:?}",
         runner.state().waiting_for
     );
     assert_eq!(
@@ -254,7 +254,7 @@ fn unstoppable_plan_untaps_after_deferred_end_step_entry() {
 
     runner
         .act(GameAction::ChooseReplacement { index: 0 })
-        .expect("choose first retention handler");
+        .expect("choose the first handler");
 
     assert_eq!(
         runner.state().phase,

@@ -7511,7 +7511,8 @@ fn materialize_fixed_shortcut(
 /// CR 733.2a: the `∞` display of a delivered take, read from the take's own before/after pair —
 /// the proposal's marked axes, the tapped members of every class the take minted, and the objects
 /// whose beneficial counters it grew past `relieved`, what the certificate relieves over the
-/// stretches the take performed. Cleared as the step ends (`turns`).
+/// stretches the take performed. Cleared as the step ends, its `Mana` axes sooner if an
+/// instruction empties the pool (`turns`).
 fn write_unbounded_display(
     state: &mut GameState,
     before: &GameState,

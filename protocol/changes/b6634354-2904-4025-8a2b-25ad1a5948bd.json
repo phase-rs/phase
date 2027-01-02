@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Effect::LoseUnspentMana and the cause on a pending empty-mana-pool event"
+}

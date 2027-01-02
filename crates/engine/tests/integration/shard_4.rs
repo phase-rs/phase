@@ -391,6 +391,7 @@ mod loot_anomaly_positive_power;
 mod lose_control_this_turn_delayed_trigger;
 mod lose_hexproof_family;
 mod lose_life_and_conjugated_player_action;
+mod lose_unspent_mana;
 mod loses_game_look_back_9814;
 mod loses_this_ability_removal;
 mod loss_reason_exemptions;

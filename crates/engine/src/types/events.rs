@@ -1841,8 +1841,8 @@ pub enum GameEvent {
         trigger_state: ManaAbilityTriggerState,
     },
     /// CR 500.5 + CR 703.4q: A single mana unit was emptied from a player's
-    /// pool during the step-end empty event after the CR 616.1 replacement
-    /// pipeline resolved. `source_id` is the unit's original producer
+    /// pool during an unspent-mana loss (a step or phase end, or an instruction)
+    /// after the CR 616.1 replacement pipeline resolved. `source_id` is the unit's original producer
     /// (mirrors `ManaAdded::source_id`).
     ManaPoolEmptied {
         player_id: PlayerId,
@@ -1867,8 +1867,8 @@ pub enum GameEvent {
         amount: u32,
     },
     /// CR 614.1a + CR 703.4q: A `Transform(_)` step-end mana handler (Horizon
-    /// Stone, Kruphix, Omnath, Ozai) recolored a unit in place during the
-    /// step-end empty event. The unit stays in the pool with its new color.
+    /// Stone, Kruphix, Omnath, Ozai) recolored a unit in place during an
+    /// unspent-mana loss (a step or phase end, or an instruction). The unit stays in the pool with its new color.
     ManaRecolored {
         player_id: PlayerId,
         from: ManaType,

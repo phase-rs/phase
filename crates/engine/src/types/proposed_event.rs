@@ -375,6 +375,18 @@ impl DrawEventStage {
     }
 }
 
+/// CR 106.4: why a player's mana pool empties. The cause decides which statics
+/// apply: "don't lose unspent mana as steps and phases end" (Upwelling) names only
+/// the first, while "if you would lose unspent mana" (Horizon Stone) names none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ManaLossCause {
+    /// CR 500.5 + CR 703.4q: the turn-based action as a step or phase ends.
+    #[default]
+    StepOrPhaseEnd,
+    /// CR 608.2c: a resolving instruction ("loses all unspent mana").
+    Effect,
+}
+
 /// CR 614.16: provenance of a counter placement for "if an effect would put
 /// one or more counters" replacement effects. A placement is eligible when its
 /// cause is [`CounterCause::ResolvingEffect`] (the effect of a resolving spell
@@ -1278,17 +1290,20 @@ pub enum ProposedEvent {
         #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
         applied: HashSet<AppliedReplacementKey>,
     },
-    /// CR 703.4q + CR 614.1a + CR 616.1: A player's step-end "empty unspent
-    /// mana" event. Each entry in `units` describes one `ManaUnit` in the
-    /// affected player's pool and its tentative disposition. Step-end mana
-    /// handlers (Upwelling, Horizon Stone, Kruphix, Omnath, …) are
-    /// replacement effects that flip a unit's disposition from `Drop` to
-    /// `Keep` (CR 614.6) or `Recolor(_)` (CR 614.1a) when their filter
-    /// matches.
+    /// CR 106.4 + CR 614.1a + CR 616.1: One player's loss of unspent mana. `cause`
+    /// names why the pool empties: a step or phase ending (CR 500.5 + CR 703.4q)
+    /// or a resolving instruction (CR 608.2c). Each entry in `units` describes one `ManaUnit` in the
+    /// affected player's pool and its tentative disposition. "That mana becomes
+    /// ... instead" (Horizon Stone, Kruphix, Omnath, Locus of All, Ozai) is a
+    /// replacement effect: it flips a matching unit from `Drop` to `Recolor(_)`
+    /// (CR 614.1a). "You don't lose unspent mana" (Upwelling, Omnath, Locus of
+    /// Mana) is not (CR 101.2 + CR 614.17): the unit starts as `Keep`, so no
+    /// replacement applies to it (CR 614.17c) and none is offered for it.
     ///
     /// CR 616.1: When ≥2 handlers apply to the same emptying event, the
     /// affected player chooses ordering. The pipeline serializes choices in
-    /// APNAP order across players via `pending_phase_transition_progress`.
+    /// APNAP order across players via `pending_phase_transition_progress` at a
+    /// step end; an instruction loses one player's mana per event.
     ///
     /// CR 500.5 + CR 514.2: A unit whose `EndOfCombat` duration reaches this
     /// boundary, or whose `EndOfTurn` duration ended during the cleanup action,
@@ -1298,6 +1313,8 @@ pub enum ProposedEvent {
     EmptyManaPool {
         player_id: PlayerId,
         units: Vec<UnitDecision>,
+        #[serde(default)]
+        cause: ManaLossCause,
         #[serde(
             default,
             deserialize_with = "deserialize_applied_keys_step_end_mana",
@@ -2724,6 +2741,7 @@ mod tests {
                     disposition: UnitDisposition::Keep,
                 },
             ],
+            cause: ManaLossCause::Effect,
             applied: {
                 let mut s = HashSet::new();
                 s.insert(AppliedReplacementKey::object(ObjectId(42), 3));
@@ -2757,9 +2775,10 @@ mod tests {
         });
 
         let event: ProposedEvent = serde_json::from_value(json).unwrap();
-        let ProposedEvent::EmptyManaPool { applied, .. } = event else {
+        let ProposedEvent::EmptyManaPool { applied, cause, .. } = event else {
             panic!("expected EmptyManaPool");
         };
+        assert_eq!(cause, ManaLossCause::StepOrPhaseEnd);
         assert!(applied.contains(&AppliedReplacementKey::step_end_mana(2)));
         assert!(!applied.contains(&AppliedReplacementKey::floating(2)));
     }

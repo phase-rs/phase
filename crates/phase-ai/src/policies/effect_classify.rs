@@ -444,6 +444,7 @@ pub(crate) fn effect_polarity(effect: &Effect) -> EffectPolarity {
         | Effect::DiscardCard { .. }
         | Effect::Mill { .. }
         | Effect::LoseLife { .. }
+        | Effect::LoseUnspentMana { .. }
         | Effect::Bounce { .. }
         | Effect::Counter { .. }
         | Effect::PhaseOut { .. }
@@ -5946,6 +5947,18 @@ mod live_quantity_targeting_tests {
         assert!(
             lose_opponent > lose_self,
             "the same recipient-relative magnitude must make life loss prefer an opponent"
+        );
+    }
+
+    /// The target the parser gives Mana Short's and Power Sink's mana loss names
+    /// the affected player.
+    #[test]
+    fn unspent_mana_loss_is_harmful() {
+        assert_eq!(
+            effect_polarity(&Effect::LoseUnspentMana {
+                target: TargetFilter::ParentTargetController,
+            }),
+            EffectPolarity::Harmful
         );
     }
 

@@ -519,6 +519,35 @@ fn mana_engine_accept_marks_infinite_mana_independent_of_count() {
     assert!(families(runner.state()).is_empty());
 }
 
+/// CR 106.4: Mana Short empties the pool in the middle of the step, and the Mana badge goes
+/// with the mana.
+#[test]
+fn mana_short_ends_the_infinite_mana_badge() {
+    use engine::game::derived_views::{derive_views, UnboundedFamily};
+
+    let Some(db) = shared_card_db() else { return };
+    let (_, _, mut runner) = accept_mana_engine(db, 5);
+    for _ in 0..3 {
+        place_on_battlefield(runner.state_mut(), P1, "Island", db);
+    }
+    let mana_short = place_in_hand(runner.state_mut(), P1, "Mana Short", db);
+    let phase = runner.state().phase;
+    let families = |state: &GameState| -> Vec<UnboundedFamily> {
+        let views = derive_views(state, Some(P0)).unbounded_families;
+        views.into_iter().map(|view| view.family).collect()
+    };
+    assert_eq!(families(runner.state()), [UnboundedFamily::Mana]);
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes to P1");
+    runner.cast(mana_short).target_player(P0).resolve();
+
+    assert_eq!(runner.state().phase, phase, "the step has not ended");
+    assert_eq!(colorless(runner.state(), P0), 0);
+    assert!(families(runner.state()).is_empty());
+}
+
 /// DESIGN STEP 4 (∞-pile) — MANA-ENGINE PAIRED NEGATIVE: accepting a MANA loop marks the
 /// `Mana` axis (reach-guard proving the accept genuinely materialized) but writes NO
 /// `unbounded_loop_pile` — a mana engine reproduces no fodder token, so

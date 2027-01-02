@@ -12898,7 +12898,8 @@ pub enum InstructionObjectReach<'a> {
 pub fn instruction_object_reach(effect: &Effect) -> InstructionObjectReach<'_> {
     match effect {
         // CR 119.3: only a player gains or loses life. CR 122.1: energy and
-        // player counters are placed on players. CR 701.24a: a shuffle
+        // player counters are placed on players. CR 106.4: unspent mana is in a
+        // player's mana pool. CR 701.24a: a shuffle
         // randomizes a library and singles out no card in it.
         Effect::GainLife {
             amount: _,
@@ -12928,6 +12929,7 @@ pub fn instruction_object_reach(effect: &Effect) -> InstructionObjectReach<'_> {
             target: _,
         }
         | Effect::LoseAllPlayerCounters { target: _ }
+        | Effect::LoseUnspentMana { target: _ }
         | Effect::Shuffle { target: _ }
         | Effect::BecomeMonarch { target: _ }
         | Effect::ExtraTurn {
@@ -18602,6 +18604,7 @@ impl Effect {
             | Effect::GainEnergy { .. }
             | Effect::GivePlayerCounter { .. }
             | Effect::LoseAllPlayerCounters { .. }
+            | Effect::LoseUnspentMana { .. }
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::BidLife { .. }
@@ -18916,6 +18919,7 @@ pub fn indicated_action_commit(effect: &Effect) -> IndicatedActionCommit {
         | Effect::GainEnergy { .. }
         | Effect::GivePlayerCounter { .. }
         | Effect::LoseAllPlayerCounters { .. }
+        | Effect::LoseUnspentMana { .. }
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::BidLife { .. }
@@ -29708,6 +29712,14 @@ pub enum Effect {
     LoseAllPlayerCounters {
         target: TargetFilter,
     },
+    /// CR 106.4 + CR 608.2c: `target` loses all unspent mana ("that player loses
+    /// all unspent mana" — Mana Short; "they ... lose all unspent mana" — Power
+    /// Sink; "Each player loses all unspent mana" — Worldpurge). A player whose
+    /// mana pool empties "is said to lose this mana". Under `player_scope` the
+    /// controller is rebound per player and `target` stays `Controller`.
+    LoseUnspentMana {
+        target: TargetFilter,
+    },
     /// CR 701.13a + CR 608.2c: Exile cards from the top of a player's library
     /// one at a time until the typed `until` predicate is satisfied. The
     /// `until` axis is parameterized by [`UntilCondition`] — either
@@ -36612,6 +36624,7 @@ impl Effect {
             | Effect::GainEnergy { .. }
             | Effect::GivePlayerCounter { .. }
             | Effect::LoseAllPlayerCounters { .. }
+            | Effect::LoseUnspentMana { .. }
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }
@@ -36869,6 +36882,7 @@ impl Effect {
             | Effect::GainEnergy { .. }
             | Effect::GivePlayerCounter { .. }
             | Effect::LoseAllPlayerCounters { .. }
+            | Effect::LoseUnspentMana { .. }
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }
@@ -37036,6 +37050,7 @@ impl Effect {
             | Effect::Exploit { target, .. }
             | Effect::GivePlayerCounter { target, .. }
             | Effect::LoseAllPlayerCounters { target, .. }
+            | Effect::LoseUnspentMana { target, .. }
             | Effect::PutAtLibraryPosition { target, .. }
             | Effect::PutOnTopOrBottom { target, .. }
             | Effect::Goad { target, .. }
@@ -37756,6 +37771,7 @@ impl Effect {
             | Effect::Exploit { target, .. }
             | Effect::GivePlayerCounter { target, .. }
             | Effect::LoseAllPlayerCounters { target, .. }
+            | Effect::LoseUnspentMana { target, .. }
             | Effect::PutAtLibraryPosition { target, .. }
             | Effect::PutOnTopOrBottom { target, .. }
             | Effect::Goad { target, .. }
@@ -38771,6 +38787,7 @@ impl Effect {
             | Effect::Harness
             | Effect::Intensify { .. }
             | Effect::LoseAllPlayerCounters { .. }
+            | Effect::LoseUnspentMana { .. }
             | Effect::LoseLife { .. }
             | Effect::LoseTheGame { .. }
             | Effect::Monstrosity { .. }
@@ -39038,6 +39055,7 @@ impl Effect {
             | Effect::Intensify { .. }
             | Effect::Learn
             | Effect::LoseAllPlayerCounters { .. }
+            | Effect::LoseUnspentMana { .. }
             | Effect::LoseLife { .. }
             | Effect::LoseTheGame { .. }
             | Effect::MadnessCast { .. }
@@ -39836,6 +39854,7 @@ macro_rules! define_effect_quantity_walk {
             | Effect::EachPlayerCopyChosen { .. }
             | Effect::Exploit { .. }
             | Effect::LoseAllPlayerCounters { .. }
+            | Effect::LoseUnspentMana { .. }
             | Effect::Heist { .. }
             | Effect::HeistExile
             | Effect::Cascade
@@ -40184,6 +40203,7 @@ macro_rules! define_nested_definition_walk {
             | Effect::GainEnergy { .. }
             | Effect::GivePlayerCounter { .. }
             | Effect::LoseAllPlayerCounters { .. }
+            | Effect::LoseUnspentMana { .. }
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }
@@ -40442,6 +40462,7 @@ impl Effect {
             | Effect::PreventDamage { .. }
             | Effect::Exploit { .. }
             | Effect::LoseAllPlayerCounters { .. }
+            | Effect::LoseUnspentMana { .. }
             | Effect::PutOnTopOrBottom { .. }
             | Effect::Double { .. }
             | Effect::ModifyAnnouncedX { .. }
@@ -40722,6 +40743,7 @@ impl Effect {
             | Effect::PreventDamage { .. }
             | Effect::Exploit { .. }
             | Effect::LoseAllPlayerCounters { .. }
+            | Effect::LoseUnspentMana { .. }
             | Effect::PutOnTopOrBottom { .. }
             | Effect::Double { .. }
             | Effect::ModifyAnnouncedX { .. }
@@ -41027,6 +41049,7 @@ pub fn effect_variant_name(effect: &Effect) -> &str {
         Effect::GainEnergy { .. } => "GainEnergy",
         Effect::GivePlayerCounter { .. } => "GivePlayerCounter",
         Effect::LoseAllPlayerCounters { .. } => "LoseAllPlayerCounters",
+        Effect::LoseUnspentMana { .. } => "LoseUnspentMana",
         Effect::ExileFromTopUntil { .. } => "ExileFromTopUntil",
         Effect::RevealUntil { .. } => "RevealUntil",
         Effect::Discover { .. } => "Discover",
@@ -41294,6 +41317,7 @@ pub enum EffectKind {
     GainEnergy,
     GivePlayerCounter,
     LoseAllPlayerCounters,
+    LoseUnspentMana,
     ExileFromTopUntil,
     ExileFaceDownPile,
     RevealUntil,
@@ -41593,6 +41617,7 @@ impl From<&Effect> for EffectKind {
             Effect::GainEnergy { .. } => EffectKind::GainEnergy,
             Effect::GivePlayerCounter { .. } => EffectKind::GivePlayerCounter,
             Effect::LoseAllPlayerCounters { .. } => EffectKind::LoseAllPlayerCounters,
+            Effect::LoseUnspentMana { .. } => EffectKind::LoseUnspentMana,
             Effect::ExileFromTopUntil { .. } => EffectKind::ExileFromTopUntil,
             Effect::ExileFaceDownPile { .. } => EffectKind::ExileFaceDownPile,
             Effect::RevealUntil { .. } => EffectKind::RevealUntil,

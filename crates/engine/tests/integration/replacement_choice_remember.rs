@@ -734,12 +734,12 @@ fn step_end_preferences_follow_real_handler_sources_across_scan_reordering() {
             .affected(TargetFilter::Controller),
         )
         .id();
-    let retain = scenario
-        .add_creature(P0, "Mana keeper", 1, 1)
+    let other = scenario
+        .add_creature(P0, "Second converter", 1, 1)
         .with_static_definition(
             StaticDefinition::new(StaticMode::StepEndUnspentMana {
                 filter: None,
-                action: StepEndManaAction::Retain,
+                action: StepEndManaAction::Transform(ManaType::Black),
             })
             .affected(TargetFilter::Controller),
         )
@@ -786,10 +786,10 @@ fn step_end_preferences_follow_real_handler_sources_across_scan_reordering() {
         .state()
         .battlefield
         .iter()
-        .position(|id| *id == retain)
+        .position(|id| *id == other)
         .unwrap();
     runner.state_mut().battlefield.remove(position);
-    runner.state_mut().battlefield.push_front(retain);
+    runner.state_mut().battlefield.push_front(other);
     runner.state_mut().players[0].mana_pool.add(ManaUnit::new(
         ManaType::Blue,
         convert,

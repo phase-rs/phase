@@ -41099,6 +41099,18 @@ fn third_person_rest_shuffle_without_library_rest_pile_stays_an_explicit_gap() {
                 .any(|d| matches!(&*d.effect, Effect::Shuffle { .. })),
             "{name} must not claim a bare library Shuffle, got {defs:?}"
         );
+        // Worldpurge's third sentence is separate from its hand clause.
+        if name == "Worldpurge" {
+            let last = defs.last().expect("Worldpurge has a chain");
+            assert_eq!(
+                *last.effect,
+                Effect::LoseUnspentMana {
+                    target: TargetFilter::Controller
+                },
+                "{defs:?}"
+            );
+            assert_eq!(last.player_scope, Some(PlayerFilter::All));
+        }
     }
 }
 

@@ -10998,7 +10998,7 @@ fn transient_duration_condition(tce: &TransientContinuousEffect) -> Option<&Stat
 /// static-mode/protection queries in `static_abilities`, plus
 /// `casting::transient_granted_spell_keywords_for`,
 /// `casting::transient_cast_free_permission`,
-/// `turns::scan_step_end_mana_handlers` and
+/// `turns::scan_unspent_mana_effects` and
 /// `visibility::viewer_may_look_at_face_down`. All but the first evaluate with
 /// `evaluate_condition` rather than `source_condition_gate_passes` — the
 /// authority is over WHICH conditions gate the effect, not over how a given

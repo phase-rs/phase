@@ -1498,6 +1498,7 @@ fn effect_projection(effect: &Effect, scope: &NodeScope) -> Projection {
         | Effect::Exploit { .. }
         | Effect::GivePlayerCounter { .. }
         | Effect::LoseAllPlayerCounters { .. }
+        | Effect::LoseUnspentMana { .. }
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }

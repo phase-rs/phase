@@ -151,7 +151,15 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// voters changed. Version 25 also goes on with a resolution when the player
 /// choosing an exact number of cards to move leaves the game (CR 800.4a); earlier
 /// recordings stop at that concession.
-pub const REPLAY_FORMAT_VERSION: u32 = PLAYER_VOTE_FORMAT_VERSION;
+/// Version 26 leaves "you don't lose unspent mana" (Omnath, Locus of Mana) out of the choice
+/// between replacements as a step or phase ends (CR 614.17c), and takes a departed player's
+/// replacements out of it (CR 800.4a). The options after one that is gone move up, and with
+/// one option left nothing is asked. `ReplayPlayer` rejects earlier recordings at the step
+/// that asked such a choice, or at the concession that changes its options.
+pub const REPLAY_FORMAT_VERSION: u32 = UNSPENT_MANA_CHOICE_FORMAT_VERSION;
+
+/// First format version whose unspent-mana choices hold only replacements that apply.
+pub const UNSPENT_MANA_CHOICE_FORMAT_VERSION: u32 = 26;
 
 /// First format version with player votes and with teammates ordering their draws.
 pub const PLAYER_VOTE_FORMAT_VERSION: u32 = 25;

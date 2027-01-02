@@ -2318,7 +2318,7 @@ fn format_segments_inner(
             LogSegment::Mana(mana_type_symbol(*mana_type).to_string()),
             text(" mana"),
         ],
-        // CR 500.5 + CR 703.4q: A unit was emptied from a pool at step end.
+        // CR 106.4: A player lost a unit of unspent mana.
         GameEvent::ManaPoolEmptied {
             player_id, color, ..
         } => vec![
@@ -2327,7 +2327,7 @@ fn format_segments_inner(
             LogSegment::Mana(mana_type_symbol(*color).to_string()),
             text(" mana"),
         ],
-        // CR 614.1a + CR 703.4q: A Transform handler recolored a unit at step end.
+        // CR 614.1a: A Transform handler recolored a unit instead of it being lost.
         GameEvent::ManaRecolored {
             player_id,
             from,

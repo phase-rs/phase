@@ -2859,6 +2859,7 @@ fn list_slot_verb(kind: EffectKind) -> EffectKind {
         | EffectKind::GainEnergy
         | EffectKind::GivePlayerCounter
         | EffectKind::LoseAllPlayerCounters
+        | EffectKind::LoseUnspentMana
         | EffectKind::ExileFromTopUntil
         | EffectKind::ExileFaceDownPile
         | EffectKind::RevealUntil

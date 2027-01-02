@@ -609,8 +609,8 @@ pub fn apply_debug_action(
                 let axes = super::mana_payment::infinite_mana_axes(player_id);
                 state.mark_unbounded_loop(player_id, &axes, &axes);
                 // CR 500.5 debug exemption marker: tag this player's Mana axes as the debug
-                // toggle so the end-of-step keep-gate suppresses the empty for them only (a
-                // loop-backed Mana axis, absent from this set, drains and de-realizes instead).
+                // toggle so `turns::propose_unspent_mana_loss` keeps the pool for them only (a
+                // loop-backed Mana axis, absent from this set, drains and loses its mark instead).
                 state.debug_infinite_mana.insert(player_id);
                 // Seed immediately so the pool reads full before the next probe.
                 super::mana_payment::refill_infinite_mana(state);

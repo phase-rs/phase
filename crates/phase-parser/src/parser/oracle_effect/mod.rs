@@ -27634,6 +27634,7 @@ fn try_split_targeted_compound(text: &str, ctx: &mut ParseContext) -> Option<Par
     // context; this keeps the anaphoric arm's blank context from dropping them
     // ("... and choose a creature you control other than it").
     continuation_ctx.clause_subject_chooser = ctx.clause_subject_chooser;
+    continuation_ctx.clause_subject = ctx.clause_subject.clone();
     continuation_ctx.clause_player_scope = ctx.clause_player_scope.clone();
     continuation_ctx.clause_opponent_may_scope = ctx.clause_opponent_may_scope;
     // CR 608.2c + CR 608.2k: a bare object pronoun in an anaphoric continuation
@@ -27696,6 +27697,26 @@ fn try_split_targeted_compound(text: &str, ctx: &mut ParseContext) -> Option<Par
 
     // Parse the sub-effect
     let mut sub_clause = parse_imperative_effect(sub_text, &mut continuation_ctx);
+
+    // CR 608.2c: "they tap all lands ... and lose all unspent mana" (Power Sink) states
+    // one subject for both verbs. This conjunct opens with its verb, so the predicate's
+    // subject loses the mana; a conjunct that states its own player isn't matched here.
+    if let Some(clause_subject) = ctx.clause_subject.as_ref() {
+        if imperative::parse_lose_all_unspent_mana(&sub_lower).is_ok() {
+            inject_subject_target(
+                &mut sub_clause.effect,
+                &SubjectPhraseAst {
+                    affected: Some(clause_subject.clone()),
+                    target: None,
+                    multi_target: None,
+                    inherits_parent: false,
+                    is_optional: false,
+                    player_anaphor: None,
+                },
+                sub_text,
+            );
+        }
+    }
 
     // CR 109.5 + CR 608.2c: A compound conjunct whose subject is a *player*
     // ("...and each of your opponents loses life equal to ...", Genesis of the
@@ -38704,6 +38725,11 @@ fn lower_subject_predicate_ast_body(
                 &mut ctx.clause_subject_chooser,
                 non_controller_subject_chooser(&affected),
             );
+            // CR 608.2c: a conjunct that elides its subject reads this one.
+            let enclosing_subject = std::mem::replace(
+                &mut ctx.clause_subject,
+                subject.target.clone().or_else(|| subject.affected.clone()),
+            );
             // An explicit source subject ("This creature deals damage ... to
             // target creature blocking or blocked by it") is the nearest
             // antecedent of a bare "it" in its own predicate, so the predicate
@@ -38741,6 +38767,7 @@ fn lower_subject_predicate_ast_body(
                 ctx.subject = None;
             }
             ctx.clause_subject_chooser = enclosing_subject_chooser;
+            ctx.clause_subject = enclosing_subject;
             // A subject-led placement names its own follower, which this seam does
             // not resolve to an arranger: no printed card puts an announced target
             // set "in any order" under a subject, so the owner default stands.
@@ -41766,6 +41793,10 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
         }
         // CR 122.1: "target opponent loses all counters" — inject subject target
         Effect::LoseAllPlayerCounters { target } if *target == TargetFilter::Controller => {
+            *target = subject_filter;
+        }
+        // CR 106.4: "that player loses all unspent mana" — inject subject target
+        Effect::LoseUnspentMana { target } if *target == TargetFilter::Controller => {
             *target = subject_filter;
         }
         // CR 115.1: "target player / that player gets an
@@ -50563,6 +50594,7 @@ pub fn each_target_filter_mut(effect: &mut Effect, f: &mut impl FnMut(&mut Targe
             target: Some(target),
             ..
         } => f(target),
+        Effect::LoseUnspentMana { target } => f(target),
         Effect::GenericEffect {
             target: Some(target),
             ..
@@ -51875,6 +51907,7 @@ fn rebind_event_context_amount_counts(effect: &mut Effect, gate_qty: &QuantityRe
         | Effect::GainEnergy { .. }
         | Effect::GivePlayerCounter { .. }
         | Effect::LoseAllPlayerCounters { .. }
+        | Effect::LoseUnspentMana { .. }
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }

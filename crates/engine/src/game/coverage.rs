@@ -4745,7 +4745,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             d.push(("count".into(), fmt_quantity(count)));
             d.push(("target".into(), fmt_target(target)));
         }
-        Effect::LoseAllPlayerCounters { target } => {
+        Effect::LoseAllPlayerCounters { target } | Effect::LoseUnspentMana { target } => {
             d.push(("target".into(), fmt_target(target)));
         }
         Effect::ExileFromTopUntil { player, until } => {

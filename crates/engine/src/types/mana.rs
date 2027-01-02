@@ -141,7 +141,7 @@ pub struct CostPermissionContext {
     pub life_colors: LifePaymentColors,
 }
 
-/// CR 614.1a + CR 703.4q: Per-unit decision for the CR 703.4q step-end empty
+/// CR 614.1a + CR 703.4q: Per-unit decision for an unspent-mana loss
 /// event. Each entry in `ProposedEvent::EmptyManaPool::units` describes one
 /// `ManaUnit` in the affected player's pool and how the replacement pipeline
 /// has chosen to resolve it.
@@ -156,14 +156,14 @@ pub struct UnitDecision {
     pub disposition: UnitDisposition,
 }
 
-/// CR 614.1a + CR 614.6 + CR 703.4q: How a single unit in a step-end empty
-/// event will be resolved after the replacement pipeline finishes.
+/// CR 614.1a + CR 614.6 + CR 703.4q: How a single unit in an unspent-mana
+/// loss event will be resolved after the replacement pipeline finishes.
 ///
 /// - `Drop`: default — the unit empties per CR 703.4q. A handler matching this
-///   unit may flip the disposition to `Keep` (CR 614.6) or `Recolor(_)`
-///   (CR 614.1a).
-/// - `Keep`: a `StepEndManaAction::Retain` handler has applied; the unit stays
-///   in the pool.
+///   unit may flip the disposition to `Recolor(_)` (CR 614.1a).
+/// - `Keep`: the unit can't be lost, because of a `StepEndManaAction::Retain`
+///   static (CR 614.17) or a pool that never empties. It stays in the pool and no
+///   handler applies to it (CR 614.17c).
 /// - `Recolor(_)`: a `StepEndManaAction::Transform(_)` handler has applied; the
 ///   unit stays in the pool with its color rewritten to the target type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1330,18 +1330,19 @@ impl ManaPool {
 /// CR 614.1a + CR 614.6 + CR 703.4q: Apply per-unit dispositions decided by
 /// the replacement pipeline to a player's mana pool. Single authority for
 /// the disposition→pool-mutation walk; called by
-/// `drain_pending_phase_transition_progress` and by the
-/// `EmptyManaPool` resume arm of `handle_replacement_choice`.
+/// `turns::apply_empty_mana_pool_event`, which the phase-transition drain,
+/// the "lose all unspent mana" resolver and the `EmptyManaPool` resume arm of
+/// `handle_replacement_choice` share.
 ///
 /// Walks `units` in descending `pool_index` order so removals do not
 /// invalidate later indices. Disposition resolution:
 /// - `Drop`: remove the unit; emit `GameEvent::ManaPoolEmptied`.
-/// - `Keep`: leave the unit in place (a `Retain` handler matched per CR 614.6).
+/// - `Keep`: leave the unit in place (it can't be lost, CR 614.17).
 /// - `Recolor(t)`: mutate `unit.color = t`; emit `GameEvent::ManaRecolored`
 ///   (a `Transform(_)` handler matched per CR 614.1a).
 ///
-/// Pool-position stability across the pipeline is guaranteed by the
-/// surrounding drain: no priority is granted between event construction and
+/// Pool-position stability across the pipeline is guaranteed for
+/// both causes: no priority is granted between event construction and
 /// disposition apply, and per CR 603.2 triggered abilities wait to be put on
 /// the stack — they do not fire mid-resolution.
 pub fn apply_empty_mana_pool_decisions(

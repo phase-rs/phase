@@ -28,7 +28,7 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{StackEntry, StackEntryKind, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId};
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -651,11 +651,29 @@ fn printed_counter_prompt_with_redirects(
     }
 }
 
+/// Puts `count` blue mana in `player`'s pool.
+fn float_blue(runner: &mut GameRunner, player: PlayerId, count: usize) {
+    for _ in 0..count {
+        let unit = ManaUnit::new(ManaType::Blue, ObjectId(9_999), false, vec![]);
+        let _ = runner.state_mut().add_mana_to_pool(player, unit);
+    }
+}
+
+fn floating(runner: &GameRunner, player: PlayerId) -> Vec<ManaType> {
+    runner.state().players[player.0 as usize]
+        .mana_pool
+        .units()
+        .map(|unit| unit.color)
+        .collect()
+}
+
 #[test]
 fn power_sink_acknowledged_and_declined_zero_and_nonzero() {
     for x in [0, 1] {
         for pay in [false, true] {
             let mut board = printed_counter_prompt("Power Sink", POWER_SINK, Some(x));
+            float_blue(&mut board.runner, P0, 2);
+            float_blue(&mut board.runner, P1, 3);
             assert_eq!(
                 unless_cost(&board.runner),
                 Some((
@@ -705,7 +723,12 @@ fn power_sink_acknowledged_and_declined_zero_and_nonzero() {
                         .iter()
                         .all(|land| !board.runner.state().objects[land].tapped));
                 }
-                assert!(board.runner.state().players[0].mana_pool.is_empty());
+                assert_eq!(
+                    floating(&board.runner, P0).len(),
+                    2,
+                    "paid X={x} loses none of the payer's other mana"
+                );
+                assert_eq!(floating(&board.runner, P1), vec![ManaType::Blue; 3]);
                 board.runner.resolve_top();
                 assert_eq!(zone(&board.runner, board.bear), Zone::Battlefield);
             } else {
@@ -725,6 +748,15 @@ fn power_sink_acknowledged_and_declined_zero_and_nonzero() {
                     !board.runner.state().objects[&board.caster_spare].tapped,
                     "unpaid X={x} taps the declining payer's lands, not the caster's"
                 );
+                assert!(
+                    floating(&board.runner, P0).is_empty(),
+                    "CR 608.2c: \"they\" is one player for both verbs, the payer"
+                );
+                assert_eq!(
+                    floating(&board.runner, P1),
+                    vec![ManaType::Blue; 3],
+                    "unpaid X={x} does not empty Power Sink's caster's pool"
+                );
                 assert_eq!(answer.events.iter().filter(|event| matches!(event, engine::types::events::GameEvent::SpellCountered { object_id, .. } if *object_id == board.bear)).count(), 1);
             }
         }
@@ -738,6 +770,7 @@ fn power_sink_unpaid_outcome_survives_counter_destination_replacement_pause() {
         let mut board =
             printed_counter_prompt_with_redirects("Power Sink", POWER_SINK, Some(0), true);
         assert_eq!(unless_cost(&board.runner), Some((P0, zero_cost())));
+        float_blue(&mut board.runner, P0, 2);
         let answer = board
             .runner
             .act(GameAction::PayUnlessCost { pay })
@@ -771,6 +804,11 @@ fn power_sink_unpaid_outcome_survives_counter_destination_replacement_pause() {
             !board.runner.state().objects[&board.spare].tapped,
             "rider waits for the counter's destination move"
         );
+        assert_eq!(
+            floating(&board.runner, P0),
+            vec![ManaType::Blue; 2],
+            "the mana loss waits too"
+        );
         let resumed = board
             .runner
             .act(GameAction::ChooseReplacement { index: 0 })
@@ -790,6 +828,17 @@ fn power_sink_unpaid_outcome_survives_counter_destination_replacement_pause() {
         assert!(
             !board.runner.state().objects[&board.caster_spare].tapped,
             "resumed rider taps the declining payer's lands, not the caster's"
+        );
+        assert!(floating(&board.runner, P0).is_empty());
+        assert_eq!(
+            answer
+                .events
+                .iter()
+                .chain(resumed.events.iter())
+                .filter(|event| matches!(event, GameEvent::ManaPoolEmptied { player_id: P0, .. }))
+                .count(),
+            2,
+            "each floated unit is lost once"
         );
         assert_eq!(answer.events.iter().chain(resumed.events.iter()).filter(|event| matches!(event, GameEvent::PermanentTapped { object_id, .. } if *object_id == board.spare)).count(), 1);
         assert!(matches!(

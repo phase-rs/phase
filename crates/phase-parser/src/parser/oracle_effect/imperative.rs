@@ -1457,6 +1457,7 @@ pub(super) fn lower_delayed_player_instruction(
             | Effect::GainEnergy { .. }
             | Effect::GivePlayerCounter { .. }
             | Effect::LoseAllPlayerCounters { .. }
+            | Effect::LoseUnspentMana { .. }
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }
@@ -19524,7 +19525,7 @@ pub(super) fn parse_imperative_family_ast(
         }
 
         // "lose" → "lose the game" (step 6) → "lose all counters" (step 6.5)
-        //       → "lose life" (step 3) → keyword (step 7)
+        //       → "lose all unspent mana" → "lose life" (step 3) → keyword (step 7)
         "lose" | "loses" => {
             if nom_primitives::scan_contains(lower, "the game") {
                 Some(ImperativeFamilyAst::LoseTheGame)
@@ -19537,6 +19538,12 @@ pub(super) fn parse_imperative_family_ast(
                 // dispatch here; `target opponent loses all counters` retains
                 // its target for the parse_target call below.
                 Some(ImperativeFamilyAst::GainKeyword(effect))
+            } else if parse_lose_all_unspent_mana(lower).is_ok() {
+                // CR 106.4: a printed subject replaces this default in
+                // `inject_subject_target`; `player_scope` rebinds the controller.
+                Some(ImperativeFamilyAst::GainKeyword(Effect::LoseUnspentMana {
+                    target: TargetFilter::Controller,
+                }))
             } else if nom_primitives::scan_contains(lower, "life") {
                 parse_numeric_imperative_ast_with_context(text, lower, ctx)
                     .map(|ast| ImperativeFamilyAst::Structured(ImperativeAst::Numeric(ast)))
@@ -19886,6 +19893,22 @@ fn try_parse_lose_all_player_counters(text: &str, lower: &str) -> Option<Effect>
     }
 
     None
+}
+
+/// CR 106.4: "lose(s) all unspent mana", with its player already stripped. The
+/// clause must end there: a coordinated instruction after it ("... and you add
+/// the mana lost this way", Drain Power, CR 106.13) is not accepted.
+pub(super) fn parse_lose_all_unspent_mana(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            alt((tag("loses"), tag("lose"))),
+            tag(" all unspent mana"),
+            opt(tag(".")),
+            eof,
+        ),
+    )
+    .parse(input)
 }
 
 /// CR 107.17: Count a leading run of consecutive `{tk}` ticket symbols, each of

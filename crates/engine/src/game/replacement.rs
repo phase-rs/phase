@@ -1848,7 +1848,7 @@ pub(crate) fn parked_token_substitute(
 /// come from `state.pending_step_end_mana_handlers` (sentinel-source path)
 /// rather than from each rid's source object's `replacement_definitions`,
 /// because step-end mana handlers are not attached to a single object — they
-/// are scanned per-player per-phase-transition.
+/// are scanned per player for each unspent-mana loss.
 pub fn replacement_choice_waiting_for(player: PlayerId, state: &GameState) -> WaitingFor {
     // CR 614.12a: This prompt is raised while applying a replacement, but it
     // is not an ordering choice. Callers throughout the zone pipeline use this
@@ -1895,7 +1895,7 @@ pub fn replacement_choice_waiting_for(player: PlayerId, state: &GameState) -> Wa
         .as_ref()
         .map(|p| match &p.proposed {
             // CR 703.4q + CR 616.1: Sentinel-source dispatch. Descriptions are
-            // read from the per-phase handler list rather than per-object
+            // read from the pending handler list rather than per-object
             // replacement_definitions; each handler still names its source
             // static's object.
             ProposedEvent::EmptyManaPool { .. } => {
@@ -10869,7 +10869,7 @@ fn produce_mana_applier(
     }
 }
 
-// --- LoseMana (CR 703.4q step-end empty-mana replacement) ---
+// --- LoseMana (CR 106.4 unspent-mana loss replacement) ---
 
 /// CR 703.4q + CR 614.1a + CR 614.5: An `EmptyManaPool` event is applicable to
 /// a `StepEndManaScanEntry` iff it carries at least one unit with `Drop`
@@ -10885,7 +10885,7 @@ fn empty_mana_pool_matcher(event: &ProposedEvent, _source: ObjectId, state: &Gam
     // Sentinel scan path: `find_applicable_replacements` only calls this with
     // the sentinel source `ObjectId(0)`; per-source scans never produce
     // EmptyManaPool candidates. Look up the handler entry currently being
-    // tested via the per-phase handler list.
+    // tested via the pending handler list.
     //
     // The handler index is not threaded into the matcher signature, so this
     // function approves any event with at least one Drop-disposition unit;
@@ -10931,10 +10931,9 @@ fn empty_mana_pool_applier(
 ///
 /// For the handler addressed by `rid.index` in
 /// `state.pending_step_end_mana_handlers`, walks `units` and flips each
-/// `Drop`-disposition unit whose color matches the handler filter to either
-/// `Keep` (CR 614.6, `StepEndManaAction::Retain`) or `Recolor(_)`
-/// (CR 614.1a, `StepEndManaAction::Transform(_)`). Records the handler on
-/// the event's `applied` set so CR 614.5 prevents re-application.
+/// `Drop`-disposition unit whose color matches the handler filter to
+/// `Recolor(_)` (CR 614.1a, `StepEndManaAction::Transform(_)`). Records the
+/// handler on the event's `applied` set so CR 614.5 prevents re-application.
 // clippy::result_large_err: see `apply_shield_counter_replacement` — the Err
 // arm carries an inherent `ProposedEvent` from the shared replacement pipeline.
 #[allow(clippy::result_large_err)]
@@ -10947,6 +10946,7 @@ fn apply_empty_mana_pool_replacement(
     let ProposedEvent::EmptyManaPool {
         player_id,
         mut units,
+        cause,
         mut applied,
     } = proposed
     else {
@@ -10963,6 +10963,7 @@ fn apply_empty_mana_pool_replacement(
             return Ok(ProposedEvent::EmptyManaPool {
                 player_id,
                 units,
+                cause,
                 applied,
             });
         }
@@ -10977,14 +10978,23 @@ fn apply_empty_mana_pool_replacement(
         if !matches!(unit.disposition, UnitDisposition::Drop) {
             continue;
         }
-        if let Some(filter_color) = entry.filter {
-            if crate::types::mana::ManaType::from(filter_color) != unit.color {
-                continue;
+        let matches_unit = |filter: Option<ManaColor>| {
+            filter.is_none_or(|color| ManaType::from(color) == unit.color)
+        };
+        // CR 614.17c: mana that can't be lost can't be replaced either. That is settled
+        // when the event is built (`turns::UnspentManaEffects`), so only a choice saved
+        // before it was still holds a `Retain` entry. Whichever entry answers that
+        // choice, the mana it covers is kept.
+        let retained = state
+            .pending_step_end_mana_handlers
+            .iter()
+            .any(|other| other.action == StepEndManaAction::Retain && matches_unit(other.filter));
+        if retained {
+            unit.disposition = UnitDisposition::Keep;
+        } else if let StepEndManaAction::Transform(color) = entry.action {
+            if matches_unit(entry.filter) {
+                unit.disposition = UnitDisposition::Recolor(color);
             }
-        }
-        match entry.action {
-            StepEndManaAction::Retain => unit.disposition = UnitDisposition::Keep,
-            StepEndManaAction::Transform(t) => unit.disposition = UnitDisposition::Recolor(t),
         }
     }
 
@@ -10992,6 +11002,7 @@ fn apply_empty_mana_pool_replacement(
     Ok(ProposedEvent::EmptyManaPool {
         player_id,
         units,
+        cause,
         applied,
     })
 }
@@ -11895,10 +11906,10 @@ pub fn build_replacement_registry() -> IndexMap<ReplacementEvent, ReplacementHan
         },
     );
 
-    // CR 703.4q + CR 614.1a + CR 614.6: LoseMana routes step-end empty-mana
-    // events through the replacement pipeline so CR 616.1 player-choice
-    // ordering applies when ≥2 handlers (Upwelling, Horizon Stone, Kruphix,
-    // Omnath, …) match the same emptying event. The applier registered here
+    // CR 703.4q + CR 614.1a + CR 614.6: LoseMana routes unspent-mana
+    // losses through the replacement pipeline so CR 616.1 player-choice
+    // ordering applies when ≥2 handlers (Horizon Stone, Kruphix, Omnath, Locus
+    // of All, …) match the same emptying event. The applier registered here
     // is a debug-assert stub because the path A carve-out
     // (`apply_empty_mana_pool_replacement` at the top of
     // `apply_single_replacement`) handles disposition mutation directly,
@@ -16606,7 +16617,7 @@ fn find_applicable_replacements_for_batch(
         }
     }
 
-    // CR 703.4q + CR 614.1a + CR 616.1: Step-end empty-mana sentinel scan.
+    // CR 703.4q + CR 614.1a + CR 616.1: Unspent-mana loss sentinel scan.
     // Each entry in `pending_step_end_mana_handlers` is a candidate handler
     // for an `EmptyManaPool` event; addressed via sentinel source
     // `ObjectId(0)` + `index`. The per-handler filter is enforced here (not
@@ -16625,7 +16636,8 @@ fn find_applicable_replacements_for_batch(
             // CR 614.5 secondary correctness: handler applies iff at least one
             // unit has `Drop` disposition AND the filter accepts that unit's
             // color. Handlers do not re-act on units they have already
-            // transformed (disposition is now Keep / Recolor).
+            // transformed (disposition is now Recolor), nor on units that can't be
+            // lost (Keep, CR 614.17c).
             let applicable = units.iter().any(|u| {
                 if !matches!(u.disposition, UnitDisposition::Drop) {
                     return false;
@@ -18489,7 +18501,7 @@ fn rule_derived_candidate_executes(
 }
 
 /// Positions in `pending.candidates` the replacement authority can execute,
-/// in stored order. They are the options of a step-end mana prompt
+/// in stored order. They are the options of an unspent-mana loss prompt
 /// ([`pending_replacement_option_count`]); every other prompt counts and
 /// indexes its stored candidates, and an answer to a prompt with a stale one
 /// re-proposes the event ([`pending_candidates_are_current`]).
@@ -18552,7 +18564,7 @@ fn apply_replacement_with(
         &mut Vec<GameEvent>,
     ) -> ApplyResult,
 ) -> Result<ProposedEvent, ApplyResult> {
-    // CR 703.4q + CR 614.1a: Path A carve-out for step-end empty-mana events.
+    // CR 703.4q + CR 614.1a: Path A carve-out for unspent-mana losses.
     // Step-end mana handlers carry no `ReplacementDefinition` (no execute /
     // decline ability, no event-modifier sub-ability work, no runtime_execute)
     // so `branch` and `registry` are intentionally ignored — the carve-out IS
@@ -27474,6 +27486,7 @@ pub(crate) fn pending_replacement_needs_reconsult(
     state: &mut GameState,
     published_actor: Option<PlayerId>,
 ) -> bool {
+    let mana_loss_changed = super::turns::refresh_pending_unspent_mana_loss(state);
     prepare_replacement_index_for_pipeline(state);
     let pending = state
         .pending_replacement
@@ -27500,7 +27513,8 @@ pub(crate) fn pending_replacement_needs_reconsult(
                     || replacement_choice_player(state, &pending.proposed, *rid) != published_actor
             })
         } else {
-            replacement_order_choice_player(state, &pending.proposed) != published_actor
+            mana_loss_changed
+                || replacement_order_choice_player(state, &pending.proposed) != published_actor
                 || candidates.len() != pending.candidates.len()
                 || candidates
                     .iter()
@@ -29867,6 +29881,7 @@ mod tests {
                 ProposedEvent::EmptyManaPool {
                     player_id: PlayerId(0),
                     units: Vec::new(),
+                    cause: crate::types::proposed_event::ManaLossCause::StepOrPhaseEnd,
                     applied: HashSet::new(),
                 },
                 Vec::new(),
@@ -31487,7 +31502,7 @@ mod tests {
                 source,
                 CardId(1),
                 PlayerId(0),
-                "Omnath, Locus of Mana".to_string(),
+                "Horizon Stone".to_string(),
                 Zone::Battlefield,
             ),
         );
@@ -31497,8 +31512,8 @@ mod tests {
                 source,
                 controller: PlayerId(0),
                 filter: None,
-                action: StepEndManaAction::Retain,
-                description: "Retain green mana".to_string(),
+                action: StepEndManaAction::Transform(ManaType::Colorless),
+                description: "becomes colorless instead".to_string(),
             }];
         state.pending_replacement = Some(PendingReplacement {
             damage_batch_id: Default::default(),
@@ -31507,6 +31522,7 @@ mod tests {
             proposed: ProposedEvent::EmptyManaPool {
                 player_id: PlayerId(0),
                 units: vec![],
+                cause: crate::types::proposed_event::ManaLossCause::StepOrPhaseEnd,
                 applied: HashSet::new(),
             },
             sacrifice_provenance: None,
@@ -31550,8 +31566,8 @@ mod tests {
             ObjectId(0),
             "must not leak the EmptyManaPool ObjectId(0) sentinel to the frontend"
         );
-        assert_eq!(candidates[0].source_name, "Omnath, Locus of Mana");
-        assert_eq!(candidates[0].description, "Retain green mana");
+        assert_eq!(candidates[0].source_name, "Horizon Stone");
+        assert_eq!(candidates[0].description, "becomes colorless instead");
     }
 
     #[test]
@@ -45577,6 +45593,7 @@ mod tests {
                     disposition: UnitDisposition::Drop,
                 },
             ],
+            cause: crate::types::proposed_event::ManaLossCause::StepOrPhaseEnd,
             applied: HashSet::new(),
         };
         assert!(empty_mana_pool_matcher(&with_drop, ObjectId(0), &state));
@@ -45588,6 +45605,7 @@ mod tests {
                 color: ManaType::Green,
                 disposition: UnitDisposition::Recolor(ManaType::Colorless),
             }],
+            cause: crate::types::proposed_event::ManaLossCause::StepOrPhaseEnd,
             applied: HashSet::new(),
         };
         assert!(!empty_mana_pool_matcher(&all_kept, ObjectId(0), &state));
@@ -45640,6 +45658,7 @@ mod tests {
                 color: ManaType::Green,
                 disposition: UnitDisposition::Drop,
             }],
+            cause: crate::types::proposed_event::ManaLossCause::StepOrPhaseEnd,
             applied: HashSet::new(),
         };
         assert!(

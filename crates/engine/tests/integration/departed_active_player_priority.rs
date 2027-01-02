@@ -1003,13 +1003,13 @@ fn a_remaining_teammate_divides_blocker_damage_after_its_active_player_leaves_mi
 
 /// Four players, P0 active at its precombat main phase with Legion Warboss and P2 with {R}
 /// floating, held as the main phase ends on the first of `choosers`' orders of Omnath, Locus of
-/// Mana and Horizon Stone, each chooser controlling both with {G}{G} floating.
+/// All and Horizon Stone, each chooser controlling both with {G}{G} floating.
 fn held_on_mana_order(choosers: &[PlayerId]) -> GameRunner {
     let db = shared_card_db().expect("card db");
     let mut scenario = free_for_all();
     scenario.add_real_card(P0, "Legion Warboss", Zone::Battlefield, db);
     for &chooser in choosers {
-        scenario.add_real_card(chooser, "Omnath, Locus of Mana", Zone::Battlefield, db);
+        scenario.add_real_card(chooser, "Omnath, Locus of All", Zone::Battlefield, db);
         scenario.add_real_card(chooser, "Horizon Stone", Zone::Battlefield, db);
         scenario.with_mana_pool(chooser, mana(&[ManaType::Green, ManaType::Green]));
     }

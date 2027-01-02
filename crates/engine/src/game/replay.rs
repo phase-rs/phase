@@ -33,12 +33,12 @@ use crate::types::events::{
 use crate::types::game_state::{
     ActionResult, AuctionRound, CardIdentityRules, CastOfferKind, CopiedCardData, GameState,
     PendingCounterPostAction, PriorityPassingMode, SharedDrawCountRules, SolvedTriggerRules,
-    StackEntryKind, StoredFaceCleanupRules, VoteRoundState, WaitingFor,
+    StackEntryKind, StepEndManaScanEntry, StoredFaceCleanupRules, VoteRoundState, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
-use crate::types::proposed_event::ProposedEvent;
+use crate::types::proposed_event::{ManaLossCause, ProposedEvent};
 use crate::types::replacements::ReplacementEvent;
 use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog, AUTO_PASS_EXPIRY_FORMAT_VERSION,
@@ -51,6 +51,7 @@ use crate::types::replay::{
     SOLVED_TRIGGER_FORMAT_VERSION, STACK_EXIT_EXILE_FORMAT_VERSION,
     STICKER_SELECTION_FORMAT_VERSION, STORED_FACE_CLEANUP_FORMAT_VERSION,
     SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION, TARGET_LIFE_CHECK_FORMAT_VERSION,
+    UNSPENT_MANA_CHOICE_FORMAT_VERSION,
 };
 use crate::types::resolution::{PendingCoinFlipKind, ResolutionFrame};
 use crate::types::resolved_commands::{ResolvedFrameTransition, ResolvedRulesCommand};
@@ -74,7 +75,7 @@ use super::engine::{
 use super::game_object::GameObject;
 use super::match_flow::game_on_board;
 use super::trigger_index::keys_from_trigger_def;
-use super::{players, priority, turn_control};
+use super::{players, priority, turn_control, turns};
 
 /// Checkpoints are cached every `CHECKPOINT_INTERVAL` actions, bounding cache
 /// size to roughly `len / CHECKPOINT_INTERVAL` snapshots while keeping any
@@ -470,6 +471,7 @@ impl ReplayPlayer {
             let exact_choice_before = concedes_at_an_exact_card_choice(&state, &recorded.action);
             let vote_before = open_vote(&state);
             let stack_exit_before = StackExitReplayStep::capture(self.log.format_version, &state);
+            let mana_before = UnspentManaReplayStep::capture(self.log.format_version, &state);
             let replay_action = |before: &mut GameState| {
                 apply_recorded(before, recorded)
                     .ok()
@@ -586,6 +588,12 @@ impl ReplayPlayer {
                 recorded.seq,
             )?;
             reject_pre_life_auction_recording(self.log.format_version, &state, recorded.seq)?;
+            reject_pre_unspent_mana_choice_recording(
+                mana_before,
+                &state,
+                &applied.events,
+                recorded,
+            )?;
             reject_pre_stack_exit_exile_recording(
                 stack_exit_before,
                 &state,
@@ -621,6 +629,7 @@ impl ReplayPlayer {
                     TargetlessRerun::capture(self.log.format_version, &state);
                 let stack_exit_before =
                     StackExitReplayStep::capture(self.log.format_version, &state);
+                let mana_before = UnspentManaReplayStep::capture(self.log.format_version, &state);
                 let replay_boundary = |before: &mut GameState| {
                     resolve_all_ready_prefix(before, boundary.requester)
                         .ok()
@@ -676,6 +685,12 @@ impl ReplayPlayer {
                     recorded.seq,
                 )?;
                 reject_pre_life_auction_recording(self.log.format_version, &state, recorded.seq)?;
+                reject_pre_unspent_mana_choice_recording(
+                    mana_before,
+                    &state,
+                    &fast_forward.events,
+                    recorded,
+                )?;
                 reject_pre_stack_exit_exile_recording(
                     stack_exit_before,
                     &state,
@@ -1391,6 +1406,76 @@ fn reject_pre_resolution_loss_timing_choice(
                  {RESOLUTION_LOSS_TIMING_FORMAT_VERSION}: a player whose loss was due left the \
                  game when a resolving spell or ability asked them for a choice, and now makes \
                  that choice first (CR 704.3, CR 704.4)"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// What a recording made before `UNSPENT_MANA_CHOICE_FORMAT_VERSION` was asked about unspent
+/// mana, read from the state before a step.
+struct UnspentManaReplayStep {
+    offers_protected_mana: bool,
+    /// Who is choosing between which replacements as a step or phase ends.
+    open_choice: Option<(PlayerId, Vec<StepEndManaScanEntry>)>,
+}
+
+impl UnspentManaReplayStep {
+    /// `None` for a recording that was asked what the current engine asks.
+    fn capture(format_version: Option<u32>, state: &GameState) -> Option<Self> {
+        format_version.filter(|version| *version < UNSPENT_MANA_CHOICE_FORMAT_VERSION)?;
+        let open_choice =
+            state
+                .pending_replacement
+                .as_ref()
+                .and_then(|pending| match &pending.proposed {
+                    ProposedEvent::EmptyManaPool {
+                        player_id,
+                        cause: ManaLossCause::StepOrPhaseEnd,
+                        ..
+                    } => Some((*player_id, state.pending_step_end_mana_handlers.clone())),
+                    _ => None,
+                });
+        Some(Self {
+            offers_protected_mana: turns::offered_protected_mana_as_an_option(state),
+            open_choice,
+        })
+    }
+}
+
+/// CR 614.17c + CR 800.4a: a recording made before `UNSPENT_MANA_CHOICE_FORMAT_VERSION` was
+/// also offered "you don't lose unspent mana" as a step or phase ended, and kept the
+/// replacements of a player who left during that choice. Its answer can now name another
+/// option or meet a later choice, or nothing is asked and the game runs on. Such a step is
+/// refused even if the recording ends there.
+fn reject_pre_unspent_mana_choice_recording(
+    before: Option<UnspentManaReplayStep>,
+    state: &GameState,
+    events: &[GameEvent],
+    recorded: &RecordedAction,
+) -> Result<(), ReplayError> {
+    let Some(before) = before else {
+        return Ok(());
+    };
+    let a_step_ended = state.pending_phase_transition_progress.is_some()
+        || events
+            .iter()
+            .any(|event| matches!(event, GameEvent::PhaseChanged { .. }));
+    // The state after it too, for mana or protection that arrived in the same step.
+    let offered_protection = a_step_ended
+        && (before.offers_protected_mana || turns::offered_protected_mana_as_an_option(state));
+    let lost_an_option = before.open_choice.is_some_and(|(chooser, options)| {
+        matches!(recorded.action, GameAction::Concede { .. })
+            && players::is_alive(state, chooser)
+            && state.pending_step_end_mana_handlers != options
+    });
+    if offered_protection || lost_an_option {
+        return Err(ReplayError::Desync {
+            index: recorded.seq,
+            message: format!(
+                "recording predates replay format version {UNSPENT_MANA_CHOICE_FORMAT_VERSION}: \
+                 the choice of what happens to unspent mana had other options when it was \
+                 recorded (CR 614.17c, CR 800.4a)"
             ),
         });
     }
@@ -2528,7 +2613,8 @@ mod tests {
     };
     use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
     use crate::types::mana::{
-        ManaSourceOutput, ManaSourcePenalty, ManaSourceSelection, ManaType, TapsForManaSelection,
+        ManaSourceOutput, ManaSourcePenalty, ManaSourceSelection, ManaType, ManaUnit,
+        TapsForManaSelection,
     };
     use crate::types::match_config::{DeckCardCount, MatchConfig, MatchType};
     use crate::types::phase::{Phase, TurnDirection};
@@ -5054,6 +5140,73 @@ mod tests {
 
         log.format_version = Some(LIFE_AUCTION_FORMAT_VERSION - 1);
         assert_refused_at_version(&mut player_from(&initial, log), LIFE_AUCTION_FORMAT_VERSION);
+    }
+
+    /// CR 725.1d: Time Stop ends the phase inside a recorded Resolve All boundary, with green
+    /// mana that Omnath, Locus of Mana protects and Horizon Stone was once offered for.
+    #[test]
+    fn a_mana_choice_that_no_longer_opens_is_refused_inside_a_resolve_all_boundary() {
+        let db = shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let permanents = ["Omnath, Locus of Mana", "Horizon Stone"];
+        for name in permanents.into_iter().chain(["Island"; 6]) {
+            scenario.add_real_card(PlayerId(0), name, Zone::Battlefield, db);
+        }
+        let stop = scenario.add_real_card(PlayerId(0), "Time Stop", Zone::Hand, db);
+        let mut runner = scenario.build();
+        runner.cast(stop).commit();
+        let (mut initial, mut log) = resolve_all_with_a_boundary(&runner);
+        let green = ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]);
+        initial.players[0].mana_pool.add(green);
+        let mut current = player_from(&initial, log.clone());
+        let after = current.seek(1).expect("the current format replays");
+        assert_eq!(after.objects[&stop].zone, Zone::Exile, "Time Stop resolved");
+        assert_ne!(after.phase, Phase::PreCombatMain, "the phase ended");
+
+        log.format_version = Some(UNSPENT_MANA_CHOICE_FORMAT_VERSION - 1);
+        assert_refused_at_version(
+            &mut player_from(&initial, log),
+            UNSPENT_MANA_CHOICE_FORMAT_VERSION,
+        );
+    }
+
+    /// CR 614.17c: P1's pass resolves Dark Ritual and, with both players on auto-pass, ends the
+    /// phase. Upwelling protects the mana that Horizon Stone was once offered for.
+    #[test]
+    fn a_mana_choice_about_mana_added_in_the_same_step_is_refused() {
+        let db = shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for name in ["Upwelling", "Horizon Stone", "Swamp"] {
+            scenario.add_real_card(PlayerId(0), name, Zone::Battlefield, db);
+        }
+        let ritual = scenario.add_real_card(PlayerId(0), "Dark Ritual", Zone::Hand, db);
+        let mut runner = scenario.build();
+        runner.cast(ritual).commit();
+        runner.act(GameAction::PassPriority).expect("P0 passes");
+        let mut initial = runner.state().clone();
+        assert_eq!(initial.players[0].mana_pool.total(), 0);
+        for player in [PlayerId(0), PlayerId(1)] {
+            initial.auto_pass.insert(
+                player,
+                AutoPassMode::UntilTurnBoundary {
+                    until: TurnBoundary::EndOfCurrentTurn,
+                },
+            );
+        }
+        let mut log = ReplayLog::new(two_player_header(5));
+        log.push_action(PlayerId(1), GameAction::PassPriority);
+        let mut current = player_from(&initial, log.clone());
+        let after = current.seek(1).expect("the current format replays");
+        assert_eq!(after.players[0].mana_pool.total(), 3, "the mana is kept");
+        assert_ne!(after.phase, Phase::PreCombatMain, "the phase ended");
+
+        log.format_version = Some(UNSPENT_MANA_CHOICE_FORMAT_VERSION - 1);
+        assert_refused_at_version(
+            &mut player_from(&initial, log),
+            UNSPENT_MANA_CHOICE_FORMAT_VERSION,
+        );
     }
 
     /// The copy of the state that a second run starts from has the stored-face rule of the

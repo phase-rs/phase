@@ -159,28 +159,29 @@ impl CouldProduceMeasure {
     }
 }
 
-/// CR 614.1a + CR 703.4q: What happens to an affected unspent-mana unit at the
-/// CR 703.4q "any unspent mana left in a player's mana pool empties" event.
+/// CR 106.4 + CR 614.1a: What happens to an affected unspent-mana unit when its
+/// player would lose it.
 ///
-/// Two leaf-level actions today, both replacement effects on the same step-end
-/// drop event:
-/// - `Retain`: the mana doesn't empty (CR 614.6 — the loss event is replaced
-///   with nothing). Upwelling, Electro, Omnath Locus of Mana, The Last Agni Kai.
+/// Two leaf-level actions today; `Retain` applies only as a step or phase ends,
+/// `Transform` to any loss:
+/// - `Retain`: the mana can't be lost (CR 101.2 + CR 614.17 — a "can't" effect, not
+///   a replacement). Upwelling, Electro, Omnath Locus of Mana, The Last Agni Kai.
 /// - `Transform(type)`: the mana becomes `type` instead of emptying (CR 614.1a
 ///   — the loss event is replaced with a recolor). Horizon Stone, Kruphix,
 ///   Omnath Locus of All, Ozai.
 ///
 /// **Sibling-cluster trip-trigger:** A third action variant only belongs here
-/// if it is also a CR 703.4q step-end-empty replacement. A "Whenever you lose
+/// if it also stops or replaces an unspent-mana loss. A "Whenever you lose
 /// mana, …" pattern is a *triggered* ability on the loss event (CR 603), a
 /// different rule domain that warrants its own ability surface rather than
-/// extending this enum. Likewise, any effect that fires at a non-step-end
-/// time (e.g., on cost payment, on damage) does not belong here.
+/// extending this enum. Likewise, an effect that acts on something other than an
+/// unspent-mana loss (e.g., on cost payment, on damage) does not belong here.
 ///
-/// Runtime path: handlers are scanned per-player by
-/// `game::turns::scan_step_end_mana_handlers` (combining
+/// Runtime path: both are scanned per-player by
+/// `game::turns::scan_unspent_mana_effects` (combining
 /// `battlefield_active_statics` with `transient_continuous_effects` keyed on
-/// `SpecificPlayer`) and surface as `StepEndManaScanEntry` rows in
+/// `SpecificPlayer`). `Retain` sets the disposition its units enter the event with;
+/// `Transform` surfaces as a `StepEndManaScanEntry` row in
 /// `state.pending_step_end_mana_handlers`. The replacement pipeline
 /// (`empty_mana_pool_matcher` + the Path-A carve-out
 /// `apply_empty_mana_pool_replacement` in `game::replacement`) flips

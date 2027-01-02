@@ -2730,7 +2730,7 @@ pub enum StaticMode {
         color: ManaColor,
     },
     /// CR 106.4 + CR 500.5 + CR 703.4q + CR 614.1a: How the affected player's
-    /// unspent mana is handled as steps and phases end. `filter` selects which
+    /// unspent mana is handled when it would be lost. `filter` selects which
     /// mana the rule applies to (`None` = every color including colorless;
     /// `Some(color)` = only matching units); `action` is what happens to a
     /// matching unit at the would-be-empty event.
@@ -2738,14 +2738,15 @@ pub enum StaticMode {
     /// Unified across the retention family (Upwelling, Electro, Omnath Locus
     /// of Mana, The Last Agni Kai) and the transformation family (Horizon
     /// Stone, Kruphix, Omnath Locus of All, Ozai) per the parameterization
-    /// rule — both differ only on what happens at the CR 703.4q event, not on
-    /// which event they react to.
+    /// rule. The retention family's text names only steps and phases ending; the
+    /// transformation family's names no cause, so it also applies to an
+    /// instruction's loss (Mana Short).
     StepEndUnspentMana {
         filter: Option<ManaColor>,
         action: StepEndManaAction,
     },
-    /// CR 106.4 + CR 119.3: If an affected player loses unspent mana as a
-    /// step or phase ends, that player loses that much life.
+    /// CR 106.4 + CR 119.3: If an affected player loses unspent mana, as a step
+    /// or phase ends or to an instruction, that player loses that much life.
     ///
     /// This is a boolean rule modification: multiple active instances do not
     /// multiply the life loss caused by a single mana-loss event.

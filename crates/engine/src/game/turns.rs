@@ -16,12 +16,15 @@ use crate::types::game_state::{
     AutoPassMode, EmptyPoolLifeLossCause, ExtraPhase, ExtraTurn, GameState, InsertedPhaseResume,
     PendingBatchZoneChangeCause, PendingCleanupDiscards, PendingCounterAddition,
     PendingEffectResolved, PendingEmptyPoolLifeLoss, PersistedRestoreError, StagedMemberOperation,
-    StepEntryResume, TurnBoundary, UntapStepProgress, WaitingFor,
+    StepEndManaScanEntry, StepEntryResume, TurnBoundary, UntapStepProgress, WaitingFor,
 };
 use crate::types::identifiers::{ExtraPhaseId, ExtraTurnId, ObjectId};
+use crate::types::mana::{ManaColor, ManaType, StepEndManaAction, UnitDisposition};
 use crate::types::phase::{Phase, PhaseGroup, TurnSegment};
 use crate::types::player::PlayerId;
-use crate::types::proposed_event::{CounterCause, ProposedEvent};
+use crate::types::proposed_event::{
+    AppliedReplacementKey, CounterCause, ManaLossCause, ProposedEvent,
+};
 use crate::types::statics::{HandSizeModification, StaticMode, StaticModeKind};
 
 use super::combat;
@@ -1124,16 +1127,20 @@ pub(super) enum EmptyManaPoolApplyOutcome {
 }
 
 /// CR 106.4 + CR 703.4q: Apply the final replacement-ordered mana dispositions
-/// as the step or phase ends, then apply one aggregate Yurlok-class life-loss
-/// event for the mana units that were actually removed. Retained or transformed
-/// units are not lost and therefore do not contribute.
+/// of one player's unspent-mana loss, for either [`ManaLossCause`], then apply one
+/// aggregate Yurlok-class life-loss event for the mana units that were actually
+/// removed. Retained or transformed units are not lost and therefore do not
+/// contribute. The format's mana burn applies only as a step or phase ends.
 pub(super) fn apply_empty_mana_pool_event(
     state: &mut GameState,
     event: ProposedEvent,
     events: &mut Vec<GameEvent>,
 ) -> EmptyManaPoolApplyOutcome {
     let ProposedEvent::EmptyManaPool {
-        player_id, units, ..
+        player_id,
+        units,
+        cause,
+        ..
     } = event
     else {
         debug_assert!(false, "expected EmptyManaPool event");
@@ -1147,11 +1154,22 @@ pub(super) fn apply_empty_mana_pool_event(
     // Mana burn is a property of the FORMAT, read from the same resolved rules
     // the deck gate uses, and is deliberately independent of the Yurlok-class
     // query above: a card-granted static and an older rules set are different
-    // reasons to lose life, and neither implies the other.
-    let burns = crate::game::mana_burn::applies(state);
+    // reasons to lose life, and neither implies the other. The rule it models
+    // spoke of a phase ending, so an instruction's loss never burns.
+    let burns = match cause {
+        ManaLossCause::StepOrPhaseEnd => crate::game::mana_burn::applies(state),
+        ManaLossCause::Effect => false,
+    };
     let amount =
         crate::types::mana::apply_empty_mana_pool_decisions(state, player_id, &units, events);
     state.pending_step_end_mana_handlers.clear();
+
+    // CR 106.4: an instruction empties the pool while the step goes on, so its ∞ marks go
+    // now. A step or phase end clears them once every player's pool has emptied.
+    if cause == ManaLossCause::Effect && !super::mana_payment::keeps_infinite_mana(state, player_id)
+    {
+        state.clear_unbounded_mana_not_in_pool(player_id);
+    }
 
     if amount == 0 {
         return EmptyManaPoolApplyOutcome::Applied;
@@ -1509,71 +1527,7 @@ fn drain_pending_phase_transition_segment(
             pool.clear_expired_retention_markers(previous_phase, next_phase_for_retention)
         });
 
-        // Scan active step-end mana handlers for this player. Inlines the
-        // logic previously in `static_abilities::player_step_end_mana_handlers`:
-        // printed statics via `battlefield_active_statics`, then spell-installed
-        // riders via `transient_continuous_effects` keyed on `SpecificPlayer`.
-        let scan_entries = scan_step_end_mana_handlers(state, player_id);
-        state.pending_step_end_mana_handlers = scan_entries;
-
-        // Build per-unit decision payload from the player's surviving pool.
-        //
-        // CR 500.5 + CR 703.4q: expiry-bound units (e.g. Klauth's "you don't
-        // lose this mana as steps and phases end", Firebending's "Until end of
-        // combat..." — CR 702.189a) stay excluded while their duration remains
-        // active. Once it ends, the retention-expiry authority makes them
-        // ordinary `None`-expiry units for this event.
-        //
-        // CR 614.17 + CR 614.17c: "you don't lose this mana …" is a "can't"
-        // effect, not a replacement effect. It prevents the CR 106.4 /
-        // CR 703.4q lose-mana event for the protected units, and per
-        // CR 614.17c, once that event can't happen no other replacement
-        // effect — including a step-end mana handler (Upwelling, Horizon
-        // Stone, Kruphix) — can modify or replace it. So such units must NOT
-        // enter the empty-pool replacement pipeline at all; emitting a `Drop`
-        // decision here would empty the very mana the card promises to keep.
-        // Only `None`-expiry units flow into the pipeline as Drop-disposition
-        // decisions. The `enumerate` runs over the full pool so `pool_index`
-        // stays aligned with the retained expiry units that remain in pool
-        // order (`ManaPool::units`).
-        // CR 500.5: unspent mana empties as a step/phase ends. There are TWO exemptions: the
-        // developer `DebugAction::SetInfiniteMana` toggle (a documented debug departure), and the
-        // Horde advanced-rule infinite mana (`horde::has_horde_infinite_mana`, a standing game
-        // rule derived from the ruleset). A loop-backed ∞-mana axis is NOT exempt — it drains
-        // here and is de-realized in the queue-empty pass below. Gate the keep-override on the
-        // explicit debug marker or the Horde authority, never on "has a Mana axis" (a real loop
-        // sets one too — MEASURED identical footprint). This is the partner of
-        // `mana_payment::refill_infinite_mana`; together they keep an exempt pool full.
-        let keep_for_infinite_mana = super::mana_payment::keeps_infinite_mana(state, player_id);
-        let units: Vec<crate::types::mana::UnitDecision> = state
-            .players
-            .iter()
-            .find(|p| p.id == player_id)
-            .map(|p| {
-                p.mana_pool
-                    .units()
-                    .enumerate()
-                    .filter(|(_, u)| u.expiry.is_none())
-                    .map(|(idx, u)| crate::types::mana::UnitDecision {
-                        pool_index: idx,
-                        color: u.color,
-                        disposition: if keep_for_infinite_mana {
-                            crate::types::mana::UnitDisposition::Keep
-                        } else {
-                            crate::types::mana::UnitDisposition::Drop
-                        },
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let proposed = ProposedEvent::EmptyManaPool {
-            player_id,
-            units,
-            applied: HashSet::new(),
-        };
-
-        match replacement::replace_event(state, proposed, events) {
+        match propose_unspent_mana_loss(state, player_id, ManaLossCause::StepOrPhaseEnd, events) {
             ReplacementResult::Execute(event) => {
                 if apply_empty_mana_pool_event(state, event, events)
                     == EmptyManaPoolApplyOutcome::Deferred
@@ -1612,6 +1566,138 @@ fn drain_pending_phase_transition_segment(
             }
         }
     }
+}
+
+/// CR 106.4 + CR 614.1a + CR 616.1: propose the loss of `player_id`'s unspent mana
+/// through the replacement pipeline, for either cause. Selects the units the loss
+/// takes and the replacements that apply to it; the caller applies an executed
+/// event with [`apply_empty_mana_pool_event`] and surfaces a `NeedsChoice`.
+pub(super) fn propose_unspent_mana_loss(
+    state: &mut GameState,
+    player_id: PlayerId,
+    cause: ManaLossCause,
+    events: &mut Vec<GameEvent>,
+) -> ReplacementResult {
+    let effects = scan_unspent_mana_effects(state, player_id, cause);
+
+    // Build per-unit decision payload from the player's surviving pool.
+    //
+    // CR 500.5 + CR 703.4q: expiry-bound units (e.g. Klauth's "you don't
+    // lose this mana as steps and phases end", Firebending's "Until end of
+    // combat..." — CR 702.189a) stay excluded while their duration remains
+    // active. Once it ends, the retention-expiry authority makes them
+    // ordinary `None`-expiry units for this event.
+    //
+    // CR 614.17 + CR 614.17c: "you don't lose this mana …" is a "can't"
+    // effect, not a replacement effect. It prevents the CR 106.4 /
+    // CR 703.4q lose-mana event for the protected units, and per
+    // CR 614.17c, once that event can't happen no other replacement
+    // effect (Horizon Stone, Kruphix) can modify or replace it. So at a
+    // step or phase end such units must NOT enter the empty-pool replacement
+    // pipeline at all; emitting a `Drop` decision here would empty the very
+    // mana the card promises to keep. The static form ("you don't lose unspent
+    // green mana …": Upwelling, Omnath, Locus of Mana) protects whatever
+    // matching mana is in the pool, so its units enter with `Keep`, which no
+    // replacement applies to (`UnspentManaEffects::disposition`). The
+    // `enumerate` runs over the full pool so `pool_index` stays aligned with the
+    // expiry units that remain in pool order (`ManaPool::units`).
+    //
+    // CR 608.2c: those texts protect mana only as steps and phases end, so an
+    // instruction's loss takes every unit.
+    //
+    // CR 500.5: unspent mana empties as a step/phase ends. There are TWO exemptions: the
+    // developer `DebugAction::SetInfiniteMana` toggle (a documented debug departure), and the
+    // Horde advanced-rule infinite mana (`horde::has_horde_infinite_mana`, a standing game
+    // rule derived from the ruleset). A loop-backed ∞-mana axis is NOT exempt — it drains
+    // here; its mark goes in the drain's queue-empty pass, or in
+    // `apply_empty_mana_pool_event` for an instruction's loss. Gate the keep-override on the
+    // explicit debug marker or the Horde authority, never on "has a Mana axis" (a real loop
+    // sets one too — MEASURED identical footprint). This is the partner of
+    // `mana_payment::refill_infinite_mana`; together they keep an exempt pool full.
+    let units: Vec<crate::types::mana::UnitDecision> = state
+        .players
+        .iter()
+        .find(|p| p.id == player_id)
+        .map(|p| {
+            p.mana_pool
+                .units()
+                .enumerate()
+                .filter(|(_, u)| match cause {
+                    ManaLossCause::StepOrPhaseEnd => u.expiry.is_none(),
+                    ManaLossCause::Effect => true,
+                })
+                .map(|(idx, u)| crate::types::mana::UnitDecision {
+                    pool_index: idx,
+                    color: u.color,
+                    disposition: effects.disposition(u.color),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    state.pending_step_end_mana_handlers = effects.replacements;
+
+    let proposed = ProposedEvent::EmptyManaPool {
+        player_id,
+        units,
+        cause,
+        applied: HashSet::new(),
+    };
+
+    replacement::replace_event(state, proposed, events)
+}
+
+/// CR 616.1 + CR 800.4a: bring the pending unspent-mana loss back in line with the game
+/// after a player has left, and say whether the replacements on offer changed.
+///
+/// CR 614.5: only a replacement that has modified the event has used its opportunity. Those
+/// keep their entry, moved to the front with their key in the event's `applied` set moved
+/// along. Every other entry is scanned afresh, so a replacement that stops applying and
+/// later applies again is offered again.
+///
+/// CR 614.17a: the mana isn't lost yet, so what can't be lost is read afresh too. A unit a
+/// replacement has already changed stays changed.
+pub(super) fn refresh_pending_unspent_mana_loss(state: &mut GameState) -> bool {
+    let Some(ProposedEvent::EmptyManaPool {
+        player_id, cause, ..
+    }) = state
+        .pending_replacement
+        .as_ref()
+        .map(|pending| &pending.proposed)
+    else {
+        return false;
+    };
+    let mut current = scan_unspent_mana_effects(state, *player_id, *cause);
+    let previous = std::mem::take(&mut state.pending_step_end_mana_handlers);
+    let Some(ProposedEvent::EmptyManaPool { units, applied, .. }) = state
+        .pending_replacement
+        .as_mut()
+        .map(|pending| &mut pending.proposed)
+    else {
+        unreachable!("the pending event was matched above");
+    };
+
+    for unit in units.iter_mut() {
+        if !matches!(unit.disposition, UnitDisposition::Recolor(_)) {
+            unit.disposition = current.disposition(unit.color);
+        }
+    }
+
+    let mut entries = Vec::new();
+    for (index, entry) in previous.iter().enumerate() {
+        if !applied.remove(&AppliedReplacementKey::step_end_mana(index as u64)) {
+            continue;
+        }
+        if let Some(position) = current.replacements.iter().position(|now| now == entry) {
+            current.replacements.remove(position);
+        }
+        entries.push(entry.clone());
+    }
+    applied
+        .extend((0..entries.len()).map(|index| AppliedReplacementKey::step_end_mana(index as u64)));
+    entries.append(&mut current.replacements);
+    let changed = entries != previous;
+    state.pending_step_end_mana_handlers = entries;
+    changed
 }
 
 /// CR 117.3a: the active player receives priority at the beginning of a step or phase only
@@ -1668,54 +1754,93 @@ pub(crate) fn resume_deferred_step_triggers(
     })
 }
 
-/// CR 703.4q + CR 616.1 + CR 611.2b: Scan active step-end mana handlers for
-/// `player_id`. Combines printed statics on battlefield permanents and
-/// spell-installed riders via `transient_continuous_effects` keyed on
-/// `SpecificPlayer`. Inlined here (rather than a separate `static_abilities`
-/// helper) because the only consumer is the drain loop above.
-fn scan_step_end_mana_handlers(
+/// What the game's static effects do to one player's loss of unspent mana.
+struct UnspentManaEffects {
+    /// CR 101.2 + CR 614.17: the colors of mana that can't be lost, `None` for any mana.
+    retained: Vec<Option<ManaColor>>,
+    /// The debug and Horde pools that never empty (`mana_payment::keeps_infinite_mana`).
+    keeps_infinite_mana: bool,
+    /// CR 614.1a: the "becomes ... instead" replacements.
+    replacements: Vec<StepEndManaScanEntry>,
+}
+
+impl UnspentManaEffects {
+    /// CR 614.17c: how a unit of `color` enters the loss, before any replacement. A unit that
+    /// can't be lost is kept, and a replacement applies only to a unit about to drop.
+    fn disposition(&self, color: ManaType) -> UnitDisposition {
+        let retained = self
+            .retained
+            .iter()
+            .any(|filter| filter.is_none_or(|filter| ManaType::from(filter) == color));
+        if self.keeps_infinite_mana || retained {
+            UnitDisposition::Keep
+        } else {
+            UnitDisposition::Drop
+        }
+    }
+}
+
+/// CR 703.4q + CR 611.2a: scan the static effects on `player_id`'s loss of unspent mana.
+/// Combines printed statics on battlefield permanents and spell-installed riders via
+/// `transient_continuous_effects` keyed on `SpecificPlayer`. Inlined here (rather than a
+/// separate `static_abilities` helper) because the only consumers are
+/// [`propose_unspent_mana_loss`] and [`refresh_pending_unspent_mana_loss`].
+///
+/// `Retain` is parsed only from "don't lose ... as steps and phases end", so an
+/// instruction's loss is not stopped by it. `Transform` is parsed from "if you would lose
+/// unspent mana", which names no cause.
+fn scan_unspent_mana_effects(
     state: &GameState,
     player_id: PlayerId,
-) -> Vec<crate::types::game_state::StepEndManaScanEntry> {
+    cause: ManaLossCause,
+) -> UnspentManaEffects {
     use crate::types::ability::{ContinuousModification, TargetFilter};
-    use crate::types::game_state::StepEndManaScanEntry;
+
+    let mut effects = UnspentManaEffects {
+        retained: Vec::new(),
+        keeps_infinite_mana: super::mana_payment::keeps_infinite_mana(state, player_id),
+        replacements: Vec::new(),
+    };
+    let mut add = |entry: StepEndManaScanEntry| match (entry.action, cause) {
+        (StepEndManaAction::Transform(_), _) => effects.replacements.push(entry),
+        (StepEndManaAction::Retain, ManaLossCause::StepOrPhaseEnd) => {
+            effects.retained.push(entry.filter)
+        }
+        (StepEndManaAction::Retain, ManaLossCause::Effect) => {}
+    };
 
     let context = super::static_abilities::StaticCheckContext {
         player_id: Some(player_id),
         ..Default::default()
     };
 
-    let mut entries: Vec<StepEndManaScanEntry> =
-        super::functioning_abilities::battlefield_active_statics(state)
-            .filter_map(|(source_obj, def)| {
-                let StaticMode::StepEndUnspentMana { filter, action } = &def.mode else {
-                    return None;
-                };
-                if let Some(ref affected) = def.affected {
-                    if !super::static_abilities::static_filter_matches(
-                        state,
-                        &context,
-                        affected,
-                        source_obj.id,
-                    ) {
-                        return None;
-                    }
-                }
-                let description = def
-                    .description
-                    .clone()
-                    .unwrap_or_else(|| format!("{action}"));
-                Some(StepEndManaScanEntry {
-                    source: source_obj.id,
-                    controller: player_id,
-                    filter: *filter,
-                    action: *action,
-                    description,
-                })
-            })
-            .collect();
+    for (source_obj, def) in super::functioning_abilities::battlefield_active_statics(state) {
+        let StaticMode::StepEndUnspentMana { filter, action } = &def.mode else {
+            continue;
+        };
+        if let Some(ref affected) = def.affected {
+            if !super::static_abilities::static_filter_matches(
+                state,
+                &context,
+                affected,
+                source_obj.id,
+            ) {
+                continue;
+            }
+        }
+        add(StepEndManaScanEntry {
+            source: source_obj.id,
+            controller: player_id,
+            filter: *filter,
+            action: *action,
+            description: def
+                .description
+                .clone()
+                .unwrap_or_else(|| format!("{action}")),
+        });
+    }
 
-    // CR 611.2b: Spell-installed handlers live in `transient_continuous_effects`
+    // CR 611.2a: Spell-installed effects live in `transient_continuous_effects`
     // with `affected: SpecificPlayer { id }` and an explicit `Duration`.
     for tce in &state.transient_continuous_effects {
         let TargetFilter::SpecificPlayer { id: affected_id } = tce.affected else {
@@ -1737,7 +1862,7 @@ fn scan_step_end_mana_handlers(
                 mode: StaticMode::StepEndUnspentMana { filter, action },
             } = modification
             {
-                entries.push(StepEndManaScanEntry {
+                add(StepEndManaScanEntry {
                     source: tce.source_id,
                     controller: tce.controller,
                     filter: *filter,
@@ -1748,7 +1873,35 @@ fn scan_step_end_mana_handlers(
         }
     }
 
-    entries
+    effects
+}
+
+/// Whether a step or phase ending now would have asked a player a choice with "you don't lose
+/// unspent mana" among its options, as it did before replay format
+/// `UNSPENT_MANA_CHOICE_FORMAT_VERSION`. Mana held until a later step counts too, because it
+/// may become ordinary mana as this one ends.
+pub(super) fn offered_protected_mana_as_an_option(state: &GameState) -> bool {
+    state
+        .players
+        .iter()
+        .filter(|player| player.mana_pool.total() > 0)
+        .any(|player| {
+            let effects =
+                scan_unspent_mana_effects(state, player.id, ManaLossCause::StepOrPhaseEnd);
+            let covers_mana = |filter: Option<ManaColor>| {
+                player
+                    .mana_pool
+                    .units()
+                    .any(|unit| filter.is_none_or(|color| ManaType::from(color) == unit.color))
+            };
+            let protecting = effects.retained.iter().filter(|f| covers_mana(**f)).count();
+            let replacing = effects
+                .replacements
+                .iter()
+                .filter(|entry| covers_mana(entry.filter))
+                .count();
+            !effects.keeps_infinite_mana && protecting > 0 && protecting + replacing > 1
+        })
 }
 
 /// CR 117.3a + CR 400.7: Complete a phase entry after the per-player empty-
@@ -8179,40 +8332,18 @@ card into your hand at the beginning of your next end step.";
     // still-active-handler composition through the production pipeline.
     // -----------------------------------------------------------------
 
-    /// CR 616.1 (#4): When two `Retain` handlers on a single player both
-    /// match a unit, the affected player chooses ordering via
-    /// `GameAction::ChooseReplacement`. Either choice resolves to the same
-    /// observable pool state (both keep the unit), so the test asserts the
-    /// pause + resume mechanics rather than ordering side-effects: a
-    /// `ReplacementChoice` waiting_for surfaces, and after a choice both
-    /// handlers apply (CR 614.5 one-opportunity-per-event tracking via
-    /// `ProposedEvent::applied`).
+    /// CR 614.17 (#4): "you don't lose unspent mana" is not a replacement, so two of
+    /// them on one player ask for no order. Each keeps its own color, and the red mana
+    /// neither names is lost.
     #[test]
-    fn step_end_mana_two_retention_handlers_pause_for_player_choice() {
-        use crate::game::engine::apply_as_current;
+    fn step_end_mana_two_retention_statics_both_apply_without_a_choice() {
         use crate::types::ability::{StaticDefinition, TargetFilter};
-        use crate::types::actions::GameAction;
-        use crate::types::game_state::WaitingFor;
-        use crate::types::mana::{ManaType, ManaUnit};
+        use crate::types::mana::{ManaColor, ManaType, ManaUnit};
         use crate::types::statics::StaticMode;
-
-        use crate::types::mana::ManaColor;
 
         let mut state = setup();
         state.phase = Phase::PreCombatMain;
-        // Two filtered `Retain` handlers on player 0's battlefield: one
-        // accepts Green only, the other Blue only. Pool seeded with one
-        // Green + one Blue Drop unit. The initial scan finds both
-        // handlers applicable (each sees ≥1 Drop unit overall). After
-        // the chosen handler runs and flips its colored unit to Keep,
-        // the other handler's matcher still returns true (the opposite-
-        // color unit is still Drop) and auto-applies. This setup is the
-        // only way to distinguish "1 handler fired" from "2 handlers
-        // fired" using observable end state: count(Green)==1 alone
-        // would be consistent with either outcome under a single-unit
-        // setup; here count(Green)==1 AND count(Blue)==1 prove both ran.
-        let handler_specs = [(1u64, ManaColor::Green), (2u64, ManaColor::Blue)];
-        for (n, color) in handler_specs {
+        for (n, color) in [(1u64, ManaColor::Green), (2, ManaColor::Blue)] {
             let source = create_object(
                 &mut state,
                 CardId(n),
@@ -8228,78 +8359,31 @@ card into your hand at the beginning of your next end step.";
                 .push(
                     StaticDefinition::new(StaticMode::StepEndUnspentMana {
                         filter: Some(color),
-                        action: crate::types::mana::StepEndManaAction::Retain,
+                        action: StepEndManaAction::Retain,
                     })
                     .affected(TargetFilter::Controller),
                 );
         }
-        state.players[0].mana_pool.add(ManaUnit::new(
-            ManaType::Green,
-            ObjectId(99),
-            false,
-            Vec::new(),
-        ));
-        state.players[0].mana_pool.add(ManaUnit::new(
-            ManaType::Blue,
-            ObjectId(98),
-            false,
-            Vec::new(),
-        ));
+        for (unit, color) in [
+            (99, ManaType::Green),
+            (98, ManaType::Blue),
+            (97, ManaType::Red),
+        ] {
+            state.players[0]
+                .mana_pool
+                .add(ManaUnit::new(color, ObjectId(unit), false, Vec::new()));
+        }
 
-        let mut events = Vec::new();
-        let AdvancePhaseOnce::Entry(entry) = advance_phase_once(&mut state, &mut events) else {
-            panic!("the replacement choice must commit a paused phase entry");
-        };
-        let PhaseEntryOutcome::Paused {
-            successor,
-            waiting_for,
-            progress,
-        } = *entry
-        else {
-            panic!("the replacement choice must commit a paused phase entry");
-        };
-        assert_eq!(successor, Phase::BeginCombat);
-        assert_eq!(*waiting_for, state.waiting_for);
-        assert_eq!(
-            state.pending_phase_transition_progress.as_ref(),
-            Some(progress.as_ref())
-        );
+        advance_phase(&mut state, &mut Vec::new());
 
-        // CR 616.1: pipeline paused on a multi-handler choice for player 0.
-        assert!(
-            matches!(
-                state.waiting_for,
-                WaitingFor::ReplacementChoice {
-                    player: PlayerId(0),
-                    candidate_count: 2,
-                    ..
-                }
-            ),
-            "expected multi-handler ReplacementChoice, got {:?}",
-            state.waiting_for
-        );
-        assert!(state.pending_phase_transition_progress.is_some());
-
-        // Player 0 chooses the first (Green) handler; the second (Blue)
-        // handler then applies on the rebuilt event. Both flip their
-        // respective unit to Keep, so both colors survive.
-        state.priority_player = PlayerId(0);
-        apply_as_current(&mut state, GameAction::ChooseReplacement { index: 0 })
-            .expect("choose first handler");
-
-        assert_eq!(
-            state.players[0].mana_pool.count_color(ManaType::Green),
-            1,
-            "Green should have been retained by the first handler"
-        );
-        assert_eq!(
-            state.players[0].mana_pool.count_color(ManaType::Blue),
-            1,
-            "Blue should have been retained by the second handler — \
-             count(Blue)==0 here means only the chosen handler fired \
-             and CR 616.1f continuation was skipped"
-        );
+        assert_eq!(state.phase, Phase::BeginCombat);
         assert!(state.pending_phase_transition_progress.is_none());
+        let pool: Vec<ManaType> = state.players[0]
+            .mana_pool
+            .units()
+            .map(|unit| unit.color)
+            .collect();
+        assert_eq!(pool, [ManaType::Green, ManaType::Blue]);
     }
 
     /// CR 616.1 (#5 + #9): With handlers on both players, APNAP order
@@ -8319,15 +8403,15 @@ card into your hand at the beginning of your next end step.";
         state.phase = Phase::PreCombatMain;
         state.active_player = PlayerId(0);
 
-        // Each player has two Retain handlers (multi-handler conflict on
+        // Each player has two Transform handlers (multi-handler conflict on
         // both pools) and a unit in their own pool.
         for player_idx in [0u8, 1] {
-            for n in 1u64..=2 {
+            for (n, becomes) in [(1u64, ManaType::Colorless), (2, ManaType::Black)] {
                 let source = create_object(
                     &mut state,
                     CardId((u64::from(player_idx) + 1) * 10 + n),
                     PlayerId(player_idx),
-                    format!("Retention {player_idx}/{n}"),
+                    format!("Recolorer {player_idx}/{n}"),
                     Zone::Battlefield,
                 );
                 state
@@ -8338,7 +8422,7 @@ card into your hand at the beginning of your next end step.";
                     .push(
                         StaticDefinition::new(StaticMode::StepEndUnspentMana {
                             filter: None,
-                            action: crate::types::mana::StepEndManaAction::Retain,
+                            action: StepEndManaAction::Transform(becomes),
                         })
                         .affected(TargetFilter::Controller),
                     );
@@ -8388,13 +8472,16 @@ card into your hand at the beginning of your next end step.";
             state.waiting_for
         );
 
-        // Player 1 resolves; both pools survive.
+        // Player 1 resolves; both pools survive, each in its player's chosen color.
         state.priority_player = PlayerId(1);
-        apply_as_current(&mut state, GameAction::ChooseReplacement { index: 0 })
+        apply_as_current(&mut state, GameAction::ChooseReplacement { index: 1 })
             .expect("player 1 chooses");
 
-        assert_eq!(state.players[0].mana_pool.count_color(ManaType::Green), 1);
-        assert_eq!(state.players[1].mana_pool.count_color(ManaType::Green), 1);
+        assert_eq!(
+            state.players[0].mana_pool.count_color(ManaType::Colorless),
+            1
+        );
+        assert_eq!(state.players[1].mana_pool.count_color(ManaType::Black), 1);
         assert!(state.pending_phase_transition_progress.is_none());
     }
 
@@ -8455,19 +8542,10 @@ card into your hand at the beginning of your next end step.";
         assert!(state.pending_phase_transition_progress.is_none());
     }
 
-    /// CR 614.5 secondary correctness (#11): The matcher gate is "Drop
-    /// disposition AND filter color match" — not "filter color match alone".
-    /// After a `Transform(Red)` handler recolors a Blue unit to Red, a
-    /// `Retain(filter=Red)` handler must NOT match the recolored unit
-    /// (disposition is now `Recolor(Red)`, not `Drop`).
-    ///
-    /// Scenario: pool has a single Blue unit. Two handlers on the same
-    /// player — Transform(Blue→Red) and Retain(filter=Red). The Transform
-    /// matches first (filter=None / matches Blue). After Transform, the
-    /// unit's disposition is `Recolor(Red)`, not `Drop`. Retain(filter=Red)'s
-    /// matcher inspects the rebuilt event and finds no `Drop` units it can
-    /// claim, so it is NOT a candidate on the second iteration. Result: one
-    /// Red unit survives in the pool.
+    /// CR 614.17c (#11): retention protects the mana the player is about to lose, by
+    /// the color it has then. With one blue unit, a red-only `Retain` protects
+    /// nothing, so `Transform(Red)` replaces the loss without a choice. The red unit
+    /// that leaves behind was changed by the replacement, not kept.
     #[test]
     fn step_end_mana_recolor_then_retain_filter_does_not_match_new_color() {
         use crate::types::ability::{StaticDefinition, TargetFilter};
@@ -8527,113 +8605,59 @@ card into your hand at the beginning of your next end step.";
         let mut events = Vec::new();
         advance_phase(&mut state, &mut events);
 
-        // CR 614.5 secondary: after Transform recolors the Blue unit to Red,
-        // its disposition is `Recolor(Red)`, NOT `Drop`. The Retain handler
-        // requires a `Drop` unit; the matcher rejects, so Retain is not a
-        // candidate and the pipeline never pauses. Pool ends with one Red.
-        //
-        // But: if `Retain` HAD matched on filter-alone, this would have
-        // been a multi-handler conflict that paused for choice. The
-        // absence of a pause is the load-bearing signal here.
         assert!(state.pending_phase_transition_progress.is_none());
         assert_eq!(state.players[0].mana_pool.total(), 1);
         assert_eq!(state.players[0].mana_pool.count_color(ManaType::Red), 1);
     }
 
-    /// CR 616.1 (#4 ordering — secondary): When the same affected player is
-    /// offered Retain vs Transform on a single unit, choosing one observably
-    /// distinguishes from the other. Asserts that `chosen_index` 0 vs 1
-    /// produces different pool outcomes (Keep vs Recolor).
+    /// CR 614.17c: mana that can't be lost can't be replaced either. A `Retain` and a
+    /// `Transform` that both cover the player's red mana ask for no choice, and the
+    /// mana stays red.
     #[test]
-    fn step_end_mana_choice_index_distinguishes_retain_from_transform() {
-        use crate::game::engine::apply_as_current;
+    fn step_end_mana_retention_leaves_a_transform_nothing_to_replace() {
         use crate::types::ability::{StaticDefinition, TargetFilter};
-        use crate::types::actions::GameAction;
         use crate::types::mana::{ManaType, ManaUnit};
         use crate::types::statics::StaticMode;
 
-        fn run(choose: usize) -> ManaType {
-            let mut state = setup();
-            state.phase = Phase::PreCombatMain;
-            // Retain (unfiltered) and Transform(Blue) both apply to every
-            // Drop unit — two-handler choice.
-            let retain = create_object(
+        let mut state = setup();
+        state.phase = Phase::PreCombatMain;
+        for (n, action) in [
+            (1u64, StepEndManaAction::Transform(ManaType::Blue)),
+            (2, StepEndManaAction::Retain),
+        ] {
+            let source = create_object(
                 &mut state,
-                CardId(1),
+                CardId(n),
                 PlayerId(0),
-                "Retainer".to_string(),
+                format!("Mana Source {n}"),
                 Zone::Battlefield,
             );
             state
                 .objects
-                .get_mut(&retain)
+                .get_mut(&source)
                 .unwrap()
                 .static_definitions
                 .push(
                     StaticDefinition::new(StaticMode::StepEndUnspentMana {
                         filter: None,
-                        action: crate::types::mana::StepEndManaAction::Retain,
+                        action,
                     })
                     .affected(TargetFilter::Controller),
                 );
-            let xform = create_object(
-                &mut state,
-                CardId(2),
-                PlayerId(0),
-                "Recolorer".to_string(),
-                Zone::Battlefield,
-            );
-            state
-                .objects
-                .get_mut(&xform)
-                .unwrap()
-                .static_definitions
-                .push(
-                    StaticDefinition::new(StaticMode::StepEndUnspentMana {
-                        filter: None,
-                        action: crate::types::mana::StepEndManaAction::Transform(ManaType::Blue),
-                    })
-                    .affected(TargetFilter::Controller),
-                );
-            state.players[0].mana_pool.add(ManaUnit::new(
-                ManaType::Red,
-                ObjectId(10),
-                false,
-                Vec::new(),
-            ));
-
-            let mut events = Vec::new();
-            advance_phase(&mut state, &mut events);
-            state.priority_player = PlayerId(0);
-            apply_as_current(&mut state, GameAction::ChooseReplacement { index: choose })
-                .expect("choose");
-
-            // After both handlers have applied (or the chosen-first one then
-            // the other), the unit's final color is the survivor.
-            state.players[0]
-                .mana_pool
-                .unit_at(0)
-                .map(|u| u.color)
-                .expect("unit survived")
         }
+        state.players[0].mana_pool.add(ManaUnit::new(
+            ManaType::Red,
+            ObjectId(10),
+            false,
+            Vec::new(),
+        ));
 
-        // Order of handler enumeration in the scan determines `candidates`
-        // ordering. Both ordering outcomes leave one unit in the pool
-        // (Retain keeps; Transform after Retain has no Drop unit to recolor,
-        // OR Transform recolors then Retain keeps the recolored unit). We
-        // assert the choice index is observable: one choice yields the
-        // original Red (Retain wins on first iteration; Transform's matcher
-        // then rejects since disposition is `Keep`), the other yields Blue
-        // (Transform wins on first iteration; Retain's matcher then rejects
-        // since disposition is `Recolor(Blue)`).
-        let outcome_0 = run(0);
-        let outcome_1 = run(1);
-        assert_ne!(
-            outcome_0, outcome_1,
-            "choice index must produce observably different outcomes (Retain vs Transform)"
-        );
-        assert!(matches!(outcome_0, ManaType::Red | ManaType::Blue));
-        assert!(matches!(outcome_1, ManaType::Red | ManaType::Blue));
+        advance_phase(&mut state, &mut Vec::new());
+
+        assert_eq!(state.phase, Phase::BeginCombat);
+        assert!(state.pending_phase_transition_progress.is_none());
+        assert_eq!(state.players[0].mana_pool.total(), 1);
+        assert_eq!(state.players[0].mana_pool.count_color(ManaType::Red), 1);
     }
 
     #[test]
@@ -14466,18 +14490,15 @@ card into your hand at the beginning of your next end step.";
         );
     }
 
-    /// CR 616.1: two `Retain` handlers for P0, each matching one of P0's two
-    /// unspent units, so the step-end drain pauses on P0's ordering choice.
-    fn add_two_step_end_retention_handlers_for_p0(state: &mut GameState) {
-        for (card, color) in [
-            (61, crate::types::mana::ManaColor::Green),
-            (62, crate::types::mana::ManaColor::Blue),
-        ] {
+    /// CR 616.1: two `Transform` handlers for P0 and two unspent units, so every
+    /// step-end drain pauses on P0's choice between them.
+    fn add_two_step_end_transform_handlers_for_p0(state: &mut GameState) {
+        for (card, color) in [(61, ManaType::Colorless), (62, ManaType::Black)] {
             let source = create_object(
                 state,
                 CardId(card),
                 PlayerId(0),
-                format!("Retention Source {card}"),
+                format!("Recolorer {card}"),
                 Zone::Battlefield,
             );
             state
@@ -14487,8 +14508,8 @@ card into your hand at the beginning of your next end step.";
                 .static_definitions
                 .push(
                     crate::types::ability::StaticDefinition::new(StaticMode::StepEndUnspentMana {
-                        filter: Some(color),
-                        action: crate::types::mana::StepEndManaAction::Retain,
+                        filter: None,
+                        action: StepEndManaAction::Transform(color),
                     })
                     .affected(TargetFilter::Controller),
                 );
@@ -14569,7 +14590,7 @@ card into your hand at the beginning of your next end step.";
     fn a_step_end_mana_choice_answer_settles_an_untap_steps_deferred_leave() {
         let (mut state, stunned) = deferring_untap_board();
         schedule_created_untap_step_after_cleanup(&mut state);
-        add_two_step_end_retention_handlers_for_p0(&mut state);
+        add_two_step_end_transform_handlers_for_p0(&mut state);
         pause_created_untap_step_entry_owing_its_resume(&mut state);
         assert!(
             matches!(
