@@ -4632,7 +4632,7 @@ fn kicker_damage_branch(
     let id = p.object_id;
     branch.pending_cast = Some(Box::new(pending));
     let total = super::casting::recompute_pending_cast_cost(&branch, player, id)?;
-    if available_tap_payment(&branch, player, id, p.casting_variant).is_some()
+    if available_tap_payment(&branch, player, id, p.casting_variant, &total).is_some()
         || assist_offer_params(&branch, player, id, &total, false).is_some()
     {
         return None;
@@ -6817,7 +6817,10 @@ fn finish_cost_declarations(
             // cards) triggers a clean cast reversal instead of trapping the
             // prompt on an unpayable selection.
             let payable = with_payment_root(state, pending.payment_reservation_root(), |state| {
-                req_cost.is_payable_for_spell(state, player, pending.object_id)
+                // CR 601.2g-h: a library alternative waits for the mana window.
+                super::casting::priority_payment::waits_for_mana_window(
+                    state, player, &pending, &req_cost,
+                ) || req_cost.is_payable_for_spell(state, player, pending.object_id)
             });
             if !payable {
                 return Err(EngineError::SpellCastReversed {
@@ -7089,8 +7092,7 @@ fn enter_locked_deferred_payment_step(
     pending: PendingCast,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    let owes_mana = cost_has_x(&pending.cost)
-        || pending.cost.mana_value() > 0
+    let owes_mana = total_cost_includes_mana(&pending.cost)
         || has_tapped_replicate_reservation(state, &pending);
     let convoke_mode = if owes_mana {
         with_payment_root(state, Some(&pending), |state| {
@@ -10445,10 +10447,20 @@ struct SpellPaymentResources {
     replacements: HashSet<ReplacementEvent>,
 }
 
+pub(super) fn queued_payment_shortfall(state: &GameState, player: PlayerId) -> bool {
+    state.pending_cast.as_deref().is_some_and(|pending| {
+        SpellPaymentResources::for_spell(state, pending).shortfall(state, player, pending)
+    })
+}
+
 impl SpellPaymentResources {
     fn for_spell(state: &GameState, pending: &PendingCast) -> Self {
         let mut totals = Self {
+            // CR 113.6: a hidden card's replacement must not steer the estimate.
             replacements: super::functioning_abilities::active_replacements(state)
+                .filter(|(_, obj, definition)| {
+                    super::functioning_abilities::replacement_functions_in_zone(obj, definition)
+                })
                 .map(|(_, _, definition)| definition.event.clone())
                 .collect(),
             ..Self::default()
@@ -17556,16 +17568,29 @@ pub(super) fn cast_alternative_ability_cost(
             casting_permission_index,
         )
     }?;
-    // CR 601.2f + CR 709.3a: the amount is the proposed spell's own mana value.
-    Some(state.objects.get(&object_id).map_or(cost.clone(), |obj| {
+    Some(bind_proposed_mana_value(
+        state,
+        object_id,
+        casting_variant,
+        ability.chosen_x.unwrap_or(0),
+        &cost,
+    ))
+}
+
+/// CR 601.2f + CR 709.3a: `cost` with the proposed spell's own mana value bound.
+pub(super) fn bind_proposed_mana_value(
+    state: &GameState,
+    object_id: ObjectId,
+    casting_variant: CastingVariant,
+    x: u32,
+    cost: &AbilityCost,
+) -> AbilityCost {
+    state.objects.get(&object_id).map_or(cost.clone(), |obj| {
         concretize_spell_mana_value_cost(
-            &cost,
-            obj.spell_mana_value_with_announced_x(
-                casting_variant == CastingVariant::Fuse,
-                ability.chosen_x.unwrap_or(0),
-            ),
+            cost,
+            obj.spell_mana_value_with_announced_x(casting_variant == CastingVariant::Fuse, x),
         )
-    }))
+    })
 }
 
 /// CR 601.2f + CR 601.2h + CR 118.9d: a non-mana alternative (Bolas's
@@ -18679,6 +18704,10 @@ struct DefilerReduction {
     reach: CostReductionReach,
     /// Display label for the CR 601.2f ordering prompt.
     source_name: String,
+}
+
+pub(super) fn has_defiler_choice(state: &GameState, player: PlayerId, spell: ObjectId) -> bool {
+    find_defiler_static(state, player, spell).is_some()
 }
 
 /// CR 601.2b: Find the first applicable Defiler cost reduction for a spell being
@@ -23790,14 +23819,22 @@ pub(super) fn pay_and_push_with_lock(
     )
 }
 
-/// Classifies the payment mode from effective keywords and eligible resources.
-/// A mode can be present even when the total has no mana those resources can pay.
-fn available_tap_payment(
+// CR 601.2g: only a mana payment gives a mana-ability window.
+pub(super) fn total_cost_includes_mana(cost: &ManaCost) -> bool {
+    cost_has_x(cost) || cost.mana_value() > 0
+}
+
+/// A contributor is available. The planner checks how much it can pay.
+pub(super) fn available_tap_payment(
     state: &GameState,
     player: PlayerId,
     object_id: ObjectId,
     casting_variant: CastingVariant,
+    cost: &ManaCost,
 ) -> Option<ConvokeMode> {
+    if !total_cost_includes_mana(cost) {
+        return None;
+    }
     // CR 702.51a: Convoke lets players tap untapped creatures to pay matching
     // colored or generic mana in the spell's total cost.
     // CR 702.126a: Improvise lets players tap artifacts to pay generic mana.
@@ -23849,7 +23886,7 @@ fn classify_payment_route(
     casting_variant: CastingVariant,
     payment_mode: CastPaymentMode,
 ) -> PaymentPreparation {
-    let convoke_mode = available_tap_payment(state, player, object_id, casting_variant);
+    let convoke_mode = available_tap_payment(state, player, object_id, casting_variant, cost);
     // Enter the payment step if cost needs player input (X), convoke/waterbend is active,
     // or auto-tap cannot pay the locked cost without additional mana-ability choices.
     // `enter_payment_step` diverts to `ChooseXValue` when the cost has an unchosen X,
@@ -23985,7 +24022,14 @@ fn payment_asks_planner(
     };
     if opens_unasked
         || pending.additional_cost_payment_mode.is_some()
-        || available_tap_payment(state, player, object_id, pending.casting_variant).is_some()
+        || available_tap_payment(
+            state,
+            player,
+            object_id,
+            pending.casting_variant,
+            &pending.cost,
+        )
+        .is_some()
         || keywords.contains(&Keyword::Assist)
         || pending_announces_x(pending)
         || has_tapped_replicate_reservation(state, pending)

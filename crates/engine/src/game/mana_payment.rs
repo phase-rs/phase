@@ -415,6 +415,12 @@ pub(crate) fn produce_mana_with_attributes_from_source_quality(
     use crate::game::replacement::{self, ReplacementResult};
     use crate::types::proposed_event::ProposedEvent;
 
+    // A search for a payment ends here instead of adding more mana than it may. Each event
+    // is compared with the events before it when the action settles, also the events of
+    // replacements.
+    if !super::casting::priority_payment::charge(events.len() + 1) {
+        return Vec::new();
+    }
     let proposed =
         ProposedEvent::produce_mana_with_context(source_id, player_id, mana_type, tapped_for_mana);
     let (final_mana_type, final_count) = match replacement::replace_event(state, proposed, events) {
@@ -430,6 +436,10 @@ pub(crate) fn produce_mana_with_attributes_from_source_quality(
         // the original type so mana production is never silently dropped.
         _ => (mana_type, 1),
     };
+    let count = final_count as usize;
+    if !super::casting::priority_payment::charge(count.saturating_mul(events.len() + count)) {
+        return Vec::new();
+    }
 
     // CR 107.4h + CR 106.3: mana produced by a snow source is snow mana (payable for {S}).
     let source_is_snow = super::mana_sources::source_is_snow(state, source_id);
@@ -2864,7 +2874,33 @@ pub(crate) fn select_mana_payment_with_life_budget(
         result => result,
     };
     let preferred = pay_with_pins(pins, &[]);
-    if pins.is_empty() || !mana_spend_permission.is_some_and(ManaSpendPolicy::has_filtered_inputs) {
+    if !mana_spend_permission.is_some_and(ManaSpendPolicy::has_filtered_inputs) {
+        if preferred.is_ok() || mana_spend_permission.is_none() {
+            return preferred;
+        }
+        // CR 702.51a + CR 609.4b: a creature tapped for a color pays only that color or {1},
+        // but real mana of that color could pay another one. So let each creature pay for its
+        // own color and try the rest again.
+        let mut rest = pool.clone();
+        let (cost, mut spent) = spend_taps_on_their_colors(&mut rest, cost, spell, life_colors);
+        if spent.is_empty() {
+            return preferred;
+        }
+        let (others, life_payments) = select_mana_payment_with_life_budget(
+            &rest,
+            &cost,
+            hand_demand,
+            spell,
+            mana_spend_permission,
+            phyrexian_choices,
+            life_colors,
+            pins,
+            max_life_payments,
+        )?;
+        spent.extend(others);
+        return Ok((spent, life_payments));
+    }
+    if pins.is_empty() {
         return preferred;
     }
 
@@ -2893,6 +2929,56 @@ pub(crate) fn select_mana_payment_with_life_budget(
         Err(PaymentError::InsufficientMana) => pay_with_pins(&[], &[]),
         result => result,
     }
+}
+
+/// Pays the single-color and then the hybrid symbols that a creature tapped for one of their
+/// colors can pay, and returns the rest of the cost. Symbols that life could pay stay, so
+/// the caller's life choices still match them.
+fn spend_taps_on_their_colors(
+    pool: &mut ManaPool,
+    cost: &ManaCost,
+    spell: Option<&PaymentContext<'_>>,
+    life_colors: crate::types::mana::LifePaymentColors,
+) -> (ManaCost, Vec<ManaUnit>) {
+    let mut cost = cost.clone();
+    let mut spent = Vec::new();
+    let ManaCost::Cost { shards, .. } = &mut cost else {
+        return (cost, spent);
+    };
+    for hybrids in [false, true] {
+        shards.retain(|&shard| {
+            let requirement = effective_shard_requirement(shard_to_mana_type(shard), life_colors);
+            let colors = match requirement {
+                ShardRequirement::Single(color) if !hybrids && color != ManaType::Colorless => {
+                    [color; 2]
+                }
+                ShardRequirement::Hybrid(a, b) if hybrids => [a, b],
+                ShardRequirement::Single(_)
+                | ShardRequirement::Hybrid(..)
+                | ShardRequirement::Phyrexian(_)
+                | ShardRequirement::TwoGenericHybrid(_)
+                | ShardRequirement::ColorlessHybrid(_)
+                | ShardRequirement::HybridPhyrexian(..)
+                | ShardRequirement::TwoGenericHybridPhyrexian(_)
+                | ShardRequirement::Snow
+                | ShardRequirement::TwoOrMoreColorSource
+                | ShardRequirement::X => return true,
+            };
+            let unit = spend_selected(pool, |pool| {
+                colors.iter().find_map(|&color| {
+                    pool.first_where(|unit| {
+                        unit.is_convoke_payment()
+                            && unit.color == color
+                            && spell_permits_unit(spell, unit)
+                    })
+                })
+            });
+            let paid = unit.is_some();
+            spent.extend(unit);
+            !paid
+        });
+    }
+    (cost, spent)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5056,6 +5142,14 @@ fn spend_restricted_x_generic_eligible(
     demand: Option<&ColorDemand>,
     pins: &[ManaPipId],
 ) -> Option<ManaUnit> {
+    let policy = mana_spend_permission.unwrap_or_default();
+    if let Some(unit) = spend_generic_pin_or_convoke(pool, spell, pins, |color| {
+        allowed_colors
+            .iter()
+            .any(|&required| policy.accepts(color, required))
+    }) {
+        return Some(unit);
+    }
     if let Some(policy) = mana_spend_permission {
         return spend_any_for_required_colors(
             pool,
@@ -5066,15 +5160,6 @@ fn spend_restricted_x_generic_eligible(
             pins,
             SourceQualityDemand::default(),
         );
-    }
-    if let Some(unit) = spend_selected(pool, |pool| {
-        pool.first_pinned_where(pins, |unit| {
-            allowed_colors.contains(&unit.color)
-                && !unit.is_convoke_payment()
-                && spell_permits_unit(spell, unit)
-        })
-    }) {
-        return Some(unit);
     }
     if allowed_colors.len() == 1 {
         return spend_eligible(
@@ -5176,31 +5261,34 @@ fn spend_generic_non_demanded(
     })
 }
 
+/// CR 118.3a: pays a generic pip with a real unit that the player pinned, or else with a
+/// convoke marker.
+///
+/// CR 107.4b + CR 702.51a: {X} is generic mana, and a creature is tapped "rather than pay
+/// that mana". So a restriction on the mana spent on X, in `accepts`, leaves markers out.
+fn spend_generic_pin_or_convoke(
+    pool: &mut ManaPool,
+    spell: Option<&PaymentContext<'_>>,
+    pins: &[ManaPipId],
+    accepts: impl Fn(ManaType) -> bool,
+) -> Option<ManaUnit> {
+    spend_selected(pool, |pool| {
+        pool.first_pinned_where(pins, |unit| {
+            !unit.is_convoke_payment() && accepts(unit.color) && spell_permits_unit(spell, unit)
+        })
+        .or_else(|| {
+            pool.first_where(|unit| unit.is_convoke_payment() && spell_permits_unit(spell, unit))
+        })
+    })
+}
+
 fn spend_generic_eligible(
     pool: &mut ManaPool,
     spell: Option<&PaymentContext<'_>>,
     demand: Option<&ColorDemand>,
     pins: &[ManaPipId],
 ) -> Option<ManaUnit> {
-    // CR 118.3a: a player-pinned real unit takes precedence over the convoke-first
-    // ordering — the player explicitly directed which floated mana pays this
-    // generic pip. Convoke markers are unstamped (`ManaPipId(0)`), so they can
-    // never match a pin; the convoke-first fallback below is unchanged when no pin
-    // applies. Empty `pins` => skip => legacy convoke-first then color-select.
-    if let Some(unit) = spend_selected(pool, |pool| {
-        pool.first_pinned_where(pins, |unit| {
-            !unit.is_convoke_payment() && spell_permits_unit(spell, unit)
-        })
-    }) {
-        return Some(unit);
-    }
-
-    if let Some(unit) = spend_selected(pool, |pool| match spell {
-        Some(ctx) => {
-            pool.first_where(|unit| unit.is_convoke_payment() && ctx_permits_unit(ctx, unit))
-        }
-        None => pool.first_where(|unit| unit.is_convoke_payment()),
-    }) {
+    if let Some(unit) = spend_generic_pin_or_convoke(pool, spell, pins, |_| true) {
         return Some(unit);
     }
 
@@ -10834,6 +10922,56 @@ mod tests {
             Some(ManaSpendPermission::AnyColor.into())
         )
         .is_err());
+    }
+
+    #[test]
+    fn restricted_x_prefers_eligible_pins_then_taps_then_unpinned_mana() {
+        let pin = ManaPipId(1);
+        for (color, permission) in [
+            (ManaType::Black, None),
+            (ManaType::Blue, Some(ManaSpendPermission::AnyColor.into())),
+        ] {
+            let real = ManaUnit {
+                pip_id: pin,
+                ..make_unit(color)
+            };
+            let tap = ManaUnit::convoke_payment(ManaType::Green, ObjectId(2));
+            for pins in [&[pin][..], &[][..]] {
+                let mut pool = ManaPool::from_units([real.clone(), tap.clone()]);
+                let spent = spend_restricted_x_generic_eligible(
+                    &mut pool,
+                    &[ManaType::Black],
+                    None,
+                    permission,
+                    None,
+                    pins,
+                )
+                .unwrap();
+                assert_eq!(spent.is_convoke_payment(), pins.is_empty());
+            }
+        }
+    }
+
+    // CR 107.4e: Reaper King under Sapphire Leech and Chromatic Orrery, with six creatures
+    // tapped. Two of them pay {2/B}, so the blue creature is left for {U}. If each creature
+    // paid for its own color first, {U} would stay unpaid.
+    #[test]
+    fn an_assignment_that_pays_is_kept() {
+        let mut pool = ManaPool::from_units([make_unit(ManaType::Blue)]);
+        for color in [
+            ManaType::White,
+            ManaType::Blue,
+            ManaType::Red,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Green,
+        ] {
+            pool.add(ManaUnit::convoke_payment(color, ObjectId(2)));
+        }
+        let cost = crate::types::mana::parse_mtgjson_mana_cost("{2/W}{2/U}{2/B}{2/R}{2/G}{U}");
+        let permission = Some(ManaSpendPermission::AnyColor.into());
+        pay_cost_with_demand(&mut pool, &cost, None, None, permission).unwrap();
+        assert!(pool.is_empty());
     }
 
     #[test]

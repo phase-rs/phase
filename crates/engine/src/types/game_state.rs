@@ -40095,6 +40095,15 @@ macro_rules! refresh_pre_entry_context_field {
     };
 }
 
+std::thread_local! {
+    static STATE_COPIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many game states this thread has copied, for bounding speculative work.
+pub(crate) fn state_copies_made() -> u64 {
+    STATE_COPIES.get()
+}
+
 /// Declares the runtime state and its private serde-only raw mirror from one
 /// field list. Keeping the field declaration single-sourced makes persistence
 /// ingress exhaustive whenever `GameState` evolves.
@@ -40107,7 +40116,6 @@ macro_rules! declare_game_state {
     ) => {
         #[derive(Debug, Serialize)]
         #[serde(remote = "Self")]
-        #[cfg_attr(not(feature = "test-support"), derive(Clone))]
         pub struct GameState {
             $(
                 $(#[$attribute])*
@@ -40115,7 +40123,6 @@ macro_rules! declare_game_state {
             )*
         }
 
-        #[cfg(feature = "test-support")]
         impl Clone for GameState {
             fn clone(&self) -> Self {
                 let copy = Self {
@@ -40123,10 +40130,14 @@ macro_rules! declare_game_state {
                         $field: self.$field.clone(),
                     )*
                 };
-                crate::game::perf_counters::record_state_copy();
-                crate::game::perf_counters::record_history_map_entries_unshared(
-                    history_map_entries_unshared(self, &copy),
-                );
+                STATE_COPIES.set(STATE_COPIES.get() + 1);
+                #[cfg(feature = "test-support")]
+                {
+                    crate::game::perf_counters::record_state_copy();
+                    crate::game::perf_counters::record_history_map_entries_unshared(
+                        history_map_entries_unshared(self, &copy),
+                    );
+                }
                 copy
             }
         }

@@ -8,6 +8,7 @@
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
@@ -59,6 +60,31 @@ fn bolas_citadel_charges_the_cast_half_of_a_split_card() {
         19,
         "Assault costs 1 life for its own mana value, not 5 for both halves"
     );
+}
+
+/// CR 709.3a: only the chosen half is evaluated to see if it can be cast, so
+/// 2 life is enough for Assault.
+#[test]
+fn bolas_citadel_offers_a_half_the_player_can_pay_for() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain).with_life(P0, 2);
+    scenario.add_real_card(P0, "Bolas's Citadel", Zone::Battlefield, db());
+    let assault = scenario.add_real_card(P0, "Assault", Zone::Library, db());
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db());
+    put_on_library_top(&mut runner, assault, P0);
+
+    assert!(engine::ai_support::legal_actions(runner.state())
+        .iter()
+        .any(|action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == assault)));
+    runner
+        .cast(assault)
+        .modal_back_face(false)
+        .target_player(P1)
+        .resolve();
+
+    assert_eq!(runner.life(P1), 18, "Assault dealt 2 damage");
+    assert_eq!(runner.life(P0), 1, "Assault costs 1 life");
 }
 
 /// Nashi, Moon Sage's Scion: "Until end of turn, you may play one of those

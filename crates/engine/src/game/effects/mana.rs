@@ -914,7 +914,13 @@ fn resolve_count(
         Some(a) => resolve_quantity_with_targets(state, count, a),
         None => resolve_quantity(state, count, controller, source_id),
     };
-    raw.max(0) as usize
+    let amount = raw.max(0) as usize;
+    // A search for a payment ends here instead of listing more mana than it may.
+    if crate::game::casting::priority_payment::charge(amount) {
+        amount
+    } else {
+        0
+    }
 }
 
 fn resolve_mana_types_impl(

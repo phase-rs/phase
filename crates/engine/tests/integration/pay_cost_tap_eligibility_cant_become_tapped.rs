@@ -27,10 +27,11 @@
 //! (CR 702.3b), so it stays untapped while Redcap Raiders attacks alone.
 //!
 //! Dropping the `object_cant_tap` conjunct from `casting.rs`'s
-//! `tap_state_change_cost_eligible` turns these red: the lone-defender test stops
+//! `tap_state_change_cost_eligible` turns the Raiders tests red: the lone-defender test stops
 //! at `OptionalEffectChoice` (an offered tap nobody can complete), and the
 //! two-creature test offers the restricted wall beside Grizzly Bears.
 
+use engine::ai_support::legal_actions;
 use engine::database::synthesis::synthesize_planechase;
 use engine::game::combat::AttackTarget;
 use engine::game::functioning_abilities::active_static_definitions;
@@ -45,7 +46,7 @@ use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{TapCreaturesSelectionMode, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CostResume, PayCostKind, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, CostResume, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::phase::Phase;
@@ -63,6 +64,7 @@ struct Board {
     raiders: ObjectId,
     wall: ObjectId,
     bystanders: Vec<ObjectId>,
+    spirits: ObjectId,
 }
 
 /// Two-player Planechase with Ood Sphere as P0's active plane, P0's precombat
@@ -102,6 +104,7 @@ fn board(bystanders: &[&str]) -> Board {
         .iter()
         .map(|name| scenario.add_real_card(P1, name, Zone::Battlefield, db))
         .collect();
+    let spirits = scenario.add_real_card(P1, "Triplicate Spirits", Zone::Library, db);
     let mut runner = scenario.build();
     apply_card_face_to_object(runner.state_mut().objects.get_mut(&plane).unwrap(), &face);
     runner.state_mut().planar_controller = Some(P0);
@@ -112,6 +115,7 @@ fn board(bystanders: &[&str]) -> Board {
         raiders,
         wall,
         bystanders,
+        spirits,
     }
 }
 
@@ -335,6 +339,7 @@ fn redcap_raiders_offers_only_the_unrestricted_creature_beside_a_red_eye_defende
         raiders,
         wall,
         bystanders,
+        ..
     } = board(&["Grizzly Bears"]);
     let bears = bystanders[0];
     apply_red_eye(&mut runner, plane, wall);
@@ -362,4 +367,69 @@ fn redcap_raiders_offers_only_the_unrestricted_creature_beside_a_red_eye_defende
     assert!(!runner.state().objects[&wall].tapped);
     assert_raiders_pumped(&runner, raiders);
     assert_priority(&runner, P1);
+}
+
+/// CR 614.17b + CR 702.51a: the restricted wall can't be tapped for convoke, so
+/// it doesn't make Triplicate Spirits payable through Bolas's Citadel. Two
+/// Pristine Talismans supply the missing life and two of the three taxes.
+#[test]
+fn convoke_offer_does_not_count_a_red_eye_defender() {
+    for restricted in [true, false] {
+        let Board {
+            mut runner,
+            plane,
+            raiders,
+            wall,
+            bystanders,
+            spirits,
+        } = board(&[
+            "Pristine Talisman",
+            "Pristine Talisman",
+            "Bolas's Citadel",
+            "Sphere of Resistance",
+            "Sphere of Resistance",
+            "Sphere of Resistance",
+        ]);
+        if restricted {
+            apply_red_eye(&mut runner, plane, wall);
+        }
+        advance_to_player_main(&mut runner, P1);
+        let state = runner.state_mut();
+        state.objects.get_mut(&raiders).unwrap().tapped = true;
+        state.players[1].life = 5;
+        state.players[1].library.retain(|id| *id != spirits);
+        state.players[1].library.insert(0, spirits);
+        let cast = GameAction::CastSpell {
+            object_id: spirits,
+            card_id: state.objects[&spirits].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        };
+        assert_eq!(legal_actions(runner.state()).contains(&cast), !restricted);
+        if restricted {
+            assert_red_eye_live(&runner, wall);
+            assert!(runner.act(cast).is_err());
+            continue;
+        }
+        runner.act(cast).unwrap();
+        for &source_id in &bystanders[..2] {
+            runner
+                .act(GameAction::ActivateAbility {
+                    source_id,
+                    ability_index: 0,
+                    payment_mode: CastPaymentMode::Auto,
+                })
+                .unwrap();
+        }
+        let convoke = legal_actions(runner.state())
+            .into_iter()
+            .find(
+                |a| matches!(a, GameAction::TapForConvoke { object_id, .. } if *object_id == wall),
+            )
+            .unwrap();
+        runner.act(convoke).unwrap();
+        runner.act(GameAction::PassPriority).unwrap();
+        assert_eq!(runner.state().stack.back().unwrap().id, spirits);
+        assert_eq!(runner.life(P1), 1);
+    }
 }

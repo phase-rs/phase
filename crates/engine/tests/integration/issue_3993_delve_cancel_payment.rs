@@ -48,6 +48,10 @@ fn issue_3993_cancel_during_delve_payment_returns_graveyard_cards() {
     scenario.at_phase(Phase::PreCombatMain);
     let spell = scenario
         .add_spell_to_hand_from_oracle(P0, "Delve Draw", false, DELVE_DRAW_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 3,
+        })
         .id();
     let delve_a = scenario.add_spell_to_graveyard(P0, "Old Bolt", true).id();
     let delve_b = scenario.add_spell_to_graveyard(P0, "Old Shock", true).id();

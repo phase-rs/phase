@@ -51,7 +51,7 @@ use crate::types::card_type::CardType;
 use crate::types::counter::CounterType;
 use crate::types::definitions::Definitions;
 use crate::types::game_state::{
-    CastPaymentMode, CastingPermissionIndex, GameState, PendingCast, WaitingFor,
+    CastOfferKind, CastPaymentMode, CastingPermissionIndex, GameState, PendingCast, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::Keyword;
@@ -210,6 +210,31 @@ fn structurally_valid_turn_up_x(state: &GameState, candidate: &CandidateAction) 
     )
 }
 
+/// The card whose cast `action` submits: it casts the card, or picks its face
+/// or casting method at a prompt.
+pub(crate) fn card_being_cast(state: &GameState, action: &GameAction) -> Option<ObjectId> {
+    match (action, &state.waiting_for) {
+        (GameAction::CastSpell { object_id, .. }, _)
+        | (
+            GameAction::ChooseAdventureFace { .. },
+            WaitingFor::CastOffer {
+                kind: CastOfferKind::Adventure { object_id, .. },
+                ..
+            },
+        )
+        | (GameAction::ChooseModalFace { .. }, WaitingFor::ModalFaceChoice { object_id, .. })
+        | (
+            GameAction::ChooseCastingVariant { .. },
+            WaitingFor::CastingVariantChoice { object_id, .. },
+        )
+        | (
+            GameAction::ChooseAlternativeCast { .. },
+            WaitingFor::AlternativeCastChoice { object_id, .. },
+        ) => Some(*object_id),
+        _ => None,
+    }
+}
+
 impl SimulationFilter {
     fn fallback_simulation(&self, state: &GameState, candidate: &CandidateAction) -> bool {
         if let GameAction::PrecastCopyShortcut {
@@ -266,14 +291,16 @@ impl SimulationFilter {
             .or_else(|| turn_control::authorized_submitters(state).first().copied());
         actor.is_some_and(|actor| {
             let semantic_owner = candidate.metadata.semantic_owner.unwrap_or(actor);
-            if crate::game::engine::apply_interaction_for_simulation(
+            let derived = card_being_cast(state, &candidate.action)
+                .and_then(|id| casting::priority_payment::derived_from(state, id));
+            let result = crate::game::engine::apply_interaction_for_simulation(
                 &mut sim,
                 actor,
                 semantic_owner,
                 candidate.action.clone(),
-            )
-            .is_err()
-            {
+            );
+            drop(derived);
+            if result.is_err() {
                 return false;
             }
 
@@ -609,6 +636,7 @@ impl FilterPipeline {
     }
 
     pub fn accepts(&self, state: &GameState, candidate: &CandidateAction) -> bool {
+        let _response = casting::priority_payment::Response::enter(state);
         crate::game::casting::with_untap_witness_search_scope(|| {
             self.filters.iter().all(|f| f.accept(state, candidate))
         })
@@ -620,6 +648,7 @@ impl FilterPipeline {
         candidate: &CandidateAction,
         probe: Option<&casting::PriorityCastProbe>,
     ) -> bool {
+        let _response = casting::priority_payment::Response::enter(state);
         crate::game::casting::with_untap_witness_search_scope(|| {
             self.filters
                 .iter()
@@ -656,6 +685,7 @@ impl FilterPipeline {
     where
         I: IntoIterator<Item = CandidateAction>,
     {
+        let _response = casting::priority_payment::Response::enter(state);
         crate::game::casting::with_untap_witness_search_scope(|| {
             self.apply_with_probe_inner(state, candidates, probe)
         })

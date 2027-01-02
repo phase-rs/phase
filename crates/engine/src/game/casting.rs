@@ -1,3 +1,5 @@
+pub(crate) mod priority_payment;
+
 use crate::game::cost_payability::AbilityCostPayability;
 use crate::game::object_reads::Reader;
 use crate::types::ability::LifeGainBasis;
@@ -82,7 +84,8 @@ use super::filter::object_has_no_abilities;
 use super::functioning_abilities::{active_static_definitions, static_kind_present};
 use super::game_object::{GameObject, ObjectIncarnationRefExt, PreparedState, PrototypeFormState};
 use super::layers::remove_core_type;
-use super::mana_payment;
+use super::mana_payment::{self, ShardRequirement};
+use super::mana_sources::{priority_mana_route, PriorityManaRoute};
 use super::priority;
 use super::quantity::resolve_quantity;
 use super::restrictions;
@@ -1015,7 +1018,7 @@ enum CastingMode {
     Announced,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct PreparedSpellCast {
     linked_exile: Vec<crate::game::game_object::LinkedAbilitySource>,
     object_id: ObjectId,
@@ -10535,6 +10538,7 @@ pub fn for_each_structurally_selectable_alternate_spell_payload(
 }
 
 struct CastableSpellVerdict {
+    joint_mode: Option<CastPaymentMode>,
     payment_state: Option<GameState>,
     prepared_cost: Option<ManaCost>,
 }
@@ -10784,6 +10788,7 @@ fn casting_variant_choice_set(
     object_id: ObjectId,
     probe: Option<&PriorityCastProbe>,
 ) -> CastingVariantChoiceSet {
+    let _scope = priority_payment::Scope::enter(state, player, object_id);
     choice_set_from_candidates(
         state,
         player,
@@ -12173,20 +12178,36 @@ fn prepare_spell_cast_announced(
                 variant_override,
             );
             if let (Some(first), Some(second)) = (eligible.next(), eligible.next()) {
-                // CR 601.2a + CR 609.4b: Price each cast with the terms of its
-                // own grant. Prefer unlimited grants among payable routes.
-                for grant in
-                    top_of_library_grants_by_preference([first, second].into_iter().chain(eligible))
-                {
-                    let mut priced = state.clone();
+                let _scope = priority_payment::Scope::enter(state, player, object_id);
+                // CR 601.2b + CR 601.2f: price each cast with the terms of its own
+                // grant, unlimited grants first. A grant that only pays through the
+                // mana window comes last, so the offer stays automatic without it.
+                let grants = top_of_library_grants_by_preference(
+                    [first, second].into_iter().chain(eligible),
+                );
+                let mut priced = state.clone();
+                let mut unpaid = Vec::new();
+                for grant in grants {
                     priced.active_top_of_library_cast_latch = Some(Box::new(grant.latch()));
-                    if let Ok(prepared) = prepare(&priced) {
-                        if prepared.top_of_library_cast_latch
-                            == priced.active_top_of_library_cast_latch
-                            && can_cast_prepared_now_with_probe(&priced, player, &prepared, None)
-                        {
-                            return Ok(prepared);
-                        }
+                    let Ok(cast) = prepare(&priced) else { continue };
+                    if cast.top_of_library_cast_latch != priced.active_top_of_library_cast_latch {
+                        continue;
+                    }
+                    let policy = UnpayableResidual::Refused;
+                    if can_cast_without_joint_probe(&priced, player, &cast, None, policy) {
+                        return Ok(cast);
+                    }
+                    unpaid.push(cast);
+                }
+                for cast in unpaid {
+                    priced
+                        .active_top_of_library_cast_latch
+                        .clone_from(&cast.top_of_library_cast_latch);
+                    if matches!(
+                        priority_payment::evaluate(&priced, player, &cast),
+                        Some(Ok(_))
+                    ) {
+                        return Ok(cast);
                     }
                 }
             }
@@ -21227,6 +21248,7 @@ pub fn handle_adventure_choice_with_payment_mode(
     payment_mode: CastPaymentMode,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    let _submission = priority_payment::Submission::enter(state, object_id);
     let zone = state.objects.get(&object_id).map(|obj| obj.zone);
     // CR 716.3 + CR 601.2a + CR 601.2b: casting a graveyard, library, exile or
     // hand creature face is an ordinary cast whose permission or alternative cost
@@ -21280,10 +21302,10 @@ pub fn handle_adventure_choice_with_payment_mode(
         swap_to_alternative_spell_face(obj);
     }
 
-    let mut prepared =
-        prepare_spell_cast_with_variant_override(state, player, object_id, Some(casting_variant))?;
+    let (mut prepared, verdict) =
+        prepare_and_judge_cast(state, player, object_id, Some(casting_variant))?;
     prepared.payment_mode = payment_mode;
-    continue_with_prepared(state, player, prepared, events)
+    priority_payment::submit(state, player, prepared, verdict, events)
 }
 
 /// Handle Warp cost choice and proceed with casting.
@@ -22462,6 +22484,20 @@ pub fn handle_surge_cost_choice_with_payment_mode(
 /// Shared continuation: call prepare_spell_cast and run the standard casting
 /// pipeline (modal → targeting → payment). Extracted so handle_warp_cost_choice
 /// and handle_cast_spell can share the same post-prepare logic.
+/// Prepares a cast and judges how it is paid under one search budget, as the
+/// offer does (`castable_spell_verdict`), so both reach the same verdict.
+fn prepare_and_judge_cast(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    variant: Option<CastingVariant>,
+) -> Result<(PreparedSpellCast, priority_payment::Verdict), EngineError> {
+    let _scope = priority_payment::Scope::enter(state, player, object_id);
+    let prepared = prepare_spell_cast_with_variant_override(state, player, object_id, variant)?;
+    let verdict = priority_payment::evaluate(state, player, &prepared);
+    Ok((prepared, verdict))
+}
+
 fn continue_cast_from_prepared(
     state: &mut GameState,
     player: PlayerId,
@@ -22469,7 +22505,7 @@ fn continue_cast_from_prepared(
     payment_mode: CastPaymentMode,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    let mut prepared = prepare_spell_cast(state, player, object_id)?;
+    let (mut prepared, verdict) = prepare_and_judge_cast(state, player, object_id, None)?;
     if let Some(prompt) = graveyard_slot_prompt(player, &prepared, payment_mode) {
         return Ok(prompt);
     }
@@ -22484,7 +22520,7 @@ fn continue_cast_from_prepared(
         );
     }
     prepared.payment_mode = payment_mode;
-    continue_with_prepared(state, player, prepared, events)
+    priority_payment::submit(state, player, prepared, verdict, events)
 }
 
 fn continue_cast_with_alternative_spell_face(
@@ -22912,7 +22948,8 @@ fn continue_with_prepared_casting_variant(
     } = candidate;
     *state = transformed_state;
     prepared.payment_mode = payment_mode;
-    continue_with_prepared(state, player, prepared, events)
+    let verdict = priority_payment::evaluate(state, player, &prepared);
+    priority_payment::submit(state, player, prepared, verdict, events)
 }
 
 pub fn handle_casting_variant_choice(
@@ -22947,6 +22984,7 @@ pub fn handle_casting_variant_choice_with_payment_mode(
     payment_mode: CastPaymentMode,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    let _submission = priority_payment::Submission::enter(state, object_id);
     let obj = state
         .objects
         .get(&object_id)
@@ -24298,6 +24336,7 @@ pub fn handle_cast_spell_with_payment_mode(
     payment_mode: CastPaymentMode,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    let _submission = priority_payment::Submission::enter(state, object_id);
     // CR 601.2a: Validate object identity and zone eligibility. The
     // candidate generator gates these upstream, but defense-in-depth catches
     // stale or illegal actions that bypass the generator (e.g., AI fallback
@@ -26958,6 +26997,7 @@ pub fn legal_target_slots_for_castable_spells(
     };
     let player = *player;
     let probe = PriorityCastProbe::new(state, player);
+    let _response = priority_payment::Response::enter(probe.state());
     object_ids
         .into_iter()
         .map(|object_id| {
@@ -26980,6 +27020,7 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
     object_id: ObjectId,
     probe: Option<&PriorityCastProbe>,
 ) -> Result<Vec<TargetSelectionSlot>, EngineError> {
+    let _response = priority_payment::Response::enter(state);
     if let Some(obj) = state.objects.get(&object_id) {
         // CR 716.3 / CR 721.3 / CR 712.8b: Adventure, Omen, and modal DFC
         // face choices happen before target selection, so no single target-slot
@@ -27797,6 +27838,7 @@ pub fn can_cast_adventure_face_now(
                 )
             });
     }
+    let _derived = priority_payment::derived_from(state, object_id);
     let mut sim = state.clone();
     let Some(obj) = sim.objects.get_mut(&object_id) else {
         return false;
@@ -27816,6 +27858,7 @@ pub fn can_cast_modal_face_now(
     object_id: ObjectId,
     back_face: bool,
 ) -> bool {
+    let _derived = priority_payment::derived_from(state, object_id);
     let mut sim = state.clone();
     let Some(obj) = sim.objects.get_mut(&object_id) else {
         return false;
@@ -27892,6 +27935,7 @@ fn castable_alternative_spell_face_verdict(
         } = prepare_graveyard_adventure(state, player, object_id, CastingMode::Actual).ok()?;
         return can_cast_prepared_now_with_probe(&transformed_state, player, &prepared, None).then(
             || CastableSpellVerdict {
+                joint_mode: None,
                 payment_state: prepared_payment_terms_state(&transformed_state, player, &prepared)
                     .or(Some(transformed_state)),
                 prepared_cost: Some(prepared.mana_cost),
@@ -27902,6 +27946,7 @@ fn castable_alternative_spell_face_verdict(
     if !adventure_offered && !cast_spell_face_choice_offered_from_zone(state, player, obj) {
         return None;
     }
+    let _derived = priority_payment::derived_from(state, object_id);
     let mut transformed_state = state.clone();
     let transformed = transformed_state.objects.get_mut(&object_id)?;
     if adventure_offered {
@@ -27952,12 +27997,15 @@ fn castable_spell_verdict(
     probe: Option<&PriorityCastProbe>,
     printed_face_fallback: PrintedFaceFallback,
 ) -> Option<CastableSpellVerdict> {
+    let scope = priority_payment::Scope::enter(state, player, object_id);
     // CR 702.61a: While a spell with split second is on the stack, players can't
     // cast spells (mana abilities are exempt per CR 702.61b, but spells are not).
     if super::keywords::stack_has_split_second(state) {
         return None;
     }
     let Ok(prepared) = prepare_spell_cast(state, player, object_id) else {
+        // CR 709.3a: a cast judges its chosen face alone, so each face has its own budget.
+        drop(scope);
         let alternative_face = match printed_face_fallback {
             PrintedFaceFallback::Allow => {
                 castable_alternative_spell_face_verdict(state, player, object_id)
@@ -27976,6 +28024,7 @@ fn castable_spell_verdict(
         // down) changes the qualities it reads.
         if face_down_cast_is_feasible(state, player, object_id) {
             return Some(CastableSpellVerdict {
+                joint_mode: None,
                 payment_state: None,
                 prepared_cost: None,
             });
@@ -27990,12 +28039,21 @@ fn castable_spell_verdict(
             return Some(verdict);
         }
         return (!choices.options.is_empty()).then_some(CastableSpellVerdict {
+            joint_mode: None,
             payment_state: None,
             prepared_cost: None,
         });
     };
-    if can_cast_prepared_now_with_probe(state, player, &prepared, probe) {
+    let ordinary =
+        can_cast_without_joint_probe(state, player, &prepared, probe, UnpayableResidual::Refused);
+    let joint_mode = if ordinary {
+        None
+    } else {
+        priority_payment::evaluate(state, player, &prepared).and_then(Result::ok)
+    };
+    if ordinary || joint_mode.is_some() {
         return Some(CastableSpellVerdict {
+            joint_mode,
             payment_state: prepared_payment_terms_state(state, player, &prepared),
             prepared_cost: Some(prepared.mana_cost),
         });
@@ -28011,6 +28069,7 @@ fn castable_spell_verdict(
     }
     if !choices.options.is_empty() {
         return Some(CastableSpellVerdict {
+            joint_mode: None,
             payment_state: prepared_payment_terms_state(state, player, &prepared),
             prepared_cost: Some(prepared.mana_cost),
         });
@@ -28024,6 +28083,7 @@ fn castable_spell_verdict(
     // prepare-failure rescue above).
     if face_down_cast_is_feasible(state, player, object_id) {
         return Some(CastableSpellVerdict {
+            joint_mode: None,
             payment_state: None,
             prepared_cost: None,
         });
@@ -28031,6 +28091,8 @@ fn castable_spell_verdict(
     // CR 716.3a + CR 712.8c + CR 709.3a: a permitted alternative face can
     // be affordable even when the normal face prepares but cannot be paid for
     // (Esika, God of the Tree needs {1}{G}{G}, The Prismatic Bridge {W}{U}{B}{R}{G}).
+    // As above, that face has its own budget.
+    drop(scope);
     match printed_face_fallback {
         PrintedFaceFallback::Allow => {
             castable_alternative_spell_face_verdict(state, player, object_id)
@@ -28051,6 +28113,7 @@ fn sole_elected_option_verdict(
     let option = sole_elected_option(state, object_id, choices)?;
     let prepared = prepare_elected_option(state, player, object_id, option).ok()?;
     Some(CastableSpellVerdict {
+        joint_mode: None,
         payment_state: prepared_payment_terms_state(state, player, &prepared),
         prepared_cost: Some(prepared.mana_cost),
     })
@@ -28084,6 +28147,7 @@ fn sole_indexed_or_static_exile_permission_verdict(
     )
     .ok()?;
     Some(CastableSpellVerdict {
+        joint_mode: None,
         payment_state: prepared_payment_terms_state(
             &candidate.transformed_state,
             player,
@@ -28683,6 +28747,19 @@ fn can_cast_prepared_now(
     probe: Option<&PriorityCastProbe>,
     unpayable_residual: UnpayableResidual,
 ) -> bool {
+    can_cast_without_joint_probe(state, player, prepared, probe, unpayable_residual)
+        || priority_payment::evaluate(state, player, prepared)
+            .and_then(Result::ok)
+            .is_some()
+}
+
+fn can_cast_without_joint_probe(
+    state: &GameState,
+    player: PlayerId,
+    prepared: &PreparedSpellCast,
+    probe: Option<&PriorityCastProbe>,
+    unpayable_residual: UnpayableResidual,
+) -> bool {
     // CR 601.2a + CR 609.4b + CR 611.2f: an option announced under a graveyard
     // grant is priced under that grant's payment terms (Whispersteel Dagger's
     // concession, The Tomb of Aclazotz's Vampire rider), as its payment will
@@ -28858,14 +28935,21 @@ fn can_cast_prepared_now(
 
     // CR 401.5 + CR 118.9 + CR 119.8: Top-of-library alt-cost casts (Bolas's
     // Citadel) replace the mana cost with a PayLife cost equal to the spell's
-    // mana value. Gate legal actions on life affordability so the UI never offers
-    // a cast the payment pipeline would reject after the player taps mana.
+    // mana value. Check current life first. The joint probe handles a shortfall.
     if let Some(alt_cost) = prepared
         .top_of_library_cast_latch
         .as_deref()
         .and_then(|latch| latch.alt_cost.as_ref())
     {
-        if let Some(amount) = find_pay_life_cost(alt_cost, state, player, prepared.object_id) {
+        // CR 709.3a: price the half being cast, as settlement does.
+        let price = casting_costs::bind_proposed_mana_value(
+            state,
+            prepared.object_id,
+            prepared.casting_variant,
+            0,
+            alt_cost,
+        );
+        if let Some(amount) = find_pay_life_cost(&price, state, player, prepared.object_id) {
             if !super::life_costs::can_pay_life_cast_or_activation_cost(state, player, amount) {
                 return false;
             }
@@ -30180,18 +30264,42 @@ fn can_pay_with_tap_payment_mode(
         pending.object_id == spell_id && pending.casting_variant == CastingVariant::Fuse
     });
     let has_delve = spell_has_delve_payment_for(state, player, spell_id, fused);
+    // The pool already holds a marker for each card chosen for delve.
+    let delved = state
+        .pending_cast
+        .as_ref()
+        .filter(|pending| pending.object_id == spell_id)
+        .map_or(&[][..], |pending| &pending.delved_cards);
+
+    // Every contributor pays for one mana, so a preview needs no more of them than that.
+    // Their ids don't matter to it: equal units share one pool entry.
+    let most = cost.mana_value() as usize;
+    let delve_fuel = || {
+        let ids = state.objects.keys();
+        ids.filter(|&&id| state.is_delve_fuel_for(player, spell_id, id) && !delved.contains(&id))
+            .take(most)
+            .map(|_| ManaUnit::convoke_payment(ManaType::Colorless, ObjectId(0)))
+    };
+    let tappable = |mode| {
+        let objects = state.objects.values();
+        objects
+            .filter(move |obj| tap_payment_eligible(state, obj, player, mode))
+            .take(most)
+    };
+
+    // The convoke solver charges each of its own tries.
+    if (has_delve || mode != ConvokeMode::Convoke)
+        && !priority_payment::charge_tap_check(&player_data.mana_pool, cost)
+    {
+        return false;
+    }
 
     let mut payment_pool = player_data.mana_pool.clone();
     if has_delve && mode != ConvokeMode::Delve {
         // CR 702.66a: Delve's generic-only contributions compose with the
         // primary Convoke/Improvise/Waterbend payment channel.
-        for &object_id in state.objects.keys() {
-            if state.is_delve_fuel_for(player, spell_id, object_id) {
-                payment_pool.add(crate::types::mana::ManaUnit::convoke_payment(
-                    crate::types::mana::ManaType::Colorless,
-                    object_id,
-                ));
-            }
+        for unit in delve_fuel() {
+            payment_pool.add(unit);
         }
     }
 
@@ -30201,134 +30309,224 @@ fn can_pay_with_tap_payment_mode(
         ConvokeMode::Improvise => {
             // CR 702.126a: Improvise lets players tap untapped artifacts to pay generic mana.
             let mut pool = payment_pool;
-            for (&object_id, obj) in &state.objects {
-                if tap_payment_eligible(state, obj, player, ConvokeMode::Improvise) {
-                    pool.add(crate::types::mana::ManaUnit::convoke_payment(
-                        crate::types::mana::ManaType::Colorless,
-                        object_id,
-                    ));
-                }
+            for _ in tappable(ConvokeMode::Improvise) {
+                pool.add(ManaUnit::convoke_payment(ManaType::Colorless, ObjectId(0)));
             }
             mana_payment::can_pay_for_spell(&pool, cost, ctx, permissions)
         }
         ConvokeMode::Waterbend => {
             let mut pool = payment_pool;
-            for (&object_id, obj) in &state.objects {
-                if tap_payment_eligible(state, obj, player, ConvokeMode::Waterbend) {
-                    pool.add(crate::types::mana::ManaUnit::new(
-                        crate::types::mana::ManaType::Colorless,
-                        object_id,
-                        false,
-                        Vec::new(),
-                    ));
-                }
+            for _ in tappable(ConvokeMode::Waterbend) {
+                pool.add(ManaUnit::new(
+                    ManaType::Colorless,
+                    ObjectId(0),
+                    false,
+                    Vec::new(),
+                ));
             }
             mana_payment::can_pay_for_spell(&pool, cost, ctx, permissions)
         }
         ConvokeMode::Convoke => {
             // CR 702.51a: Convoke lets players tap untapped creatures to pay colored or generic mana.
-            let options = state
-                .objects
-                .iter()
-                .filter_map(|(_, obj)| {
-                    if !tap_payment_eligible(state, obj, player, ConvokeMode::Convoke) {
-                        return None;
-                    }
-                    let mut choices = vec![crate::types::mana::ManaType::Colorless];
-                    for color in &obj.color {
-                        let mana_type = super::mana_sources::mana_color_to_type(color);
-                        if !choices.contains(&mana_type) {
-                            choices.push(mana_type);
-                        }
-                    }
-                    Some(choices)
-                })
-                .collect::<Vec<_>>();
-            can_pay_with_convoke_options(&payment_pool, cost, ctx, permissions, &options)
+            let mut creatures = [0; 32];
+            for obj in state.objects.values() {
+                if tap_payment_eligible(state, obj, player, ConvokeMode::Convoke) {
+                    creatures[convoke_colors(&obj.color)] += 1;
+                }
+            }
+            can_pay_with_convoke_options(&payment_pool, cost, ctx, permissions, &creatures)
         }
         ConvokeMode::Delve => {
             // CR 702.66a: each card in the caster's graveyard can be exiled to pay
             // one generic mana. Model each as a generic-only colorless unit, exactly
             // like Improvise, so a spell castable only with delve is offered.
             let mut pool = payment_pool;
-            for &object_id in state.objects.keys() {
-                if state.is_delve_fuel_for(player, spell_id, object_id) {
-                    pool.add(crate::types::mana::ManaUnit::convoke_payment(
-                        crate::types::mana::ManaType::Colorless,
-                        object_id,
-                    ));
-                }
+            for unit in delve_fuel() {
+                pool.add(unit);
             }
             mana_payment::can_pay_for_spell(&pool, cost, ctx, permissions)
         }
     }
 }
 
-// CR 702.51a: Evaluate valid creature-tap choices that can satisfy a convoke cost.
+fn convoke_colors(colors: &[ManaColor]) -> usize {
+    colors
+        .iter()
+        .fold(0, |mask, &color| mask | (1 << mana_type_slot(color.into())))
+}
+
+// Visits every `counts` within `limits` whose sum is from `least` to `remaining`, larger
+// counts first. `None` from `visit` means that the search ran out of work.
+fn visit_convoke_counts(
+    limits: &[usize],
+    least: usize,
+    remaining: usize,
+    mut counts: [usize; 5],
+    visit: &mut impl FnMut([usize; 5], usize) -> Option<bool>,
+) -> Option<bool> {
+    if limits.iter().sum::<usize>().min(remaining) < least {
+        return Some(false);
+    }
+    let Some((&limit, rest)) = limits.split_first() else {
+        return visit(counts, remaining);
+    };
+    if remaining == 0 || limits.iter().all(|&n| n == 0) {
+        return visit(counts, remaining);
+    }
+    let index = counts.len() - limits.len();
+    for n in (0..=limit.min(remaining)).rev() {
+        counts[index] = n;
+        if visit_convoke_counts(rest, least.saturating_sub(n), remaining - n, counts, visit)? {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+const COLORED_SHARDS: [ManaCostShard; 5] = [
+    ManaCostShard::White,
+    ManaCostShard::Blue,
+    ManaCostShard::Black,
+    ManaCostShard::Red,
+    ManaCostShard::Green,
+];
+
+fn two_brid_color(shard: ManaCostShard) -> Option<usize> {
+    match mana_payment::shard_to_mana_type(shard) {
+        ShardRequirement::TwoGenericHybrid(c) | ShardRequirement::TwoGenericHybridPhyrexian(c) => {
+            Some(mana_type_slot(c))
+        }
+        ShardRequirement::Single(_)
+        | ShardRequirement::Hybrid(..)
+        | ShardRequirement::Phyrexian(_)
+        | ShardRequirement::ColorlessHybrid(_)
+        | ShardRequirement::HybridPhyrexian(..)
+        | ShardRequirement::Snow
+        | ShardRequirement::TwoOrMoreColorSource
+        | ShardRequirement::X => None,
+    }
+}
+
+// Hall's theorem: each subset of colors needs enough distinct creatures.
+fn can_supply_convoke_colors(supply: &[usize; 32], counts: &[usize; 5]) -> bool {
+    supply.iter().enumerate().skip(1).all(|(set, &available)| {
+        let needed: usize = counts
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| set & (1 << i) != 0)
+            .map(|(_, n)| n)
+            .sum();
+        needed <= available
+    })
+}
+
+// CR 702.51a: whether `creatures`, counted by their set of colors, can be tapped to
+// pay what `base_pool` lacks. A color matters only for a symbol it can pay: any creature
+// pays for X, also when X takes only mana of one color (Consume Spirit).
 // CR 702.66a: `base_pool` can hold delve cards that pay without any tap (Hogaak).
 fn can_pay_with_convoke_options(
     base_pool: &crate::types::mana::ManaPool,
-    cost: &crate::types::mana::ManaCost,
+    cost: &ManaCost,
     ctx: Option<&PaymentContext<'_>>,
     permissions: crate::types::mana::CostPermissionContext,
-    options: &[Vec<crate::types::mana::ManaType>],
+    creatures: &[usize; 32],
 ) -> bool {
+    let ManaCost::Cost { shards, generic } = cost else {
+        return false;
+    };
     let max_taps = cost.mana_value() as usize;
     if max_taps == 0 {
         return false;
     }
 
-    let mut states = HashSet::from([[0u8; 6]]);
-    for choices in options {
-        let mut next = states.clone();
-        for state in &states {
-            if state.iter().map(|count| *count as usize).sum::<usize>() >= max_taps {
-                continue;
-            }
-            for choice in choices {
-                let mut candidate = *state;
-                let index = mana_type_index(*choice);
-                candidate[index] = candidate[index].saturating_add(1);
-                next.insert(candidate);
-            }
+    let mut two_brid = [0; 5];
+    for i in shards.iter().copied().filter_map(two_brid_color) {
+        two_brid[i] += 1;
+    }
+    let total = creatures.iter().sum::<usize>();
+    let mut supply = [0; 32];
+    if !shards.is_empty() {
+        for (set, available) in supply.iter_mut().enumerate().skip(1) {
+            *available = creatures
+                .iter()
+                .enumerate()
+                .filter(|&(mask, _)| mask & set != 0)
+                .map(|(_, n)| n)
+                .sum::<usize>();
         }
-        states = next;
     }
 
-    states.into_iter().any(|counts| {
-        let mut pool = base_pool.clone();
-        for (index, count) in counts.into_iter().enumerate() {
-            for _ in 0..count {
-                pool.add(crate::types::mana::ManaUnit::convoke_payment(
-                    mana_type_from_index(index),
-                    ObjectId(0),
-                ));
-            }
-        }
-        mana_payment::can_pay_for_spell(&pool, cost, ctx, permissions)
+    let check = |cost: &ManaCost| {
+        let demand = mana_payment::outer_cost_color_demand(cost);
+        let limits: [usize; 5] = std::array::from_fn(|i| (demand[i] as usize).min(supply[1 << i]));
+        let taps = total.min(cost.mana_value() as usize);
+        // A creature tapped for a color can also pay {1}, so only the choices with the most
+        // colored taps matter. Hall's theorem gives that number.
+        let most_colored = (0..32).map(|set: usize| {
+            let others = limits
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| set & (1 << i) == 0);
+            supply[set] + others.map(|(_, n)| n).sum::<usize>()
+        });
+        #[expect(clippy::disallowed_methods, reason = "bounds the taps tried")]
+        let colored = most_colored.min().unwrap_or(0).min(taps);
+        visit_convoke_counts(
+            &limits,
+            colored,
+            taps,
+            [0; 5],
+            &mut |counts, generic_taps| {
+                if !priority_payment::charge_tap_check(base_pool, cost) {
+                    return None;
+                }
+                if generic_taps != taps && !can_supply_convoke_colors(&supply, &counts) {
+                    return Some(false);
+                }
+                let mut pool = base_pool.clone();
+                for (color, n) in ManaType::ALL
+                    .into_iter()
+                    .zip(counts.into_iter().chain([generic_taps]))
+                {
+                    for _ in 0..n {
+                        pool.add(ManaUnit::convoke_payment(color, ObjectId(0)));
+                    }
+                }
+                Some(mana_payment::can_pay_for_spell(
+                    &pool,
+                    cost,
+                    ctx,
+                    permissions,
+                ))
+            },
+        )
+    };
+    if two_brid == [0; 5] {
+        return check(cost).unwrap_or(false);
+    }
+
+    // CR 107.4e: Choose the halves first so paying {2} cannot take a later color.
+    // CR 107.4f: The payer applies life permissions to the chosen colored halves.
+    visit_convoke_counts(&two_brid, 0, max_taps, [0; 5], &mut |mut colored, _| {
+        let mut generic = *generic;
+        let shards = shards
+            .iter()
+            .copied()
+            .filter_map(|shard| {
+                let Some(i) = two_brid_color(shard) else {
+                    return Some(shard);
+                };
+                if colored[i] == 0 {
+                    generic += 2;
+                    return None;
+                }
+                colored[i] -= 1;
+                Some(COLORED_SHARDS[i])
+            })
+            .collect();
+        check(&ManaCost::Cost { shards, generic })
     })
-}
-
-fn mana_type_index(mana_type: crate::types::mana::ManaType) -> usize {
-    match mana_type {
-        crate::types::mana::ManaType::White => 0,
-        crate::types::mana::ManaType::Blue => 1,
-        crate::types::mana::ManaType::Black => 2,
-        crate::types::mana::ManaType::Red => 3,
-        crate::types::mana::ManaType::Green => 4,
-        crate::types::mana::ManaType::Colorless => 5,
-    }
-}
-
-fn mana_type_from_index(index: usize) -> crate::types::mana::ManaType {
-    match index {
-        0 => crate::types::mana::ManaType::White,
-        1 => crate::types::mana::ManaType::Blue,
-        2 => crate::types::mana::ManaType::Black,
-        3 => crate::types::mana::ManaType::Red,
-        4 => crate::types::mana::ManaType::Green,
-        _ => crate::types::mana::ManaType::Colorless,
-    }
+    .unwrap_or(false)
 }
 
 pub fn can_pay_cost_after_auto_tap(
@@ -30717,17 +30915,48 @@ fn feasibly_payable_with_tap_payment_mode_in_context(
     ) {
         return true;
     }
+    pool_covers_with_tap_payment_mode(simulated, player, source_id, cost, tap_payment_mode, ctx)
+}
 
+/// CR 601.2h: whether floating mana and `tap_payment_mode` contributors pay
+/// `cost` for casting `source_id` without another mana ability.
+fn can_pay_from_pool_with_tap_payment_mode(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    cost: &crate::types::mana::ManaCost,
+    tap_payment_mode: ConvokeMode,
+) -> bool {
+    let spell_meta = build_spell_meta(state, player, source_id);
+    let spell_ctx = spell_meta.as_ref().map(PaymentContext::Spell);
+    pool_covers_with_tap_payment_mode(
+        state,
+        player,
+        source_id,
+        cost,
+        tap_payment_mode,
+        spell_ctx.as_ref(),
+    )
+}
+
+fn pool_covers_with_tap_payment_mode(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    cost: &crate::types::mana::ManaCost,
+    tap_payment_mode: ConvokeMode,
+    ctx: Option<&PaymentContext>,
+) -> bool {
     let mana_spend_permission =
-        player_mana_spend_permission_for_payment(simulated, player, Some(source_id), ctx);
+        player_mana_spend_permission_for_payment(state, player, Some(source_id), ctx);
     let permissions = super::static_abilities::build_cost_permission_context_for_payment(
-        simulated,
+        state,
         player,
         mana_spend_permission,
         ctx,
     );
     can_pay_with_tap_payment_mode(
-        simulated,
+        state,
         player,
         source_id,
         tap_payment_mode,
@@ -30973,13 +31202,20 @@ pub(crate) fn castable_spell_payment_mode_with_probe(
         return Some(CastPaymentMode::Auto);
     };
     let payment_state = verdict.payment_state.as_ref().unwrap_or(state);
-    Some(payment_mode_for_prepared_spell_cost(
+    let mode = payment_mode_for_prepared_spell_cost(
         payment_state,
         player,
         source_id,
         cost,
         mana_source_selections,
-    ))
+    );
+    Some(
+        if mode.is_auto() && verdict.joint_mode == Some(CastPaymentMode::Manual) {
+            CastPaymentMode::Manual
+        } else {
+            mode
+        },
+    )
 }
 
 /// CR 601.2g-h: Shared offer verdict for a spell whose exact alternative or
@@ -31090,6 +31326,18 @@ fn exact_cast_payment_mana_successors(
     exact_mana_ability_successors(state, player, selection)
 }
 
+fn exact_mana_action(state: &GameState, selection: &ManaSourceSelection) -> Option<GameAction> {
+    let route = priority_mana_route(state, selection)?;
+    let selection = selection.clone();
+    Some(match route {
+        PriorityManaRoute::LandTap => GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        },
+        PriorityManaRoute::NonlandActivation => GameAction::ActivateManaSource { selection },
+    })
+}
+
 /// Applies one exact mana action on a clone, then follows only the
 /// mana-ability prompts that have a finite engine-authored answer set.
 ///
@@ -31101,17 +31349,8 @@ fn exact_mana_ability_successors(
     player: PlayerId,
     selection: &ManaSourceSelection,
 ) -> Vec<GameState> {
-    let action = match super::mana_sources::priority_mana_route(&state, selection) {
-        Some(super::mana_sources::PriorityManaRoute::LandTap) => GameAction::TapLandForMana {
-            selection: selection.clone(),
-            payment_mode: CastPaymentMode::Auto,
-        },
-        Some(super::mana_sources::PriorityManaRoute::NonlandActivation) => {
-            GameAction::ActivateManaSource {
-                selection: selection.clone(),
-            }
-        }
-        None => return Vec::new(),
+    let Some(action) = exact_mana_action(&state, selection) else {
+        return Vec::new();
     };
     // The witness clone opens its own action boundary; a spell carrier still on it belongs
     // to the outer action that called this witness.
@@ -35841,8 +36080,9 @@ pub(crate) fn find_eligible_remove_counter_for_cost_targets(
 /// waterbend). The single tap-payment eligibility seam: the object's own shape
 /// check plus the payment reservation, so a permanent held for the spell's
 /// deferred tap cost (`restrictions::payment_tap_reserved`) is neither counted
-/// toward affordability nor offered nor accepted. Delve exiles graveyard cards
-/// rather than tapping, so it is never tap-eligible.
+/// toward affordability nor offered nor accepted. The same goes for a permanent
+/// that can't become tapped (CR 614.17b). Delve exiles graveyard cards rather
+/// than tapping, so it is never tap-eligible.
 pub(crate) fn tap_payment_eligible(
     state: &GameState,
     obj: &crate::game::game_object::GameObject,
@@ -35855,7 +36095,9 @@ pub(crate) fn tap_payment_eligible(
         ConvokeMode::Improvise => obj.is_improvise_eligible(player),
         ConvokeMode::Delve => false,
     };
-    shape && !super::restrictions::payment_tap_reserved(state, obj.id)
+    shape
+        && !super::restrictions::payment_tap_reserved(state, obj.id)
+        && !super::restrictions::object_cant_tap(state, obj.id)
 }
 
 /// CR 701.26a + CR 701.26b + CR 118.3 + CR 614.17b: the single direction-aware
@@ -51203,6 +51445,1623 @@ mod card_hold_scratch_tests {
                     .all(|&id| !is_held_by_payment_probe(probe, id)));
             });
         }
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod library_payment_tests {
+    use super::*;
+    use crate::ai_support::{
+        candidate_actions, legal_actions, legal_actions_full, AiDecisionContract, FilterPipeline,
+    };
+    use crate::game::{
+        casting_costs::ReservationVerdict::{self, Exhausted, Rejected, Witness},
+        interaction::{
+            bind_interaction_authority, derive_viewer_interaction, preview_interaction,
+            preview_interaction_with_rejection, submit_interaction,
+            submit_interaction_with_rejection, with_shared_payment_answers,
+        },
+        lifecycle::enter_action_frame,
+        perf_counters,
+        scenario::{GameRunner, GameScenario, P0, P1},
+        scenario_db::GameScenarioDbExt,
+        visibility::filter_state_for_viewer,
+    };
+    use crate::types::format::FormatConfig;
+    use crate::types::interaction::{
+        InteractionOpportunityResponse, InteractionPresentationSurface, InteractionPreviewRequest,
+        InteractionPreviewStatus, InteractionResponse, InteractionRoleCode, InteractionSessionId,
+        InteractionSubmission, PreviewRequestId,
+    };
+    use crate::types::mana::{parse_mtgjson_mana_cost, CostPermissionContext, ManaPool};
+    use crate::types::phase::Phase;
+    use priority_payment::{PAYMENT_LIMIT, PAYMENT_WORK, TAP_CHECKS, WORK};
+    use ConvokeMode::{Convoke, Delve, Improvise, Waterbend};
+    use ManaColor::{Black as B, Blue as U, Green as G, Red as R, White as W};
+    use ManaType::{Black, Blue, Colorless, Green, White};
+    use WaitingFor::{ManaPayment, Priority};
+    use Zone::{Battlefield, Hand, Library};
+
+    type Card = (&'static str, Zone);
+    const TAX: Option<&str> = Some("Thalia, Guardian of Thraben");
+    // The first branch leaves 96 more copies after the root's two.
+    const LIMIT: usize = 98;
+    // Preparing an offer copies the board this often outside the search.
+    const PREPARATION: u64 = 3;
+
+    #[test]
+    fn healthy_auto_and_ordinary_cost_work() {
+        for (zone, tax) in [(Hand, None), (Library, None), (Library, TAX)] {
+            let (mut r, spell) = setup(zone, 20, tax, &[]);
+            WORK.set((0, 0, 0));
+            perf_counters::reset();
+            let actions = legal_actions_full(r.state()).0;
+            let c = perf_counters::snapshot();
+            let action = cast(&r, spell, CastPaymentMode::Auto);
+            assert!(actions.contains(&action));
+            r.act(action).unwrap();
+            assert_eq!(WORK.get(), (0, 0, 0));
+            assert_eq!(c.state_clone_for_legality, 0);
+            if zone == Hand {
+                assert_eq!(c.static_full_scans, 0);
+                assert_eq!(c.auto_tap_source_cache_builds, 1);
+                assert_eq!(c.legal_actions_spell_cost_sweeps, 1);
+            }
+        }
+    }
+
+    fn setup(zone: Zone, life: i32, tax: Option<&str>, cards: &[Card]) -> (GameRunner, ObjectId) {
+        let name = if zone == Library {
+            "Fumigate"
+        } else {
+            "Revitalize"
+        };
+        setup_spell(name, zone, life, tax, cards)
+    }
+
+    fn setup_spell(
+        name: &str,
+        zone: Zone,
+        life: i32,
+        tax: Option<&str>,
+        cards: &[Card],
+    ) -> (GameRunner, ObjectId) {
+        let db = crate::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain).with_life(P0, life);
+        if zone == Library {
+            s.add_real_card(P0, "Bolas's Citadel", Battlefield, &db);
+        }
+        if let Some(card) = tax {
+            s.add_real_card(P1, card, Battlefield, &db);
+        }
+        let spell = s.add_real_card(P0, name, zone, &db);
+        for &(card, zone) in cards {
+            let owner = if zone == Hand { P1 } else { P0 };
+            s.add_real_card(owner, card, zone, &db);
+        }
+        let basics = ["Swamp", "Mountain", "Island", "Plains", "Forest"];
+        for name in basics.into_iter().cycle().take(8) {
+            s.add_real_card(P0, name, Battlefield, &db);
+        }
+        let mut runner = s.build();
+        crate::game::rehydrate_game_from_card_db(runner.state_mut(), &db);
+        (runner, spell)
+    }
+
+    fn cast(r: &GameRunner, object_id: ObjectId, payment_mode: CastPaymentMode) -> GameAction {
+        GameAction::CastSpell {
+            object_id,
+            card_id: r.state().objects[&object_id].card_id,
+            targets: vec![],
+            payment_mode,
+        }
+    }
+
+    // The offered cast opens the mana window, and cancelling it undoes everything.
+    fn opens_and_cancels(r: &mut GameRunner, spell: ObjectId) {
+        let state = r.state();
+        let players = state.players.clone();
+        let field = state.battlefield.clone();
+        let tapped = |state: &GameState| -> Vec<bool> {
+            field.iter().map(|id| state.objects[id].tapped).collect()
+        };
+        let before = tapped(state);
+        let action = cast(r, spell, CastPaymentMode::Manual);
+        assert!(legal_actions_full(state).0.contains(&action));
+        r.act(action).unwrap();
+        assert!(matches!(
+            r.state().waiting_for,
+            ManaPayment { player: P0, .. }
+        ));
+        assert!(legal_actions(r.state()).contains(&GameAction::CancelCast));
+        r.act(GameAction::CancelCast).unwrap();
+        let state = r.state();
+        assert!(matches!(state.waiting_for, Priority { player: P0 }));
+        for (now, then) in state.players.iter().zip(&players) {
+            assert_eq!((now.life, &now.library), (then.life, &then.library));
+            assert_eq!(now.mana_pool.total(), 0);
+        }
+        assert_eq!(state.objects[&spell].zone, Library);
+        assert_eq!(state.battlefield, field);
+        assert_eq!(tapped(state), before);
+        assert!(state.stack.is_empty() && state.pending_cast.is_none());
+        assert!(!state.stack_paid_facts.contains_key(&spell));
+    }
+
+    // Count the whole public response, including reducer probes, display and
+    // grouping. Allow fixed overhead for those copies regardless of grant count.
+    fn full_offer(r: &GameRunner, spell: ObjectId, searches: usize) -> Vec<GameAction> {
+        let copies = || perf_counters::take_cost_snapshot().state_copies;
+        WORK.set((0, 0, 0));
+        let before = copies();
+        let (actions, costs, _) = legal_actions_full(r.state());
+        let copies = copies() - before;
+        let (runs, charged, _) = WORK.get();
+        assert!(
+            runs > 0 && runs <= searches,
+            "{runs} searches vs {searches}"
+        );
+        assert!(charged <= LIMIT, "{charged} charged");
+        assert!(
+            copies <= charged as u64 + 32,
+            "{copies} copies, {charged} charged"
+        );
+        assert_eq!(costs.get(&spell), Some(&ManaCost::generic(1)));
+        actions
+    }
+
+    fn check(life: i32, sources: &[Card], expected: ReservationVerdict, limit: usize) {
+        let (mut runner, spell) = setup(Library, life, TAX, sources);
+        let (offered, _) = offer_copies(&runner, spell);
+        let actions = full_offer(&runner, spell, WORK.get().0);
+        let action = cast(&runner, spell, CastPaymentMode::Manual);
+        let admitted = expected != Rejected;
+        assert_eq!(offered, admitted);
+        assert_eq!(actions.contains(&action), admitted);
+        let (runs, charged, cutoffs) = WORK.get();
+        assert!(charged <= limit);
+        let exhausted = expected == Exhausted;
+        assert_eq!(cutoffs, runs * usize::from(exhausted));
+        if exhausted {
+            assert_eq!(charged, LIMIT);
+            opens_and_cancels(&mut runner, spell);
+        } else {
+            assert_eq!(runner.act(action).is_ok(), admitted);
+        }
+    }
+
+    const TALISMAN: Card = ("Pristine Talisman", Battlefield);
+
+    #[test]
+    fn hidden_cards_do_not_change_payment() {
+        let sweep = |card, zone| {
+            let (r, _) = setup(Library, 3, TAX, &[(card, zone)]);
+            WORK.set((0, 0, 0));
+            (legal_actions_full(r.state()).0, WORK.get())
+        };
+        let base = sweep("Island", Library);
+        let (actions, _) = &base;
+        assert!(!actions
+            .iter()
+            .any(|a| matches!(a, GameAction::CastSpell { .. })));
+        // Nexus of Fate's replacement works from every zone, but on its own move.
+        for name in [
+            "Tranquil Cove",
+            "Ajani's Pridemate",
+            "Alhammarret's Archive",
+            "Bloodletter of Aclazotz",
+            "Nexus of Fate",
+        ] {
+            assert_eq!(sweep(name, Library), base);
+            assert_eq!(sweep(name, Hand), base);
+        }
+        let (_, (_, _, cutoffs)) = sweep("Ajani's Pridemate", Battlefield);
+        assert!(cutoffs > 0);
+    }
+
+    #[test]
+    fn lands_cannot_pay_alternative_life() {
+        check(3, &[], Rejected, 2);
+        check(3, &[TALISMAN], Rejected, 5);
+        check(3, &[TALISMAN, ("Barren Moor", Battlefield)], Rejected, 5);
+        check(4, &[TALISMAN], Witness, 5);
+    }
+
+    fn untap_only(r: &mut GameRunner, untapped: impl Fn(&str) -> bool) {
+        let state = r.state_mut();
+        for id in state.battlefield.clone() {
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.tapped = !untapped(&obj.name);
+        }
+    }
+
+    // CR 704.5j: Mirror Gallery keeps every Citadel, and each is its own permission.
+    fn citadels(count: usize, sources: &[Card]) -> (GameRunner, ObjectId) {
+        citadels_under("Fumigate", 3, count, sources)
+    }
+
+    fn citadels_under(
+        name: &str,
+        life: i32,
+        count: usize,
+        sources: &[Card],
+    ) -> (GameRunner, ObjectId) {
+        let mut cards = sources.to_vec();
+        cards.push(("Mirror Gallery", Battlefield));
+        cards.extend((1..count).map(|_| ("Bolas's Citadel", Battlefield)));
+        let (mut r, spell) = setup_spell(name, Library, life, TAX, &cards);
+        untap_only(&mut r, |_| true);
+        let grants = top_of_library_grants(r.state(), P0, CardPlayMode::Cast).count();
+        assert_eq!(grants, count);
+        (r, spell)
+    }
+
+    // Every state copy of one offer, whether or not a search made it.
+    fn offer_copies(r: &GameRunner, spell: ObjectId) -> (bool, u64) {
+        let copies = || crate::game::perf_counters::take_cost_snapshot().state_copies;
+        WORK.set((0, 0, 0));
+        let before = copies();
+        let offered = can_cast_object_now(r.state(), P0, spell);
+        (offered, copies() - before)
+    }
+
+    // The ordinary check still tries the filter land for each permission: once for
+    // the default and once for the option list, 57 copies on this board.
+    #[test]
+    fn printed_permissions_repeat_only_the_ordinary_check() {
+        let outside = |count| {
+            let mut sources = vec![("Assemble the Players", Battlefield); count];
+            sources.push(("Darkwater Catacombs", Battlefield));
+            let sphere = Some("Sphere of Resistance");
+            let (mut r, spell) = setup_spell("Grizzly Bears", Library, 1, sphere, &sources);
+            untap_only(&mut r, |name| {
+                matches!(name, "Island" | "Darkwater Catacombs")
+            });
+            let (offered, copies) = offer_copies(&r, spell);
+            assert!(!offered);
+            copies - WORK.get().1 as u64
+        };
+        let one = outside(1);
+        assert!(outside(5) - one <= 4 * 60);
+    }
+
+    #[test]
+    fn competing_grants_share_one_search_budget() {
+        // Three open sources: one Citadel's search ends as a refusal, but
+        // five of them together reach the limit.
+        for (count, exhausted) in [(1, false), (5, true)] {
+            let (mut r, spell) = citadels(count, &[TALISMAN]);
+            untap_only(&mut r, |name| {
+                matches!(name, "Pristine Talisman" | "Island")
+            });
+            let (offered, copies) = offer_copies(&r, spell);
+            assert_eq!(offered, exhausted);
+            let (runs, charged, cutoffs) = WORK.get();
+            assert!(charged <= LIMIT && copies <= charged as u64 + PREPARATION);
+            assert_eq!(cutoffs, usize::from(exhausted));
+            assert!(runs < count || !exhausted);
+            let actions = full_offer(&r, spell, runs);
+            assert_eq!(
+                actions.contains(&cast(&r, spell, CastPaymentMode::Manual)),
+                exhausted
+            );
+            assert_eq!(WORK.get().2, cutoffs);
+            // The cast shares that budget too, so it does what the offer said.
+            if exhausted {
+                opens_and_cancels(&mut r, spell);
+            } else {
+                assert!(r.act(cast(&r, spell, CastPaymentMode::Manual)).is_err());
+            }
+        }
+    }
+
+    // CR 709.3a: only the chosen half is evaluated. Two Citadels nearly use up
+    // the budget on Bother, and the cast judges Fuss with a budget of its own.
+    #[test]
+    fn each_split_half_has_its_own_search_budget() {
+        let (mut r, spell) = citadels_under("Bother", 1, 2, &[TALISMAN]);
+        untap_only(&mut r, |name| {
+            matches!(name, "Pristine Talisman" | "Island")
+        });
+        let (offered, _) = offer_copies(&r, spell);
+        assert!(!offered);
+        let (runs, charged, cutoffs) = WORK.get();
+        assert_eq!((runs, cutoffs), (4, 0));
+        assert!(charged > LIMIT && charged <= 2 * LIMIT);
+        WORK.set((0, 0, 0));
+        let actions = legal_actions_full(r.state()).0;
+        assert_eq!(WORK.get(), (runs, charged, cutoffs));
+        assert!(!actions
+            .iter()
+            .any(|a| matches!(a, GameAction::CastSpell { .. })));
+        assert!(r.act(cast(&r, spell, CastPaymentMode::Manual)).is_err());
+    }
+
+    #[test]
+    fn mana_source_listings_count_toward_the_search_budget() {
+        let prairie = vec![TALISMAN, ("Sungrass Prairie", Battlefield)];
+        let mut coffers = vec![TALISMAN];
+        coffers.extend([("Cabal Coffers", Battlefield); 6]);
+        let mut generators = vec![TALISMAN];
+        generators.extend([("Empowered Autogenerator", Battlefield); 6]);
+        for sources in [prairie, coffers, generators] {
+            for count in 1..=3 {
+                let (r, spell) = citadels(count, &sources);
+                // An untapped Autogenerator's output is previewed on a copy.
+                let copies = || perf_counters::take_cost_snapshot().state_copies;
+                let before = copies();
+                crate::game::mana_sources::activatable_mana_source_selections(r.state(), P0);
+                let listing = copies() - before;
+                assert!(sources[1].0 != "Empowered Autogenerator" || listing >= 6);
+                let (offered, copies) = offer_copies(&r, spell);
+                assert!(offered);
+                let (runs, charged, cutoffs) = WORK.get();
+                assert_eq!((runs, cutoffs), (1, 1));
+                assert!(charged as u64 <= LIMIT as u64 + listing);
+                assert!(copies <= charged as u64 + PREPARATION);
+                let actions = legal_actions_full(r.state()).0;
+                assert!(actions.contains(&cast(&r, spell, CastPaymentMode::Manual)));
+            }
+        }
+    }
+
+    // CR 614.1a: Archive makes each Talisman's activation worth a trial copy.
+    #[test]
+    fn trial_activations_and_convoke_share_the_search_budget() {
+        let mut archive = vec![("Alhammarret's Archive", Battlefield)];
+        archive.extend([TALISMAN; 8]);
+        let convoke = [TALISMAN, TALISMAN, TALISMAN, ("Memnite", Battlefield)];
+        for (name, life, sources) in [
+            ("Fumigate", 1, archive.as_slice()),
+            ("Triplicate Spirits", 5, convoke.as_slice()),
+        ] {
+            let (r, spell) = setup_spell(name, Library, life, TAX, sources);
+            let (offered, copies) = offer_copies(&r, spell);
+            assert!(offered);
+            let (runs, charged, _) = WORK.get();
+            assert_eq!(runs, 1);
+            assert!(charged <= LIMIT && copies <= charged as u64 + PREPARATION);
+        }
+    }
+
+    fn convoke_offer(name: &str, spheres: usize, contributors: &[Card]) -> (GameRunner, ObjectId) {
+        // The Talisman brings the last life and covers one Sphere.
+        let mut cards = vec![("Sphere of Resistance", Battlefield); spheres];
+        cards.push(TALISMAN);
+        cards.extend_from_slice(contributors);
+        let (mut r, spell) = setup_spell(name, Library, 5, None, &cards);
+        let price = r.state().objects[&spell].mana_cost.mana_value() as i32;
+        r.state_mut().players[0].life = price - 1;
+        untap_only(&mut r, |name| {
+            matches!(name, "Pristine Talisman" | "Memnite" | "Fusion Elemental")
+        });
+        TAP_CHECKS.set(0);
+        PAYMENT_WORK.set((0, 0));
+        (r, spell)
+    }
+
+    #[test]
+    fn convoke_on_a_wide_board_needs_one_check_per_board() {
+        for n in [16, 15] {
+            let creatures = vec![("Fusion Elemental", Battlefield); n];
+            let (r, spell) = convoke_offer("Triplicate Spirits", 17, &creatures);
+            assert_eq!(offer_copies(&r, spell).0, n == 16);
+            assert_eq!(WORK.get().0, 1);
+            assert_eq!(TAP_CHECKS.get(), 1);
+        }
+    }
+
+    #[test]
+    fn tap_and_delve_checks_add_no_more_than_the_price() {
+        let walked = || crate::game::perf_counters::take_cost_snapshot().pool_entries_walked;
+        let modes = [
+            (Improvise, Battlefield),
+            (Waterbend, Battlefield),
+            (Delve, Zone::Graveyard),
+            (Convoke, Zone::Graveyard),
+        ];
+        for (mode, zone) in modes {
+            let check = |n, price| {
+                let cards = vec![("Memnite", zone); n];
+                let (r, spell) = setup_spell("Treasure Cruise", Hand, 5, None, &cards);
+                let (state, cost) = (r.state(), ManaCost::generic(price));
+                let before = walked();
+                let payable = can_pay_with_tap_payment_mode(
+                    state,
+                    P0,
+                    spell,
+                    mode,
+                    &cost,
+                    None,
+                    Default::default(),
+                );
+                (payable, walked() - before)
+            };
+            assert!(!check(1, 2).0, "{mode:?}");
+            let enough = check(2, 2);
+            assert!(enough.0, "{mode:?}");
+            assert_eq!(check(40, 2), enough, "{mode:?}");
+            let (half, full) = (check(20, 20), check(40, 40));
+            assert!(half.0 && full.0 && full.1 < 3 * half.1, "{mode:?}");
+        }
+        // The three Spheres cost {3}, and the Talisman adds {C}.
+        let offer = |memnites| {
+            let cards = vec![("Memnite", Battlefield); memnites];
+            let (r, spell) = convoke_offer("Arc Reactor", 3, &cards);
+            let before = walked();
+            (offer_copies(&r, spell).0, walked() - before)
+        };
+        assert!(!offer(1).0);
+        assert!(offer(2).0);
+        assert_eq!(offer(40), offer(3));
+    }
+
+    #[test]
+    fn a_colored_tax_needs_a_creature_of_that_color() {
+        for creature in ["Memnite", "Fusion Elemental"] {
+            let cards = [
+                ("Sapphire Leech", Battlefield),
+                ("Memnite", Battlefield),
+                (creature, Battlefield),
+            ];
+            let (r, spell) = convoke_offer("Complete the Circuit", 2, &cards);
+            assert_eq!(offer_copies(&r, spell).0, creature == "Fusion Elemental");
+            assert_eq!(TAP_CHECKS.get(), 1);
+        }
+    }
+
+    #[test]
+    fn an_offer_that_runs_out_of_tap_checks_opens_manual_payment() {
+        // Even both activations and the Memnite leave one Sphere unpaid.
+        let (mut r, spell) = convoke_offer(
+            "Triplicate Spirits",
+            4,
+            &[TALISMAN, ("Memnite", Battlefield)],
+        );
+        assert!(!offer_copies(&r, spell).0);
+        let (steps, refused) = PAYMENT_WORK.get();
+        assert_eq!(refused, 0);
+        let default = PAYMENT_LIMIT.get();
+        // The last board has two kinds of floating mana and a price of {4}. Its tap check
+        // and its trial payment take 40 steps each.
+        for (limit, spent) in [(steps - 41, steps - 80), (steps - 1, steps - 40)] {
+            PAYMENT_LIMIT.set(limit);
+            PAYMENT_WORK.set((0, 0));
+            assert!(offer_copies(&r, spell).0);
+            assert_eq!(PAYMENT_WORK.get(), (spent, 1));
+        }
+        let actions = legal_actions_full(r.state()).0;
+        let action = cast(&r, spell, CastPaymentMode::Manual);
+        assert!(actions.contains(&action));
+        assert!(!actions.contains(&cast(&r, spell, CastPaymentMode::Auto)));
+        r.act(action).unwrap();
+        PAYMENT_LIMIT.set(default);
+        assert!(matches!(
+            r.state().waiting_for,
+            ManaPayment { player: P0, .. }
+        ));
+    }
+
+    // A check takes longer for each kind of floating mana and for a higher price.
+    #[test]
+    fn a_tap_check_in_a_search_counts_toward_the_limit() {
+        for mode in [Improvise, Waterbend, Delve, Convoke] {
+            let cards = [("Memnite", Battlefield), ("Memnite", Zone::Graveyard)];
+            let (r, spell) = setup_spell("Treasure Cruise", Hand, 5, None, &cards);
+            let payable = || {
+                let cost = ManaCost::generic(1);
+                let context = Default::default();
+                can_pay_with_tap_payment_mode(r.state(), P0, spell, mode, &cost, None, context)
+            };
+            let _scope = priority_payment::Scope::enter(r.state(), P0, spell).unwrap();
+            let _running = priority_payment::Running::enter();
+            PAYMENT_WORK.set((0, 0));
+            assert!(payable(), "{mode:?}");
+            assert!(PAYMENT_WORK.get().0 > 0, "{mode:?}");
+            assert!(!priority_payment::charge(usize::MAX));
+            assert!(!payable(), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn floating_mana_and_price_count_toward_the_payment_limit() {
+        // Nothing can be tapped for Revitalize, so only its trial payments count.
+        for name in ["Arc Reactor", "Triplicate Spirits", "Revitalize"] {
+            for (spheres, blue) in [(4, true), (5, false)] {
+                let (r, spell) = convoke_offer(name, 4, &[("Memnite", Battlefield)]);
+                assert!(!offer_copies(&r, spell).0, "{name}");
+                let (steps, refused) = PAYMENT_WORK.get();
+                assert!(steps > 0 && refused == 0, "{name}");
+
+                let (mut r, spell) = convoke_offer(name, spheres, &[("Memnite", Battlefield)]);
+                if blue {
+                    let unit = ManaUnit::new(ManaType::Blue, ObjectId(900), false, vec![]);
+                    r.state_mut().players[0].mana_pool.add(unit);
+                }
+                let default = PAYMENT_LIMIT.replace(steps);
+                assert!(offer_copies(&r, spell).0, "{name}");
+                PAYMENT_LIMIT.set(default);
+                assert_eq!(PAYMENT_WORK.get().1, 1, "{name}");
+            }
+        }
+    }
+
+    // Five colored Leeches under Doppelgang can tax Jodah, the Unifier this much.
+    #[test]
+    fn a_colored_price_that_grows_with_the_board_needs_one_check() {
+        for n in [2, 40] {
+            let cost = ManaCost::Cost {
+                shards: COLORED_SHARDS
+                    .into_iter()
+                    .flat_map(|c| vec![c; n])
+                    .collect(),
+                generic: 0,
+            };
+            // Gaea's Cradle adds green mana, which can't pay for the other colors.
+            let green = crate::types::mana::ManaPool::from_units(
+                (0..5 * n).map(|_| ManaUnit::new(ManaType::Green, ObjectId(900), false, vec![])),
+            );
+            for (short, pool) in [(0, &Default::default()), (1, &green)] {
+                let mut creatures = [0; 32];
+                for color in ManaColor::ALL {
+                    creatures[convoke_colors(&[color])] = n;
+                }
+                creatures[convoke_colors(&[ManaColor::Blue])] -= short;
+                // A creature of the wrong color doesn't help.
+                creatures[0] = short;
+                TAP_CHECKS.set(0);
+                let payable =
+                    can_pay_with_convoke_options(pool, &cost, None, Default::default(), &creatures);
+                assert_eq!(payable, short == 0);
+                assert_eq!(TAP_CHECKS.get(), 1);
+            }
+        }
+    }
+
+    // CR 119.4: at 0 life under Platinum Angel, Mana Confluence can only be tapped once the
+    // Talisman has gained a life. Each Fertile Ground then multiplies its choices by five,
+    // and each Mirari's Wake makes them longer.
+    #[test]
+    fn mana_choices_unlocked_by_a_trial_count_toward_the_limit() {
+        for (name, counters, grounds, wakes, refused) in [
+            ("Mana Confluence", 0, 1, 1, false),
+            ("Mana Confluence", 0, 5, 0, true),
+            ("Mana Confluence", 0, 3, 50, true),
+            ("City of Shadows", 1, 2, 0, false),
+            ("City of Shadows", 100, 2, 0, true),
+        ] {
+            let mut cards = vec![
+                ("Platinum Angel", Battlefield),
+                (name, Battlefield),
+                ("Sphere of Resistance", Battlefield),
+                ("Sphere of Resistance", Battlefield),
+                TALISMAN,
+            ];
+            cards.extend(vec![("Fertile Ground", Battlefield); grounds]);
+            cards.extend(vec![("Mirari's Wake", Battlefield); wakes]);
+            let (mut r, spell) = setup_spell("Revitalize", Library, 0, None, &cards);
+            untap_only(&mut r, |card| card == name || card == "Pristine Talisman");
+            let state = r.state_mut();
+            let named = |state: &GameState, name: &str| -> Vec<ObjectId> {
+                let field = state.battlefield.iter().copied();
+                field.filter(|id| state.objects[id].name == name).collect()
+            };
+            let land = named(state, name)[0];
+            add_counters(state, land, "storage", counters);
+            for aura in named(state, "Fertile Ground") {
+                crate::game::effects::attach::attach_to(state, aura, land);
+            }
+            PAYMENT_WORK.set((0, 0));
+            // The color of the mana is a question that the search leaves to the player.
+            assert!(offer_copies(&r, spell).0);
+            assert_eq!(PAYMENT_WORK.get().1 > 0, refused, "{name}, {grounds}");
+        }
+    }
+
+    #[test]
+    fn fixed_aura_bonuses_charge_for_each_accumulated_row() {
+        // Five land colors, one choice per Aura. The copied lengths sum to n².
+        for (growths, refused) in [(2, false), (205, true)] {
+            let mut cards = vec![
+                ("Platinum Angel", Battlefield),
+                ("Mana Confluence", Battlefield),
+            ];
+            cards.extend([TALISMAN; 3]);
+            cards.extend([("Sphere of Resistance", Battlefield); 5]);
+            cards.extend(vec![("Wild Growth", Battlefield); growths]);
+            let (mut r, spell) = setup_spell("Revitalize", Library, 0, None, &cards);
+            untap_only(&mut r, |name| {
+                matches!(name, "Pristine Talisman" | "Mana Confluence")
+            });
+            let state = r.state_mut();
+            let land = state
+                .battlefield
+                .iter()
+                .copied()
+                .find(|id| state.objects[id].name == "Mana Confluence")
+                .unwrap();
+            for id in state.battlefield.clone() {
+                if state.objects[&id].name == "Wild Growth" {
+                    crate::game::effects::attach::attach_to(state, id, land);
+                }
+            }
+            PAYMENT_WORK.set((0, 0));
+            assert!(offer_copies(&r, spell).0);
+            let (spent, refusals) = PAYMENT_WORK.get();
+            assert!(spent >= 25 * (growths - 1).pow(2));
+            assert_eq!(refusals > 0, refused);
+            if !refused {
+                continue;
+            }
+
+            let actions = legal_actions_full(r.state()).0;
+            assert!(!actions.contains(&cast(&r, spell, CastPaymentMode::Auto)));
+            let action = cast(&r, spell, CastPaymentMode::Manual);
+            assert!(actions.contains(&action));
+            r.act(action).unwrap();
+            assert!(matches!(
+                r.state().waiting_for,
+                ManaPayment { player: P0, .. }
+            ));
+            for _ in 0..3 {
+                activate_mana(&mut r, "Pristine Talisman");
+            }
+            assert_eq!(r.state().players[0].life, 3);
+            let selection =
+                crate::game::mana_sources::activatable_land_mana_options(r.state(), land, P0)
+                    .into_iter()
+                    .find(|row| row.mana_type == Blue)
+                    .unwrap()
+                    .semantic_selection(r.state())
+                    .unwrap();
+            r.act(GameAction::TapLandForMana {
+                selection,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap();
+            let player = &r.state().players[0];
+            assert_eq!(player.life, 2);
+            assert_eq!(player.mana_pool.count_color(Green), growths);
+            assert_eq!(player.mana_pool.total(), growths + 4);
+            r.act(GameAction::PassPriority).unwrap();
+            assert_eq!(r.state().stack.back().unwrap().id, spell);
+            assert_eq!(r.state().players[0].life, 0);
+            assert_eq!(r.state().players[0].mana_pool.total(), growths - 1);
+        }
+    }
+
+    fn add_counters(state: &mut GameState, id: ObjectId, kind: &str, count: u32) {
+        let counters = state
+            .objects
+            .get_mut(&id)
+            .unwrap()
+            .counters_mut(Reader::Outside);
+        counters.insert(CounterType::Generic(kind.to_string()), count);
+    }
+
+    // CR 106.12b: each Ancient triples the Talisman's mana. Everflowing Chalice adds {C}
+    // for each charge counter.
+    #[test]
+    fn mana_added_by_a_trial_counts_toward_the_limit() {
+        for (ancients, counters, refused) in [(3, 3, false), (7, 0, true), (0, 1 << 22, true)] {
+            let mut cards = vec![("Sphere of Resistance", Battlefield), TALISMAN];
+            cards.push(("Everflowing Chalice", Battlefield));
+            cards.extend(vec![("Nyxbloom Ancient", Battlefield); ancients]);
+            let (mut r, spell) = setup_spell("Revitalize", Library, 1, None, &cards);
+            untap_only(&mut r, |name| {
+                matches!(name, "Pristine Talisman" | "Everflowing Chalice")
+            });
+            let state = r.state_mut();
+            let mut field = state.battlefield.iter().copied();
+            let chalice = field
+                .find(|id| state.objects[id].name == "Everflowing Chalice")
+                .unwrap();
+            add_counters(state, chalice, "charge", counters);
+            PAYMENT_WORK.set((0, 0));
+            assert!(offer_copies(&r, spell).0);
+            // A refused amount lists no mana that would then be refused one by one.
+            let refusals = PAYMENT_WORK.get().1;
+            assert_eq!(refusals > 0, refused);
+            assert!(refusals < 100, "{refusals}");
+        }
+    }
+
+    // Nyxbloom Ancient's replacement adds an event of its own to each production.
+    #[test]
+    fn a_search_past_its_limit_replaces_no_more_mana() {
+        let cards = [("Nyxbloom Ancient", Battlefield), TALISMAN];
+        let (r, spell) = setup_spell("Revitalize", Library, 1, None, &cards);
+        let talisman = r.state().battlefield.iter().copied();
+        let talisman = talisman
+            .filter(|id| r.state().objects[id].name == "Pristine Talisman")
+            .last()
+            .unwrap();
+        let produce = || {
+            let mut events = Vec::new();
+            let made = crate::game::mana_payment::produce_mana_with_attributes(
+                &mut r.state().clone(),
+                talisman,
+                ManaType::Colorless,
+                P0,
+                true,
+                &[],
+                &[],
+                None,
+                &mut events,
+            );
+            (made.len(), events.len())
+        };
+        let _scope = priority_payment::Scope::enter(r.state(), P0, spell).unwrap();
+        let _running = priority_payment::Running::enter();
+        assert_eq!(produce(), (3, 4));
+        assert!(!priority_payment::charge(usize::MAX));
+        assert_eq!(produce(), (0, 0));
+    }
+
+    #[test]
+    fn generic_convoke_checks_one_pool() {
+        for n in [40, 39] {
+            let mut creatures = [0; 32];
+            creatures[convoke_colors(&ManaColor::ALL)] = n;
+            TAP_CHECKS.set(0);
+            assert_eq!(
+                can_pay_with_convoke_options(
+                    &Default::default(),
+                    &ManaCost::generic(40),
+                    None,
+                    Default::default(),
+                    &creatures
+                ),
+                n == 40
+            );
+            assert_eq!(TAP_CHECKS.get(), 1);
+        }
+    }
+
+    #[test]
+    fn convoke_keeps_delve_and_life_payment_options() {
+        let mut pool = ManaPool::default();
+        pool.add(ManaUnit::convoke_payment(ManaType::Colorless, ObjectId(1)));
+        let mut creatures = [0; 32];
+        creatures[convoke_colors(&[ManaColor::Blue])] = 1;
+        let permissions = CostPermissionContext {
+            max_life: 1,
+            life_colors: [ManaColor::Black].into_iter().collect(),
+            ..Default::default()
+        };
+        let payable = |text| {
+            let cost = parse_mtgjson_mana_cost(text);
+            can_pay_with_convoke_options(&pool, &cost, None, permissions, &creatures)
+        };
+        assert!(payable("{1}{2/B}{U}"));
+        assert!(!payable("{C}{2/B}{U}"));
+        assert!(!payable("{0}"));
+        assert_eq!(pool.total(), 1);
+    }
+
+    fn activate_mana(r: &mut GameRunner, name: &str) {
+        let state = r.state();
+        let selection = crate::game::mana_sources::activatable_mana_source_selections(state, P0)
+            .into_iter()
+            .find(|s| state.objects[&s.source.object_id].name == name)
+            .unwrap();
+        let action = exact_mana_action(state, &selection).unwrap();
+        r.act(action).unwrap();
+        assert!(r.state().objects[&selection.source.object_id].tapped);
+    }
+
+    const CAETUS: &str = "Caetus, Sea Tyrant of Segovia";
+
+    fn float_for_x(r: &mut GameRunner, islands: usize) {
+        let state = r.state_mut();
+        for (name, count) in [("Swamp", 1), ("Island", islands)] {
+            let lands = state
+                .battlefield
+                .iter()
+                .filter(|id| state.objects[*id].name == name);
+            let ids: Vec<_> = lands.take(count).copied().collect();
+            for id in ids {
+                state.objects.get_mut(&id).unwrap().tapped = false;
+            }
+        }
+        activate_mana(r, "Swamp");
+        for _ in 0..islands {
+            activate_mana(r, "Island");
+        }
+        let pool = &r.state().players[0].mana_pool;
+        assert_eq!(pool.count_color(Blue), islands);
+        assert_eq!(pool.count_color(Black), 1);
+    }
+
+    fn announce_consume_spirit(r: &mut GameRunner, spell: ObjectId, x: u32) {
+        r.act(cast(r, spell, CastPaymentMode::Manual)).unwrap();
+        let target = Some(TargetRef::Player(P1));
+        r.act(GameAction::ChooseTarget { target }).unwrap();
+        r.act(GameAction::ChooseX { value: x }).unwrap();
+        assert!(matches!(
+            r.state().waiting_for,
+            ManaPayment { player: P0, .. }
+        ));
+    }
+
+    // CR 702.51a + CR 702.126a: a tapped creature or artifact pays for X "rather than" mana,
+    // so "Spend only black mana on X" doesn't restrict it.
+    #[test]
+    fn taps_pay_restricted_x_without_spending_mana() {
+        let cases: &[(&str, ManaType, bool)] = &[
+            (CAETUS, Colorless, false),
+            (CAETUS, Blue, false),
+            ("Inspiring Statuary", Colorless, false),
+            // The Swamp pays {B}. Both generic pips must be paid by taps.
+            (CAETUS, Colorless, true),
+        ];
+        for &(source, color, orrery) in cases {
+            let mut cards = vec![(source, Battlefield)];
+            if orrery {
+                cards.extend([("Chromatic Orrery", Battlefield), ("Memnite", Battlefield)]);
+            }
+            let (mut r, spell) = setup_spell("Consume Spirit", Hand, 5, None, &cards);
+            untap_only(&mut r, |name| name == source || name == "Memnite");
+            float_for_x(&mut r, usize::from(!orrery));
+            announce_consume_spirit(&mut r, spell, 1);
+            let state = r.state();
+            let cost = &state.pending_cast.as_ref().unwrap().cost;
+            assert_eq!(
+                cast_payment_mana_spend_permission(state, P0, spell).is_some(),
+                orrery
+            );
+            assert!(can_pay_cost_after_auto_tap(state, P0, spell, cost));
+            let taps =
+                std::iter::once((source, color)).chain(orrery.then_some(("Memnite", Colorless)));
+            for (name, mana_type) in taps {
+                let state = r.state();
+                let object_id = state
+                    .battlefield
+                    .iter()
+                    .copied()
+                    .find(|id| state.objects[id].name == name)
+                    .unwrap();
+                r.act(GameAction::TapForConvoke {
+                    object_id,
+                    mana_type,
+                })
+                .unwrap();
+                assert!(r.state().objects[&object_id].tapped);
+            }
+            assert_eq!(
+                pending_cast_remaining_mana_cost(r.state(), P0),
+                Some(ManaCost::NoCost)
+            );
+            r.act(GameAction::PassPriority).unwrap();
+            assert_eq!(r.state().stack.back().unwrap().id, spell);
+            assert_eq!(r.state().players[0].mana_pool.total(), 0);
+        }
+    }
+
+    #[test]
+    fn blue_mana_cannot_pay_black_only_x() {
+        let (mut r, spell) = setup_spell("Consume Spirit", Hand, 5, None, &[(CAETUS, Battlefield)]);
+        untap_only(&mut r, |_| false);
+        float_for_x(&mut r, 2);
+        announce_consume_spirit(&mut r, spell, 1);
+        let state = r.state();
+        let cost = &state.pending_cast.as_ref().unwrap().cost;
+        assert!(!can_pay_cost_after_auto_tap(state, P0, spell, cost));
+        assert!(r.act(GameAction::PassPriority).is_err());
+        assert!(matches!(
+            r.state().waiting_for,
+            ManaPayment { player: P0, .. }
+        ));
+        assert_eq!(r.state().players[0].mana_pool.total(), 3);
+    }
+
+    // CR 702.66a: with Teval each exiled card pays for one mana of X, and the blue mana
+    // can pay only {1}.
+    #[test]
+    fn a_card_chosen_for_delve_pays_for_x_once() {
+        for cards in [1, 2] {
+            let mut board = vec![("Teval, Arbiter of Virtue", Battlefield)];
+            board.extend(vec![("Island", Zone::Graveyard); cards]);
+            let (mut r, spell) = setup_spell("Consume Spirit", Hand, 5, None, &board);
+            untap_only(&mut r, |_| false);
+            float_for_x(&mut r, 2);
+            announce_consume_spirit(&mut r, spell, 2);
+            let payable = |r: &GameRunner| {
+                let state = r.state();
+                let cost = &state.pending_cast.as_ref().unwrap().cost;
+                can_pay_cost_after_auto_tap(state, P0, spell, cost)
+            };
+            assert_eq!(payable(&r), cards == 2);
+            for object_id in r.state().players[0].graveyard.clone() {
+                let mana_type = Colorless;
+                let choose = GameAction::TapForConvoke {
+                    object_id,
+                    mana_type,
+                };
+                r.act(choose).unwrap();
+                assert_eq!(payable(&r), cards == 2);
+            }
+            assert_eq!(r.act(GameAction::PassPriority).is_ok(), cards == 2);
+            let waiting = matches!(r.state().waiting_for, ManaPayment { .. });
+            assert_eq!(waiting, cards == 1);
+            let graveyard = r.state().players[0].graveyard.len();
+            assert_eq!(graveyard, if cards == 2 { 0 } else { 1 });
+        }
+    }
+
+    // CR 702.51a + CR 609.4b: Chromatic Orrery lets floating mana pay for any color, but
+    // not creatures. Without the first creature the spell can't be cast. Picking the black
+    // mana first for Admiral Beckett Brass doesn't stop it from paying {R}.
+    #[test]
+    fn convoke_and_chromatic_orrery_pay_together() {
+        type Tap = (&'static str, ManaType);
+        let casts: [(&str, &[ManaType], &[Tap]); 2] = [
+            (
+                "Admiral Beckett Brass",
+                &[Blue, Black],
+                &[("Walking Corpse", Black), ("Peri Brown", Colorless)],
+            ),
+            (
+                "Rigo, Streetwise Mentor",
+                &[],
+                &[
+                    ("Merfolk of the Pearl Trident", Blue),
+                    ("Peri Brown", White),
+                    ("Grizzly Bears", Green),
+                ],
+            ),
+        ];
+        let casts = casts
+            .into_iter()
+            .flat_map(|c| [(c, true, false), (c, true, true), (c, false, false)]);
+        for ((name, floating, taps), complete, pin) in casts {
+            let taps = if complete { taps } else { &taps[1..] };
+            let mut cards = vec![("Chromatic Orrery", Battlefield)];
+            cards.extend(taps.iter().map(|&(creature, _)| (creature, Battlefield)));
+            let (mut r, spell) = setup_spell(name, Hand, 20, None, &cards);
+            untap_only(&mut r, |name| taps.iter().any(|tap| tap.0 == name));
+            for (&color, land) in floating.iter().zip(901..) {
+                let unit = ManaUnit::new(color, ObjectId(land), false, vec![]);
+                r.state_mut().add_mana_to_pool(P0, unit);
+            }
+            let actions = legal_actions_full(r.state()).0;
+            let offered = |mode| actions.contains(&cast(&r, spell, mode));
+            assert_eq!(
+                offered(CastPaymentMode::Auto) || offered(CastPaymentMode::Manual),
+                complete,
+                "{name}"
+            );
+            if !complete {
+                continue;
+            }
+            r.act(cast(&r, spell, CastPaymentMode::Manual)).unwrap();
+            let black = r.state().players[0]
+                .mana_pool
+                .units()
+                .find(|u| u.color == Black);
+            if let Some(unit) = black.filter(|_| pin) {
+                let pip_id = unit.pip_id;
+                r.act(GameAction::SpendPoolMana { pip_id }).unwrap();
+            }
+            for &(creature, mana_type) in taps {
+                let state = r.state();
+                let mut field = state.battlefield.iter().copied();
+                let object_id = field.find(|id| state.objects[id].name == creature).unwrap();
+                let tap = GameAction::TapForConvoke {
+                    object_id,
+                    mana_type,
+                };
+                r.act(tap).unwrap();
+            }
+            r.act(GameAction::PassPriority).unwrap();
+            assert_eq!(r.state().stack.back().unwrap().id, spell, "{name}");
+            assert_eq!(r.state().players[0].mana_pool.total(), 0, "{name}");
+        }
+    }
+
+    #[test]
+    fn convoke_matches_individual_tap_assignments() {
+        // Taps the creatures in every order and for every color.
+        fn brute(
+            cost: &ManaCost,
+            ctx: Option<&PaymentContext>,
+            permissions: CostPermissionContext,
+            pool: &ManaPool,
+            untapped: &[&[ManaColor]],
+        ) -> bool {
+            mana_payment::can_pay_for_spell(pool, cost, ctx, permissions)
+                || (0..untapped.len()).any(|i| {
+                    let mut untapped = untapped.to_vec();
+                    let colors = untapped.remove(i).iter().copied().map(ManaType::from);
+                    colors.chain([ManaType::Colorless]).any(|color| {
+                        let mut pool = pool.clone();
+                        pool.add(ManaUnit::convoke_payment(color, ObjectId(0)));
+                        brute(cost, ctx, permissions, &pool, &untapped)
+                    })
+                })
+        }
+
+        let wu: &[ManaColor] = &[W, U];
+        let cases: &[(&str, &[&[ManaColor]], bool)] = &[
+            ("{W}{U}", &[wu, wu], true),
+            ("{W}{U}", &[wu], false),
+            ("{W}{W}{U}", &[wu, wu], false),
+            ("{W}{U}", &[wu, &[]], false),
+            ("{W/U}", &[&[U]], true),
+            ("{C/W}", &[&[W]], true),
+            ("{C/W}", &[&[]], false),
+            ("{C}", &[&[]], false),
+            ("{G/W}{W}{W/U}", &[&[W], &[U], &[G]], true),
+            ("{W/P}", &[&[W]], true),
+            ("{W/U/P}", &[&[U]], true),
+            ("{2/W}", &[&[W]], true),
+            ("{2/W}", &[&[], &[]], true),
+            (
+                "{2/W}{2/U}{2/B}{2/R}{2/G}",
+                &[&[U], &[U], &[B], &[R], &[G], &[]],
+                true,
+            ),
+            // Peri Brown gives Reaper King convoke. The first {2} takes both Memnites.
+            (
+                "{2/W}{2/U}{2/B}{2/R}{2/G}",
+                &[&[], &[U], &[B], &[R], &[G], &[]],
+                true,
+            ),
+        ];
+        // Consume Spirit's X is 2 and takes only black mana.
+        let consume_spirit = SpellMeta {
+            spend_only_on_x_colors: Some(vec![B]),
+            spend_only_on_x_generic_count: 2,
+            ..Default::default()
+        };
+        let consume_spirit = PaymentContext::Spell(&consume_spirit);
+        let restricted: &[(&str, &[&[ManaColor]], bool)] = &[
+            ("{3}{B}", &[&[B], &[U], &[B], &[B]], true),
+            ("{3}{B}", &[&[B], &[U], &[G], &[R]], true),
+            ("{3}{B}", &[&[W], &[U], &[G], &[R]], false),
+        ];
+        // Chromatic Orrery lets floating mana pay for any color, but not creatures.
+        let floating = |units: [(ManaType, u64); 2]| {
+            let mut pool = ManaPool::default();
+            for (color, land) in units {
+                pool.add(ManaUnit::new(color, ObjectId(land), false, vec![]));
+            }
+            pool
+        };
+        let white_blue = floating([(ManaType::White, 1), (ManaType::Blue, 2)]);
+        let blue_black = floating([(ManaType::Blue, 1), (ManaType::Black, 2)]);
+        let any_color = CostPermissionContext {
+            mana_spend_permission: Some(
+                crate::types::ability::ManaSpendPermission::AnyColor.into(),
+            ),
+            ..Default::default()
+        };
+        let empty = ManaPool::default();
+        type Row<'a> = (&'a str, &'a [&'a [ManaColor]], bool);
+        let orrery: &[(&ManaPool, Row)] = &[
+            (&white_blue, ("{W}{U}{B}", &[&[U]], true)),
+            (&white_blue, ("{W}{U}{B}", &[&[U], &[U], &[U]], true)),
+            (&white_blue, ("{W}{U}{B}", &[&[R], &[R], &[R]], false)),
+            (&blue_black, ("{1}{U}{B}{R}", &[&[W], &[B]], true)),
+            (&blue_black, ("{1}{U}{B}{R}", &[&[W], &[W]], false)),
+            (&blue_black, ("{B/R}{U}{G}", &[&[B]], true)),
+            (&empty, ("{G/W}{W}{W/U}", &[&[W], &[U], &[G]], true)),
+            (&blue_black, ("{B/P}{U}{G}", &[&[B]], true)),
+        ];
+        let plain = cases
+            .iter()
+            .map(|case| (None, &empty, Default::default(), case));
+        let restricted = restricted
+            .iter()
+            .map(|case| (Some(&consume_spirit), &empty, Default::default(), case));
+        let orrery = orrery
+            .iter()
+            .map(|(pool, case)| (None, *pool, any_color, case));
+        // CR 107.4f: 2 life can pay one Phyrexian symbol here.
+        let one_life_payment = CostPermissionContext {
+            max_life: 1,
+            ..Default::default()
+        };
+        let phyrexian: &[(&str, &[&[ManaColor]], bool)] = &[
+            ("{W/P}{U}", &[&[U]], true),
+            ("{W/P}{W/P}{U}", &[&[U]], false),
+        ];
+        let phyrexian = phyrexian
+            .iter()
+            .map(|case| (None, &empty, one_life_payment, case));
+        let rows = plain.chain(restricted).chain(orrery).chain(phyrexian);
+        for (ctx, pool, permissions, &(text, board, expected)) in rows {
+            let cost = parse_mtgjson_mana_cost(text);
+            let mut creatures = [0; 32];
+            for colors in board {
+                creatures[convoke_colors(colors)] += 1;
+            }
+            assert_eq!(
+                brute(&cost, ctx, permissions, pool, board),
+                expected,
+                "{text} {board:?}"
+            );
+            assert_eq!(
+                can_pay_with_convoke_options(pool, &cost, ctx, permissions, &creatures),
+                expected,
+                "{text} {board:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn competing_grants_reuse_proven_refusals() {
+        // CR 702.8a: on another player's turn the cast uses Vedalken Orrery's flash.
+        for active in [P0, P1] {
+            let orrery = ("Vedalken Orrery", Battlefield);
+            let (mut r, spell) = citadels(2, &[TALISMAN, orrery]);
+            r.state_mut().active_player = active;
+            untap_only(&mut r, |name| {
+                matches!(name, "Pristine Talisman" | "Plains")
+            });
+            WORK.set((0, 0, 0));
+            // The permission choice, the default and the option list ask again.
+            assert!(!can_cast_object_now(r.state(), P0, spell));
+            let (runs, _, cutoffs) = WORK.get();
+            assert_eq!((runs, cutoffs), (2, 0));
+            let actions = full_offer(&r, spell, runs);
+            assert!(!actions.iter().any(
+                |a| matches!(a, GameAction::CastSpell { object_id, .. } if *object_id == spell)
+            ));
+            assert!(r.act(cast(&r, spell, CastPaymentMode::Manual)).is_err());
+        }
+    }
+
+    // CR 601.2g + CR 702.51a: convoke pays mana, so a total cost without any has no use for it.
+    #[test]
+    fn convoke_needs_a_mana_payment() {
+        let (r, spell) = setup_spell(
+            "Triplicate Spirits",
+            Library,
+            6,
+            None,
+            &[("Memnite", Battlefield)],
+        );
+        let mode = |cost: &ManaCost| {
+            casting_costs::available_tap_payment(r.state(), P0, spell, CastingVariant::Normal, cost)
+        };
+        assert_eq!(mode(&ManaCost::zero()), None);
+        assert_eq!(mode(&ManaCost::generic(1)), Some(ConvokeMode::Convoke));
+    }
+
+    // CR 601.2g: without a mana payment there is no window to search.
+    #[test]
+    fn life_only_price_needs_no_search() {
+        let (r, spell) = setup(Library, 4, None, &[TALISMAN]);
+        WORK.set((0, 0, 0));
+        assert!(!can_cast_object_now(r.state(), P0, spell));
+        assert_eq!(WORK.get(), (0, 0, 0));
+    }
+
+    #[test]
+    fn exhausted_filter_offer_can_be_cancelled() {
+        let sources = [TALISMAN, ("Sungrass Prairie", Battlefield)];
+        check(3, &sources, Exhausted, LIMIT);
+    }
+
+    const HENGE: Card = ("The Great Henge", Battlefield);
+    const SIGHT: Card = ("Future Sight", Battlefield);
+
+    fn submit_once(r: &mut GameRunner, action: GameAction) -> usize {
+        WORK.set((0, 0, 0));
+        r.act(action).unwrap();
+        assert_one_search()
+    }
+
+    fn assert_one_search() -> usize {
+        let (runs, charged, cutoffs) = WORK.get();
+        assert_eq!((runs, cutoffs), (1, 0));
+        assert!((1..=LIMIT).contains(&charged));
+        charged
+    }
+
+    fn assert_citadel_window(r: &GameRunner, spell: ObjectId) {
+        let state = r.state();
+        assert!(matches!(state.waiting_for, ManaPayment { player: P0, .. }));
+        let pending = state.pending_cast.as_ref().unwrap();
+        assert_eq!(pending.object_id, spell);
+        assert_eq!(pending.payment_mode, CastPaymentMode::Manual);
+        let latch = pending
+            .ability
+            .context
+            .top_of_library_cast_latch
+            .as_ref()
+            .unwrap();
+        assert_eq!(state.objects[&latch.source].name, "Bolas's Citadel");
+    }
+
+    fn citadel_option_index(state: &GameState) -> usize {
+        let WaitingFor::CastingVariantChoice { options, .. } = &state.waiting_for else {
+            panic!("expected both library permissions");
+        };
+        assert_eq!(options.len(), 2);
+        options
+            .iter()
+            .position(|option| {
+                let grant = option.library_permission.as_ref().unwrap();
+                state.objects[&grant.source].name == "Bolas's Citadel"
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn permission_answer_reuses_the_elected_payment() {
+        let (mut r, spell) = setup_spell("Revitalize", Library, 1, TAX, &[HENGE, SIGHT]);
+        let action = cast(&r, spell, CastPaymentMode::Auto);
+        let charged = submit_once(&mut r, action);
+        let index = citadel_option_index(r.state());
+        assert_eq!(
+            submit_once(&mut r, GameAction::ChooseCastingVariant { index }),
+            charged
+        );
+        assert_citadel_window(&r, spell);
+    }
+
+    #[test]
+    fn single_candidate_reuses_the_rejected_creature_payment() {
+        let (mut r, spell) = setup_spell(
+            "Beanstalk Giant",
+            Library,
+            4,
+            Some("Sphere of Resistance"),
+            &[SIGHT],
+        );
+        untap_only(&mut r, |name| name == "Forest");
+        let probe = PriorityCastProbe::new(r.state(), P0);
+        let state = probe.state();
+        let action = cast(&r, spell, CastPaymentMode::Auto);
+        let candidate = candidate_actions(state)
+            .into_iter()
+            .find(|c| c.action == action)
+            .unwrap();
+        let pipeline = FilterPipeline::default_pipeline();
+        WORK.set((0, 0, 0));
+        assert!(pipeline.accepts(state, &candidate));
+        assert_one_search();
+        WORK.set((0, 0, 0));
+        assert!(pipeline.accepts_with_probe(state, &candidate, Some(&probe)));
+        assert_one_search();
+    }
+
+    #[test]
+    fn enumerating_a_banned_creature_reuses_the_adventure_payment() {
+        let name = "Beanstalk Giant";
+        let cards = [
+            ("Bolas's Citadel", Battlefield),
+            HENGE,
+            ("Forest", Library),
+            (name, Library),
+        ];
+        let (mut r, ban) = setup_spell("Conjurer's Ban", Hand, 2, TAX, &cards);
+        untap_only(&mut r, |name| matches!(name, "Swamp" | "Plains"));
+        let outcome = r.cast(ban).choose_option(name).resolve();
+        outcome.assert_hand_drawn(P0, 1);
+        untap_only(&mut r, |name| name == HENGE.0);
+        let state = r.state();
+        let spell = *state.library_of(P0).front().unwrap();
+        let giant = &state.objects[&spell];
+        assert_eq!(giant.name, name);
+        assert!(is_blocked_by_cant_cast_spells(state, P0, Some(giant)));
+        let action = cast(&r, spell, CastPaymentMode::Manual);
+        WORK.set((0, 0, 0));
+        assert!(candidate_actions(state).iter().any(|c| c.action == action));
+        assert_one_search();
+
+        WORK.set((0, 0, 0));
+        let contract = AiDecisionContract::issue(state, P0);
+        assert!(contract.candidates.iter().any(|c| c.action == action));
+        assert_one_search();
+    }
+
+    #[test]
+    fn filtering_permission_answers_searches_once_per_prompt() {
+        let (mut r, spell) = setup_spell("Revitalize", Library, 1, TAX, &[HENGE, SIGHT]);
+        let action = cast(&r, spell, CastPaymentMode::Auto);
+        submit_once(&mut r, action);
+        let state = r.state();
+        let candidates: Vec<_> = candidate_actions(state)
+            .into_iter()
+            .filter(|c| matches!(c.action, GameAction::ChooseCastingVariant { .. }))
+            .collect();
+        assert_eq!(candidates.len(), 2);
+        WORK.set((0, 0, 0));
+        let accepted = FilterPipeline::default_pipeline().apply(state, candidates);
+        assert_eq!(accepted.len(), 2);
+        assert_one_search();
+    }
+
+    #[test]
+    fn opaque_permission_answer_searches_once_per_interaction() {
+        let (mut r, spell) = setup_spell("Revitalize", Library, 1, TAX, &[HENGE, SIGHT]);
+        let action = cast(&r, spell, CastPaymentMode::Auto);
+        submit_once(&mut r, action);
+        bind_interaction_authority(r.state_mut(), InteractionSessionId("library-cast".into()))
+            .unwrap();
+        let state = r.state();
+        let index = citadel_option_index(state).to_string();
+        let filtered = filter_state_for_viewer(state, P0);
+        WORK.set((0, 0, 0));
+        let view = derive_viewer_interaction(state, &filtered, P0);
+        assert_one_search();
+        let [opportunity] = view.opportunities.as_slice() else {
+            panic!("expected one casting prompt");
+        };
+        let InteractionOpportunityResponse::ExactChoices { choices } = &opportunity.response else {
+            panic!("expected casting choices");
+        };
+        let choice = choices
+            .iter()
+            .find(|choice| {
+                choice.surfaces.iter().any(|surface| {
+                    matches!(
+                        surface,
+                        InteractionPresentationSurface::Value {
+                            role: InteractionRoleCode::OptionIndex,
+                            value,
+                            ..
+                        } if value == &index
+                    )
+                })
+            })
+            .unwrap();
+        let submission = InteractionSubmission {
+            interaction_id: opportunity.interaction_id.clone(),
+            response: InteractionResponse::Choose {
+                choice_id: choice.id.clone(),
+            },
+        };
+        let request = InteractionPreviewRequest {
+            request_id: PreviewRequestId("citadel".into()),
+            interaction_id: submission.interaction_id.clone(),
+            response: submission.response.clone(),
+        };
+        WORK.set((0, 0, 0));
+        let preview = preview_interaction(state, P0, &request);
+        assert_eq!(preview.status, InteractionPreviewStatus::Confirmable);
+        assert_one_search();
+        WORK.set((0, 0, 0));
+        let preview = preview_interaction_with_rejection(state, P0, &request).unwrap();
+        assert_eq!(preview.status, InteractionPreviewStatus::Confirmable);
+        assert_one_search();
+
+        WORK.set((0, 0, 0));
+        with_shared_payment_answers(state, || {
+            let view = derive_viewer_interaction(state, &filtered, P0);
+            assert_eq!(view.opportunities.len(), 1);
+            let preview = preview_interaction(state, P0, &request);
+            assert_eq!(preview.status, InteractionPreviewStatus::Confirmable);
+        });
+        assert_one_search();
+
+        let mut copy = GameRunner::from_state(state.clone());
+        WORK.set((0, 0, 0));
+        submit_interaction(r.state_mut(), P0, submission.clone()).unwrap();
+        assert_one_search();
+        assert_citadel_window(&r, spell);
+
+        WORK.set((0, 0, 0));
+        submit_interaction_with_rejection(copy.state_mut(), P0, submission, 0).unwrap();
+        assert_one_search();
+        assert_citadel_window(&copy, spell);
+    }
+
+    #[test]
+    fn target_preview_reuses_the_library_payment() {
+        let (mut r, spell) = setup_spell("Revitalize", Library, 1, TAX, &[HENGE, SIGHT]);
+        untap_only(&mut r, |name| name == HENGE.0);
+        WORK.set((0, 0, 0));
+        assert!(legal_target_slots_for_castable_spell(r.state(), spell).is_empty());
+        assert_one_search();
+        WORK.set((0, 0, 0));
+        let slots = legal_target_slots_for_castable_spells(r.state(), [spell, spell]);
+        assert!(slots[&spell].is_empty());
+        assert_one_search();
+    }
+
+    #[test]
+    fn a_new_cast_rechecks_the_changed_board() {
+        // Without white mana, adding the printed route only adds a check.
+        let attempt = |sources: &[Card]| {
+            let (mut r, spell) = setup_spell("Revitalize", Library, 1, TAX, sources);
+            untap_only(&mut r, |name| name == HENGE.0);
+            let action = cast(&r, spell, CastPaymentMode::Manual);
+            let charged = submit_once(&mut r, action.clone());
+            assert_citadel_window(&r, spell);
+            r.act(GameAction::CancelCast).unwrap();
+            untap_only(&mut r, |_| false);
+            WORK.set((0, 0, 0));
+            assert!(r.act(action).is_err());
+            assert_eq!(r.state().objects[&spell].zone, Library);
+            let (runs, refused, cutoffs) = WORK.get();
+            assert_eq!((runs, cutoffs), (1, 0));
+            assert!((1..=LIMIT).contains(&refused));
+            (charged, refused)
+        };
+        assert_eq!(attempt(&[HENGE]), attempt(&[HENGE, SIGHT]));
+    }
+
+    #[test]
+    fn split_face_answer_keeps_the_first_cutoff() {
+        let sources = [TALISMAN, ("Sungrass Prairie", Battlefield)];
+        let (mut r, spell) = setup_spell("Bother", Library, 1, TAX, &sources);
+        r.act(cast(&r, spell, CastPaymentMode::Manual)).unwrap();
+        WORK.set((0, 0, 0));
+        r.act(GameAction::ChooseModalFace { back_face: true })
+            .unwrap();
+        assert_eq!(WORK.get(), (1, LIMIT, 1));
+        assert_eq!(r.state().objects[&spell].name, "Fuss");
+        assert_citadel_window(&r, spell);
+    }
+
+    #[test]
+    fn adventure_creature_answer_reuses_the_sole_payable_route() {
+        let (mut r, spell) = setup_spell(
+            "Beanstalk Giant",
+            Library,
+            6,
+            Some("Sphere of Resistance"),
+            &[HENGE, SIGHT],
+        );
+        untap_only(&mut r, |name| name == HENGE.0);
+        let action = cast(&r, spell, CastPaymentMode::Manual);
+        let charged = submit_once(&mut r, action);
+        assert_eq!(
+            submit_once(&mut r, GameAction::ChooseAdventureFace { creature: true }),
+            charged
+        );
+        assert_citadel_window(&r, spell);
+    }
+
+    #[test]
+    fn standalone_validation_shares_the_offer_with_simulation() {
+        let (r, spell) = setup(
+            Library,
+            3,
+            TAX,
+            &[TALISMAN, ("Sungrass Prairie", Battlefield)],
+        );
+        let probe = PriorityCastProbe::new(r.state(), P0);
+        WORK.set((0, 0, 0));
+        let candidates =
+            crate::ai_support::validated_candidate_actions_with_probe(probe.state(), Some(&probe));
+        let action = cast(&r, spell, CastPaymentMode::Manual);
+        assert!(candidates.iter().any(|c| c.action == action));
+        assert_eq!(WORK.get(), (1, LIMIT, 1));
+
+        WORK.set((0, 0, 0));
+        let owned =
+            crate::ai_support::validated_candidate_actions_for_semantic_owner(probe.state(), P0);
+        assert!(owned.iter().any(|c| c.action == action));
+        assert_eq!(WORK.get(), (1, LIMIT, 1));
+    }
+
+    // CR 709.3a + CR 716.3a: each face gets a fresh budget at the prompt,
+    // shared between enumeration and the reducer validating that choice.
+    #[test]
+    fn face_choices_share_only_their_own_search() {
+        let assert_searches = |faces| {
+            let (runs, charged, cutoffs) = WORK.get();
+            assert_eq!((runs, cutoffs), (faces, faces));
+            assert!(charged <= faces * LIMIT);
+        };
+        for (name, choices) in [
+            (
+                "Bother",
+                vec![
+                    GameAction::ChooseModalFace { back_face: false },
+                    GameAction::ChooseModalFace { back_face: true },
+                ],
+            ),
+            (
+                "Beanstalk Giant",
+                vec![GameAction::ChooseAdventureFace { creature: false }],
+            ),
+        ] {
+            let (mut r, spell) = citadels_under(name, 1, 2, &[TALISMAN]);
+            let action = cast(&r, spell, CastPaymentMode::Manual);
+            WORK.set((0, 0, 0));
+            assert!(legal_actions_full(r.state()).0.contains(&action));
+            assert_searches(1);
+            r.act(action).unwrap();
+            WORK.set((0, 0, 0));
+            let actions = legal_actions_full(r.state()).0;
+            let faces = choices.len();
+            assert_searches(faces);
+            for choice in choices {
+                assert!(actions.contains(&choice), "{name}: {choice:?}");
+            }
+        }
+    }
+
+    // CR 716.3a + CR 721.3a: a search that finds a payment leaves work over, so
+    // only the remembered answer keeps the prompt from searching again.
+    #[test]
+    fn an_adventure_or_omen_prompt_searches_once() {
+        for (name, life) in [("Beanstalk Giant", 2), ("Marang River Regent", 3)] {
+            let henge = [("The Great Henge", Battlefield)];
+            let (mut r, spell) = setup_spell(name, Library, life, TAX, &henge);
+            let action = cast(&r, spell, CastPaymentMode::Manual);
+            r.act(action).unwrap();
+            let choice = GameAction::ChooseAdventureFace { creature: false };
+            let check = |actions: Vec<GameAction>| {
+                assert!(actions.contains(&choice), "{name}");
+                let (runs, charged, cutoffs) = WORK.replace((0, 0, 0));
+                assert_eq!((runs, cutoffs), (1, 0), "{name}");
+                assert!(charged < LIMIT);
+            };
+            WORK.set((0, 0, 0));
+            check(legal_actions_full(r.state()).0);
+            let own =
+                crate::ai_support::validated_candidate_actions_for_semantic_owner(r.state(), P0);
+            check(own.into_iter().map(|c| c.action).collect());
+        }
+    }
+
+    // CR 716.3a + CR 721.3a: with a second kind of permission the card's other
+    // checks meet the same refusal, so the prompt never opens for nothing.
+    #[test]
+    fn a_refused_adventure_or_omen_stays_refused() {
+        for (name, life) in [("Beanstalk Giant", 1), ("Marang River Regent", 2)] {
+            let cards = [
+                "Pristine Talisman",
+                "Future Sight",
+                "Mirror Gallery",
+                "Bolas's Citadel",
+            ]
+            .map(|card| (card, Battlefield));
+            let (mut r, spell) = setup_spell(name, Library, life, TAX, &cards);
+            untap_only(&mut r, |name| {
+                matches!(name, "Pristine Talisman" | "Island")
+            });
+            let action = cast(&r, spell, CastPaymentMode::Manual);
+            assert!(!legal_actions_full(r.state()).0.contains(&action), "{name}");
+            let own =
+                crate::ai_support::validated_candidate_actions_for_semantic_owner(r.state(), P0);
+            assert!(!own.iter().any(|c| c.action == action), "{name}");
+            assert!(r.act(action).is_err(), "{name}");
+        }
+    }
+
+    // CR 805.5a + CR 810.9a: the teammate casts with the team's three life.
+    #[test]
+    fn teammate_library_cast_shares_the_priority_budget() {
+        let db = crate::test_support::shared_card_db();
+        let mut s = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        s.at_phase(Phase::PreCombatMain)
+            .with_life(P0, 1)
+            .with_life(P1, 2);
+        s.add_real_card(P0, "Thalia, Guardian of Thraben", Battlefield, db);
+        let spell = s.add_real_card(P1, "Fumigate", Library, db);
+        for name in ["Bolas's Citadel", "Pristine Talisman", "Sungrass Prairie"] {
+            s.add_real_card(P1, name, Battlefield, db);
+        }
+        for _ in 0..8 {
+            s.add_real_card(P1, "Island", Battlefield, db);
+        }
+        let mut r = s.build();
+        crate::game::rehydrate_game_from_card_db(r.state_mut(), db);
+        assert!(matches!(r.state().waiting_for, Priority { player: P0 }));
+        let actions = full_offer(&r, spell, 1);
+        assert!(actions.contains(&cast(&r, spell, CastPaymentMode::Manual)));
+        assert_eq!(WORK.get(), (1, LIMIT, 1));
+    }
+
+    #[test]
+    fn trial_installations_stay_private() {
+        let sources = [("Brass Infiniscope", Battlefield), TALISMAN];
+        let (mut r, spell) = setup(Library, 4, TAX, &sources);
+        let frame = enter_action_frame();
+        r.act(cast(&r, spell, CastPaymentMode::Manual)).unwrap();
+        assert!(matches!(r.state().waiting_for, ManaPayment { .. }));
+        assert!(r.state().delayed_triggers.is_empty());
+        let facts = frame.take_outer_facts().unwrap();
+        assert_eq!(facts.delayed_installations().count(), 0);
     }
 }
 

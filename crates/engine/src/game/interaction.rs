@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::ai_support::{
-    validated_candidate_actions_for_semantic_owner, ActionMetadata, CandidateAction,
-    FilterPipeline, TacticalClass,
+    filter::card_being_cast, validated_candidate_actions_for_semantic_owner, ActionMetadata,
+    CandidateAction, FilterPipeline, TacticalClass,
 };
 use crate::analysis::decision_template::{
     declaration_conforms, recorded_answer, AnnouncementSubject, DecisionGroupKey, DecisionKind,
@@ -75,6 +75,7 @@ use crate::types::player::PlayerId;
 use crate::types::un_actions::UnAction;
 use crate::types::zones::Zone;
 
+use super::casting::priority_payment;
 use super::combat::AttackTarget;
 use super::combat_damage::normal_assignment_total;
 use super::derived_views::{family_of, payload_seat, UnboundedFamily};
@@ -9227,6 +9228,8 @@ fn action_advances_interaction(
         return false;
     }
     let mut projected = state.clone();
+    let _derived =
+        card_being_cast(state, action).and_then(|id| priority_payment::derived_from(state, id));
     apply_interaction_for_simulation(&mut projected, actor, semantic_owner, action.clone()).is_ok()
         && !projected
             .active_interaction_slots
@@ -10402,6 +10405,12 @@ fn opportunity_for_slot(
     }
 }
 
+/// Share payment searches across interaction reads on the same board.
+pub fn with_shared_payment_answers<T>(state: &GameState, read: impl FnOnce() -> T) -> T {
+    let _response = priority_payment::Response::enter(state);
+    read()
+}
+
 /// Build an actor-scoped, viewer-safe interaction projection. Authorization and
 /// capability identity are read only from `authoritative_state`; every object,
 /// card, zone, and presentation surface is read only from `filtered_state`.
@@ -10571,6 +10580,7 @@ pub fn derive_viewer_interaction(
     let default_availability = InteractionAvailability::Stuck {
         reason: InteractionReasonCode::NoLegalResponse,
     };
+    let _response = priority_payment::Response::enter(authoritative_state);
     for slot in slots {
         let (mut opportunity, mut slot_availability) =
             opportunity_for_slot(authoritative_state, filtered_state, viewer, slot);
@@ -13363,6 +13373,8 @@ fn preview_action_outcome(
         });
     }
     let mut projected = state.clone();
+    let _derived =
+        card_being_cast(state, &action).and_then(|id| priority_payment::derived_from(state, id));
     apply_interaction_for_simulation(&mut projected, actor, semantic_owner, action)?;
     Ok(preview_outcome(state, &projected, interaction_id))
 }
@@ -13400,6 +13412,7 @@ pub fn preview_interaction(
         Err(reason) => return rejected(reason, InteractionProgress::default()),
     };
     let filtered = visibility::filter_state_for_viewer(state, actor);
+    let _response = priority_payment::Response::enter(state);
     let (action, progress) = match materialize_response(
         state,
         &filtered,
@@ -13457,6 +13470,7 @@ pub fn preview_interaction_with_rejection(
         .map_err(action_rejection_for_interaction_reason)?
         .semantic_owner;
     let filtered = visibility::filter_state_for_viewer(state, actor);
+    let _response = priority_payment::Response::enter(state);
     let (action, progress) = materialize_response(
         state,
         &filtered,
@@ -13570,6 +13584,22 @@ fn record_submitted_answer(
     }
 }
 
+/// The action and seat of a submission, with the payment answers its checks found.
+fn prepare_submission(
+    state: &GameState,
+    actor: PlayerId,
+    submission: &InteractionSubmission,
+) -> Result<(GameAction, PlayerId, Option<priority_payment::Handoff>), InteractionSubmitError> {
+    let response = priority_payment::Response::enter(state);
+    let action = resolve_interaction_response(state, actor, submission)?;
+    let semantic_owner =
+        PlayerId(slot_for_submission(state, actor, &submission.interaction_id)?.semantic_owner);
+    let handoff = response
+        .zip(card_being_cast(state, &action))
+        .map(|(response, id)| response.hand_over(id));
+    Ok((action, semantic_owner, handoff))
+}
+
 /// Hidden engine-only submission entry point. The opaque interaction and choice
 /// IDs are looked up against current trusted state, authorization is rechecked,
 /// projection is recomputed from a viewer-filtered clone, and the materialized
@@ -13580,13 +13610,7 @@ pub fn submit_interaction(
     submission: InteractionSubmission,
 ) -> Result<AppliedInteraction, InteractionSubmitError> {
     record_submitted_answer(state, actor, &submission);
-    let action = resolve_interaction_response(state, actor, &submission)?;
-    // Re-read the slot rather than threading it out of `resolve_*`: keeping that
-    // function's return to the action alone is what makes it usable as a public
-    // seam. The lookup is a scan of `active_interaction_slots`, which holds one
-    // slot per pending decision, and it has already succeeded once here.
-    let semantic_owner =
-        PlayerId(slot_for_submission(state, actor, &submission.interaction_id)?.semantic_owner);
+    let (action, semantic_owner, _handoff) = prepare_submission(state, actor, &submission)?;
     let result = apply_interaction(state, actor, semantic_owner, action.clone()).map_err(
         |_error: EngineError| InteractionSubmitError {
             code: InteractionReasonCode::ReducerRejected,
@@ -13615,14 +13639,9 @@ pub fn submit_interaction_with_rejection(
     submitted_at_ms: u64,
 ) -> Result<AppliedInteraction, ActionRejection> {
     record_submitted_answer(state, actor, &submission);
-    let action = resolve_interaction_response(state, actor, &submission)
-        .map_err(|error| action_rejection_for_interaction_reason(error.code))?
-        .stamped_by_host(submitted_at_ms);
-    let semantic_owner = PlayerId(
-        slot_for_submission(state, actor, &submission.interaction_id)
-            .map_err(action_rejection_for_interaction_reason)?
-            .semantic_owner,
-    );
+    let (action, semantic_owner, _handoff) = prepare_submission(state, actor, &submission)
+        .map_err(|error| action_rejection_for_interaction_reason(error.code))?;
+    let action = action.stamped_by_host(submitted_at_ms);
     let result = apply_interaction_with_rejection(state, actor, semantic_owner, action.clone())?;
     Ok(AppliedInteraction {
         action,
