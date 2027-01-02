@@ -24588,8 +24588,9 @@ pub(super) fn handle_unspend_pool_mana(
 
 /// CR 118.3a: True when `unit` could legally pay at least one shard or generic
 /// pip of `cost` under the payment's spend-restriction context and mana-spend
-/// permission. Combines restriction gating (`ManaRestriction::allows`) with
-/// shard color/attribute matching (`shard_to_mana_type`).
+/// permission. Combines restriction gating (`ManaRestriction::allows` and
+/// `ManaRestriction::allows_component`) with shard color/attribute matching
+/// (`shard_to_mana_type`).
 fn mana_unit_eligible_for_cost(
     unit: &crate::types::mana::ManaShape,
     cost: &crate::types::mana::ManaCost,
@@ -24616,8 +24617,10 @@ fn mana_unit_eligible_for_cost(
         _ => return false,
     };
 
-    // CR 107.4b: any unit can pay a generic pip ({N} or {X}).
-    if generic > 0 {
+    // CR 107.4b + CR 106.6: any unit can pay a generic pip ({N} or {X}) unless
+    // its own restriction refuses generic costs.
+    let pays_generic = unit.can_pay_component(crate::types::mana::ManaCostComponent::Generic);
+    if generic > 0 && pays_generic {
         return true;
     }
 
@@ -24635,14 +24638,18 @@ fn mana_unit_eligible_for_cost(
             ShardRequirement::Phyrexian(c) => accepts(c),
             ShardRequirement::HybridPhyrexian(a, b) => accepts(a) || accepts(b),
             // {2/C} and {C/color}: payable with the color, or (for {2/C}) generic.
-            ShardRequirement::TwoGenericHybrid(_) => true,
+            ShardRequirement::TwoGenericHybrid(c) => pays_generic || accepts(c),
             ShardRequirement::ColorlessHybrid(c) => accepts(ManaType::Colorless) || accepts(c),
-            ShardRequirement::Snow => unit.is_snow(),
-            ShardRequirement::TwoOrMoreColorSource => unit.source_could_produce_two_or_more_colors,
+            // CR 106.6 + CR 107.4h: {S} and {Z} need a qualifying source, and rulings make
+            // them generic costs.
+            ShardRequirement::Snow => pays_generic && unit.is_snow(),
+            ShardRequirement::TwoOrMoreColorSource => {
+                pays_generic && unit.source_could_produce_two_or_more_colors
+            }
             // {X} contributes nothing off the stack (CR 107.3); generic-payable
             // when X > 0 is already covered by the `generic` check above.
             ShardRequirement::X => false,
-            ShardRequirement::TwoGenericHybridPhyrexian(_) => true,
+            ShardRequirement::TwoGenericHybridPhyrexian(c) => pays_generic || accepts(c),
         }
     })
 }

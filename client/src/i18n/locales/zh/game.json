@@ -1833,6 +1833,7 @@
     "manaRestrictions": {
       "anySpell": "任意",
       "cannotCastSpellFromZone": "不能用于从{{zone}}施放咒语。",
+      "cannotPayGeneric": "不能用于支付通用法术力费用。",
       "cannotCastSpellsOutsideType": "不能用于施放类别不属于{{spellType}}的咒语。",
       "convokePayment": "仅可用于本次召集支付。",
       "forMana": "{{mana}}：{{restrictions}}",
@@ -2275,6 +2276,7 @@
   },
   "manaPool": {
     "cannotCastSpellFromZone": "不能用于从指定区域施放咒语",
+    "cannotPayGeneric": "不能用于支付通用法术力费用",
     "convokePayment": "召集支付",
     "grantCantBeCountered": "用于施放此咒语以使其不可被反击",
     "grantsProperty": "赋予该咒语一项属性",

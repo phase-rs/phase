@@ -12,7 +12,12 @@ import type {
   ViewerInteraction,
 } from "../../adapter/generated/interaction";
 import type { ManaUnit, ObjectId } from "../../adapter/types";
-import { groupManaPoolUnits, manaGroupTooltip } from "../../viewmodel/manaPoolGroups";
+import {
+  groupManaPoolUnits,
+  manaGroupTooltip,
+  RESTRICTION_LABEL_KEYS,
+  restrictionTag,
+} from "../../viewmodel/manaPoolGroups";
 
 const FOREST: ObjectId = 42;
 const MOUNTAIN: ObjectId = 43;
@@ -82,6 +87,14 @@ describe("projectedManaChoices", () => {
         data: { zone: "hand" },
       }),
     ).toBe("Can't be spent to cast spells from hand.");
+  });
+
+  it("labels mana that can't pay generic costs in mana choices and the pool", () => {
+    const t = i18n.getFixedT("en", "game");
+    expect(manaRestrictionLabel(t, { type: "cannotPayGeneric" }))
+      .toBe("Can't be spent to pay generic mana costs.");
+    expect(t(RESTRICTION_LABEL_KEYS[restrictionTag("CannotPayGeneric")]))
+      .toBe("Can't be spent to pay generic mana costs");
   });
 
   it("labels distinct spell restriction scopes in mana choices and the pool", () => {

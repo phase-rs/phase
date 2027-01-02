@@ -4514,6 +4514,8 @@ export function manaRestrictionLabel(
       return t("gamePage.manaRestrictions.onlyForSpellFromZone", restriction.data);
     case "cannotCastSpellFromZone":
       return t("gamePage.manaRestrictions.cannotCastSpellFromZone", restriction.data);
+    case "cannotPayGeneric":
+      return t("gamePage.manaRestrictions.cannotPayGeneric");
     case "onlyForFaceDownSpell":
       return t("gamePage.manaRestrictions.onlyForFaceDownSpell");
     case "onlyForAny":

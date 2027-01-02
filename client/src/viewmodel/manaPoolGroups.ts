@@ -34,6 +34,7 @@ export const RESTRICTION_LABEL_KEYS = {
   OnlyForSpellColor: "manaPool.onlyForSpellColor",
   OnlyForSpellFromZone: "manaPool.onlyForSpellFromZone",
   CannotCastSpellFromZone: "manaPool.cannotCastSpellFromZone",
+  CannotPayGeneric: "manaPool.cannotPayGeneric",
   OnlyForFaceDownSpell: "manaPool.onlyForFaceDownSpell",
   OnlyForSpellProperty: "manaPool.onlyForSpellProperty",
   OnlyForActivation: "manaPool.onlyForActivation",

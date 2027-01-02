@@ -102,6 +102,7 @@ fn accepts_realistic_tap_land_semantic_selection() {
     selection.restrictions = vec![
         ManaRestriction::OnlyForSpellType("Creature".to_string()),
         ManaRestriction::CannotCastSpellFromZone(Zone::Hand),
+        ManaRestriction::CannotPayGeneric,
         ManaRestriction::OnlyForAny(vec![
             ManaRestriction::OnlyForCreatureType("Elf".to_string()),
             ManaRestriction::OnlyForSpellMatchingCostCriteria {

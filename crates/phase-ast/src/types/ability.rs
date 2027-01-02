@@ -4734,6 +4734,10 @@ pub enum ManaSpendRestriction {
     /// [zone]." Unlike `SpellFromZone(NotFrom)`, this prohibits one class of
     /// spell cast without restricting ability, effect, or special-action costs.
     CannotCastSpellFromZone(Zone),
+    /// CR 106.6 + CR 107.4b: "This mana can't be spent to pay generic mana
+    /// costs" (Jegantha, the Wellspring; The Rebellious Intelligence). Lowered to
+    /// [`ManaRestriction::CannotPayGeneric`](super::mana::ManaRestriction::CannotPayGeneric).
+    CannotPayGeneric,
     /// CR 106.6 + CR 116.2m + CR 709.5e: "Spend this mana only to unlock
     /// [a ]door[s]" — the special-action half of a spend restriction. A leaf of
     /// the [`ManaSpendRestriction::Any`] disjunction (Smoky Lounge: "cast Room
@@ -4834,6 +4838,7 @@ impl ManaSpendRestriction {
             | ManaSpendRestriction::SpellOfSourceChosenColor
             | ManaSpendRestriction::SpellFromZone(_)
             | ManaSpendRestriction::CannotCastSpellFromZone(_)
+            | ManaSpendRestriction::CannotPayGeneric
             | ManaSpendRestriction::UnlockDoor => true,
             // CR 106.6: coverage for a disjunction requires every named branch to
             // be production-live (`.all()`). Partial absorption would drop
@@ -55432,6 +55437,7 @@ mod tests {
         })
         .is_coverage_supported());
         assert!(ManaSpendRestriction::CannotCastSpellFromZone(Zone::Hand).is_coverage_supported());
+        assert!(ManaSpendRestriction::CannotPayGeneric.is_coverage_supported());
         assert!(ManaSpendRestriction::UnlockDoor.is_coverage_supported());
         // CR 116.2b + CR 702.37e: the paid `GameAction::TurnFaceUp` handler makes
         // the turn-face-up special-action gate satisfiable.

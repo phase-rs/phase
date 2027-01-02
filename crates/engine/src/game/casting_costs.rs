@@ -37,8 +37,8 @@ use crate::types::game_state::{
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{GiftKind, Keyword};
 use crate::types::mana::{
-    CostPermissionContext, ManaCost, ManaCostShard, ManaPool, ManaSpendPolicy, ManaSupertype,
-    ManaType, ManaUnit, PaymentContext,
+    CostPermissionContext, ManaCost, ManaCostComponent, ManaCostShard, ManaPool, ManaShape,
+    ManaSpendPolicy, ManaSupertype, ManaType, ManaUnit, PaymentContext,
 };
 use crate::types::player::PlayerId;
 use crate::types::replacements::ReplacementEvent;
@@ -26607,9 +26607,12 @@ fn option_satisfies(
         return false;
     }
     // CR 106.3 + CR 106.7: only unprojected units share the row's producer.
+    // CR 106.6: {Z} is a generic cost by Jegantha's 2020-04-17 ruling, so the
+    // row's mana must be able to pay generic.
     if projected.is_none()
         && requires_two_or_more_color_source
-        && !opt.source_could_produce_two_or_more_colors
+        && (!opt.source_could_produce_two_or_more_colors
+            || ManaCostComponent::reach_of(&opt.restrictions) == ManaCostComponent::Typed)
     {
         return false;
     }
@@ -26687,6 +26690,7 @@ fn option_units_for_context(
                 mana_type: unit.mana_type,
                 supertype: unit.supertype,
                 source_color_capability: unit.source_color_capability,
+                reach: ManaCostComponent::reach_of(&unit.restrictions),
             })
             .collect();
     }
@@ -26695,14 +26699,34 @@ fn option_units_for_context(
     if !option_allowed_for_context(option, payment_context) {
         return Vec::new();
     }
+    let reach = ManaCostComponent::reach_of(&option.restrictions);
     option_mana_types_for_context(option, payment_context)
         .into_iter()
         .map(|mana_type| AutoTapUnit {
             mana_type,
             supertype: None,
             source_color_capability: option.source_could_produce_two_or_more_colors.into(),
+            reach,
         })
         .collect()
+}
+
+/// CR 106.6 + CR 107.4b: Whether activating this row adds any mana that can't
+/// pay generic costs. A triggered bonus unit keeps its own restrictions.
+fn option_adds_typed_only_mana(
+    option: &ManaSourceOption,
+    output_projection: Option<&AutoTapOutput>,
+) -> bool {
+    match projected_mana_output(option, output_projection) {
+        Some(groups) => groups
+            .base
+            .iter()
+            .chain(groups.triggers.iter().flat_map(|(_, units)| units))
+            .any(|unit| {
+                ManaCostComponent::reach_of(&unit.restrictions) == ManaCostComponent::Typed
+            }),
+        None => ManaCostComponent::reach_of(&option.restrictions) == ManaCostComponent::Typed,
+    }
 }
 
 /// CR 107.4h: ordinary colored payment should use an interchangeable non-snow
@@ -27232,7 +27256,8 @@ impl AutoTapSourceCache {
 /// beyond `{T}` or a resolution beyond adding mana
 /// ([`mana_sources::mana_source_option_has_drawback`]), or any source when a
 /// `TapsForMana` triggered mana ability with a non-mana effect is on the
-/// battlefield ([`mana_sources::taps_for_mana_trigger_has_non_mana_effect`]).
+/// battlefield or functioning in the command zone
+/// ([`mana_sources::taps_for_mana_trigger_has_non_mana_effect`]).
 /// Tapping any other source only adds mana (CR 106.4), which changes nothing
 /// beyond the mana pool.
 pub(super) fn auto_tap_sources_beyond_mana(state: &GameState, player: PlayerId) -> Vec<ObjectId> {
@@ -27688,6 +27713,22 @@ fn auto_tap_mana_sources_inner(
         residual_plans.borrow_mut().push((candidate.clone(), plan));
         covers_cost
     };
+    // How many sources that plan activates.
+    let sources_to_fund = |candidate: &ManaCost| {
+        fundable(candidate).then(|| {
+            residual_plans
+                .borrow()
+                .iter()
+                .find(|(saved, _)| saved == candidate)
+                .map_or(0, |(_, (plan, _))| plan.to_tap.len())
+        })
+    };
+    let floating_pool = state
+        .players
+        .iter()
+        .find(|p| p.id == player)
+        .map(|p| &p.mana_pool);
+    let floats_typed_only = floating_pool.is_some_and(mana_payment::holds_typed_only);
     // CR 107.4e + CR 609.4b: pool allocations are scratch continuations;
     // the same source planner decides which complete residual it can fund.
     let alternate_pool_assignment = if let ManaCost::Cost { shards, .. } = cost {
@@ -27704,30 +27745,84 @@ fn auto_tap_mana_sources_inner(
     } else {
         false
     };
-    let residual = if alternate_pool_assignment && pool_residual != *cost {
+    let alternate_pool = floating_pool
+        .filter(|_| alternate_pool_assignment && !floats_typed_only && pool_residual != *cost);
+    let residual = if let Some(pool) = alternate_pool {
         #[cfg(test)]
         PHASE_ONE_RESIDUAL_PLAN_WORK.with_borrow_mut(|counts| {
             if let (Some(counts), Some(invocation)) = (counts, invocation) {
                 counts.alternatives.push(invocation);
             }
         });
-        state
-            .players
-            .iter()
-            .find(|p| p.id == player)
-            .map(|p| {
-                mana_payment::reduce_cost_by_pool_with_fundability(
-                    &p.mana_pool,
+        mana_payment::reduce_cost_by_pool_with_fundability(
+            pool,
+            cost,
+            effective_ctx,
+            mana_spend_permission,
+            sub_cost_demand,
+            Some(&fundable),
+        )
+    } else {
+        pool_residual
+    };
+    // CR 106.6 + CR 601.2g: where some mana can't pay generic costs, which part of the
+    // cost the pool pays decides whether the sources can pay the rest. When they
+    // can't, use the division that owes least among those they can, and of equal ones
+    // the one that takes the fewest sources.
+    let residual = if residual != *cost
+        && (floats_typed_only
+            || available
+                .iter()
+                .any(|option| option_adds_typed_only_mana(option, output_projection)))
+        && !fundable(&residual)
+    {
+        floating_pool
+            .and_then(|pool| {
+                let candidates = mana_payment::least_residuals(
+                    pool,
                     cost,
                     effective_ctx,
                     mana_spend_permission,
                     sub_cost_demand,
-                    Some(&fundable),
+                );
+                candidates
+                    .chunk_by(|a, b| a.mana_value() == b.mana_value())
+                    .find_map(|equal| {
+                        let funded = equal
+                            .iter()
+                            .filter_map(|candidate| Some((sources_to_fund(candidate)?, candidate)));
+                        super::extremum::least_by_key(funded, |(sources, _)| *sources)
+                    })
+                    .map(|(_, candidate)| candidate.clone())
+            })
+            .unwrap_or(residual)
+    } else {
+        residual
+    };
+    // CR 107.4e: one source can pay a whole {2/C} symbol, so paying part of its {2} from
+    // the pool can spend floating mana and save no source. Keep the division that pays
+    // one symbol at a time when it takes no more sources.
+    let residual = if floats_typed_only {
+        floating_pool
+            .map(|pool| {
+                mana_payment::reduce_cost_by_pool_with_fundability(
+                    pool,
+                    cost,
+                    effective_ctx,
+                    mana_spend_permission,
+                    sub_cost_demand,
+                    None,
                 )
             })
-            .unwrap_or_else(|| cost.clone())
+            .filter(|by_symbol| {
+                by_symbol.mana_value() > residual.mana_value()
+                    && sources_to_fund(by_symbol).is_some_and(|sources| {
+                        sources_to_fund(&residual).is_none_or(|least| sources <= least)
+                    })
+            })
+            .unwrap_or(residual)
     } else {
-        pool_residual
+        residual
     };
     let Some(requirements) = AutoTapRequirements::new(&residual, mana_spend_permission) else {
         return;
@@ -28257,11 +28352,17 @@ struct AutoTapUnit {
     mana_type: ManaType,
     supertype: Option<ManaSupertype>,
     source_color_capability: SourceColorCapability,
+    /// CR 106.6 + CR 107.4b: `Typed` when this unit can't pay generic costs.
+    reach: ManaCostComponent,
 }
 
 impl AutoTapUnit {
     /// CR 106.3 + CR 106.7 + CR 107.4h: every required quality belongs to
     /// the same actual unit, rather than another producer in its grouped row.
+    /// CR 106.6: rulings make {S} and {Z} generic costs (see `pays_snow` and
+    /// `pays_multicolor_source`), so a unit paying one must be able to pay
+    /// generic. An empty `acceptable` list alone doesn't mean a generic need: a
+    /// colored symbol under an any-color permission has one too.
     fn satisfies(
         &self,
         acceptable: &[ManaType],
@@ -28274,6 +28375,12 @@ impl AutoTapUnit {
                 SourceColorCapability::TwoOrMore => true,
             }
             && required_supertype.is_none_or(|required| self.supertype == Some(required))
+            && match self.reach {
+                ManaCostComponent::Generic => true,
+                ManaCostComponent::Typed => {
+                    !requires_two_or_more_color_source && required_supertype.is_none()
+                }
+            }
     }
 }
 // Index the existing snapshot by source/ability. Preserve row order inside a
@@ -28418,7 +28525,8 @@ fn auto_tap_needs(
             ShardRequirement::TwoOrMoreColorSource => {
                 needs.push((Vec::new(), false, true, false, None));
             }
-            // CR 107.4h: snow is a provenance requirement, never generic.
+            // CR 107.4h: snow is a provenance requirement, so it is never merged into the
+            // generic count.
             ShardRequirement::Snow => {
                 needs.push((Vec::new(), false, false, false, Some(ManaSupertype::Snow)));
             }
@@ -28622,8 +28730,12 @@ fn fixed_auto_tap_plan_covers_cost(
                         option.object_id,
                         controller,
                     )
-                    .next()
-                    .is_some()
+                    .any(|(_, trigger)| {
+                        super::trigger_matchers::taps_for_mana_produced_matches(
+                            trigger,
+                            option.own_mana_types(),
+                        )
+                    })
                 })
             })
     {
@@ -28945,9 +29057,9 @@ fn plan_auto_tap_rows_with_bundle_order(
                 });
                 reordered_bundle_needs |= !remaining.is_sorted();
             }
-            let covered =
+            let (covered, spare_generic) =
                 match_auto_tap_output(&units, needs, std::iter::once(idx).chain(remaining));
-            combination_surplus += units.len() - covered.len();
+            combination_surplus += spare_generic;
             for index in covered {
                 assigned[index] = true;
             }
@@ -29036,6 +29148,26 @@ fn plan_auto_tap_rows_with_bundle_order(
             3
         }
     };
+    // CR 107.4b + CR 106.6: one eligible scalar is width one. Only
+    // projected/atomic output needs a materialized per-producer view.
+    // Mana that can't pay generic costs has no width here.
+    let is_scalar = |option: &ManaSourceOption| {
+        option.atomic_combination.is_none()
+            && projected_mana_output(option, output_projection).is_none()
+    };
+    let generic_width = |option: &ManaSourceOption| -> usize {
+        if is_scalar(option) {
+            usize::from(
+                option_satisfies(option, &[], false, None, output_projection, payment_context)
+                    && !option_adds_typed_only_mana(option, None),
+            )
+        } else {
+            option_units_for_context(option, payment_context, output_projection)
+                .iter()
+                .filter(|unit| unit.reach == ManaCostComponent::Generic)
+                .count()
+        }
+    };
     for class in 0u8..=3 {
         if remaining_generic == 0 {
             break;
@@ -29047,28 +29179,24 @@ fn plan_auto_tap_rows_with_bundle_order(
             if generic_priority(option) != class {
                 continue;
             }
-            // CR 107.4b + CR 106.6: one eligible scalar is width one. Only
-            // projected/atomic output needs a materialized per-producer view.
-            let scalar = option.atomic_combination.is_none()
-                && projected_mana_output(option, output_projection).is_none();
-            let eligible_width = if scalar {
-                usize::from(option_satisfies(
-                    option,
-                    &[],
-                    false,
-                    None,
-                    output_projection,
-                    payment_context,
-                ))
-            } else {
-                option_units_for_context(option, payment_context, output_projection).len()
-            };
+            let eligible_width = generic_width(option);
             if eligible_width == 0 {
+                continue;
+            }
+            // CR 106.6 + CR 107.5: a source is tapped once. When this row's own mana
+            // can't pay generic costs, leave the source to a row of it that adds
+            // more mana that can.
+            if eligible_width < remaining_generic
+                && option_adds_typed_only_mana(option, output_projection)
+                && available.iter().any(|other| {
+                    other.object_id == option.object_id && generic_width(other) > eligible_width
+                })
+            {
                 continue;
             }
             if used_sources.insert(option.object_id) {
                 #[cfg(test)]
-                if scalar {
+                if is_scalar(option) {
                     record_auto_tap_row_work(option, output_projection, "generic width");
                 }
                 // CR 118.10: a costed source selected for generic demand can
@@ -29552,12 +29680,9 @@ pub(crate) fn production_override_for_option(
         crate::types::ability::ManaProduction::ChoiceAmongCombinations { .. }
     ) {
         // The option also includes aura bonus units, which resolve separately.
-        let combo = option.atomic_combination.as_ref()?;
-        let land_end = combo
-            .len()
-            .saturating_sub(option.taps_for_mana_overrides.len());
+        option.atomic_combination.as_ref()?;
         return Some(crate::types::game_state::ProductionOverride::Combination(
-            combo[..land_end].to_vec(),
+            option.own_mana_types().to_vec(),
         ));
     }
 
@@ -29655,6 +29780,16 @@ fn assign_combination_sources(
             combo_objects.push(opt.object_id);
         }
     }
+    // CR 106.6: mana that can't pay generic costs is only good for symbols, so
+    // assign its sources first and leave the others' surplus for generic.
+    let adds_typed_only_mana = |oid: ObjectId| {
+        available.iter().any(|option| {
+            option.object_id == oid
+                && prepass_combination(option)
+                && option_adds_typed_only_mana(option, output_projection)
+        })
+    };
+    combo_objects.sort_by_cached_key(|&oid| !adds_typed_only_mana(oid));
 
     for oid in combo_objects {
         if used_sources.contains(&oid) {
@@ -29675,9 +29810,15 @@ fn assign_combination_sources(
 
         // Cover the scarcest shards first so a fixed bundle leaves the
         // better-supported shards for the remaining sources.
-        let mut outstanding: Vec<_> = outstanding_combination_needs(needs, assigned).collect();
+        let reach = if adds_typed_only_mana(oid) {
+            ManaCostComponent::Typed
+        } else {
+            ManaCostComponent::Generic
+        };
+        let mut outstanding: Vec<_> =
+            outstanding_combination_needs(needs, assigned, reach).collect();
         if outstanding.is_empty() {
-            break;
+            continue;
         }
         if matches!(bundle_need_order, BundleNeedOrder::Scarcity) && outstanding.len() > 1 {
             outstanding.sort_by_cached_key(|&index| {
@@ -29692,24 +29833,24 @@ fn assign_combination_sources(
         }
 
         // Choose the candidate whose complete output covers the most shards.
-        let mut best_combo: Option<(&ManaSourceOption, Vec<usize>)> = None;
+        let mut best_combo: Option<(&ManaSourceOption, Vec<usize>, usize)> = None;
         for cand in &candidates {
             let combo = option_units_for_context(cand, payment_context, output_projection);
-            let covered = match_auto_tap_output(&combo, needs, outstanding.iter().copied());
-            if covered.len() > best_combo.as_ref().map_or(0, |(_, best)| best.len()) {
-                best_combo = Some((cand, covered));
+            let (covered, spare_generic) =
+                match_auto_tap_output(&combo, needs, outstanding.iter().copied());
+            if covered.len() > best_combo.as_ref().map_or(0, |(_, best, _)| best.len()) {
+                best_combo = Some((cand, covered, spare_generic));
             }
         }
 
         // Only commit the combo if it covers at least one non-generic shard.
         // Leave purely generic demand to Phase 2's existing source ranking.
-        if let Some((chosen, covered_indices)) = best_combo {
+        if let Some((chosen, covered_indices, spare_generic)) = best_combo {
             reordered_needs |= !outstanding.is_sorted();
             // CR 106.4 + CR 107.4b: collect unused units once. The caller
             // checks the whole plan's activation costs before crediting them
             // toward generic demand (CR 118.10).
-            surplus += option_units_for_context(chosen, payment_context, output_projection).len()
-                - covered_indices.len();
+            surplus += spare_generic;
             used_sources.insert(chosen.object_id);
             to_tap.push((*chosen).clone());
             for idx in covered_indices {
@@ -29726,19 +29867,30 @@ fn score_combination(
     needs: &[AutoTapNeed],
     assigned: &[bool],
 ) -> (usize, Vec<usize>) {
-    let covered =
-        match_auto_tap_output(combo, needs, outstanding_combination_needs(needs, assigned));
+    let (covered, _) = match_auto_tap_output(
+        combo,
+        needs,
+        outstanding_combination_needs(needs, assigned, ManaCostComponent::Generic),
+    );
     (covered.len(), covered)
 }
 
+/// The unassigned needs a combination source of `reach` is planned against. An
+/// unflagged need with no listed type is a colored symbol under a permission
+/// that accepts every type (CR 609.4b): any source can pay it, so it is left to
+/// later phases unless this source's mana can pay nothing else.
 fn outstanding_combination_needs<'a>(
     needs: &'a [AutoTapNeed],
     assigned: &'a [bool],
+    reach: ManaCostComponent,
 ) -> impl Iterator<Item = usize> + 'a {
     needs.iter().enumerate().filter_map(
         move |(index, (acceptable, _, requires_multicolor, _, supertype))| {
             (!assigned[index]
-                && (!acceptable.is_empty() || *requires_multicolor || supertype.is_some()))
+                && (reach == ManaCostComponent::Typed
+                    || !acceptable.is_empty()
+                    || *requires_multicolor
+                    || supertype.is_some()))
             .then_some(index)
         },
     )
@@ -29746,11 +29898,12 @@ fn outstanding_combination_needs<'a>(
 
 /// CR 106.3 + CR 609.4b: each unit can fund one shard. An augmenting path can
 /// move an earlier shard to another eligible unit while keeping it covered.
+/// Returns the covered needs and how many unused units can pay generic costs.
 fn match_auto_tap_output(
     units: &[AutoTapUnit],
     needs: &[AutoTapNeed],
     outstanding: impl IntoIterator<Item = usize>,
-) -> Vec<usize> {
+) -> (Vec<usize>, usize) {
     fn assign(
         index: usize,
         units: &[AutoTapUnit],
@@ -29772,10 +29925,17 @@ fn match_auto_tap_output(
         false
     }
 
-    // CR 107.4h: prefer using non-snow units for ordinary shards.
+    // CR 106.6 + CR 107.4h: use units that can't pay generic costs first, then
+    // prefer non-snow units for ordinary shards.
+    let preference = |unit: &AutoTapUnit| {
+        (
+            unit.reach == ManaCostComponent::Generic,
+            unit.supertype.is_some(),
+        )
+    };
     let mut units = std::borrow::Cow::Borrowed(units);
-    if units.iter().any(|unit| unit.supertype.is_some()) {
-        units.to_mut().sort_by_key(|unit| unit.supertype.is_some());
+    if !units.is_sorted_by_key(preference) {
+        units.to_mut().sort_by_key(preference);
     }
     let mut owners = vec![None; units.len()];
     let mut visited = vec![false; units.len()];
@@ -29789,7 +29949,12 @@ fn match_auto_tap_output(
             }
         }
     }
-    covered
+    let spare_generic = units
+        .iter()
+        .zip(&owners)
+        .filter(|(unit, owner)| owner.is_none() && unit.reach == ManaCostComponent::Generic)
+        .count();
+    (covered, spare_generic)
 }
 
 /// Compute the maximum legal value of X the caster can choose for a pending cast.
@@ -29894,6 +30059,20 @@ fn max_x_value_beside(
     })
 }
 
+/// CR 106.6 + CR 107.4b: a source with a mana ability whose own mana pays only symbols.
+struct TypedOnlySource {
+    id: ObjectId,
+    /// That ability's index.
+    ability: usize,
+    /// The generic mana other abilities add when it is activated.
+    added: u32,
+    /// The generic mana given up by activating it rather than using the source
+    /// some other way.
+    forgone: u32,
+    /// The mana that pays only symbols.
+    units: Vec<ManaUnit>,
+}
+
 /// The arithmetic bound of [`max_x_value_excluding`]: the mana the player's sources are
 /// each good for, less the part of `cost` other than {X} that has to be paid with mana.
 /// Mana and life are counted from the same use of the sources ([`XFunding`]).
@@ -29951,9 +30130,6 @@ fn counted_max_x_value(
     let life_pays_symbols = mana_payment::cost_has_life_payable_shard(cost, life_colors)
         && super::life_costs::can_pay_symbols_with_life(state, player, payment_ctx.as_ref());
     let payable_symbols = |by_life: u32| if life_pays_symbols { by_life } else { 0 };
-    let least_mana = |total: &ManaCost, by_life: u32| {
-        mana_payment::least_mana_with_life(total, life_colors, payable_symbols(by_life))
-    };
     // CR 119.4 + CR 601.2h: life the rest of the cost pays at a given X is gone too.
     let rest_life = |x: u32| {
         rest_of_cost.zip(object_id).map_or(0, |(rest, source_id)| {
@@ -29962,15 +30138,20 @@ fn counted_max_x_value(
         })
     };
     let rest_pays_life = rest_life(1) > 0;
+    let permits_payment = |unit: &ManaShape| {
+        payment_ctx
+            .as_ref()
+            .is_none_or(|ctx| mana_payment::mana_unit_permits_payment_context(unit, ctx))
+    };
+    // CR 106.6 + CR 107.4b: mana that can't pay generic costs never pays for {X}.
+    // It is credited against the symbols of the cost below.
     let pool = state
         .players
         .iter()
         .find(|p| p.id == player)
         .map_or(0, |p| {
             p.mana_pool.count_where(|unit| {
-                payment_ctx
-                    .as_ref()
-                    .is_none_or(|ctx| mana_payment::mana_unit_permits_payment_context(unit, ctx))
+                unit.can_pay_component(ManaCostComponent::Generic) && permits_payment(unit)
             }) as u32
         });
 
@@ -29998,7 +30179,7 @@ fn counted_max_x_value(
     let abilities_of = |id: ObjectId| {
         mana_sources::x_ceiling_mana_abilities(state, id, player, payment_ctx.as_ref(), spell_id)
     };
-    let permanents = state
+    let permanents: Vec<ManaSourceYield> = state
         .battlefield
         .iter()
         .filter(|id| !excluded_sources.contains(id))
@@ -30012,7 +30193,8 @@ fn counted_max_x_value(
                         && !super::restrictions::object_cant_tap(state, id)
                 })
             })),
-        });
+        })
+        .collect();
     // CR 605.3a + CR 702.62a: the suspend payment window also offers the mana
     // abilities of the other cards in hand (Simian Spirit Guide;
     // `mana_sources::mana_actions_for_player`).
@@ -30030,6 +30212,56 @@ fn counted_max_x_value(
             abilities: abilities_of(id),
             tap_payment: 0,
         });
+    let sources: Vec<ManaSourceYield> = permanents.into_iter().chain(hand).collect();
+    // CR 106.6 + CR 107.4b: the permanents that could add mana which pays only
+    // symbols. `sources` counts their most generic mana instead.
+    let mut typed_only_sources: Vec<TypedOnlySource> = sources
+        .iter()
+        .filter_map(|source| {
+            let (ability, units) =
+                mana_sources::typed_only_mana(state, source.id, player, payment_ctx.as_ref())?;
+            let otherwise = source
+                .abilities
+                .iter()
+                .fold(source.tap_payment, |most, &(_, mana)| most.max(mana));
+            // CR 605.4a: mana other abilities add to that activation pays generic
+            // costs either way.
+            let added = source
+                .abilities
+                .iter()
+                .find_map(|&(index, mana)| (index == ability).then_some(mana))
+                .unwrap_or(0);
+            Some(TypedOnlySource {
+                id: source.id,
+                ability,
+                added,
+                forgone: otherwise.saturating_sub(added),
+                units,
+            })
+        })
+        .collect();
+    typed_only_sources.sort_by_key(|source| source.forgone);
+    let floating_typed_only: ManaPool = state
+        .players
+        .iter()
+        .find(|p| p.id == player)
+        .into_iter()
+        .flat_map(|p| p.mana_pool.units())
+        .filter(|unit| {
+            ManaCostComponent::reach_of(&unit.restrictions) == ManaCostComponent::Typed
+                && permits_payment(&unit.clone().into_shape_and_pip().0)
+        })
+        .collect();
+    let mana_spend_permission = (!typed_only_sources.is_empty() || !floating_typed_only.is_empty())
+        .then(|| {
+            super::casting::player_mana_spend_permission_for_payment(
+                state,
+                player,
+                object_id,
+                payment_ctx.as_ref(),
+            )
+        })
+        .flatten();
     // CR 702.66a-b: Delve applies after total cost is determined and can pay
     // only generic mana by exiling cards from the caster's graveyard. Unlike
     // tap-payment keywords, this is an additional graveyard-card channel rather
@@ -30060,122 +30292,167 @@ fn counted_max_x_value(
         .pending_cast
         .as_deref()
         .filter(|pending| object_id == Some(pending.object_id));
-    let funding = XFunding::reach(
-        state,
-        player,
-        permanents.chain(hand).collect(),
-        pool + delve_capacity + exile_reduction_capacity,
-        // The X estimate budgets life for mana symbols after tapping and caps it at
-        // pre-tap life in automatic modes.
-        if pending.is_some_and(|pending| {
-            super::casting::payment_mode_pays_mana_manually(pending.payment_mode)
-        }) {
-            GainedLife::Spendable
-        } else {
-            GainedLife::TooLate
-        },
-        if life_pays_symbols || rest_pays_life {
-            LifeUse::PaysCost
-        } else {
-            LifeUse::OnlyManaAbilities
-        },
-    );
-    // The symbolic {X} itself has no mana value here (CR 202.3e), so `least_mana(cost)`
-    // is the fixed part.
-    let mana_max = funding.most_spare_mana(|by_life| least_mana(cost, by_life)) / x_count;
-    let formula_max = if rest_pays_life {
-        largest_x_satisfying_at_most(mana_max, |x| {
-            funding.covers(rest_life(x), |by_life| {
-                Some(least_mana(cost, by_life).saturating_add(x.saturating_mul(x_count)))
-            })
-        })
-    } else {
-        mana_max
-    };
-
-    // An object-less X cost (the `max_x_value` public path used by the
-    // resolution-time probe in `effects/pay.rs`) is never a cast-time spell, so
-    // no cast-time cost modifier or floor can apply: return the unfloored
-    // arithmetic bound unchanged.
-    if object_id.is_none() {
-        return formula_max;
-    }
-
-    // CR 601.2f: When this object is the pending spell being announced, the
-    // arithmetic `formula_max` (which uses the symbolic, mana-value-0 cost,
-    // CR 107.3g) understates the X cap whenever cost reductions exceed the fixed
-    // non-X generic — reduction capacity is clamped at generic=0 while X is
-    // symbolic and the surplus is lost. It can also overstate the cap when a
-    // floor (Trinisphere) applies. Recompute the FULL concrete cost for each X
-    // via the single orchestrator (`concrete_cost_for_x`) — reductions →
-    // target-dependent modifiers + Strive → floors LAST — so the cap reflects
-    // the real locked-in total (CR 601.2f).
-    //
-    // We only have the captured tax-inclusive base for the pending spell; for
-    // any other object (e.g. a separate trial cost) fall back to the arithmetic
-    // bound, preserving prior behavior.
-    let Some(pending) = pending else {
-        return formula_max;
-    };
-    // CR 601.2b + CR 601.2f: an activation whose mana `{X}` deferred its cost
-    // lock folds its reductions once X is known, so its cap is the largest X
-    // whose DEFAULT-order total is affordable — the default is the minimum over
-    // every order (`fold_activation_cost`), so this is the true ceiling. The
-    // per-X total is monotone non-decreasing in X (X adds generic; reductions
-    // subtract a bounded amount; floors are maxima). CR 118.13a: the total is
-    // the one the cap judges, so the unannounced printed Phyrexian symbols the
-    // player may still pay with life are not counted as mana.
-    if super::casting::deferred_activation_mana_for_x(pending, 0).is_some() {
-        return largest_x_satisfying(formula_max, |x| {
-            funding.covers(rest_life(x), |by_life| {
-                super::casting::deferred_activation_least_mana(
-                    pending,
-                    x,
-                    life_colors,
-                    payable_symbols(by_life),
+    // CR 110.5 + CR 118.3: a source whose mana pays only symbols is used either for
+    // that mana or for something else, never both. The highest X over every split
+    // between the two is the cap. Such sources add the same mana, so crediting
+    // the ones that forgo the least is best for each number credited.
+    let cap_crediting = |credited: &[TypedOnlySource]| {
+        let typed_pool: ManaPool = floating_typed_only
+            .units()
+            .chain(
+                credited
+                    .iter()
+                    .flat_map(|source| source.units.iter().cloned()),
+            )
+            .collect();
+        let least_mana = |total: &ManaCost, by_life: u32| {
+            mana_payment::least_mana_beside_pool(
+                &typed_pool,
+                total,
+                payment_ctx.as_ref(),
+                mana_spend_permission,
+                life_colors,
+                payable_symbols(by_life),
+            )
+        };
+        let funding = XFunding::reach(
+            state,
+            player,
+            sources
+                .iter()
+                .map(
+                    |source| match credited.iter().find(|used| used.id == source.id) {
+                        Some(used) => ManaSourceYield {
+                            id: used.id,
+                            abilities: vec![(used.ability, used.added)],
+                            tap_payment: 0,
+                        },
+                        None => ManaSourceYield {
+                            id: source.id,
+                            abilities: source.abilities.clone(),
+                            tap_payment: source.tap_payment,
+                        },
+                    },
                 )
+                .collect(),
+            pool + delve_capacity + exile_reduction_capacity,
+            // The X estimate budgets life for mana symbols after tapping and caps it at
+            // pre-tap life in automatic modes.
+            if pending.is_some_and(|pending| {
+                super::casting::payment_mode_pays_mana_manually(pending.payment_mode)
+            }) {
+                GainedLife::Spendable
+            } else {
+                GainedLife::TooLate
+            },
+            if life_pays_symbols || rest_pays_life {
+                LifeUse::PaysCost
+            } else {
+                LifeUse::OnlyManaAbilities
+            },
+        );
+        // The symbolic {X} itself has no mana value here (CR 202.3e), so `least_mana(cost)`
+        // is the fixed part.
+        let mana_max = funding.most_spare_mana(|by_life| least_mana(cost, by_life)) / x_count;
+        let formula_max = if rest_pays_life {
+            largest_x_satisfying_at_most(mana_max, |x| {
+                funding.covers(rest_life(x), |by_life| {
+                    Some(least_mana(cost, by_life).saturating_add(x.saturating_mul(x_count)))
+                })
             })
-        });
-    }
-    let Some(base_cost) = pending.base_cost.as_ref() else {
-        return formula_max;
-    };
+        } else {
+            mana_max
+        };
 
-    // CR 601.2b / CR 601.2f: The concrete total is monotonic non-decreasing in X.
-    // `concretize_x` adds `x * x_count` generic; non-floor and target-dependent
-    // reductions subtract an X-independent amount capped via `saturating_sub`
-    // (never below {0}, CR 601.2f); floors are `max(., N)`. The composition of
-    // these monotonic non-decreasing maps is monotonic non-decreasing, so the
-    // predicate `P(x) := concrete_cost_for_x(x).mana_value() <= available` is a
-    // monotone gate: once false it stays false. The answer is the largest X with
-    // `P(x)` true. A linear ascent finds it in O(maxX) cost recomputations; an
-    // exponential probe + bisection over the same monotone predicate finds the
-    // identical value in O(log maxX). `concrete_cost_for_x` is pure read-only
-    // (clones `base`, mutates only the local), so probing X out of ascending
-    // order is safe. The explicit `!probe(0)` early return below reproduces the
-    // old linear loop's `saturating_sub(1)` floor exactly: when even X=0
-    // overshoots, the cap is 0 (not an underflow).
-    // CR 601.2b + CR 107.3a + CR 601.2f: the concrete total depends on X when X
-    // is in the printed cost OR in a declared additional mana cost (Kicker {X}:
-    // Thieving Skydiver, Verdeloth the Ancient): the recompute concretizes both.
-    // Each point of X adds at least one generic while reductions subtract an
-    // X-independent amount and floors are maxima, so the predicate is a monotone
-    // gate that turns false: the exponential probe finds a finite ceiling above
-    // the symbolic estimate, which clips excess reductions (Urza's Incubator)
-    // while X is still a shard. X found only in a non-mana additional cost
-    // (Toxic Deluge's and Hatred's life) leaves the predicate constant in X, so
-    // `formula_max`, calculated from the complete pending cost, stays the finite
-    // bound and the bounded search is used instead of an unbounded probe.
-    let predicate = |x| {
-        let total = super::casting::recompute_pending_mana_total(state, player, pending, Some(x));
-        funding.covers(rest_life(x), |by_life| Some(least_mana(&total, by_life)))
+        // An object-less X cost (the `max_x_value` public path used by the
+        // resolution-time probe in `effects/pay.rs`) is never a cast-time spell, so
+        // no cast-time cost modifier or floor can apply: return the unfloored
+        // arithmetic bound unchanged.
+        if object_id.is_none() {
+            return formula_max;
+        }
+
+        // CR 601.2f: When this object is the pending spell being announced, the
+        // arithmetic `formula_max` (which uses the symbolic, mana-value-0 cost,
+        // CR 107.3g) understates the X cap whenever cost reductions exceed the fixed
+        // non-X generic — reduction capacity is clamped at generic=0 while X is
+        // symbolic and the surplus is lost. It can also overstate the cap when a
+        // floor (Trinisphere) applies. Recompute the FULL concrete cost for each X
+        // via the single orchestrator (`concrete_cost_for_x`) — reductions →
+        // target-dependent modifiers + Strive → floors LAST — so the cap reflects
+        // the real locked-in total (CR 601.2f).
+        //
+        // We only have the captured tax-inclusive base for the pending spell; for
+        // any other object (e.g. a separate trial cost) fall back to the arithmetic
+        // bound, preserving prior behavior.
+        let Some(pending) = pending else {
+            return formula_max;
+        };
+        // CR 601.2b + CR 601.2f: an activation whose mana `{X}` deferred its cost
+        // lock folds its reductions once X is known, so its cap is the largest X
+        // whose DEFAULT-order total is affordable — the default is the minimum over
+        // every order (`fold_activation_cost`), so this is the true ceiling. The
+        // per-X total is monotone non-decreasing in X (X adds generic; reductions
+        // subtract a bounded amount; floors are maxima). CR 118.13a: the total is
+        // the one the cap judges, so the unannounced printed Phyrexian symbols the
+        // player may still pay with life are not counted as mana.
+        if super::casting::deferred_activation_mana_for_x(pending, 0).is_some() {
+            return largest_x_satisfying(formula_max, |x| {
+                funding.covers(rest_life(x), |by_life| {
+                    super::casting::deferred_activation_least_mana(
+                        pending,
+                        x,
+                        payable_symbols(by_life),
+                        least_mana,
+                    )
+                })
+            });
+        }
+        let Some(base_cost) = pending.base_cost.as_ref() else {
+            return formula_max;
+        };
+
+        // CR 601.2b / CR 601.2f: The concrete total is monotonic non-decreasing in X.
+        // `concretize_x` adds `x * x_count` generic; non-floor and target-dependent
+        // reductions subtract an X-independent amount capped via `saturating_sub`
+        // (never below {0}, CR 601.2f); floors are `max(., N)`. The composition of
+        // these monotonic non-decreasing maps is monotonic non-decreasing, so the
+        // predicate `P(x) := concrete_cost_for_x(x).mana_value() <= available` is a
+        // monotone gate: once false it stays false. The answer is the largest X with
+        // `P(x)` true. A linear ascent finds it in O(maxX) cost recomputations; an
+        // exponential probe + bisection over the same monotone predicate finds the
+        // identical value in O(log maxX). `concrete_cost_for_x` is pure read-only
+        // (clones `base`, mutates only the local), so probing X out of ascending
+        // order is safe. The explicit `!probe(0)` early return below reproduces the
+        // old linear loop's `saturating_sub(1)` floor exactly: when even X=0
+        // overshoots, the cap is 0 (not an underflow).
+        // CR 601.2b + CR 107.3a + CR 601.2f: the concrete total depends on X when X
+        // is in the printed cost OR in a declared additional mana cost (Kicker {X}:
+        // Thieving Skydiver, Verdeloth the Ancient): the recompute concretizes both.
+        // Each point of X adds at least one generic while reductions subtract an
+        // X-independent amount and floors are maxima, so the predicate is a monotone
+        // gate that turns false: the exponential probe finds a finite ceiling above
+        // the symbolic estimate, which clips excess reductions (Urza's Incubator)
+        // while X is still a shard. X found only in a non-mana additional cost
+        // (Toxic Deluge's and Hatred's life) leaves the predicate constant in X, so
+        // `formula_max`, calculated from the complete pending cost, stays the finite
+        // bound and the bounded search is used instead of an unbounded probe.
+        let predicate = |x| {
+            let total =
+                super::casting::recompute_pending_mana_total(state, player, pending, Some(x));
+            funding.covers(rest_life(x), |by_life| Some(least_mana(&total, by_life)))
+        };
+        let x_in_mana =
+            cost_has_x(base_cost) || pending.declared_mana_additions.iter().any(cost_has_x);
+        if x_in_mana {
+            largest_x_satisfying(formula_max, predicate)
+        } else {
+            largest_x_satisfying_at_most(formula_max, predicate)
+        }
     };
-    let x_in_mana = cost_has_x(base_cost) || pending.declared_mana_additions.iter().any(cost_has_x);
-    if x_in_mana {
-        largest_x_satisfying(formula_max, predicate)
-    } else {
-        largest_x_satisfying_at_most(formula_max, predicate)
-    }
+    (0..=typed_only_sources.len())
+        .map(|credited| cap_crediting(&typed_only_sources[..credited]))
+        .fold(0, u32::max)
 }
 
 /// Largest `x` for which `predicate(x)` holds, given `predicate` is a monotone
@@ -33171,6 +33448,7 @@ mod tests {
                     mana_type: ManaType::Colorless,
                     supertype: None,
                     source_color_capability: SourceColorCapability::OneOrFewer,
+                    reach: ManaCostComponent::Generic,
                 };
                 2
             ]
@@ -43441,6 +43719,33 @@ battlefield, then shuffle.";
             3,
             "Improvise must not double-count a mana-rock (pre-fix: 4)"
         );
+    }
+
+    /// CR 106.6 + CR 107.4b: Jegantha's five units credit only Blaze's {R}, and
+    /// only while Jegantha is a source the payment may use.
+    #[test]
+    fn max_x_value_skips_an_excluded_source_that_cannot_pay_generic() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::game::scenario_db::GameScenarioDbExt;
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(crate::types::Phase::PreCombatMain);
+        let jegantha =
+            scenario.add_real_card(P0, "Jegantha, the Wellspring", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+        let blaze = scenario.add_real_card(P0, "Blaze", Zone::Hand, db);
+        let runner = scenario.build();
+        let state = runner.state();
+        let cost = &state.objects[&blaze].mana_cost;
+        for (excluded, max) in [(HashSet::new(), 2), (HashSet::from([jegantha]), 1)] {
+            assert_eq!(
+                max_x_value_excluding(state, P0, cost, Some(blaze), &excluded),
+                max,
+                "excluding {excluded:?}"
+            );
+        }
     }
 
     /// Issue #490 follow-up — Waterbend overlap. Waterbend is eligible on

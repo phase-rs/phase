@@ -1761,7 +1761,9 @@ fn parse_restricted_spell_type_phrase(spell_part: &str) -> Option<String> {
     )
 }
 
-/// CR 106.6 + CR 601.2g-h: Parse "this mana can't be spent to cast ..." restrictions.
+/// CR 106.6 + CR 601.2g-h: Parse "this mana can't be spent to ..." restrictions.
+/// "pay generic mana costs" lowers to `CannotPayGeneric` (CR 107.4b: Jegantha,
+/// the Wellspring); the remaining forms prohibit a class of spell cast.
 /// A spell-from-zone clause lowers to a prohibition of that cast class
 /// (`spells from your hand` -> `CannotCastSpellFromZone(Hand)`, Karolina Dean).
 /// An already-negative "from anywhere other than" clause is rejected rather
@@ -1774,9 +1776,21 @@ fn parse_negative_mana_spend_restriction(lower: &str) -> Option<ManaSpendRestric
         // ASCII (') and curly (U+2019) apostrophe forms of "can't".
         let (i, _) = tag("this mana ca").parse(i)?;
         let (i, _) = alt((tag("n't"), tag("n\u{2019}t"))).parse(i)?;
-        value((), tag(" be spent to cast ")).parse(i)
+        value((), tag(" be spent to ")).parse(i)
     })?;
     let rest = rest.trim().trim_end_matches(['.', '"']).trim();
+
+    let rest_lower = rest.to_lowercase();
+    if let Some((restriction, _)) = nom_on_lower(rest, &rest_lower, |i| {
+        all_consuming(value(
+            ManaSpendRestriction::CannotPayGeneric,
+            tag("pay generic mana costs"),
+        ))
+        .parse(i)
+    }) {
+        return Some(restriction);
+    }
+    let (_, rest) = nom_on_lower(rest, &rest_lower, |i| value((), tag("cast ")).parse(i))?;
 
     if let Some((zone, polarity)) = parse_spell_from_zone(rest) {
         return match polarity {
@@ -5573,6 +5587,53 @@ mod tests {
                 "already-negative and trailing-tail shapes must remain unsupported: {hostile}"
             );
         }
+    }
+
+    /// CR 106.6 + CR 107.4b: both apostrophe spellings, with and without the
+    /// sentence's period; a longer clause is a different restriction.
+    #[test]
+    fn negated_generic_cost_spend_lowers_to_component_prohibition() {
+        for text in [
+            "this mana can't be spent to pay generic mana costs",
+            "this mana can\u{2019}t be spent to pay generic mana costs.",
+        ] {
+            let (restrictions, grants) =
+                parse_mana_spend_restriction(text).expect("generic-cost restriction must parse");
+            assert_eq!(
+                restrictions,
+                vec![ManaSpendRestriction::CannotPayGeneric],
+                "{text}"
+            );
+            assert!(grants.is_empty());
+        }
+        assert_eq!(
+            parse_mana_spend_restriction(
+                "this mana can't be spent to pay generic mana costs of creature spells"
+            ),
+            None,
+            "a trailing qualifier must not be dropped"
+        );
+    }
+
+    /// CR 106.6 + CR 605.1a: Jegantha, the Wellspring and The Rebellious
+    /// Intelligence print one mana ability whose second sentence restricts the
+    /// mana; it must not become a second instruction.
+    #[test]
+    fn five_color_ability_carries_the_generic_cost_restriction() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "{T}: Add {W}{U}{B}{R}{G}. This mana can't be spent to pay generic mana costs.",
+            "Jegantha, the Wellspring",
+            &[],
+            &["Creature".to_string()],
+            &["Elemental".to_string(), "Elk".to_string()],
+        );
+        assert_eq!(parsed.abilities.len(), 1);
+        let ability = &parsed.abilities[0];
+        let Effect::Mana { restrictions, .. } = &*ability.effect else {
+            panic!("expected a mana ability, got {:?}", ability.effect);
+        };
+        assert_eq!(restrictions, &[ManaSpendRestriction::CannotPayGeneric]);
+        assert!(ability.sub_ability.is_none());
     }
 
     // CR 106.6 + CR 109.2c: Sunken Citadel / Eumidian Lifeseed, Shang-Chi,

@@ -41,6 +41,7 @@ mod resolution_optional_payments;
 mod resolution_tap_x_binding;
 mod resolved_restriction_ability_removal;
 mod restricted_mana_face_down_and_face_up;
+mod restricted_mana_generic_costs;
 mod restricted_mana_mv_or_x;
 mod restricted_mana_not_from_zone;
 mod restricted_mana_spell_properties;

@@ -1416,6 +1416,8 @@ export type ManaRestriction =
   | { OnlyForSpellFromZone: ZoneSpend }
   // "This mana can't be spent to cast spells from the named zone."
   | { CannotCastSpellFromZone: Zone }
+  // "This mana can't be spent to pay generic mana costs."
+  | "CannotPayGeneric"
   // "Spend this mana only to cast a face-down spell."
   | "OnlyForFaceDownSpell"
   // "Spend this mana only to cast your commander" / "spells you don't own" /

@@ -820,6 +820,9 @@ pub(crate) fn resolve_restrictions(
             ManaSpendRestriction::CannotCastSpellFromZone(zone) => {
                 Some(ManaRestriction::CannotCastSpellFromZone(*zone))
             }
+            // CR 106.6 + CR 107.4b: lowered to the runtime gate checked against
+            // the paid cost component by `allows_component`.
+            ManaSpendRestriction::CannotPayGeneric => Some(ManaRestriction::CannotPayGeneric),
             // CR 106.6 + CR 116.2m + CR 709.5e: Lower the door-unlock special-action
             // leaf into the runtime gate checked by `allows_special_action` when a
             // Room's unlock cost is paid through `PaymentContext::SpecialAction`.

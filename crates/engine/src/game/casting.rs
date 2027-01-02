@@ -43,9 +43,9 @@ use crate::types::game_state::{
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TrackedSetId};
 use crate::types::keywords::{FlashbackCost, Keyword, KeywordKind, SuspendCount};
 use crate::types::mana::{
-    ActivationManaColorConstraint, CostXSymbol, ManaColor, ManaCost, ManaCostShard,
-    ManaSourceOutput, ManaSourceSelection, ManaSpellGrant, ManaType, ManaUnit, PaymentContext,
-    SpecialAction, SpellCasterRelation, SpellMeta,
+    ActivationManaColorConstraint, CostXSymbol, ManaColor, ManaCost, ManaCostComponent,
+    ManaCostShard, ManaSourceOutput, ManaSourceSelection, ManaSpellGrant, ManaType, ManaUnit,
+    PaymentContext, SpecialAction, SpellCasterRelation, SpellMeta,
 };
 use crate::types::player::PlayerId;
 use crate::types::resolved_commands::ManaPaymentRecipient;
@@ -31568,44 +31568,14 @@ fn manual_mana_payment_route(
     else {
         return ManualPaymentRoute::Infeasible;
     };
-    let (residual_shards, residual_generic) = match &residual {
-        crate::types::mana::ManaCost::NoCost
-        | crate::types::mana::ManaCost::SelfManaCost
-        | crate::types::mana::ManaCost::SelfManaValue
-        | crate::types::mana::ManaCost::SelfManaCostReduced { .. } => {
-            return ManualPaymentRoute::Feasible
-        }
-        crate::types::mana::ManaCost::Cost { shards, generic } => (shards, *generic),
-    };
-
-    // CR 117.1d + CR 601.2g: Residual shard feasibility under non-tap mana
-    // sources (issue #583: Vivi Ornitier {0} combination mana; extends #1234).
-    let (shards_covered, shard_charge) =
-        super::mana_sources::can_cover_shards_with_activatable_mana(
-            state,
-            player,
-            source_id,
-            spell_ctx.as_ref(),
-            residual_shards,
-        );
-    if !residual_shards.is_empty() && !shards_covered {
-        return ManualPaymentRoute::Infeasible;
-    }
-    if residual_generic == 0 {
-        return ManualPaymentRoute::Feasible;
-    }
 
     // CR 117.1d + CR 605.3a: Sum the per-permanent feasible mana capacity
     // across the controller's untapped non-excluded battlefield permanents.
     // Each contribution is the largest single mana-ability output the
     // controller could currently activate (covering Sacrifice / Discard /
-    // PayLife costs that auto-tap cannot simulate).
-    //
-    // Subtract the capacity shard coverage used up, so one activation is not
-    // counted twice (issue #583 review: power-2 Vivi must not cover {1}
-    // generic after paying {U}{R}), and an activation is credited only with
-    // the color it was planned to make (blue from Nyx Lotus adds its blue
-    // amount, not its larger green amount).
+    // PayLife costs that auto-tap cannot simulate). CR 106.6 + CR 107.4b: it is
+    // compared with the generic portion, so it leaves out mana that can't pay
+    // generic costs.
     //
     // The per-permanent sum over-counts in chain-sacrifice configurations
     // (e.g. 2× KCI + 1 fodder reports cap=4 when the actual reachable yield
@@ -31613,25 +31583,82 @@ fn manual_mana_payment_route(
     // under-count was the original #562 bug — is intentional. A bounded-
     // flow model that respects sacrifice/discard/life supply is tracked in
     // issue #1235.
-    let excluded = source_id;
-    let capacity: u32 = state
-        .battlefield
-        .iter()
-        .filter(|id| Some(**id) != excluded)
-        .map(|&id| {
-            super::mana_sources::cast_mana_capacity(
-                state,
-                id,
-                player,
-                spell_ctx.as_ref(),
-                source_id,
-                capacity_use,
-            )
-        })
-        .sum::<u32>()
-        .saturating_sub(shard_charge);
+    let generic_capacity = std::cell::LazyCell::new(|| -> u32 {
+        state
+            .battlefield
+            .iter()
+            .filter(|id| Some(**id) != source_id)
+            .map(|&id| {
+                super::mana_sources::cast_mana_capacity(
+                    state,
+                    id,
+                    player,
+                    spell_ctx.as_ref(),
+                    source_id,
+                    capacity_use,
+                    ManaCostComponent::Generic,
+                )
+            })
+            .sum()
+    });
+    let board_pays = |residual: &ManaCost| {
+        let (residual_shards, residual_generic) = match residual {
+            ManaCost::NoCost
+            | ManaCost::SelfManaCost
+            | ManaCost::SelfManaValue
+            | ManaCost::SelfManaCostReduced { .. } => return true,
+            ManaCost::Cost { shards, generic } => (shards, *generic),
+        };
 
-    if capacity >= residual_generic {
+        // CR 117.1d + CR 601.2g: Residual shard feasibility under non-tap mana
+        // sources (issue #583: Vivi Ornitier {0} combination mana; extends #1234).
+        let (shards_covered, shard_charge) =
+            super::mana_sources::can_cover_shards_with_activatable_mana(
+                state,
+                player,
+                source_id,
+                spell_ctx.as_ref(),
+                residual_shards,
+            );
+        // Subtract the capacity shard coverage used up, so one activation is not
+        // counted twice (issue #583 review: power-2 Vivi must not cover {1}
+        // generic after paying {U}{R}), and an activation is credited only with
+        // the color it was planned to make (blue from Nyx Lotus adds its blue
+        // amount, not its larger green amount).
+        (residual_shards.is_empty() || shards_covered)
+            && (residual_generic == 0
+                || generic_capacity.saturating_sub(shard_charge) >= residual_generic)
+    };
+    if board_pays(&residual) {
+        return ManualPaymentRoute::Feasible;
+    }
+
+    // CR 106.6 + CR 601.2g: where some mana can't pay generic costs, which part of the
+    // cost the floating mana pays decides whether the sources can pay the rest.
+    let Some(payer) = state.players.iter().find(|p| p.id == player) else {
+        return ManualPaymentRoute::Infeasible;
+    };
+    let divides = mana_payment::holds_typed_only(&payer.mana_pool)
+        || !payer.mana_pool.is_empty()
+            && state.battlefield.iter().any(|&id| {
+                Some(id) != source_id
+                    && super::mana_sources::typed_only_mana(state, id, player, spell_ctx.as_ref())
+                        .is_some()
+            });
+    let permission = source_id.and_then(|sid| {
+        player_mana_spend_permission_for_payment(state, player, Some(sid), spell_ctx.as_ref())
+    });
+    if divides
+        && mana_payment::least_residuals(
+            &payer.mana_pool,
+            cost,
+            spell_ctx.as_ref(),
+            permission,
+            None,
+        )
+        .iter()
+        .any(board_pays)
+    {
         ManualPaymentRoute::Feasible
     } else {
         ManualPaymentRoute::Infeasible
@@ -41388,11 +41415,12 @@ pub(super) fn deferred_activation_mana_for_x(pending: &PendingCast, x: u32) -> O
 /// bound and never a price, takes as many of them as that allows as announced with life:
 /// the total is folded under that announcement, so a floor counts only the mana left
 /// (CR 601.2f). None are taken once an announcement is bound (it is the selected total then).
+/// `least_mana` is the mana a total still needs beside a number of life payments.
 pub(super) fn deferred_activation_least_mana(
     pending: &PendingCast,
     x: u32,
-    life_colors: crate::types::mana::LifePaymentColors,
     life_payments: u32,
+    least_mana: impl Fn(&ManaCost, u32) -> u32,
 ) -> Option<u32> {
     let printed = deferred_activation_mana_for_x(pending, x)?;
     let announced: Vec<ActivationShardChoice> = if pending.activation_phyrexian_intent.is_some() {
@@ -41404,16 +41432,11 @@ pub(super) fn deferred_activation_least_mana(
             .collect()
     };
     if announced.is_empty() {
-        return Some(mana_payment::least_mana_with_life(
-            &printed,
-            life_colors,
-            life_payments,
-        ));
+        return Some(least_mana(&printed, life_payments));
     }
     let total = deferred_activation_mana_for_x_announcing(pending, x, Some(&announced))?;
-    Some(mana_payment::least_mana_with_life(
+    Some(least_mana(
         &mana_payment::native_selected_mana(&total, &announced),
-        life_colors,
         life_payments.saturating_sub(u32::try_from(announced.len()).unwrap_or(u32::MAX)),
     ))
 }
