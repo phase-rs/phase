@@ -31,6 +31,8 @@ const TOLARIAN_TERROR: &str = "This spell costs {1} less to cast for each instan
      card in your graveyard.\nWard {2}";
 const CHIMERA: &str = "Whenever an opponent casts a spell, you may exchange control of this \
      creature and that spell. If you do, you may choose new targets for the spell.";
+const MEMORY_PLUNDER: &str = "You may cast target instant or sorcery card from an opponent's \
+     graveyard without paying its mana cost.";
 const SANCTUARY: &str = "Whenever a creature you control becomes the target of a spell or \
      ability an opponent controls, you may draw a card.";
 const BOLT_BEND: &str =
@@ -553,6 +555,7 @@ fn ward_judges_an_exchanged_spell_by_its_new_controller() {
 /// the Chimera has given P1 control of Murder first.
 #[test]
 fn ward_asks_the_opponent_who_targeted_after_the_spell_changes_hands() {
+    let mut murders_controllers = Vec::new();
     for order in [vec![0, 1], vec![1, 0]] {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
@@ -594,6 +597,7 @@ fn ward_asks_the_opponent_who_targeted_after_the_spell_changes_hands() {
                 },
                 WaitingFor::UnlessPayment { player, .. } => {
                     ward_payers.push(player);
+                    murders_controllers.push(runner.state().objects[&murder].controller);
                     GameAction::PayUnlessCost { pay: false }
                 }
                 WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
@@ -609,5 +613,66 @@ fn ward_asks_the_opponent_who_targeted_after_the_spell_changes_hands() {
         assert_eq!(ward_payers, vec![P0], "{order:?}");
         assert_eq!(runner.state().objects[&terror].zone, Zone::Battlefield);
         assert_eq!(runner.state().objects[&murder].zone, Zone::Graveyard);
+    }
+    // In one order ward asks first; in the other the Chimera has already given
+    // P1 control of Murder.
+    murders_controllers.sort();
+    assert_eq!(murders_controllers, vec![P0, P1]);
+}
+
+/// P0 casts P1's Murder from P1's graveyard. Murder is P0's spell as it targets,
+/// though P1 owns the card and it has not reached the stack when its target is
+/// declared.
+#[test]
+fn ward_judges_a_spell_cast_from_another_players_graveyard_by_its_caster() {
+    for (terrors_controller, ward_triggers) in [(P1, true), (P0, false)] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let terror = tolarian_terror(&mut scenario, terrors_controller);
+        let murder = scenario
+            .add_spell_to_graveyard(P1, "Murder", true)
+            .from_oracle_text(MURDER)
+            .id();
+        let plunder = spell(&mut scenario, "Memory Plunder", MEMORY_PLUNDER);
+        let mut runner = scenario.build();
+        runner.cast(plunder).target_object(murder).commit();
+
+        let mut ward_payers = Vec::new();
+        let mut murder_targeted = false;
+        for _ in 0..80 {
+            let action = match runner.state().waiting_for.clone() {
+                WaitingFor::OptionalEffectChoice { .. } => {
+                    GameAction::DecideOptionalEffect { accept: true }
+                }
+                WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(terror)),
+                },
+                WaitingFor::UnlessPayment { player, .. } => {
+                    ward_payers.push(player);
+                    GameAction::PayUnlessCost { pay: false }
+                }
+                WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                    GameAction::PassPriority
+                }
+                WaitingFor::Priority { .. } => break,
+                other => panic!("unexpected prompt: {other:?}"),
+            };
+            let events = runner.act(action).expect("drive").events;
+            murder_targeted |= events.iter().any(|event| {
+                matches!(
+                    event,
+                    GameEvent::BecomesTarget { source_id, .. } if *source_id == murder
+                )
+            });
+        }
+
+        assert!(murder_targeted, "Murder was cast at the Terror");
+        let (payers, zone) = if ward_triggers {
+            (vec![P0], Zone::Battlefield)
+        } else {
+            (vec![], Zone::Graveyard)
+        };
+        assert_eq!(ward_payers, payers);
+        assert_eq!(runner.state().objects[&terror].zone, zone);
     }
 }

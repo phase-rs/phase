@@ -10237,20 +10237,25 @@ fn collect_pending_triggers_with_collection(
                     target: TargetRef::Object(targeted_id),
                     source_id: targeting_source_id,
                     source_controller: recorded_controller,
-                    ..
+                    targeter,
                 } = event
                 {
                     if *targeted_id == obj_id {
-                        // CR 702.21a + CR 113.8: "an opponent controls" is asked of
+                        // CR 702.21a + CR 601.2a: "an opponent controls" is asked of
                         // the spell or ability as it targeted, and "that player" stays
-                        // that opponent. A spell can change controllers after it was
-                        // cast, so ask the authority for the event's exact targeter
-                        // (`event_referent_controller`). A prepared activation, which
-                        // has no stack entry yet, answers for itself.
+                        // that opponent, so read what the event recorded. The card
+                        // being cast is not a safe source: a spell can change
+                        // controllers later, and another player's card is still its
+                        // owner's until it reaches the stack. A prepared activation
+                        // answers for itself, and an event without a targeter falls
+                        // back to the object authority on its source.
                         let targeter_controller = session
                             .overlay
                             .targeting_source_controller(*targeting_source_id)
-                            .or_else(|| super::targeting::event_referent_controller(state, event))
+                            .or_else(|| match targeter {
+                                Some(_) => None,
+                                None => super::targeting::event_referent_controller(state, event),
+                            })
                             .unwrap_or(*recorded_controller);
 
                         // CR 702.21a + CR 611.3 + CR 613.11: An active
