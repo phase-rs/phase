@@ -29,7 +29,8 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::{parse_oracle_text, ParsedAbilities};
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{
-    AbilityCost, AbilityKind, Effect, QuantityExpr, QuantityRef, TargetFilter, TargetRef,
+    AbilityCost, AbilityKind, Effect, PlayerScope, PossessionAxis, QuantityExpr, QuantityRef,
+    TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -223,7 +224,7 @@ fn vraska_minus9_rider_fires_before_conditional_split() {
     assert_eq!(*counter_kind, PlayerCounterKind::Poison);
     assert_eq!(*target, TargetFilter::Player);
 
-    // count = ClampMin{ Offset{ Multiply{ -1, Ref{TargetControllerCounter{Poison}} }, 9 }, 0 }
+    // count = ClampMin{ Offset{ Multiply{ -1, Ref{SinglePlayerCounter{Poison, ParentObjectTarget{Controller}}} }, 9 }, 0 }
     let QuantityExpr::ClampMin { inner, minimum } = count else {
         panic!("expected ClampMin count, got {count:?}");
     };
@@ -240,12 +241,15 @@ fn vraska_minus9_rider_fires_before_conditional_split() {
         matches!(
             &**inner,
             QuantityExpr::Ref {
-                qty: QuantityRef::TargetControllerCounter {
-                    kind: PlayerCounterKind::Poison
+                qty: QuantityRef::SinglePlayerCounter {
+                    kind: PlayerCounterKind::Poison,
+                    player: PlayerScope::ParentObjectTarget {
+                        possession: PossessionAxis::Controller,
+                    },
                 }
             }
         ),
-        "leaf must be TargetControllerCounter{{Poison}}, got {inner:?}"
+        "leaf must be SinglePlayerCounter{{Poison, ParentObjectTarget{{Controller}}}}, got {inner:?}"
     );
 
     // Reach guard: the clause is no longer swallowed to Unimplemented.

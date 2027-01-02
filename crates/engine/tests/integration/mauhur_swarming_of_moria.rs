@@ -125,6 +125,7 @@ fn add_counter_count_replacement(
 
 fn squirrel_spec() -> TokenSpec {
     TokenSpec {
+        required_attack: None,
         blocking_attacker: None,
         blocking_attacker_incarnation: None,
         blocking_choice: Default::default(),

@@ -1028,19 +1028,25 @@ fn modifiers() {
     }
 }
 
+/// CR 702.27a: The spell with buyback offers its own additional cost.
+#[test]
+fn memory_crystal_offers_no_buyback() {
+    let (r, id) = spell("Memory Crystal", "CCC");
+    assert!(!matches!(
+        r.state().waiting_for,
+        WaitingFor::OptionalCostChoice { .. }
+    ));
+    finished(&r, id, &[], 3);
+}
+
 #[test]
 fn excluded_faces() {
-    for (name, budget, c) in [
-        ("Memory Crystal", "CCC", "{0}"),
-        ("Innocuous Insect", "CCUUU", "{1}{U}"),
-    ] {
-        let (mut r, id) = spell(name, budget);
-        assert_eq!(offer(&r, id).0, &optional(c));
-        assert!(r.state().objects[&id].keywords.contains(&keyword(c)));
-        withheld(r.state());
-        answer(&mut r, 1);
-        finished(&r, id, &[], 3);
-    }
+    let (mut r, id) = spell("Innocuous Insect", "CCUUU");
+    assert_eq!(offer(&r, id).0, &optional("{1}{U}"));
+    assert!(r.state().objects[&id].keywords.contains(&keyword("{1}{U}")));
+    withheld(r.state());
+    answer(&mut r, 1);
+    finished(&r, id, &[], 3);
 }
 
 fn decline_nonmana(r: &mut GameRunner, id: ObjectId, expected: AbilityCost, spent: u32) {

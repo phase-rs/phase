@@ -41,9 +41,21 @@
 //!   damage that would be dealt this turn."
 //! - `tests/fixtures/integration_cards/s.jsonl:216` — Second Harvest: "For each
 //!   token you control, create a token that's a copy of that permanent."
+//! - Minion of the Wastes: "Trample\nAs this creature enters, pay any amount of
+//!   life.\nMinion of the Wastes's power and toughness are each equal to the life
+//!   paid as it entered."
+//! - Faithful Watchdog: "Vigilance\nThis creature enters with three +1/+1
+//!   counters on it."
+//! - Mystic Reflection: "Choose target nonlegendary creature. The next time one
+//!   or more creatures or planeswalkers enter this turn, they enter as copies of
+//!   the chosen creature."
+//! - Smuggler's Copter: "Crew 1 (Tap any number of creatures you control with
+//!   total power 1 or more: This Vehicle becomes an artifact creature until end
+//!   of turn.)"
 //!
 //! CR 509.4, 509.4a, 506.3a, 506.3e, 614.1a, 614.6, 616.1e, 616.1f, 603.7a,
-//! 603.7c, 608.2c and 510.1c verified against docs/MagicCompRules.txt.
+//! 603.7c, 608.2c, 510.1c, 111.7, 122.6a, 509.3c, 509.3d, 614.5, 614.12,
+//! 614.12a, 616.1 and 707.2 verified against docs/MagicCompRules.txt.
 //!
 //! Scope matrix covered here: the ordinary replacement-free resolution for one
 //! and two attackers, replacement declined, accepted Cat, accepted Dog (3/1
@@ -53,21 +65,25 @@
 //! Parallel Lives, or Queen Allenal, Chatterfang plus Jinnie Fay ordering,
 //! Halving Season with Chatterfang, Jinnie Fay applied before Chatterfang, an
 //! animated-land attacker whose copy enters noncreature, and a non-Mirror
-//! Second Harvest pin.
+//! Second Harvest pin; copies that park on their own entry (a payment or a
+//! counter order), alone, two at once, and beside a copy that does not; Mystic
+//! Reflection on the copies and on added tokens; and two Chatterfangs.
 
 use crate::support::shared_card_db;
+use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::effects::remove_from_combat::remove_object_from_combat;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::TargetRef;
+use engine::types::ability::{ChosenAttribute, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastPaymentMode, PendingCounterPostAction, PendingTokenBattlefieldEntry, ReplacementChoiceKind,
-    WaitingFor,
+    CastPaymentMode, PendingCounterPostAction, PendingTokenBattlefieldEntry, PersistedGameState,
+    ReplacementChoiceKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectIncarnationRef;
 use engine::types::identifiers::{ObjectId, LEGACY_INCARNATION};
@@ -75,7 +91,7 @@ use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::proposed_event::{CopyTokenSpec, TokenBlockingChoice, TokenSpec};
+use engine::types::proposed_event::{CopyTokenSpec, ProposedEvent, TokenBlockingChoice, TokenSpec};
 use engine::types::resolution::ResolutionFrame;
 use engine::types::zones::Zone;
 
@@ -139,6 +155,13 @@ fn reach_caster_priority_in_declare_blockers(
                         order: (0..triggers.len()).collect(),
                     })
                     .expect("order combat triggers");
+            }
+            // Smuggler's Copter: "Whenever this Vehicle attacks or blocks, you may
+            // draw a card." The loot is not under test.
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: false })
+                    .expect("decline the optional attack trigger");
             }
             other => panic!("unexpected prompt before P0's cast window: {other:?}"),
         }
@@ -5899,4 +5922,1015 @@ fn frozen_pre_change_pending_token_battlefield_entry_json_loads_as_pinned() {
         reserialized["blocking_attacker"],
         serde_json::json!({"object_id": 7, "incarnation": 4})
     );
+}
+
+const MINION: &str = "Minion of the Wastes";
+const COPTER: &str = "Smuggler's Copter";
+const MYSTIC_REFLECTION: &str = "Mystic Reflection";
+const DREADMAW: &str = "Colossal Dreadmaw";
+const ELDRAZI_MONUMENT: &str = "Eldrazi Monument";
+/// Life P0 pays for each Minion copy: a 5/5 survives combat with a 3/3 attacker,
+/// so only Mirror Match's delayed trigger can remove the copy.
+const MINION_PAYMENT: u32 = 5;
+
+/// P1's attackers against P0's Mirror Match, in P0's cast window of the declare
+/// blockers step.
+struct MirrorMatchBoard {
+    runner: GameRunner,
+    mirror: ObjectId,
+    islands: Vec<ObjectId>,
+    /// Same order as the names the board was built from, which is also the
+    /// battlefield order Mirror Match enumerates its attackers in.
+    attackers: Vec<ObjectId>,
+}
+
+/// Put a printed permanent onto the battlefield as one that entered on an earlier
+/// turn. Minion of the Wastes is seated from its printed text, because
+/// `add_real_card` cannot answer the payment its entry asks for.
+fn add_seated_permanent(
+    scenario: &mut GameScenario,
+    player: PlayerId,
+    name: &str,
+    db: &CardDatabase,
+) -> ObjectId {
+    if name == MINION {
+        let text = db
+            .get_face_by_name(MINION)
+            .and_then(|face| face.oracle_text.clone())
+            .expect("Minion of the Wastes has printed text");
+        scenario
+            .add_creature_from_oracle(player, MINION, 0, 0, &text)
+            .id()
+    } else {
+        scenario.add_real_card(player, name, Zone::Battlefield, db)
+    }
+}
+
+/// Put `attackers` (P1) and `permanents` (P0) onto the battlefield from their
+/// printed cards, crew any Vehicle attacker, resolve P1's Mystic Reflection on
+/// P1's copy of `mystic_choice` when one is named, attack P0 with every
+/// attacker, and stop at P0's priority in the declare blockers step.
+fn mirror_match_board(
+    attackers: &[&str],
+    permanents: &[&str],
+    mystic_choice: Option<&str>,
+) -> MirrorMatchBoard {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_life(P0, 60);
+    let attacker_ids: Vec<ObjectId> = attackers
+        .iter()
+        .map(|name| add_seated_permanent(&mut scenario, P1, name, db))
+        .collect();
+    let crewer = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    for name in permanents {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let mystic = mystic_choice.map(|name| {
+        let chosen = add_seated_permanent(&mut scenario, P1, name, db);
+        let mystic = scenario.add_real_card(P1, MYSTIC_REFLECTION, Zone::Hand, db);
+        scenario.with_mana_pool(
+            P1,
+            (0..6)
+                .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        (mystic, chosen)
+    });
+    let mirror = scenario.add_real_card(P0, MIRROR_MATCH, Zone::Hand, db);
+    let islands: Vec<ObjectId> = (0..6)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Blue))
+        .collect();
+
+    let mut runner = scenario.build();
+    {
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+        // The fixtures on the battlefield entered on an earlier turn: a Minion
+        // remembers 3 life paid, a Faithful Watchdog its three counters.
+        for (_, object) in state.objects.iter_mut() {
+            if object.zone != Zone::Battlefield {
+                continue;
+            }
+            match object.name.as_str() {
+                MINION => object.chosen_attributes.push(ChosenAttribute::Number(3)),
+                "Faithful Watchdog" => {
+                    object
+                        .counters_mut(Reader::Outside)
+                        .insert(CounterType::Plus1Plus1, 3);
+                }
+                _ => {}
+            }
+        }
+        state.layers_dirty.mark_full();
+    }
+
+    if let Some((mystic, chosen)) = mystic {
+        runner.cast(mystic).target_object(chosen).resolve();
+        assert_eq!(
+            runner.state().objects[&mystic].zone,
+            Zone::Graveyard,
+            "reach guard: Mystic Reflection resolved before combat"
+        );
+    }
+    for (vehicle, name) in attacker_ids.iter().zip(attackers) {
+        if *name != COPTER {
+            continue;
+        }
+        for creature_ids in [vec![], vec![crewer]] {
+            runner
+                .act(GameAction::CrewVehicle {
+                    vehicle_id: *vehicle,
+                    creature_ids,
+                })
+                .expect("crew the Copter with Grizzly Bears");
+        }
+        runner.advance_until_stack_empty();
+        assert!(
+            is_creature(&runner, *vehicle),
+            "reach guard: the crewed Copter is a creature"
+        );
+    }
+
+    let attacks: Vec<_> = attacker_ids
+        .iter()
+        .map(|attacker| (*attacker, AttackTarget::Player(P0)))
+        .collect();
+    reach_caster_priority_in_declare_blockers(&mut runner, &attacks);
+    MirrorMatchBoard {
+        runner,
+        mirror,
+        islands,
+        attackers: attacker_ids,
+    }
+}
+
+fn is_creature(runner: &GameRunner, id: ObjectId) -> bool {
+    runner.state().objects[&id]
+        .card_types
+        .core_types
+        .contains(&CoreType::Creature)
+}
+
+/// The Minion copy whose "pay any amount of life" is being asked of P0.
+fn expect_minion_payment(runner: &GameRunner, context: &str) -> ObjectId {
+    match runner.state().waiting_for {
+        WaitingFor::PayAmountChoice {
+            player, source_id, ..
+        } => {
+            assert_eq!(player, P0, "{context}: the copy's controller pays");
+            source_id
+        }
+        ref other => panic!("{context}: expected a copied entry payment, got {other:?}"),
+    }
+}
+
+fn pay_for_minion(runner: &mut GameRunner) -> Vec<GameEvent> {
+    runner
+        .act(GameAction::SubmitPayAmount {
+            amount: MINION_PAYMENT,
+        })
+        .expect("answer the copied entry payment")
+        .events
+}
+
+/// Answer every remaining copied payment, and every CR 616.1 order with its first
+/// candidate, until Mirror Match has finished. Returns how many payments were made.
+fn settle_minion_payments(runner: &mut GameRunner, context: &str) -> usize {
+    let mut payments = 0;
+    for _ in 0..64 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::PayAmountChoice { .. } => {
+                expect_minion_payment(runner, context);
+                pay_for_minion(runner);
+                payments += 1;
+            }
+            WaitingFor::ReplacementChoice {
+                kind: ReplacementChoiceKind::Order,
+                ..
+            } => {
+                runner
+                    .act(GameAction::ChooseReplacement { index: 0 })
+                    .expect("order the replacements");
+            }
+            WaitingFor::Priority { .. }
+                if runner.state().stack.is_empty()
+                    && runner.state().resolution_stack.is_empty() =>
+            {
+                return payments;
+            }
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("{context}: unexpected prompt while settling: {other:?}"),
+        }
+    }
+    panic!("{context}: Mirror Match did not settle");
+}
+
+/// CR 509.3c + CR 509.3d: the entering blocker's attacker "becomes blocked", published by the
+/// action that completed the entry.
+fn assert_became_blocked_by(
+    events: &[GameEvent],
+    attacker: ObjectId,
+    blocker: ObjectId,
+    context: &str,
+) {
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(
+                event,
+                GameEvent::AttackerBecameBlocked { attacker: got, .. } if *got == attacker
+            ))
+            .count(),
+        1,
+        "{context}: the attacker becomes blocked exactly once"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(
+                event,
+                GameEvent::AttackerBecameBlockedByFilteredBlocker { attacker: got, blocker: by }
+                    if *got == attacker && *by == blocker
+            ))
+            .count(),
+        1,
+        "{context}: the attacker becomes blocked by this creature exactly once"
+    );
+}
+
+/// "Exile those tokens at end of combat": `tokens` is the whole produced set, each
+/// survives until the delayed trigger, and that trigger puts each one into exile.
+/// The zone is read from the turn's zone-change record, because a token in exile
+/// ceases to exist at the next state-based check (CR 111.7).
+fn assert_whole_batch_is_exiled_at_end_of_combat(
+    runner: &mut GameRunner,
+    tokens: &[ObjectId],
+    context: &str,
+) {
+    assert_sorted_sets_equal(
+        &has_token_controlled_by(runner, P0),
+        tokens,
+        &format!("{context}: the produced set is on the battlefield"),
+    );
+    let exiled = advance_to_postcombat_main_collecting_exile(runner);
+    assert_sorted_sets_equal(
+        &exiled,
+        tokens,
+        &format!("{context}: the delayed trigger exiles the whole produced set"),
+    );
+    for token in tokens {
+        let moves: Vec<_> = runner
+            .state()
+            .zone_changes_this_turn
+            .iter()
+            .filter(|record| {
+                record.object_id == *token && record.from_zone == Some(Zone::Battlefield)
+            })
+            .map(|record| record.to_zone)
+            .collect();
+        assert_eq!(
+            moves,
+            vec![Zone::Exile],
+            "{context}: token {token:?} left the battlefield once, for exile"
+        );
+        assert!(
+            !runner.state().battlefield.contains(token),
+            "{context}: token {token:?} is gone from the battlefield"
+        );
+    }
+}
+
+/// CR 614.12a + CR 509.3d + CR 509.4: a copy of Minion of the Wastes asks for its
+/// "As this creature enters, pay any amount of life" before it enters. The block is
+/// established when the answered copy enters, not before, and exactly once.
+#[test]
+fn mirror_match_copied_entry_payment_keeps_the_entering_block() {
+    let context = "one Minion";
+    let mut board = mirror_match_board(&[MINION], &[], None);
+    let runner = &mut board.runner;
+    let minion = board.attackers[0];
+    activate_islands_and_cast_mirror_match(runner, board.mirror, &board.islands);
+
+    let copy = expect_minion_payment(runner, context);
+    assert!(
+        has_token_controlled_by(runner, P0).is_empty(),
+        "{context}: the copy has not entered while its payment is unanswered"
+    );
+    assert!(
+        blockers_of(runner, minion).is_empty(),
+        "{context}: nothing blocks before the copy enters"
+    );
+
+    let events = pay_for_minion(runner);
+    assert_became_blocked_by(&events, minion, copy, context);
+    settle_without_replacement_prompt(runner, context);
+    assert_blocking(runner, copy, minion, context);
+    let object = &runner.state().objects[&copy];
+    assert_eq!(object.name, MINION);
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(5), Some(5)),
+        "{context}: the copy remembers its own payment"
+    );
+    assert_whole_batch_is_exiled_at_end_of_combat(runner, &[copy], context);
+}
+
+/// CR 616.1 + CR 122.6a + CR 509.4: a copy of Faithful Watchdog under Hardened Scales
+/// and Branching Evolution pauses for the order of the two counter replacements. The
+/// block is established once the answered copy has entered.
+#[test]
+fn mirror_match_counter_order_pause_keeps_the_entering_block() {
+    let context = "Watchdog counters";
+    let mut board = mirror_match_board(
+        &["Faithful Watchdog"],
+        &["Hardened Scales", "Branching Evolution"],
+        None,
+    );
+    let runner = &mut board.runner;
+    let watchdog = board.attackers[0];
+    activate_islands_and_cast_mirror_match(runner, board.mirror, &board.islands);
+
+    match &runner.state().waiting_for {
+        WaitingFor::ReplacementChoice {
+            candidates, kind, ..
+        } => {
+            assert_eq!(*kind, ReplacementChoiceKind::Order);
+            assert_eq!(candidates.len(), 2, "{context}: both replacements compete");
+        }
+        other => panic!("{context}: expected the counter order prompt, got {other:?}"),
+    }
+    assert!(
+        blockers_of(runner, watchdog).is_empty(),
+        "{context}: nothing blocks before the copy has entered"
+    );
+
+    let events = runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("order the counter replacements")
+        .events;
+    settle_without_replacement_prompt(runner, context);
+    let copy = only_token_controlled_by(runner, P0, context);
+    assert_became_blocked_by(&events, watchdog, copy, context);
+    assert_blocking(runner, copy, watchdog, context);
+    assert_whole_batch_is_exiled_at_end_of_combat(runner, &[copy], context);
+}
+
+/// CR 608.2c + CR 614.12a: Mirror Match's copies are one batch. When the Minion copy
+/// parks, the ordinary copy and the delayed exile wait in the same batch, whichever
+/// of the two attackers comes first.
+#[test]
+fn mirror_match_minion_and_ordinary_copy_share_one_batch_in_either_order() {
+    for names in [[MINION, ATTACKER_NAME], [ATTACKER_NAME, MINION]] {
+        let context = format!("{names:?}");
+        let mut board = mirror_match_board(&names, &[], None);
+        let runner = &mut board.runner;
+        activate_islands_and_cast_mirror_match(runner, board.mirror, &board.islands);
+
+        expect_minion_payment(runner, &context);
+        assert!(
+            token_ids_with_name(runner, P0, MINION).is_empty(),
+            "{context}: the Minion copy has not entered yet"
+        );
+        assert_eq!(
+            token_ids_with_name(runner, P0, ATTACKER_NAME).len(),
+            usize::from(names[0] == ATTACKER_NAME),
+            "{context}: a later copy waits for the parked one"
+        );
+
+        assert_eq!(settle_minion_payments(runner, &context), 1);
+        let mut copies = Vec::new();
+        for (attacker, name) in board.attackers.iter().zip(names) {
+            let copy = only_token_name(runner, P0, name, &context);
+            assert_blocking(runner, copy, *attacker, &context);
+            copies.push(copy);
+        }
+        assert_eq!(
+            runner.state().last_created_token_ids,
+            copies,
+            "{context}: \"those tokens\" names the whole batch in creation order"
+        );
+        assert_whole_batch_is_exiled_at_end_of_combat(runner, &copies, &context);
+    }
+}
+
+/// CR 614.12a + CR 603.7a: two Minion copies park one after the other. The second is
+/// not asked for before the first has entered, each blocks its own attacker, and the
+/// end-of-combat trigger exiles both.
+#[test]
+fn mirror_match_two_parked_minion_copies_keep_one_batch_through_exile() {
+    let context = "two Minions";
+    let mut board = mirror_match_board(&[MINION, MINION], &[], None);
+    let runner = &mut board.runner;
+    let [first, second] = board.attackers[..] else {
+        panic!("two attackers");
+    };
+    activate_islands_and_cast_mirror_match(runner, board.mirror, &board.islands);
+
+    let first_copy = expect_minion_payment(runner, context);
+    assert!(
+        has_token_controlled_by(runner, P0).is_empty(),
+        "{context}: neither copy has entered while the first payment is open"
+    );
+    let events = pay_for_minion(runner);
+    assert_became_blocked_by(&events, first, first_copy, context);
+
+    let second_copy = expect_minion_payment(runner, context);
+    assert_ne!(
+        first_copy, second_copy,
+        "{context}: each copy pays for itself"
+    );
+    assert_blocking(runner, first_copy, first, context);
+    assert!(
+        blockers_of(runner, second).is_empty(),
+        "{context}: the second attacker is unblocked while its copy is parked"
+    );
+    let events = pay_for_minion(runner);
+    assert_became_blocked_by(&events, second, second_copy, context);
+    settle_without_replacement_prompt(runner, context);
+
+    assert_blocking(runner, first_copy, first, context);
+    assert_blocking(runner, second_copy, second, context);
+    assert_whole_batch_is_exiled_at_end_of_combat(runner, &[first_copy, second_copy], context);
+}
+
+/// CR 614.12a + CR 614.1a + CR 509.4: replacements that add tokens to an event whose
+/// copies also park. Chatterfang adds one Squirrel for each Minion copy, Parallel
+/// Lives a second Minion copy for each attacker, and every one of them blocks the
+/// attacker its batch copies.
+#[test]
+fn mirror_match_parked_copies_with_token_adding_replacements_keep_every_block() {
+    for (permanent, payments, minions) in [(CHATTERFANG, 2, 1), ("Parallel Lives", 4, 2)] {
+        let context = format!("two Minions with {permanent}");
+        let mut board = mirror_match_board(&[MINION, MINION], &[permanent, ELDRAZI_MONUMENT], None);
+        let runner = &mut board.runner;
+        activate_islands_and_cast_mirror_match(runner, board.mirror, &board.islands);
+        assert_eq!(settle_minion_payments(runner, &context), payments);
+
+        let tokens = has_token_controlled_by(runner, P0);
+        assert_eq!(tokens.len(), 4, "{context}: got {tokens:?}");
+        for attacker in &board.attackers {
+            let blockers = blockers_of(runner, *attacker);
+            assert_eq!(blockers.len(), 2, "{context}: two tokens block each Minion");
+            assert_eq!(
+                blockers
+                    .iter()
+                    .filter(|id| runner.state().objects[id].name == MINION)
+                    .count(),
+                minions,
+                "{context}: the added token belongs to this attacker's batch"
+            );
+            for blocker in blockers {
+                assert_eq!(blocking_attackers_of(runner, blocker), vec![*attacker]);
+            }
+        }
+        assert_whole_batch_is_exiled_at_end_of_combat(runner, &tokens, &context);
+    }
+}
+
+/// CR 614.6 + CR 614.12 + CR 509.4: Mystic Reflection changes what the copies enter
+/// as, not what they block. Both copies enter in one event, so both are changed, and
+/// a rewritten copy that then asks for its own "as enters" payment (Minion of the
+/// Wastes) keeps the block across that pause too.
+#[test]
+fn mirror_match_mystic_reflection_copies_keep_the_entering_block() {
+    for (chosen, payments) in [(DREADMAW, 0), (MINION, 2)] {
+        let context = format!("Mystic Reflection on {chosen}");
+        let mut board =
+            mirror_match_board(&[ATTACKER_NAME, SECOND_ATTACKER_NAME], &[], Some(chosen));
+        let runner = &mut board.runner;
+        activate_islands_and_cast_mirror_match(runner, board.mirror, &board.islands);
+        assert_eq!(
+            settle_minion_payments(runner, &context),
+            payments,
+            "{context}"
+        );
+
+        let copies = token_ids_with_name(runner, P0, chosen);
+        assert_eq!(copies.len(), 2, "{context}: both entrants are changed");
+        let mut blockers = Vec::new();
+        for attacker in &board.attackers {
+            let [blocker] = blockers_of(runner, *attacker)[..] else {
+                panic!("{context}: exactly one copy blocks each attacker");
+            };
+            assert_blocking(runner, blocker, *attacker, &context);
+            blockers.push(blocker);
+        }
+        assert_sorted_sets_equal(&blockers, &copies, &context);
+        assert_whole_batch_is_exiled_at_end_of_combat(runner, &copies, &context);
+    }
+}
+
+/// CR 707.2 + CR 506.3a + CR 509.4 + CR 614.5: the copy of a crewed Smuggler's Copter
+/// is not a creature, so it does not block, but every creature token the replacements
+/// add does, and the whole produced set is exiled. Two Chatterfangs make three
+/// Squirrels: the second adds one for the copy and one for the first's Squirrel.
+/// Mystic Reflection changes each Squirrel, a creature, and not the Vehicle.
+#[test]
+fn mirror_match_crewed_copter_added_creatures_block_and_the_whole_set_is_exiled() {
+    for (chatterfangs, mystic_choice, added_name) in [
+        (1, None, "Squirrel"),
+        (2, None, "Squirrel"),
+        (1, Some(DREADMAW), DREADMAW),
+        (2, Some(DREADMAW), DREADMAW),
+    ] {
+        let context = format!("Copter, {chatterfangs} Chatterfang(s), Mystic {mystic_choice:?}");
+        // Eldrazi Monument keeps every added creature alive through combat damage.
+        // Mirror Gallery ("The \"legend rule\" doesn't apply.") keeps both Chatterfangs.
+        let mut permanents = vec![ELDRAZI_MONUMENT, "Mirror Gallery"];
+        permanents.extend(std::iter::repeat_n(CHATTERFANG, chatterfangs));
+        let mut board = mirror_match_board(&[COPTER], &permanents, mystic_choice);
+        let runner = &mut board.runner;
+        let copter = board.attackers[0];
+        activate_islands_and_cast_mirror_match(runner, board.mirror, &board.islands);
+        assert_eq!(settle_minion_payments(runner, &context), 0);
+
+        let copy = only_token_name(runner, P0, COPTER, &context);
+        assert!(
+            !is_creature(runner, copy),
+            "{context}: the crewed state is not copied"
+        );
+        assert_not_blocking(runner, copy, &context);
+
+        let added = token_ids_with_name(runner, P0, added_name);
+        assert_eq!(added.len(), (1 << chatterfangs) - 1, "{context}");
+        assert_sorted_sets_equal(
+            &blockers_of(runner, copter),
+            &added,
+            &format!("{context}: every added creature blocks the Copter"),
+        );
+        for blocker in &added {
+            assert_eq!(blocking_attackers_of(runner, *blocker), vec![copter]);
+        }
+        assert_attacker_blocked(runner, copter, &context);
+
+        let mut produced = added;
+        produced.push(copy);
+        assert_whole_batch_is_exiled_at_end_of_combat(runner, &produced, &context);
+    }
+}
+
+/// CR 509.4 + CR 614.6: Queen Allenal's added Soldier blocks the attacker its
+/// controller chooses. When an opponent's Mystic Reflection makes that Soldier enter
+/// as a Colossal Dreadmaw, the choice still exists and is still P0's, not Mystic
+/// Reflection's controller's.
+#[test]
+fn mirror_match_mystic_reflection_keeps_the_added_tokens_blocking_choice_with_its_controller() {
+    let context = "Queen Allenal and an opponent's Mystic Reflection";
+    let mut board = mirror_match_board(
+        &[ATTACKER_NAME, SECOND_ATTACKER_NAME],
+        &[QUEEN_ALLENAL],
+        Some(DREADMAW),
+    );
+    let runner = &mut board.runner;
+    let [first, second] = board.attackers[..] else {
+        panic!("two attackers");
+    };
+    activate_islands_and_cast_mirror_match(runner, board.mirror, &board.islands);
+
+    let (added, valid_attackers) = expect_blocking_attacker_choice(runner, context);
+    assert_sorted_sets_equal(&valid_attackers, &[first, second], context);
+    answer_blocking_attacker_choice(runner, second, context);
+    settle_mirror_match_after_blocking_answers(runner, context);
+
+    let tokens = token_ids_with_name(runner, P0, DREADMAW);
+    assert_eq!(tokens.len(), 3, "{context}: all three entrants are changed");
+    assert_eq!(blocking_attackers_of(runner, added), vec![second]);
+    assert_eq!(blockers_of(runner, first).len(), 1, "{context}");
+    assert_eq!(blockers_of(runner, second).len(), 2, "{context}");
+    assert_whole_batch_is_exiled_at_end_of_combat(runner, &tokens, context);
+}
+
+/// Rewrite a serialized `CreateToken` batch (primary or appended) into the
+/// exact shape 0.152.0 wrote after Mystic Reflection replaced `copy`: no
+/// blocking intent on `copy`, `copy.controller` set to Mystic Reflection's
+/// controller, and `copy.source_id` set to the floating replacement's source.
+fn rewrite_batch_copy_to_0_152_mystic_reflection_shape(
+    batch: &mut serde_json::Value,
+    replacement_controller: PlayerId,
+    replacement_source: ObjectId,
+    context: &str,
+) {
+    let spec_controller = batch["spec"]["controller"].clone();
+    let spec_source_id = batch["spec"]["source_id"].clone();
+    let spec_has_pin = batch["spec"]["blocking_attacker"].is_number();
+    let spec_has_open_choice = batch["spec"]
+        .get("blocking_choice")
+        .and_then(|v| v.as_str())
+        == Some("ControllerChooses");
+    assert!(
+        spec_has_pin ^ spec_has_open_choice,
+        "{context}: reach guard: batch spec must hold either a pin or ControllerChooses"
+    );
+
+    let copy = batch["copy"]
+        .as_object_mut()
+        .expect("rewritten batch carries a copy payload object");
+    assert_eq!(
+        copy.get("controller"),
+        Some(&spec_controller),
+        "{context}: reach guard: current writer sets copy.controller to spec.controller"
+    );
+    assert_eq!(
+        copy.get("source_id"),
+        Some(&spec_source_id),
+        "{context}: reach guard: current writer sets copy.source_id to spec.source_id"
+    );
+    copy.insert(
+        "controller".to_string(),
+        serde_json::json!(replacement_controller),
+    );
+    copy.insert(
+        "source_id".to_string(),
+        serde_json::json!(replacement_source),
+    );
+    if spec_has_pin {
+        assert!(
+            copy.remove("blocking_attacker").is_some(),
+            "{context}: reach guard: stripping copy.blocking_attacker simulates 0.152.0"
+        );
+    } else {
+        assert!(
+            copy.remove("blocking_choice").is_some(),
+            "{context}: reach guard: stripping copy.blocking_choice simulates 0.152.0"
+        );
+    }
+}
+
+/// CR 509.4 + CR 614.6 + CR 616.1c: a save written in 0.152.0 while a later
+/// replacement prompt (Authority of the Consuls + Archelos tapped/untapped
+/// ordering) is open after Mystic Reflection applied carries the creating
+/// instruction's blocking pin, controller, and source on `spec`, while `copy`
+/// lacks the block and names Mystic Reflection's controller and replacement
+/// source. Restoring that save through `PersistedGameState` (trusted envelope
+/// or raw legacy JSON) and answering the prompt must still put the Faithful
+/// Watchdog token onto the battlefield blocking the attacker, attributed to
+/// Mirror Match, and exile it at end of combat.
+#[test]
+fn mirror_match_restored_0_152_mystic_reflection_replacement_prompt_keeps_the_block() {
+    let db = shared_card_db().expect("integration card fixture must load");
+
+    for use_trusted_envelope in [true, false] {
+        let context = if use_trusted_envelope {
+            "0.152.0 trusted save at Authority + Archelos prompt after Mystic Reflection"
+        } else {
+            "0.152.0 raw save at Authority + Archelos prompt after Mystic Reflection"
+        };
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let attacker = scenario.add_real_card(P1, ATTACKER_NAME, Zone::Battlefield, db);
+        let chosen = scenario.add_real_card(P1, "Faithful Watchdog", Zone::Battlefield, db);
+        scenario.add_real_card(P1, "Authority of the Consuls", Zone::Battlefield, db);
+        scenario.add_real_card(P1, "Archelos, Lagoon Mystic", Zone::Battlefield, db);
+        let mystic = scenario.add_real_card(P1, MYSTIC_REFLECTION, Zone::Hand, db);
+        scenario.with_mana_pool(
+            P1,
+            (0..6)
+                .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let mirror = scenario.add_real_card(P0, MIRROR_MATCH, Zone::Hand, db);
+        let islands: Vec<ObjectId> = (0..6)
+            .map(|_| scenario.add_basic_land(P0, ManaColor::Blue))
+            .collect();
+
+        let mut runner = scenario.build();
+        {
+            let state = runner.state_mut();
+            state.active_player = P1;
+            state.priority_player = P1;
+            state.waiting_for = WaitingFor::Priority { player: P1 };
+        }
+        runner.cast(mystic).target_object(chosen).resolve();
+        assert_eq!(
+            runner.state().objects[&mystic].zone,
+            Zone::Graveyard,
+            "{context}: reach guard: Mystic Reflection resolved before combat"
+        );
+        reach_caster_priority_in_declare_blockers(
+            &mut runner,
+            &[(attacker, AttackTarget::Player(P0))],
+        );
+        activate_islands_and_cast_mirror_match(&mut runner, mirror, &islands);
+
+        // Reach guard: Mystic Reflection already applied (CR 616.1c), leaving a
+        // single-batch CreateToken event parked at the tapped/untapped ordering prompt.
+        let WaitingFor::ReplacementChoice {
+            player,
+            candidate_count,
+            kind,
+            ..
+        } = runner.state().waiting_for
+        else {
+            panic!(
+                "{context}: expected ReplacementChoice for Authority + Archelos, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(player, P0, "{context}: affected token controller orders");
+        assert_eq!(
+            candidate_count, 2,
+            "{context}: Authority and Archelos compete"
+        );
+        assert_eq!(kind, ReplacementChoiceKind::Order, "{context}");
+        let pending = runner
+            .state()
+            .pending_replacement
+            .as_ref()
+            .expect("parked replacement exists");
+        assert!(
+            matches!(
+                &pending.proposed,
+                ProposedEvent::CreateToken {
+                    copy: Some(_),
+                    appended,
+                    ..
+                } if appended.is_empty()
+            ),
+            "{context}: expected single-batch copy CreateToken, got {:?}",
+            pending.proposed
+        );
+
+        // Rewrite the serialized save into 0.152.0's shape: block on `spec`,
+        // absent on `copy`, and `copy` carrying Mystic Reflection's controller
+        // (P1) and floating-shield replacement source (ObjectId(0)).
+        let mut saved = if use_trusted_envelope {
+            serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+                .expect("trusted save serializes")
+        } else {
+            serde_json::to_value(runner.state()).expect("raw save serializes")
+        };
+        let create_token = if use_trusted_envelope {
+            &mut saved["state"]["pending_replacement"]["proposed"]["CreateToken"]
+        } else {
+            &mut saved["pending_replacement"]["proposed"]["CreateToken"]
+        };
+        rewrite_batch_copy_to_0_152_mystic_reflection_shape(create_token, P1, ObjectId(0), context);
+
+        let restored: PersistedGameState =
+            serde_json::from_value(saved).expect("0.152.0 save decodes");
+        let mut runner = GameRunner::from_state(
+            restored
+                .into_game_state()
+                .expect("0.152.0 save passes checked restore"),
+        );
+
+        let answer = runner
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .expect("answer the tapped/untapped replacement ordering");
+        let mut created_sources = Vec::new();
+        for event in &answer.events {
+            if let GameEvent::TokenCreated {
+                object_id,
+                source_id,
+                ..
+            } = event
+            {
+                created_sources.push((*object_id, *source_id));
+            }
+        }
+        // Settle Authority of the Consuls's ETB life-gain trigger and return to P0 priority.
+        for _ in 0..32 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("pass priority to resolve Authority trigger");
+                }
+                other => panic!("{context}: unexpected prompt after ordering answer: {other:?}"),
+            }
+        }
+
+        let copy = only_token_name(&runner, P0, "Faithful Watchdog", context);
+        assert_eq!(
+            created_sources,
+            vec![(copy, mirror)],
+            "{context}: restored copy attributes TokenCreated to Mirror Match, not Mystic Reflection"
+        );
+        assert_eq!(
+            blockers_of(&runner, attacker),
+            vec![copy],
+            "{context}: restored Mystic Reflection copy still blocks the attacker"
+        );
+        assert_eq!(
+            blocking_attackers_of(&runner, copy),
+            vec![attacker],
+            "{context}: blocker records the right attacker"
+        );
+        assert_attacker_blocked(&runner, attacker, context);
+        assert_whole_batch_is_exiled_at_end_of_combat(&mut runner, &[copy], context);
+    }
+}
+
+/// CR 509.4 + CR 614.6 + CR 616.1c: sibling open-choice case (`ControllerChooses`)
+/// on a restored 0.152.0 save with Queen Allenal, two attackers, Mystic Reflection,
+/// Authority of the Consuls, and Archelos. In 0.152.0, every rewritten `copy`
+/// lacked blocking intent and carried Mystic Reflection's controller (P1) and
+/// floating-shield source (`ObjectId(0)`). Restoring that save (trusted envelope
+/// or raw legacy JSON) and answering the tapped/untapped ordering still prompts
+/// P0 to choose which attacker the added Faithful Watchdog blocks and attributes
+/// each created token to its creating source.
+#[test]
+fn mirror_match_restored_0_152_mystic_reflection_open_blocking_choice_still_prompts() {
+    let db = shared_card_db().expect("integration card fixture must load");
+
+    for use_trusted_envelope in [true, false] {
+        let context = if use_trusted_envelope {
+            "0.152.0 trusted save with Queen Allenal open blocking choice after Mystic Reflection"
+        } else {
+            "0.152.0 raw save with Queen Allenal open blocking choice after Mystic Reflection"
+        };
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let first = scenario.add_real_card(P1, ATTACKER_NAME, Zone::Battlefield, db);
+        let second = scenario.add_real_card(P1, SECOND_ATTACKER_NAME, Zone::Battlefield, db);
+        let chosen = scenario.add_real_card(P1, "Faithful Watchdog", Zone::Battlefield, db);
+        let queen_allenal = scenario.add_real_card(P0, QUEEN_ALLENAL, Zone::Battlefield, db);
+        scenario.add_real_card(P1, "Authority of the Consuls", Zone::Battlefield, db);
+        scenario.add_real_card(P1, "Archelos, Lagoon Mystic", Zone::Battlefield, db);
+        let mystic = scenario.add_real_card(P1, MYSTIC_REFLECTION, Zone::Hand, db);
+        scenario.with_mana_pool(
+            P1,
+            (0..6)
+                .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let mirror = scenario.add_real_card(P0, MIRROR_MATCH, Zone::Hand, db);
+        let islands: Vec<ObjectId> = (0..6)
+            .map(|_| scenario.add_basic_land(P0, ManaColor::Blue))
+            .collect();
+
+        let mut runner = scenario.build();
+        {
+            let state = runner.state_mut();
+            state.active_player = P1;
+            state.priority_player = P1;
+            state.waiting_for = WaitingFor::Priority { player: P1 };
+        }
+        runner.cast(mystic).target_object(chosen).resolve();
+        reach_caster_priority_in_declare_blockers(
+            &mut runner,
+            &[
+                (first, AttackTarget::Player(P0)),
+                (second, AttackTarget::Player(P0)),
+            ],
+        );
+        activate_islands_and_cast_mirror_match(&mut runner, mirror, &islands);
+
+        let WaitingFor::ReplacementChoice {
+            player,
+            candidate_count,
+            ..
+        } = runner.state().waiting_for
+        else {
+            panic!(
+                "{context}: expected ReplacementChoice for Authority + Archelos, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(player, P0, "{context}");
+        assert_eq!(candidate_count, 2, "{context}");
+
+        let mut saved = if use_trusted_envelope {
+            serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+                .expect("trusted save serializes")
+        } else {
+            serde_json::to_value(runner.state()).expect("raw save serializes")
+        };
+        let create_token = if use_trusted_envelope {
+            &mut saved["state"]["pending_replacement"]["proposed"]["CreateToken"]
+        } else {
+            &mut saved["pending_replacement"]["proposed"]["CreateToken"]
+        };
+        rewrite_batch_copy_to_0_152_mystic_reflection_shape(create_token, P1, ObjectId(0), context);
+        let appended = create_token["appended"]
+            .as_array_mut()
+            .expect("appended batches array");
+        assert_eq!(
+            appended.len(),
+            2,
+            "{context}: reach guard: second attacker batch plus Queen Allenal's added batch"
+        );
+        let mut saw_second_pin = false;
+        let mut saw_open_choice = false;
+        for batch in appended {
+            if batch["spec"]["blocking_attacker"].is_number() {
+                saw_second_pin = true;
+            } else if batch["spec"]
+                .get("blocking_choice")
+                .and_then(|v| v.as_str())
+                == Some("ControllerChooses")
+            {
+                saw_open_choice = true;
+            }
+            rewrite_batch_copy_to_0_152_mystic_reflection_shape(batch, P1, ObjectId(0), context);
+        }
+        assert!(
+            saw_second_pin && saw_open_choice,
+            "{context}: reach guard: found both the second attacker pin and Queen Allenal's ControllerChooses batch"
+        );
+
+        let restored: PersistedGameState =
+            serde_json::from_value(saved).expect("0.152.0 save decodes");
+        let mut runner = GameRunner::from_state(
+            restored
+                .into_game_state()
+                .expect("0.152.0 save passes checked restore"),
+        );
+
+        // Answer Authority + Archelos ordering prompts and P0's open
+        // blocking-attacker choice for the added token.
+        let mut chose_blocker: Option<ObjectId> = None;
+        let mut created_sources: Vec<(ObjectId, ObjectId)> = Vec::new();
+        for _ in 0..32 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::ReplacementChoice { player, .. } => {
+                    assert_eq!(player, P0, "{context}");
+                    let res = runner
+                        .act(GameAction::ChooseReplacement { index: 0 })
+                        .expect("answer tapped/untapped ordering");
+                    for event in &res.events {
+                        if let GameEvent::TokenCreated {
+                            object_id,
+                            source_id,
+                            ..
+                        } = event
+                        {
+                            created_sources.push((*object_id, *source_id));
+                        }
+                    }
+                }
+                WaitingFor::EntryBlockingAttackerChoice { .. } => {
+                    let (added, valid_attackers) =
+                        expect_blocking_attacker_choice(&runner, context);
+                    assert_sorted_sets_equal(&valid_attackers, &[first, second], context);
+                    let res = runner
+                        .act(GameAction::ChooseTarget {
+                            target: Some(TargetRef::Object(second)),
+                        })
+                        .expect("answer open blocking attacker choice");
+                    for event in &res.events {
+                        if let GameEvent::TokenCreated {
+                            object_id,
+                            source_id,
+                            ..
+                        } = event
+                        {
+                            created_sources.push((*object_id, *source_id));
+                        }
+                    }
+                    chose_blocker = Some(added);
+                }
+                WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("resolve triggers");
+                }
+                other => panic!("{context}: unexpected prompt {other:?}"),
+            }
+        }
+
+        let added = chose_blocker.expect("restored ControllerChooses batch still prompts P0");
+        let tokens = token_ids_with_name(&runner, P0, "Faithful Watchdog");
+        assert_eq!(
+            tokens.len(),
+            3,
+            "{context}: all three entrants are Faithful Watchdogs"
+        );
+        let added_source = created_sources
+            .iter()
+            .find_map(|(id, src)| (*id == added).then_some(*src));
+        assert_eq!(
+            added_source,
+            Some(queen_allenal),
+            "{context}: added token attributes TokenCreated to Queen Allenal"
+        );
+        for &tok in &tokens {
+            if tok != added {
+                let src = created_sources
+                    .iter()
+                    .find_map(|(id, src)| (*id == tok).then_some(*src));
+                assert_eq!(
+                    src,
+                    Some(mirror),
+                    "{context}: Mirror Match copy attributes TokenCreated to Mirror Match"
+                );
+            }
+        }
+        assert_eq!(blocking_attackers_of(&runner, added), vec![second]);
+        assert_eq!(blockers_of(&runner, first).len(), 1, "{context}");
+        assert_eq!(blockers_of(&runner, second).len(), 2, "{context}");
+        assert_whole_batch_is_exiled_at_end_of_combat(&mut runner, &tokens, context);
+    }
 }

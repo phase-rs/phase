@@ -332,6 +332,7 @@ mod tests {
                 abilities: vec![AbilityDefinition::new(
                     AbilityKind::Spell,
                     Effect::Token {
+                        attack_requirement: None,
                         enters_blocking: None,
                         name: "Goblin".to_string(),
                         count: QuantityExpr::Fixed { value: 2 },

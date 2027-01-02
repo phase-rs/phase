@@ -15,6 +15,7 @@
 //! chapter-IV `CounterAdded` trigger on the stack → sacrifice choice →
 //! multi-zone `SearchChoice` → single battlefield arrival for the picked card.
 
+use engine::game::effects::search_library::is_zone_choice;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
@@ -181,6 +182,12 @@ fn resolve_chapter_iv_choices(
                         cards: vec![search_pick],
                     })
                     .expect("search pick resolves the put-step continuation");
+            }
+            // CR 608.2d: branch 0 searches every listed zone.
+            zones @ WaitingFor::ChooseOneOfBranch { .. } if is_zone_choice(zones) => {
+                runner
+                    .act(GameAction::ChooseBranch { index: 0 })
+                    .expect("zone choice accepted");
             }
             WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
             WaitingFor::Priority { .. } => pass_priority_while_legal(runner),

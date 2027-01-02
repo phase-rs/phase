@@ -357,7 +357,7 @@ fn wire_round_trip_is_a_fixpoint() {
                     .expect_err("the captured Dellian triggers must be refused");
                 assert_eq!(
                     error.to_string(),
-                    "incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
+                    "RESTORE_INCOMPATIBLE_GRAVEYARD_TRIGGER_LIMIT: incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
                 );
                 checked_dellian = true;
                 engine::types::game_state::dellian_loop_test_scenario()["gameState"].take()

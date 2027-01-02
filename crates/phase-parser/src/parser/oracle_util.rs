@@ -9,8 +9,8 @@ use super::oracle_nom::primitives as nom_primitives;
 use super::oracle_nom::quantity as nom_quantity;
 use super::oracle_quantity::{parse_cda_quantity, parse_cda_quantity_with_context};
 use crate::types::ability::{
-    Comparator, ControllerRef, FilterProp, ObjectScope, QuantityExpr, QuantityRef, RoundingMode,
-    TargetFilter,
+    Comparator, ControllerRef, FilterProp, ObjectScope, PlayerFilter, QuantityExpr, QuantityRef,
+    RoundingMode, TargetFilter,
 };
 use crate::types::card_type::{
     fixed_noncreature_subtypes, noncreature_subtype_set, CoreType, SubtypeSet,
@@ -34,6 +34,17 @@ pub use crate::types::text_grammar::{parse_subtype, OUTLAW_SUBTYPES};
 pub(super) fn not_owned_by(controller: ControllerRef) -> FilterProp {
     FilterProp::Not {
         prop: Box::new(FilterProp::Owned { controller }),
+    }
+}
+
+/// CR 109.5 + CR 102.2 + CR 102.3: "you don't control" — controlled by anyone
+/// other than the ability's controller, teammates included, which is not the
+/// same set as "an opponent controls" in a team game.
+pub(super) fn not_controlled_by() -> FilterProp {
+    FilterProp::Not {
+        prop: Box::new(FilterProp::ControllerMatches {
+            player: Box::new(PlayerFilter::Controller),
+        }),
     }
 }
 
@@ -533,7 +544,7 @@ pub fn parse_number(text: &str) -> Option<(u32, &str)> {
 pub fn parse_count_expr(
     text: &str,
 ) -> Result<Option<(QuantityExpr, &str)>, nom_quantity::InvalidWhereXPlayerPopulation> {
-    let parsed = parse_count_expr_prefix(text)?;
+    let parsed = parse_count_expr_prefix(text, AdjacentWhereX::Bind)?;
     if let Some((count, rest)) = &parsed {
         if !rest.is_empty()
             && count
@@ -553,8 +564,18 @@ pub fn parse_count_expr(
     Ok(parsed)
 }
 
+/// What the count grammar does with a definition right after X ("X, where X is its power").
+#[derive(Clone, Copy)]
+enum AdjacentWhereX {
+    /// Bind it here. There is no context, so "its" is the source.
+    Bind,
+    /// Leave it in the remainder for the count slot, which knows what "it" is (CR 608.2k).
+    Leave,
+}
+
 fn parse_count_expr_prefix(
     text: &str,
+    adjacent: AdjacentWhereX,
 ) -> Result<Option<(QuantityExpr, &str)>, nom_quantity::InvalidWhereXPlayerPopulation> {
     let text = text.trim_start();
     let lower = text.to_lowercase();
@@ -578,10 +599,10 @@ fn parse_count_expr_prefix(
     // Multiplicative count prefixes. Mirrors the `parse_cda_quantity` branch
     // but applies inside effect-count positions (put-counter count, draw count,
     // mill count, etc.) so every quantity-taking verb picks it up uniformly. The
-    // inner count recursively delegates back to `parse_count_expr`, so any
-    // supported number word or digit composes through the same types.
+    // inner count recurses through this function, so any supported number word or
+    // digit composes through the same types.
     if let Some((factor, rest)) = nom_on_lower(text, &lower, parse_count_multiplier) {
-        if let Some((inner, after)) = parse_count_expr(rest)? {
+        if let Some((inner, after)) = parse_count_expr_prefix(rest, adjacent)? {
             return Ok(Some((
                 QuantityExpr::Multiply {
                     factor,
@@ -659,7 +680,11 @@ fn parse_count_expr_prefix(
             // spell's mana value") rather than a paid cost. Without this, X
             // falls through to a bare `Variable` ref that always resolves to 0
             // outside an actually-paid-X cost — a silent no-op (issue #720).
-            if let Some(description) = strip_where_x_is_clause(rest_lower) {
+            let definition = match adjacent {
+                AdjacentWhereX::Bind => strip_where_x_is_clause(rest_lower),
+                AdjacentWhereX::Leave => None,
+            };
+            if let Some(description) = definition {
                 let binding = super::oracle_effect::lower::WhereXBinding::bare(Some(description));
                 let resolved = match binding.resolve_player_quantity(description) {
                     Some(bound) => Some(bound?),
@@ -783,7 +808,7 @@ fn parse_count_expr_prefix(
     ))
     .parse(rest)
     {
-        if let Some((inner, after_inner)) = parse_count_expr(after_op)? {
+        if let Some((inner, after_inner)) = parse_count_expr_prefix(after_op, adjacent)? {
             let inner_expr = if sign < 0 {
                 QuantityExpr::Multiply {
                     factor: -1,
@@ -1020,7 +1045,7 @@ fn parse_count_binder(input: &str) -> OracleResult<'_, CountBinder> {
 }
 
 /// The head of a count position ("a number of", a count word, or none) and the
-/// text after it.
+/// text after it. A "where X is" right after X stays in that text, for the slot to bind.
 pub(crate) fn parse_count_head(
     text: &str,
 ) -> Result<(CountHead, &str), nom_quantity::InvalidWhereXPlayerPopulation> {
@@ -1030,16 +1055,19 @@ pub(crate) fn parse_count_head(
     {
         return Ok((CountHead::Deferred, rest));
     }
-    Ok(match parse_count_expr(text)? {
-        Some((count, rest))
-            if count
-                .any_ref(&mut |r| matches!(r, QuantityRef::Variable { name } if name == "X")) =>
-        {
-            (CountHead::VariableX(count), rest)
-        }
-        Some((count, rest)) => (CountHead::Counted(count), rest),
-        None => (CountHead::Absent, text),
-    })
+    Ok(
+        match parse_count_expr_prefix(text, AdjacentWhereX::Leave)? {
+            Some((count, rest))
+                if count.any_ref(
+                    &mut |r| matches!(r, QuantityRef::Variable { name } if name == "X"),
+                ) =>
+            {
+                (CountHead::VariableX(count), rest)
+            }
+            Some((count, rest)) => (CountHead::Counted(count), rest),
+            None => (CountHead::Absent, text),
+        },
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -6788,6 +6816,28 @@ mod tests {
         );
         assert_eq!(composite.where_x, Some(power(ObjectScope::EventSource)));
 
+        // No noun ("scry X, where X is its power"): the slot binds X, not the count grammar.
+        // SYNTHETIC: no printed trigger about another object has these words. The nearest is
+        // Spider-Man Noir ("surveil X, where X is the number of counters on it").
+        let twice = |inner| QuantityExpr::Multiply {
+            factor: 2,
+            inner: Box::new(inner),
+        };
+        let event_power = power(ObjectScope::EventSource);
+        for (text, count) in [
+            ("X, where X is its power", event_power.clone()),
+            ("twice X, where X is its power", twice(event_power.clone())),
+        ] {
+            let slot = parse_count_slot(text, &mut event_subject()).unwrap();
+            assert_eq!((slot.count, slot.noun), (count, ""), "{text}");
+            assert_eq!(slot.where_x, Some(event_power.clone()), "{text}");
+        }
+        // The count grammar has no context, so there "its" is still the source.
+        assert_eq!(
+            parse_count_expr("twice X, where X is its power"),
+            Ok(Some((twice(power(ObjectScope::Source)), "")))
+        );
+
         // Paired controls: with the ability's own object as "it", or with no
         // context at all, the pronoun keeps reading the source.
         for (label, mut ctx) in [
@@ -6802,6 +6852,8 @@ mod tests {
         ] {
             let bare = parse_count_slot("X life, where X is its power", &mut ctx).unwrap();
             assert_eq!(bare.count, power(ObjectScope::Source), "{label}");
+            let no_noun = parse_count_slot("X, where X is its power", &mut ctx).unwrap();
+            assert_eq!(no_noun.count, power(ObjectScope::Source), "{label}");
             let composite =
                 parse_count_slot("X plus 1 life, where X is its power", &mut ctx).unwrap();
             assert_eq!(

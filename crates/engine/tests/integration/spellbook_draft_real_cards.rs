@@ -3017,7 +3017,7 @@ fn a_clone_of_an_older_merged_pile_uses_the_spellbook_of_the_card_under_it() {
             side: MergeSide::Top,
         })
         .unwrap();
-    // The stack is already empty, but the popped spell still needs settlement.
+    // CR 500.2: the merge settled the spell, so these passes end the main phase.
     runner.act(GameAction::PassPriority).unwrap();
     runner.act(GameAction::PassPriority).unwrap();
     assert!(settled(runner.state()));
@@ -3074,7 +3074,7 @@ fn an_older_merged_pile_keeps_the_list_of_an_activated_ability_under_it() {
             side: MergeSide::Top,
         })
         .unwrap();
-    // The stack is already empty, but the popped spell still needs settlement.
+    // CR 500.2: the merge settled the spell, so these passes end the main phase.
     runner.act(GameAction::PassPriority).unwrap();
     runner.act(GameAction::PassPriority).unwrap();
     assert!(settled(runner.state()));
@@ -3417,7 +3417,7 @@ fn sculpting_steel_legacy_spellbook_refuses_copied_draft_without_saved_face() {
             matches!(
                 &error,
                 PersistedRestoreError::RehydrationFailed(message)
-                    if message == "the spellbook of Key to the Archive can't be determined \
+                    if message == "RESTORE_INCOMPATIBLE_SPELLBOOK_LIST: the spellbook of Key to the Archive can't be determined \
                         from this older save, so the game can't be loaded"
             ),
             "{case}: {error}"

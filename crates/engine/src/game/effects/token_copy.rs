@@ -340,6 +340,7 @@ pub(crate) fn resolve_copy_token_specs(
         // CR 707.8a: read before `source.values` moves into the spec.
         let double_faced = copied_double_faces(state, &source);
         specs.push(CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: Default::default(),
             values: Box::new(source.values),
@@ -1968,6 +1969,7 @@ fn apply_copy_token_batch_on_board(
         );
     }
     let CopyTokenSpec {
+        required_attack,
         mut values,
         display,
         extra_keywords,
@@ -2085,6 +2087,7 @@ fn apply_copy_token_batch_on_board(
             let entry_timestamp = state.next_timestamp();
 
             let copy_spec = Box::new(CopyTokenSpec {
+                required_attack: required_attack.clone(),
                 values: values.clone(),
                 display: display.clone(),
                 extra_keywords: extra_keywords.clone(),
@@ -2122,6 +2125,7 @@ fn apply_copy_token_batch_on_board(
             state.liminal_entries.insert(
                 token_id,
                 LiminalEntry {
+                    required_attack: required_attack.clone(),
                     copy_settlement: None,
                     // CR 111.1: the projection this entry will create is a
                     // token, carried as the witness the `TokenEntry` seam acts
@@ -2222,6 +2226,7 @@ fn apply_copy_token_batch_on_board(
         let entry_timestamp = state.next_timestamp();
 
         let copy_spec = Box::new(CopyTokenSpec {
+            required_attack: required_attack.clone(),
             values: values.clone(),
             display: display.clone(),
             extra_keywords: extra_keywords.clone(),
@@ -2662,6 +2667,7 @@ pub(crate) enum CopyTokenApplyCompletion {
 }
 
 struct CopyTokenFinalization {
+    required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
     name: String,
     enters_attacking: bool,
     attack_destination: EntryAttackDestination,
@@ -2747,6 +2753,7 @@ fn finish_non_liminal_copy_token_entry(
     let blocking_choice = tail.copy.blocking_choice;
 
     let finalization = CopyTokenFinalization {
+        required_attack: copy_spec.required_attack.clone(),
         name: name.clone(),
         enters_attacking,
         attack_destination: attack_destination.clone(),
@@ -2833,6 +2840,7 @@ fn finish_non_liminal_copy_token_entry(
             });
         }
         post_actions.push(PendingCounterPostAction::FinalizeCopyTokenEntry {
+            required_attack: finalization.required_attack.clone(),
             object_id: token_id,
             name: name.clone(),
             enters_attacking,
@@ -2899,6 +2907,7 @@ fn finish_non_liminal_copy_token_entry(
     if finalization.blocking_choice == TokenBlockingChoice::Pinned {
         super::token::place_token_blocking(state, token_id, finalization.blocking_attacker, events);
     }
+    super::token::install_required_attack(state, token_id, finalization.required_attack.as_ref());
     super::token::push_committed_token_entry_events(state, token_id, name, source_id, events)
         .expect("token just created");
     sink.publish(state, token_id);
@@ -3186,6 +3195,7 @@ pub(crate) fn resume_copy_token_batch_remainder(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_remaining_token_modifications_after_counter_pause(
     state: &mut GameState,
+    required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
     token_id: ObjectId,
     name: String,
     enters_attacking: bool,
@@ -3200,6 +3210,7 @@ pub(crate) fn apply_remaining_token_modifications_after_counter_pause(
     events: &mut Vec<GameEvent>,
 ) -> bool {
     let finalization = CopyTokenFinalization {
+        required_attack,
         name: name.clone(),
         enters_attacking,
         attack_destination,
@@ -3235,6 +3246,7 @@ pub(crate) fn apply_remaining_token_modifications_after_counter_pause(
             });
         }
         post_actions.push(PendingCounterPostAction::FinalizeCopyTokenEntry {
+            required_attack: finalization.required_attack.clone(),
             object_id: token_id,
             name: name.clone(),
             enters_attacking: false,
@@ -3286,6 +3298,7 @@ pub(crate) fn apply_remaining_token_modifications_after_counter_pause(
     if blocking_choice == TokenBlockingChoice::Pinned {
         super::token::place_token_blocking(state, token_id, blocking_attacker, events);
     }
+    super::token::install_required_attack(state, token_id, finalization.required_attack.as_ref());
     super::token::push_committed_token_entry_events(state, token_id, name, source_id, events);
     super::token::record_last_created_copy_batch_token(state, token_id);
     true
@@ -3422,6 +3435,7 @@ fn apply_token_modifications(
                         finalization.source_id,
                         vec![
                             PendingCounterPostAction::ApplyCopyTokenModificationsAndFinalize {
+                                required_attack: finalization.required_attack.clone(),
                                 object_id: token_id,
                                 name: finalization.name.clone(),
                                 enters_attacking: finalization.enters_attacking,
@@ -3760,6 +3774,7 @@ fn copy_entry_probe_spec(copy: &CopyTokenSpec, all_creature_types: &[String]) ->
         copy.sacrifice_at.clone(),
         &copy.values,
     );
+    spec.required_attack = copy.required_attack.clone();
     if copy.additional_modifications.is_empty() && copy.extra_keywords.is_empty() {
         return spec;
     }
@@ -4099,6 +4114,7 @@ mod tests {
         let values =
             crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&source_id]);
         let copy = CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: Default::default(),
             values: Box::new(values),
@@ -4216,6 +4232,7 @@ mod tests {
         use crate::types::proposed_event::TokenAttackRequest;
 
         CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
@@ -5635,6 +5652,7 @@ mod tests {
         );
         let create_food = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Food".to_string(),
                 power: PtValue::Fixed(0),
@@ -8797,6 +8815,7 @@ mod tests {
             offered_batch: OfferedBatchCustody::Settled,
         });
         let copy = CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
@@ -9253,6 +9272,7 @@ mod tests {
             Zone::Battlefield,
         );
         crate::types::game_state::LiminalEntry {
+            required_attack: None,
             blocking_attacker: None,
             copy_settlement: None,
             object: crate::types::game_state::LiminalEntrant::Token(

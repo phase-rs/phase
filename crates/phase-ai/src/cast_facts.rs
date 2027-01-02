@@ -577,7 +577,11 @@ fn effect_requires_targets(effect: &Effect) -> bool {
         | Effect::Pump { target, .. }
         | Effect::Counter { target, .. }
         | Effect::GainControl { target, .. }
-        | Effect::PhaseOut { target }
+        // CR 115.10a + CR 702.26a: only Single-scope phase-out declares a target.
+        | Effect::PhaseOut {
+            scope: EffectScope::Single,
+            target,
+        }
         | Effect::Fight { target, .. }
         | Effect::Goad { target }
         | Effect::ChangeZone { target, .. }
@@ -1087,6 +1091,38 @@ mod tests {
             !effect_requires_targets(&mass),
             "mass Suspect{{All}} must not be target-requiring"
         );
+    }
+
+    // CR 115.10a + CR 702.26a: "all permanents you control phase out" declares
+    // no target, so mass PhaseOut neither requires nor exposes one; a Single
+    // targeted phase-out does. A Single phase-out with `TargetFilter::None`
+    // requires no target.
+    #[test]
+    fn mass_phase_out_is_not_target_requiring() {
+        let phase_out = |scope, target| Effect::PhaseOut { target, scope };
+        let creature = TargetFilter::Typed(TypedFilter::creature());
+        let single = phase_out(EffectScope::Single, creature.clone());
+        let mass = phase_out(EffectScope::All, creature);
+        assert!(
+            effect_requires_targets(&single),
+            "single-scope PhaseOut must be target-requiring"
+        );
+        assert!(
+            !effect_requires_targets(&mass),
+            "mass PhaseOut{{All}} must not be target-requiring"
+        );
+        assert!(
+            crate::policies::effect_classify::extract_target_filter(&single).is_some(),
+            "single-scope PhaseOut must expose its target"
+        );
+        assert!(
+            crate::policies::effect_classify::extract_target_filter(&mass).is_none(),
+            "mass PhaseOut{{All}} must expose no target"
+        );
+        assert!(!effect_requires_targets(&phase_out(
+            EffectScope::Single,
+            TargetFilter::None
+        )));
     }
 
     /// CR 601.2 + CR 118.9: every member of the cast family resolves to the card

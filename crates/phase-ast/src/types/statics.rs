@@ -5312,7 +5312,7 @@ where
                 .is_some_and(|fields| !fields.contains_key("subject"))
             {
                 return Err(serde::de::Error::custom(
-                    "Incompatible CantSearchLibrary definition: required field `subject` is missing",
+                    "RESTORE_INCOMPATIBLE_SEARCH_PROHIBITION: Incompatible CantSearchLibrary definition: required field `subject` is missing",
                 ));
             }
             if let Some(mode) = deserialize_legacy_modify_cost_object(&other) {

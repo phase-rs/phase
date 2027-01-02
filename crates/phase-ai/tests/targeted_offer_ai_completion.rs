@@ -11,13 +11,20 @@
 //!
 //! Oracle text verbatim from Scryfall `cards/named`.
 
-use engine::ai_support::legal_actions;
+use engine::ai_support::{
+    legal_actions, legal_actions_full, settling_spell_costs, witness_payment_continuation,
+    PaymentContinuationRoot,
+};
+use engine::database::CardDatabase;
 use engine::game::engine::apply_as_current_for_simulation;
-use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
-use engine::types::game_state::{CastOfferKind, CastPaymentMode, GameState, WaitingFor};
+use engine::types::game_state::{
+    CastOfferKind, CastPaymentMode, GameState, ManaChoice, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 use phase_ai::config::{create_config, AiConfig, AiDifficulty, Platform};
@@ -297,4 +304,198 @@ fn ai_declines_a_cancelled_miracle_offer() {
         decide(&state),
         GameAction::DecideOptionalEffect { accept: false }
     );
+}
+
+/// CR 601.2g-h: the spell's own cost prompt comes after its mana is spent. The AI's payment search
+/// follows it, so a cast that needs a Phyrexian or convoke choice first is still finished.
+/// Underworld Breach's escape exiles exactly three other cards, here from a graveyard large enough
+/// that listing the smaller selections first would crowd out every legal one.
+#[test]
+fn ai_finishes_an_escape_whose_exile_follows_a_mana_choice() {
+    let db = &CardDatabase::from_integration_fixture_cached().expect("integration card fixture");
+    for name in ["Gitaxian Probe", "Venerated Loxodon"] {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        sc.with_library_top(P0, &["Card A", "Card B", "Card C"]);
+        sc.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+        let spell = sc.add_real_card(P0, name, Zone::Graveyard, db);
+        let fuel = [(); 12].map(|_| sc.add_real_card(P0, "Island", Zone::Graveyard, db));
+        if name == "Gitaxian Probe" {
+            sc.add_basic_land(P0, ManaColor::Blue);
+        } else {
+            for _ in 0..2 {
+                sc.add_real_card(P0, "Memnite", Zone::Battlefield, db);
+            }
+            for _ in 0..3 {
+                sc.add_basic_land(P0, ManaColor::White);
+            }
+        }
+        let mut state = sc.build().state().clone();
+        let action = GameAction::CastSpell {
+            object_id: spell,
+            card_id: state.objects[&spell].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        };
+        assert!(legal_actions(&state).contains(&action), "{name}: offered");
+        apply_as_current_for_simulation(&mut state, action).expect("the offered cast announces");
+        let config = AiConfig::default();
+        let mut rng = SmallRng::seed_from_u64(42);
+        let mut prompts = Vec::new();
+        for _ in 0..MAX_DECISIONS {
+            if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+                break;
+            }
+            prompts.push(state.waiting_for.variant_name().to_string());
+            let chosen = choose_action(&state, P0, &config, &mut rng).expect("the AI decides");
+            assert_ne!(chosen, GameAction::CancelCast, "{name}: {prompts:?}");
+            apply_as_current_for_simulation(&mut state, chosen).expect("the AI's choice is legal");
+        }
+        assert_eq!(
+            prompts.last().map(String::as_str),
+            Some("PayCost"),
+            "{name}: {prompts:?}"
+        );
+        assert!(
+            prompts.len() > 1,
+            "{name}: reach: a mana choice came first: {prompts:?}"
+        );
+        assert!(
+            state.stack.iter().any(|entry| entry.id == spell),
+            "{name}: {prompts:?}"
+        );
+        let exiled = fuel
+            .iter()
+            .filter(|id| state.objects[*id].zone == Zone::Exile);
+        assert_eq!(exiled.count(), 3, "{name}");
+    }
+}
+
+fn announce_manual(sc: GameScenario, spell: ObjectId) -> GameRunner {
+    let mut r = sc.build();
+    r.act(GameAction::CastSpell {
+        object_id: spell,
+        card_id: r.state().objects[&spell].card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Manual,
+    })
+    .unwrap();
+    r
+}
+
+fn tap_land(r: &mut GameRunner, land: ObjectId) {
+    let (_, _, actions) = legal_actions_full(r.state());
+    let tap = actions[&land]
+        .iter()
+        .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+        .unwrap();
+    r.act(tap.clone()).unwrap();
+}
+
+fn ai_completes_payment(r: &mut GameRunner, spell: ObjectId, prompts: &[&str]) {
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+    witness_payment_continuation(r.state(), &GameAction::PassPriority)
+        .expect("payment search can finish this funded spell");
+    let pass = decide(r.state());
+    assert_eq!(pass, GameAction::PassPriority);
+    r.act(pass).unwrap();
+    for &prompt in prompts {
+        assert_eq!(r.waiting_for_kind(), prompt);
+        let root = PaymentContinuationRoot::Spell {
+            object_id: spell,
+            card_id: r.state().objects[&spell].card_id,
+            payer: P0,
+        };
+        assert!(
+            settling_spell_costs(r.state(), &root),
+            "{prompt} belongs to the prepaid spell"
+        );
+        let action = decide(r.state());
+        assert_ne!(action, GameAction::CancelCast);
+        r.act(action).unwrap();
+    }
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].id, spell);
+}
+
+#[test]
+fn ai_finishes_a_discard_paused_for_replacement() {
+    let db = &CardDatabase::from_integration_fixture_cached().unwrap();
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.add_real_card(P0, "Rest in Peace", Zone::Battlefield, db);
+    let spell = sc.add_real_card(P0, "Thrill of Possibility", Zone::Hand, db);
+    let colossus = sc.add_real_card(P0, "Darksteel Colossus", Zone::Hand, db);
+    let lands = [(); 2].map(|_| sc.add_real_card(P0, "Mountain", Zone::Battlefield, db));
+    let mut r = announce_manual(sc, spell);
+    for land in lands {
+        tap_land(&mut r, land);
+    }
+    // The only discard is forced. The AI chooses which replacement applies.
+    ai_completes_payment(&mut r, spell, &["ReplacementChoice"]);
+    assert!(matches!(
+        r.state().objects[&colossus].zone,
+        Zone::Exile | Zone::Library
+    ));
+}
+
+#[test]
+fn ai_finishes_a_sacrifice_paused_for_replacement() {
+    let db = &CardDatabase::from_integration_fixture_cached().unwrap();
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.add_real_card(P0, "Rest in Peace", Zone::Battlefield, db);
+    sc.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    for _ in 0..3 {
+        sc.add_real_card(P0, "Island", Zone::Graveyard, db);
+    }
+    let spell = sc.add_real_card(P0, "Village Rites", Zone::Graveyard, db);
+    let colossus = sc.add_real_card(P0, "Darksteel Colossus", Zone::Battlefield, db);
+    let swamp = sc.add_basic_land(P0, ManaColor::Black);
+    let mut r = announce_manual(sc, spell);
+    r.act(GameAction::SelectCards {
+        cards: vec![colossus],
+    })
+    .unwrap();
+    tap_land(&mut r, swamp);
+    ai_completes_payment(&mut r, spell, &["PayCost", "ReplacementChoice"]);
+}
+
+#[test]
+fn ai_finishes_an_escape_funded_by_sacrifice() {
+    let db = &CardDatabase::from_integration_fixture_cached().unwrap();
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let spell = sc.add_real_card(P0, "Village Rites", Zone::Graveyard, db);
+    let bears = sc.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let tender = sc.add_real_card(P0, "Molt Tender", Zone::Battlefield, db);
+    let fuel = [(); 3].map(|_| sc.add_real_card(P0, "Island", Zone::Graveyard, db));
+    let mut r = announce_manual(sc, spell);
+    r.act(GameAction::SelectCards { cards: vec![bears] })
+        .unwrap();
+    r.act(GameAction::ActivateAbility {
+        source_id: tender,
+        ability_index: 1,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    r.act(GameAction::SelectCards {
+        cards: vec![fuel[0]],
+    })
+    .unwrap();
+    r.act(GameAction::ChooseManaColor {
+        choice: ManaChoice::SingleColor(ManaType::Black),
+        count: 1,
+    })
+    .unwrap();
+    assert_eq!(r.state().objects[&fuel[0]].zone, Zone::Exile);
+    ai_completes_payment(&mut r, spell, &["PayCost"]);
+    for id in [bears, fuel[1], fuel[2]] {
+        assert_eq!(r.state().objects[&id].zone, Zone::Exile);
+    }
 }
