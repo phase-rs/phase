@@ -3843,6 +3843,10 @@ enum ReferentSurface {
     /// ("that spell was all colors", Jenson Carthalion, Druid Exile). Possession ("had") and
     /// event outcomes ("was kicked", "is countered this way") are not claimed.
     SpellCopula,
+    /// "its power|toughness|mana value is N or less|greater", claimed only where the caller
+    /// has proved that "its" names the trigger event's object
+    /// ([`parse_event_object_threshold`]; Emperor Apatzec Intli IV).
+    ItsFixedThreshold,
 }
 
 /// The noun of a demonstrative referent whose binding depends on the clause context.
@@ -4049,6 +4053,37 @@ fn parse_referent_predicate(
                     predicate: ReferentPredicate::Filter(filter),
                     noun: Some(ReferentNoun::Spell),
                 },
+            ))
+        }
+        ReferentSurface::ItsFixedThreshold => {
+            let (rest, filter) = preceded(
+                tag("its "),
+                alt((
+                    map(
+                        (
+                            parse_reflexive_pt_stat,
+                            preceded(tag("is "), parse_or_threshold),
+                        ),
+                        |(stat, (comparator, value))| {
+                            stat_threshold_filter(stat, comparator, QuantityExpr::Fixed { value })
+                        },
+                    ),
+                    map(
+                        preceded(tag("mana value is "), parse_mana_value_or_threshold),
+                        |(comparator, value)| {
+                            mana_value_filter(comparator, QuantityExpr::Fixed { value })
+                        },
+                    ),
+                )),
+            )
+            .parse(input)?;
+            Ok((
+                rest,
+                ReferentClause::filter(
+                    filter,
+                    ReferentPolarity::Affirmative,
+                    ReferentTense::Present,
+                ),
             ))
         }
         ReferentSurface::Supertype => {
@@ -4461,6 +4496,16 @@ fn parse_referent_noun_condition_text(
     Some((lower_referent_clause(clause, subject), route))
 }
 
+/// CR 608.2c + CR 608.2k: "its <stat> is N or ..." read of the object the trigger event
+/// names. The caller proves that no earlier instruction supplies a nearer object.
+pub(super) fn parse_event_object_threshold(head: &str) -> Option<AbilityCondition> {
+    let (_, clause) =
+        all_consuming(|input| parse_referent_predicate(input, ReferentSurface::ItsFixedThreshold))
+            .parse(head)
+            .ok()?;
+    Some(lower_referent_clause(clause, ObjectScope::EventSource))
+}
+
 /// CR 608.2c + CR 400.7: target-anaphoric reflexive object-property gate — the
 /// rider condition for the "removal/bounce/damage, then conditional bonus"
 /// class ("it was dealt damage this turn", "it had mana value 3 or less", "that
@@ -4699,7 +4744,7 @@ pub(super) fn strip_property_conditional(
 /// gates a chained sub-ability — e.g. Spikeshell Harrier's
 /// "if that opponent's speed is greater than each other player's speed, ...".
 ///
-/// Mirrors the #333 `parse_subject_property_superlative_comparison` grammar but
+/// Mirrors the #333 `parse_subject_property_inequality_form` grammar but
 /// emits an `AbilityCondition::QuantityCheck` for a chained sub-ability rather
 /// than a `StaticCondition`. The LHS reads the parent object target's
 /// controller's property; the RHS aggregates that property over every OTHER
@@ -5886,6 +5931,8 @@ fn find_trailing_condition_start(text: &str) -> Option<usize> {
 /// conditions ("its power is", "it has", ...) and reflexive cost/choice
 /// predicates ("able", "you do", "possible") have no `AbilityCondition` form;
 /// such a post-effect `if` must hoist to `TriggerDefinition.condition` instead.
+/// Exception: a trigger's post-effect "its power/toughness is" is not hoisted; the
+/// recognizers ahead of this list own it.
 const NON_REHOMEABLE_CONDITION_PREFIXES: &[&str] = &[
     "able",
     "you do",
@@ -6161,6 +6208,21 @@ pub(super) fn strip_routed_suffix_conditional(
     // (threshold forms are owned upstream by strip_property_conditional).
     if let Some(cond) = parse_source_pt_comparison_condition_text(condition_text) {
         return (general(cond), text[..if_pos].trim().to_string());
+    }
+    // CR 603.5 + CR 608.2h: a trailing "if its power is greater than each other
+    // creature's power" (Selvala, Heart of the Wilds) is checked on resolution.
+    // "its" is the event object only if the instruction declares no target.
+    if ctx.in_trigger {
+        if let Ok((_, comparison)) =
+            all_consuming(nom_condition::parse_subject_property_inequality_form)
+                .parse(condition_text)
+        {
+            if !effect_has_declared_target(&text[..if_pos], ctx) {
+                if let Some(cond) = static_condition_to_ability_condition(&comparison, ctx) {
+                    return (general(cond), text[..if_pos].trim().to_string());
+                }
+            }
+        }
     }
     // CR 208.1 + CR 608.2c: trailing "…on that creature if its power is less
     // than ~'s power" (Shelinda, Yevon Acolyte) compares the trigger's event
@@ -10694,6 +10756,22 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
         }
     }
 
+    // CR 603.2 + CR 608.2c: "it has the greatest power or is tied for greatest power among
+    // creatures on the battlefield" (Strength-Testing Hammer) tests the object the trigger
+    // event names, unless an earlier instruction declared a nearer one.
+    if ctx.in_trigger && ctx.chain_declared_object_target.is_none() {
+        if let Ok((_, filter)) =
+            all_consuming(nom_condition::parse_it_has_tied_superlative_filter).parse(lower.as_str())
+        {
+            return Some(referent_condition(
+                filter,
+                ReferentTense::Present,
+                ObjectScope::EventSource,
+                None,
+            ));
+        }
+    }
+
     let (rest, condition) = parse_inner_condition(&lower).ok()?;
     if !rest.trim().is_empty() {
         return None;
@@ -12749,6 +12827,73 @@ mod tests {
             assert!(
                 !is_bare_reflexive_outcome_gate(condition),
                 "excluded: {condition:?}"
+            );
+        }
+    }
+
+    /// The declined text is synthetic (nearest printed card: The Hippodrome): no
+    /// printed trigger pairs a declared target with this comparison.
+    #[test]
+    fn each_other_comparison_suffix_requires_no_declared_target() {
+        let comparison = "if its power is greater than each other creature's power";
+        let mut trigger = ParseContext {
+            in_trigger: true,
+            ..Default::default()
+        };
+        // Selvala, Heart of the Wilds.
+        let (guard, instruction) = strip_suffix_conditional(
+            &format!("its controller may draw a card {comparison}"),
+            &mut trigger,
+        );
+        assert!(matches!(guard, Some(AbilityCondition::Or { .. })));
+        assert_eq!(instruction, "its controller may draw a card");
+
+        let targeted = format!("destroy target creature {comparison}");
+        assert_eq!(
+            strip_suffix_conditional(&targeted, &mut trigger),
+            (None, targeted)
+        );
+    }
+
+    /// Strength-Testing Hammer's gate. The declined contexts are synthetic (nearest printed
+    /// card: Wretched Banquet, a spell that reads its target through another path).
+    #[test]
+    fn tied_superlative_reads_the_event_object_of_a_trigger() {
+        let text = "it has the greatest power or is tied for greatest power among creatures on the battlefield";
+        let creatures = TypedFilter::creature().properties(vec![FilterProp::InZone {
+            zone: Zone::Battlefield,
+        }]);
+        let mut greatest = creatures.clone();
+        greatest.properties.push(
+            crate::parser::oracle_target::superlative_property_filter_prop(
+                AggregateFunction::Max,
+                ObjectProperty::Power,
+                TargetFilter::Typed(creatures),
+            ),
+        );
+        let trigger = ParseContext {
+            in_trigger: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            try_nom_condition_as_ability_condition(text, &mut trigger.clone()),
+            Some(AbilityCondition::TargetMatchesFilter {
+                filter: TargetFilter::Typed(greatest),
+                use_lki: false,
+                subject_slot: None,
+                subject: ObjectScope::EventSource,
+            })
+        );
+        for mut declined in [
+            ParseContext::default(),
+            ParseContext {
+                chain_declared_object_target: Some(TargetFilter::Typed(TypedFilter::creature())),
+                ..trigger
+            },
+        ] {
+            assert_eq!(
+                try_nom_condition_as_ability_condition(text, &mut declined),
+                None
             );
         }
     }
@@ -22119,6 +22264,16 @@ mod referent_owner_tests {
             "that spell was all colors",
             ReferentSurface::SpellCopula,
         ),
+        (
+            "Emperor Apatzec Intli IV",
+            "its toughness is 4 or greater",
+            ReferentSurface::ItsFixedThreshold,
+        ),
+        (
+            "Emperor Apatzec Intli IV",
+            "its mana value is 4 or greater",
+            ReferentSurface::ItsFixedThreshold,
+        ),
     ];
 
     fn owner_condition(text: &str, surface: ReferentSurface) -> Option<AbilityCondition> {
@@ -22158,7 +22313,8 @@ mod referent_owner_tests {
                 | ReferentSurface::PastNounQuality
                 | ReferentSurface::ItsStat
                 | ReferentSurface::NounManaValue
-                | ReferentSurface::SpellCopula => continue,
+                | ReferentSurface::SpellCopula
+                | ReferentSurface::ItsFixedThreshold => continue,
             };
             assert_eq!(entry, Some(expected), "{card}: router entry for {clause:?}");
         }

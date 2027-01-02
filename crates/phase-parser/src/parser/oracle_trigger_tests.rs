@@ -6237,6 +6237,64 @@ fn parse_wave_of_rats_dies_dealt_combat_damage_intervening_if() {
     );
 }
 
+/// SHAPE — CR 603.4: the battlefield count belongs to the trigger itself.
+#[test]
+fn leading_battlefield_counts_bind_to_the_trigger() {
+    for (name, text, kind, threshold, other) in [
+        ("Impending Disaster", "At the beginning of your upkeep, if there are seven or more lands on the battlefield, sacrifice this enchantment and destroy all lands.", TypeFilter::Land, 7, false),
+        ("Planar Collapse", "At the beginning of your upkeep, if there are four or more creatures on the battlefield, sacrifice this enchantment and destroy all creatures. They can't be regenerated.", TypeFilter::Creature, 4, false),
+        ("Portcullis", "Whenever a creature enters, if there are two or more other creatures on the battlefield, exile that creature. Return that card to the battlefield under its owner's control when this artifact leaves the battlefield.", TypeFilter::Creature, 2, true),
+    ] {
+        let def = parse_trigger_line(text, name);
+        let Some(TriggerCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref { qty: QuantityRef::ObjectCount { filter: TargetFilter::Typed(filter) } },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value },
+        }) = &def.condition else {
+            panic!("{name}: expected a battlefield count, got {:?}", def.condition);
+        };
+        assert_eq!(*value, threshold);
+        assert_eq!(filter.type_filters, vec![kind]);
+        assert_eq!(filter.controller, None);
+        assert!(filter.properties.contains(&FilterProp::InZone { zone: Zone::Battlefield }));
+        assert_eq!(filter.properties.contains(&FilterProp::OtherThanTriggerObject), other);
+        if !other {
+            let sacrifice = def.execute.as_deref().expect("sacrifice");
+            assert!(matches!(*sacrifice.effect, Effect::Sacrifice { .. }));
+            assert!(sacrifice.condition.is_none());
+            let sweep = sacrifice.sub_ability.as_deref().expect("sweep");
+            assert!(sweep.condition.is_none());
+            assert!(matches!(*sweep.effect, Effect::DestroyAll { cant_regenerate, .. } if cant_regenerate == (name == "Planar Collapse")));
+        }
+    }
+}
+
+/// SHAPE — CR 603.4: only a leading, complete clause can supply this intervening condition.
+#[test]
+fn leading_battlefield_count_respects_clause_boundaries() {
+    let (rest, condition) = parse_intervening_condition_clause(
+        "there are seven or more lands on the battlefield, sacrifice this enchantment and destroy all lands.",
+    ).unwrap();
+    assert_eq!(rest, ", sacrifice this enchantment and destroy all lands.");
+    assert!(matches!(
+        static_condition_to_trigger_condition(&condition),
+        Some(TriggerCondition::QuantityComparison {
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 7 },
+            ..
+        })
+    ));
+
+    // Synthetic boundary probes derived from Impending Disaster.
+    for text in [
+        "if there are seven or more lands on the battlefield extra, sacrifice this enchantment and destroy all lands.",
+        "draw a card. if there are seven or more lands on the battlefield, sacrifice this enchantment and destroy all lands.",
+    ] {
+        assert!(matches!(try_extract_intervening(&TextPair::new(text, text), text, text,
+            "if ", PostEffectPolicy::DeferIfRehomeable, true, |c| c), InterveningExtraction::Absent));
+    }
+}
+
 /// CR 603.4 + CR 107.1: Shadowborn Demon — the hoisted intervening-"if"
 /// gate ("if there are fewer than six creature cards in your graveyard")
 /// must lift to a strict-inequality `QuantityComparison` on the controller's
@@ -39854,27 +39912,38 @@ fn trigger_become_copy_without_this_ability_clause_emits_no_retain() {
     }
 }
 
-/// CR 208.1 + CR 603.4 + CR 109.3: Selvala, Heart of the Wilds — the ETB
+/// CR 208.1 + CR 603.5 + CR 608.2h: Selvala, Heart of the Wilds — the ETB
 /// trigger fires unconditionally for every other creature, but the "may
 /// draw a card" effect is gated on the triggering creature's power being
 /// strictly greater than the max power of every other creature.
-/// Regression for the silently-dropped intervening-if condition (#333).
+/// Regression for the silently-dropped condition (#333).
 #[test]
-fn trigger_intervening_if_selvala_power_greater_than_each_other() {
+fn trigger_post_effect_if_selvala_power_greater_than_each_other() {
     let def = parse_trigger_line(
             "Whenever another creature enters, its controller may draw a card if its power is greater than each other creature's power.",
             "Selvala, Heart of the Wilds",
         );
-    let Some(TriggerCondition::QuantityComparison {
+    // CR 603.4: an "if" that trails the effect does not gate the trigger.
+    assert!(def.condition.is_none(), "got {:?}", def.condition);
+    let execute = def.execute.expect("Selvala trigger must have an execute");
+    let Some(AbilityCondition::Or { conditions }) = &execute.condition else {
+        panic!("expected Or, got {:?}", execute.condition);
+    };
+    // No other creature, or the comparison.
+    let [AbilityCondition::QuantityCheck {
+        lhs:
+            QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCount { filter: counted },
+            },
+        comparator: Comparator::EQ,
+        rhs: QuantityExpr::Fixed { value: 0 },
+    }, AbilityCondition::QuantityCheck {
         lhs,
         comparator,
         rhs,
-    }) = &def.condition
+    }] = conditions.as_slice()
     else {
-        panic!(
-            "expected QuantityComparison intervening-if, got {:?}",
-            def.condition
-        );
+        panic!("expected two QuantityChecks, got {conditions:?}");
     };
     // LHS: the triggering creature's power.
     assert_eq!(*comparator, Comparator::GT);
@@ -39902,6 +39971,7 @@ fn trigger_intervening_if_selvala_power_greater_than_each_other() {
     let CardTypeSetSource::Objects { filter } = aggregate.source() else {
         panic!("expected object source, got {:?}", aggregate.source());
     };
+    assert_eq!(filter, counted);
     let TargetFilter::Typed(tf) = filter else {
         panic!("expected Typed creature filter, got {filter:?}");
     };
@@ -39911,16 +39981,182 @@ fn trigger_intervening_if_selvala_power_greater_than_each_other() {
         "expected OtherThanTriggerObject in aggregate filter, got {:?}",
         tf.properties
     );
-    // CR 603.4: the source-referential condition is non-re-homeable, so it
-    // hoists to the trigger-level condition — it must NOT also re-home onto
-    // the clause-level `execute.condition`.
-    let execute = def.execute.expect("Selvala trigger must have an execute");
-    assert!(
-        execute.condition.is_none(),
-        "a hoisted non-re-homeable `if` must not also re-home onto the \
-             clause-level condition, got {:?}",
-        execute.condition,
+}
+
+/// SHAPE, CR 603.4 + CR 608.2h: a post-effect "its power is N or ..." gates the
+/// instruction, not the trigger. The runtime tests are in
+/// `nested_entry_trigger_event`.
+#[test]
+fn trigger_post_effect_its_power_threshold_gates_the_instruction() {
+    for (card, text, comparator, value) in [
+        (
+            "Witch-Maw Nephilim",
+            "Whenever this creature attacks, it gains trample until end of turn if its power is 10 or greater.",
+            Comparator::GE,
+            10,
+        ),
+        (
+            "The Hippodrome",
+            "Whenever chaos ensues, you may destroy target creature if its power is 0 or less.",
+            Comparator::LE,
+            0,
+        ),
+        (
+            "Emperor Apatzec Intli IV",
+            "Whenever another creature you control enters, that creature perpetually gains haste if its power is 4 or greater. If its toughness is 4 or greater, you gain 4 life. If its mana value is 4 or greater, seek a creature card.",
+            Comparator::GE,
+            4,
+        ),
+    ] {
+        let def = parse_trigger_line(text, card);
+        assert!(def.condition.is_none(), "{card}: {:?}", def.condition);
+        let execute = def.execute.unwrap();
+        assert!(!matches!(*execute.effect, Effect::Unimplemented { .. }), "{card}");
+        assert_eq!(
+            execute.condition,
+            Some(AbilityCondition::TargetMatchesFilter {
+                filter: TargetFilter::Typed(TypedFilter::default().properties(vec![
+                    FilterProp::PtComparison {
+                        stat: PtStat::Power,
+                        scope: PtValueScope::Current,
+                        comparator,
+                        value: QuantityExpr::Fixed { value },
+                    }
+                ])),
+                use_lki: false,
+                subject_slot: None,
+                subject: ObjectScope::Target,
+            }),
+            "{card}"
+        );
+    }
+}
+
+/// SHAPE, CR 608.2c: "it" in the last sentence names the attacking creature. The runtime
+/// tests are in `nested_entry_trigger_event`.
+#[test]
+fn trigger_strength_testing_hammer_ranks_the_attacker_among_creatures() {
+    let def = parse_trigger_line(
+        "Whenever equipped creature attacks, roll a six-sided die. That creature gets +X/+0 until end of turn, where X is the result. Then if it has the greatest power or is tied for greatest power among creatures on the battlefield, draw a card.",
+        "Strength-Testing Hammer",
     );
+    let roll = def.execute.unwrap();
+    assert!(matches!(*roll.effect, Effect::RollDie { sides: 6, .. }));
+    let pump = roll.sub_ability.unwrap();
+    assert!(matches!(
+        *pump.effect,
+        Effect::Pump {
+            target: TargetFilter::TriggeringSource,
+            ..
+        }
+    ));
+    let draw = pump.sub_ability.unwrap();
+    assert!(matches!(*draw.effect, Effect::Draw { .. }));
+    let creatures = TypedFilter::creature().properties(vec![FilterProp::InZone {
+        zone: Zone::Battlefield,
+    }]);
+    let mut greatest = creatures.clone();
+    greatest.properties.push(FilterProp::PtComparison {
+        stat: PtStat::Power,
+        scope: PtValueScope::Current,
+        comparator: Comparator::EQ,
+        value: QuantityExpr::Ref {
+            qty: QuantityRef::PropertyAggregate(
+                PropertyAggregate::new(
+                    AggregateFunction::Max,
+                    ObjectProperty::Power,
+                    CardTypeSetSource::Objects {
+                        filter: TargetFilter::Typed(creatures),
+                    },
+                )
+                .unwrap(),
+            ),
+        },
+    });
+    assert_eq!(
+        draw.condition,
+        Some(AbilityCondition::TargetMatchesFilter {
+            filter: TargetFilter::Typed(greatest),
+            use_lki: false,
+            subject_slot: None,
+            subject: ObjectScope::EventSource,
+        })
+    );
+}
+
+/// SHAPE, CR 608.2c + CR 608.2k: with no nearer object, "its" in a later sentence
+/// names the entrant. The runtime tests are in `nested_entry_trigger_event`.
+#[test]
+fn trigger_later_sentence_thresholds_read_the_event_object() {
+    let def = parse_trigger_line(
+        "Whenever another creature you control enters, that creature perpetually gains haste if its power is 4 or greater. If its toughness is 4 or greater, you gain 4 life. If its mana value is 4 or greater, seek a creature card.",
+        "Emperor Apatzec Intli IV",
+    );
+    let four = || QuantityExpr::Fixed { value: 4 };
+    let reads_entrant = |prop| {
+        Some(AbilityCondition::TargetMatchesFilter {
+            filter: TargetFilter::Typed(TypedFilter::default().properties(vec![prop])),
+            use_lki: false,
+            subject_slot: None,
+            subject: ObjectScope::EventSource,
+        })
+    };
+    let life = def.execute.unwrap().sub_ability.unwrap();
+    assert!(matches!(*life.effect, Effect::GainLife { .. }));
+    assert_eq!(
+        life.condition,
+        reads_entrant(FilterProp::PtComparison {
+            stat: PtStat::Toughness,
+            scope: PtValueScope::Current,
+            comparator: Comparator::GE,
+            value: four(),
+        })
+    );
+    let seek = life.sub_ability.unwrap();
+    assert!(matches!(*seek.effect, Effect::Seek { .. }));
+    assert_eq!(
+        seek.condition,
+        reads_entrant(FilterProp::Cmc {
+            comparator: Comparator::GE,
+            value: four(),
+        })
+    );
+
+    // "its" names the returned or revealed card.
+    let wyll = parse_trigger_line(
+        "When this creature specializes, you may sacrifice another creature or an artifact. When you do, return target creature card from your graveyard to the battlefield. It gains haste. If its mana value is 4 or greater, sacrifice it at the beginning of your next end step.",
+        "Wyll of the Celestial Pact",
+    );
+    let mut node = wyll.execute.unwrap();
+    while let Some(next) = node.sub_ability.take() {
+        node = next;
+    }
+    assert_eq!(
+        node.condition,
+        Some(AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::ObjectManaValue {
+                    scope: ObjectScope::Recipient,
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: four(),
+        })
+    );
+    let friendship = parse_trigger_line(
+        "Whenever a nontoken creature you control dies, reveal cards from the top of your library until you reveal a creature card. If its mana value is less than or equal to the number of lands you control, put it onto the battlefield. Otherwise, put it into your hand. Put the rest on the bottom of your library in a random order. This ability triggers only once each turn.",
+        "Part in Friendship",
+    )
+    .execute
+    .unwrap();
+    assert!(friendship.condition.is_none());
+    assert!(matches!(
+        *friendship.effect,
+        Effect::RevealUntil {
+            kept_destination_if: Some(_),
+            ..
+        }
+    ));
 }
 
 #[test]

@@ -47626,9 +47626,12 @@ fn printed_draw_exclusions_reach_the_intended_optional_node() {
                 assert_eq!(trigger["execute"]["effect"]["destination"], "Exile");
                 assert!(node["condition"].is_object());
             }
-            "Selvala, Heart of the Wilds" | "Sygg, River Cutthroat" => {
-                assert!(trigger["condition"].is_object())
+            // CR 603.4 + CR 603.5: an "if" after the effect is checked on resolution.
+            "Selvala, Heart of the Wilds" => {
+                assert!(trigger["condition"].is_null());
+                assert_eq!(node["condition"]["type"], "Or");
             }
+            "Sygg, River Cutthroat" => assert!(trigger["condition"].is_object()),
             _ => {}
         }
         assert!(!face.to_string().contains("printed_clause"), "{name}");

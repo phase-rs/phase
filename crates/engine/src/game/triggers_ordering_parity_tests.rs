@@ -168,11 +168,9 @@ const DOCUMENTED_OVER_PROMPT: &[&str] = &[
     // end-step ZoneChangeCountThisTurn read × self-Sacrifice — self-limiting.
     "chorale of the void",
     // Upkeep ObjectCount(Creature, Battlefield) >= 4 intervening-if × DestroyAll +
-    // self-Sacrifice (AST measured). The first copy's board sweep drives the census
-    // to 0, so the sibling's CR 603.4 re-check is false: it is removed from the stack,
-    // does nothing, and is NOT sacrificed. The write is monotone (the census only
-    // falls) and self-limiting, so identical siblings commute up to relabeling — either
-    // order sweeps the board and sacrifices exactly one of the two copies.
+    // self-Sacrifice (AST measured). The sibling fails its CR 603.4 recheck
+    // only if fewer than four creatures remain. Either order gives identical
+    // copies the same sequence of checks up to relabeling.
     "planar collapse",
     // Eye of Jace: Phase upkeep trigger, no intervening-if — Surveil 1, then
     // GraveyardSize GE 7-gated Sacrifice(SelfRef) + DamageEachPlayer(2) +
@@ -183,14 +181,9 @@ const DOCUMENTED_OVER_PROMPT: &[&str] = &[
     // order with identical information in either order. Identical siblings
     // commute up to relabeling (planar-collapse-style monotone argument).
     "eye of jace",
-    // Impending Disaster: Phase upkeep trigger — Sacrifice(SelfRef) gated on
-    // ObjectCount(Lands) GE 7, then DestroyAll lands as a DEPENDENT sub
-    // (sub_link None, AST measured: suppressed with a false gate, never an
-    // independent sibling). The first resolution sees the pre-resolution
-    // count; on 7+ it sacs itself and wipes the lands, leaving the sibling's
-    // re-read at 0 so it stays. Either order: exactly one copy sacs (up to
-    // relabeling) and the wipe happens iff 7+ lands were present — monotone
-    // census fall + self-limiting, the planar collapse argument verbatim.
+    // Both copies of Impending Disaster trigger at seven or more lands.
+    // The sibling fails its CR 603.4 recheck only if fewer than seven lands
+    // remain when it resolves.
     "impending disaster",
     // Mill membership write × ZoneCardCount(gy, Creature) self-transform threshold —
     // monotone graveyard growth.
