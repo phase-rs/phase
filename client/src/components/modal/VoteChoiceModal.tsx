@@ -2,8 +2,10 @@ import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { motion } from "framer-motion";
 
-import { ChoiceOverlay, ConfirmButton } from "./ChoiceOverlay.tsx";
+import { useGameStore } from "../../stores/gameStore.ts";
+import { CancelButton, ChoiceOverlay, ConfirmButton } from "./ChoiceOverlay.tsx";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
+import { getPlayerDisplayName } from "../../stores/multiplayerStore.ts";
 import type { WaitingFor } from "../../adapter/types.ts";
 
 type VoteChoice = Extract<WaitingFor, { type: "VoteChoice" }>;
@@ -13,13 +15,7 @@ type VoteChoice = Extract<WaitingFor, { type: "VoteChoice" }>;
  * per vote; this modal renders the canonical choice list using the original-case
  * `data.option_labels` for display.
  *
- * Two ballot shapes (selection is always by index, so same-named object
- * candidates are disambiguated):
- *   - Named vote (`data.candidate_objects` empty): dispatch
- *     `ChooseOption { choice }` with the canonical lowercase option word.
- *   - Object-pool vote (`data.candidate_objects` non-empty — Council's
- *     Judgment, Prime Minister's Cabinet Room): dispatch
- *     `SubmitVoteCandidate { candidate_index }`.
+ * Object and player ballots use candidate indices. Named ballots use option words.
  *
  * `data.actor` describes who submits the choice; `data.player` is the SUBJECT
  * being voted-for/labeled.
@@ -37,20 +33,28 @@ type VoteChoice = Extract<WaitingFor, { type: "VoteChoice" }>;
 export function VoteChoiceModal({ data }: { data: VoteChoice["data"] }) {
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
+  const decline = useGameStore((s) =>
+    s.legalActions.find((action) => action.type === "DecideOptionalEffect" && !action.data.accept),
+  );
   const [selected, setSelected] = useState<number | null>(null);
-  // Frontend renders engine-provided state. The Player struct does not yet
-  // carry a display name (would require lobby/persistence plumbing across
-  // engine + server), so we fall back to the 1-indexed seat ordinal here.
-  // Tracked as a follow-up; the engine-side `Player.name` field is the
-  // correct long-term home for this label.
-  const subjectName = t("voteChoice.subjectName", { number: data.player + 1 });
-  const isObjectVote = data.candidate_objects.length > 0;
+  const subjectName = getPlayerDisplayName(data.player, undefined, "seat");
+  const playerNames = (data.candidate_players ?? []).map((seat) =>
+    getPlayerDisplayName(seat, undefined, "seat"),
+  );
+  // Two players can share a name, such as two AI players of one difficulty.
+  const playerLabel = (index: number, seat: number) => {
+    const name = playerNames[index];
+    return playerNames.indexOf(name) === playerNames.lastIndexOf(name)
+      ? name
+      : `${name} · ${t("player.seat", { seat: seat + 1 })}`;
+  };
+  const isCandidateVote = data.candidate_objects.length > 0 || !!data.candidate_players?.length;
   // The engine names the candidates that can no longer be voted for.
   const isWithdrawn = (index: number) => data.withdrawn_candidates?.includes(index) ?? false;
 
   const handleConfirm = useCallback(() => {
     if (selected === null) return;
-    if (isObjectVote) {
+    if (isCandidateVote) {
       dispatch({ type: "SubmitVoteCandidate", data: { candidate_index: selected } });
     } else {
       const choice = data.options[selected];
@@ -59,7 +63,7 @@ export function VoteChoiceModal({ data }: { data: VoteChoice["data"] }) {
       }
     }
     setSelected(null);
-  }, [dispatch, selected, isObjectVote, data.options]);
+  }, [dispatch, selected, isCandidateVote, data.options]);
 
   const isLabelingMode = data.actor.type === "Delegated";
   const title = isLabelingMode ? t("voteChoice.titleLabel") : t("voteChoice.titleVote");
@@ -75,11 +79,27 @@ export function VoteChoiceModal({ data }: { data: VoteChoice["data"] }) {
       subtitle={subtitle}
       widthClassName="w-fit max-w-full"
       maxWidthClassName="max-w-3xl"
-      footer={<ConfirmButton onClick={handleConfirm} disabled={selected === null || isWithdrawn(selected)} />}
+      footer={
+        <>
+          {decline && (
+            <CancelButton
+              label={t("voteChoice.doneVoting")}
+              onClick={() => {
+                setSelected(null);
+                dispatch(decline);
+              }}
+            />
+          )}
+          <ConfirmButton onClick={handleConfirm} disabled={selected === null || isWithdrawn(selected)} />
+        </>
+      }
     >
       <div className="mx-auto mb-4 flex w-fit max-w-3xl flex-wrap items-center justify-center gap-3 sm:mb-6">
         {data.options.map((option, index) => {
-          const label = data.option_labels[index] ?? option;
+          const seat = data.candidate_players?.[index];
+          const label = seat === undefined
+            ? data.option_labels[index] ?? option
+            : playerLabel(index, seat);
           const tally = data.tallies[index] ?? 0;
           const isSelected = selected === index;
           return (

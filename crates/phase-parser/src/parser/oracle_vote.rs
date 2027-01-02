@@ -25,7 +25,7 @@ use crate::parser::oracle_nom::primitives::{
 };
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_while1};
-use nom::combinator::{map, opt, success, value};
+use nom::combinator::{all_consuming, map, opt, success, value};
 use nom::Parser;
 
 use crate::types::ability::{
@@ -87,14 +87,12 @@ pub(crate) fn parse_vote_block_ir(
         rest: i,
         choice_text,
         voter_scope,
-        visibility,
+        voting,
     } = parse_each_player_votes_clause(i)?;
-    // CR 701.38b: When the "choice list" is a target phrase (e.g. "a nonland
-    // permanent you don't control") rather than an "<a> or <b>" word list,
-    // `split_choices` fails — route to the object-pool vote path (Council's
-    // Judgment, Prime Minister's Cabinet Room).
-    let choices = match split_choices(choice_text) {
-        Some(choices) if choices.len() >= 2 => choices,
+    let visibility = voting.unwrap_or(VoteVisibility::Open);
+    // CR 701.38b: a single noun phrase names a player or object pool.
+    let (subject, choices) = match split_choices(choice_text) {
+        Some(choices) if choices.len() >= 2 => (VoteSubject::Named, choices),
         // Card-name / choice-name collision: a card named after its own vote
         // choices (Truth or Consequences → choices "truth or consequences")
         // has its choice list normalized to the self-reference `~`. Recover the
@@ -103,10 +101,29 @@ pub(crate) fn parse_vote_block_ir(
         _ if choice_text.trim() == "~" => {
             let recovered = recover_choices_from_body(i);
             if recovered.len() >= 2 {
-                recovered
+                (VoteSubject::Named, recovered)
             } else {
                 return None;
             }
+        }
+        // CR 701.38b + CR 701.38c: player ballots have no named outcomes.
+        // The entire remaining instruction is the post-vote continuation.
+        _ if all_consuming((
+            tag_no_case::<_, _, OracleError<'_>>("a "),
+            tag_no_case("player"),
+        ))
+        .parse(choice_text)
+        .is_ok() =>
+        {
+            if voting.is_none() || !voter_scope.is_vote() || i.is_empty() {
+                return None;
+            }
+            (
+                VoteSubject::Players {
+                    candidates: PlayerFilter::All,
+                },
+                Vec::new(),
+            )
         }
         _ => {
             return parse_object_vote_block(
@@ -331,7 +348,7 @@ pub(crate) fn parse_vote_block_ir(
         starting_with,
         voter_scope,
         tally_mode: VoteTally::PerVote,
-        subject: VoteSubject::Named,
+        subject,
         visibility,
     };
     // CR 701.38 + CR 608.2d: retain the ballot and its optional random setup
@@ -856,6 +873,7 @@ fn reads_suffix_result(producer: &Effect, reader: &Effect) -> bool {
             | QuantityRef::EnergyPaidOrLostThisTurn
             | QuantityRef::BendTypesThisTurn
             | QuantityRef::LifeGained { .. }
+            | QuantityRef::VotesReceived { .. }
             | QuantityRef::CardsDrawnThisTurn { .. }
             | QuantityRef::CardsDrawnLastTurn { .. }
             | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -1213,10 +1231,11 @@ fn parse_starting_with(input: &str) -> Option<(&str, ControllerRef)> {
 /// sentence, the raw choice-list text (split into named choices or routed to the
 /// object path by the caller), the voter scope, and the ballot visibility.
 struct ParsedVoteOpener<'a> {
+    /// None for a choice without vote wording (CR 701.38c).
+    voting: Option<VoteVisibility>,
     rest: &'a str,
     choice_text: &'a str,
     voter_scope: VoterScope,
-    visibility: VoteVisibility,
 }
 
 /// Parse the opener that precedes the vote choice list. Shapes:
@@ -1244,39 +1263,40 @@ struct ParsedVoteOpener<'a> {
 /// consumed here (mirroring the `"starting with you, "` handling) so the
 /// chain splitter does not bisect the opener.
 fn parse_each_player_votes_clause(input: &str) -> Option<ParsedVoteOpener<'_>> {
-    let res: nom::IResult<&str, (VoterScope, VoteVisibility), OracleError<'_>> = alt((
+    let res: nom::IResult<&str, (VoterScope, Option<VoteVisibility>), OracleError<'_>> = alt((
         value(
-            (VoterScope::AllPlayers, VoteVisibility::Secret),
+            (VoterScope::AllPlayers, Some(VoteVisibility::Secret)),
             tag_no_case("each player secretly votes for "),
         ),
         value(
-            (VoterScope::AllPlayers, VoteVisibility::Open),
+            (VoterScope::AllPlayers, Some(VoteVisibility::Open)),
             tag_no_case("each player votes for "),
         ),
         value(
-            (VoterScope::AllPlayers, VoteVisibility::Open),
+            (VoterScope::AllPlayers, Some(VoteVisibility::Open)),
             tag_no_case("each player may vote for "),
         ),
         value(
-            (VoterScope::EachOpponent, VoteVisibility::Open),
+            (VoterScope::EachOpponent, None),
             tag_no_case("each opponent chooses "),
         ),
         value(
-            (VoterScope::EachOpponent, VoteVisibility::Open),
+            (VoterScope::EachOpponent, None),
             tag_no_case("each opponent may choose "),
         ),
         value(
-            (VoterScope::AllPlayers, VoteVisibility::Open),
+            (VoterScope::AllPlayers, None),
             tag_no_case("each player chooses "),
         ),
         value(
-            (VoterScope::ControllerLabels, VoteVisibility::Open),
+            (VoterScope::ControllerLabels, None),
             tag_no_case("for each player, choose "),
         ),
     ))
     .parse(input);
-    let (rest, (voter_scope, visibility)) = res.ok()?;
+    let (rest, (voter_scope, voting)) = res.ok()?;
 
+    let visibility = voting.unwrap_or(VoteVisibility::Open);
     // Read the choice-list, then the caller splits it into named choices or
     // routes a target phrase to the object-pool vote path.
     //
@@ -1302,9 +1322,9 @@ fn parse_each_player_votes_clause(input: &str) -> Option<ParsedVoteOpener<'_>> {
     };
     Some(ParsedVoteOpener {
         rest: after,
+        voting,
         choice_text,
         voter_scope,
-        visibility,
     })
 }
 
@@ -1788,6 +1808,46 @@ pub(super) const FATEFUL_TEMPEST: &str =
 mod tests {
     use super::*;
     use crate::types::ability::{TargetFilter, TypedFilter};
+
+    #[test]
+    fn player_vote_keeps_scoped_draw_and_optional_zero_vote_tail() {
+        use crate::types::ability::{Comparator, PlayerScope};
+        let def = parse_vote_block("Each player secretly votes for a player, then those votes are revealed. Each player draws a card for each vote they received. Each player who received no votes may put a permanent card from their hand onto the battlefield.", AbilityKind::Database).unwrap();
+        assert!(matches!(
+            *def.effect,
+            Effect::Vote {
+                subject: VoteSubject::Players {
+                    candidates: PlayerFilter::All
+                },
+                visibility: VoteVisibility::Secret,
+                ..
+            }
+        ));
+        let draw = def.sub_ability.unwrap();
+        assert_eq!(draw.sub_link, SubAbilityLink::SequentialSibling);
+        assert_eq!(draw.player_scope, Some(PlayerFilter::All));
+        assert_eq!(
+            draw.effect.count_expr(),
+            Some(&QuantityExpr::Ref {
+                qty: QuantityRef::VotesReceived {
+                    player: PlayerScope::ScopedPlayer
+                }
+            })
+        );
+        let put = draw.sub_ability.unwrap();
+        assert!(put.optional);
+        assert!(
+            matches!(put.player_scope, Some(PlayerFilter::PlayerAttribute { attr, comparator: Comparator::EQ, value, .. })
+            if matches!(*attr, QuantityRef::VotesReceived { player: PlayerScope::ScopedPlayer }) && *value == QuantityExpr::Fixed { value: 0 })
+        );
+    }
+
+    #[test]
+    fn player_ballots_require_vote_wording_and_a_complete_candidate_phrase() {
+        for text in ["Each player chooses a player. Draw a card.", "Each player votes for a player or permanent. Draw a card.", "Each player secretly votes for another player, then those votes are revealed. Draw a card."] {
+            assert!(parse_vote_block(text, AbilityKind::Spell).is_none(), "{text}");
+        }
+    }
 
     fn votes(choice_index: u32) -> QuantityExpr {
         QuantityExpr::Ref {
@@ -3276,7 +3336,7 @@ mod tests {
              You draw cards.",
         )
         .expect("secret opener parses");
-        assert_eq!(opener.visibility, VoteVisibility::Secret);
+        assert_eq!(opener.voting, Some(VoteVisibility::Secret));
         assert_eq!(opener.choice_text, "truth or consequences");
         assert_eq!(opener.voter_scope, VoterScope::AllPlayers);
         assert_eq!(opener.rest, "You draw cards.");

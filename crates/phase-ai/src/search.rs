@@ -3183,22 +3183,23 @@ fn fallback_with_deadline(
             actor,
             controller,
             candidate_objects,
+            candidate_players,
             withdrawn_candidates,
             ..
         } => {
-            // CR 701.38b: object-pool votes (Council's Judgment, Prime
-            // Minister's Cabinet Room) submit a ballot by candidate index, not
-            // by option word — the engine's `handle_resolution_choice` rejects
-            // `ChooseOption` whenever `candidate_objects` is non-empty. The
-            // deadlock-safety fallback must mirror that shape, so vote for the
-            // first candidate object that can still be voted for rather than
-            // emitting an action the engine would reject.
-            if !candidate_objects.is_empty() {
-                return gate(
-                    (0..candidate_objects.len() as u32)
-                        .find(|index| !withdrawn_candidates.contains(index))
-                        .map(|candidate_index| GameAction::SubmitVoteCandidate { candidate_index }),
-                );
+            let count = engine::types::game_state::vote_candidate_count(
+                candidate_objects,
+                candidate_players,
+            );
+            if count > 0 {
+                // Prefer ourselves, then a seat other than the controller. Object ties keep list order.
+                return gate((0..count as u32)
+                    .filter(|index| !withdrawn_candidates.contains(index))
+                    .min_by_key(|&index| {
+                        let seat = candidate_players.get(index as usize);
+                        (seat != Some(player), seat == Some(controller))
+                    })
+                    .map(|candidate_index| GameAction::SubmitVoteCandidate { candidate_index }));
             }
             // The friend-or-foe heuristic only fires when the controller is
             // labeling other players (the delegated shape) — matching
@@ -18741,6 +18742,8 @@ mod tests {
             actor: engine::types::game_state::VoteActor::Delegated(controller),
             tally_mode: engine::types::ability::VoteTally::PerVote,
             candidate_objects: engine::im::Vector::new(),
+            candidate_players: Default::default(),
+            player_filter: None,
             outcome_template: None,
             visibility: engine::types::ability::VoteVisibility::Open,
             chain_root_targets: Vec::new(),
@@ -19195,6 +19198,39 @@ mod tests {
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     }
 
+    #[test]
+    fn player_vote_fallback_is_legal_and_prefers_self() {
+        // The active player is listed first, so an index isn't a seat number.
+        for active in [P0, P1] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let id = scenario.add_creature_to_hand_from_oracle(active, "Círdan the Shipwright", 3, 4, "Vigilance\nSecret council — Whenever Círdan enters or attacks, each player secretly votes for a player, then those votes are revealed. Each player draws a card for each vote they received. Each player who received no votes may put a permanent card from their hand onto the battlefield.").id();
+            for player in [P0, P1] {
+                scenario.add_land_to_library_top(player, "Island");
+            }
+            let mut runner = scenario.build();
+            let state = runner.state_mut();
+            state.active_player = active;
+            state.priority_player = active;
+            state.waiting_for = WaitingFor::Priority { player: active };
+            runner.cast(id).commit();
+            runner.advance_until_stack_empty();
+            for candidate_index in [0, 1] {
+                let action = GameAction::SubmitVoteCandidate { candidate_index };
+                assert_eq!(
+                    fallback_action_default(runner.state()),
+                    Some(action.clone())
+                );
+                assert!(engine::ai_support::legal_actions(runner.state()).contains(&action));
+                runner.act(action).unwrap();
+            }
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+        }
+    }
+
     /// CR 608.2d: the object-vote fallback skips a candidate that can no longer
     /// be voted for, which the engine would reject.
     #[test]
@@ -19239,6 +19275,8 @@ mod tests {
             actor: engine::types::game_state::VoteActor::SubjectActs,
             tally_mode: engine::types::ability::VoteTally::PerVote,
             candidate_objects: engine::im::Vector::new(),
+            candidate_players: Default::default(),
+            player_filter: None,
             outcome_template: None,
             visibility: engine::types::ability::VoteVisibility::Open,
             chain_root_targets: Vec::new(),

@@ -1176,6 +1176,7 @@ fn hydrate_runtime_authorities(shadow: &mut GameState, live: &GameState) {
     shadow.copied_card_data = live.copied_card_data;
     shadow.stored_face_cleanup_rules = live.stored_face_cleanup_rules;
     shadow.solved_trigger_rules = live.solved_trigger_rules;
+    shadow.shared_draw_count_rules = live.shared_draw_count_rules;
     shadow.card_face_registry = live.card_face_registry.clone();
     shadow.meld_pair_registry = live.meld_pair_registry.clone();
     shadow.outside_game_back_faces = live.outside_game_back_faces.clone();
@@ -1590,15 +1591,20 @@ mod tests {
     /// ability as the recording did.
     #[test]
     fn a_shadow_takes_the_live_solved_trigger_rule() {
-        use crate::types::game_state::SolvedTriggerRules;
+        use crate::types::game_state::{SharedDrawCountRules, SolvedTriggerRules};
 
         let mut live = GameState::new_two_player(7);
         let mut shadow = live.clone();
         live.solved_trigger_rules = SolvedTriggerRules::AlsoWhileUnsolved;
+        live.shared_draw_count_rules = SharedDrawCountRules::ReadAsEachPlayerDraws;
         hydrate_runtime_authorities(&mut shadow, &live);
         assert_eq!(
             shadow.solved_trigger_rules,
             SolvedTriggerRules::AlsoWhileUnsolved
+        );
+        assert_eq!(
+            shadow.shared_draw_count_rules,
+            SharedDrawCountRules::ReadAsEachPlayerDraws
         );
     }
 

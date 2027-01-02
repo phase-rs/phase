@@ -2253,11 +2253,16 @@ pub fn candidate_actions_broad_with_probe(
             actor,
             player,
             candidate_objects,
+            candidate_players,
             withdrawn_candidates,
             ..
         } => {
             let actor = actor.resolve(*player);
-            if candidate_objects.is_empty() {
+            let count = crate::types::game_state::vote_candidate_count(
+                candidate_objects,
+                candidate_players,
+            );
+            let mut actions: Vec<_> = if count == 0 {
                 // CR 701.38: named vote — each option is a legal ballot.
                 options
                     .iter()
@@ -2276,7 +2281,7 @@ pub fn candidate_actions_broad_with_probe(
                 // legal ballot, submitted by index (disambiguates same-named
                 // candidates that the string path cannot). CR 608.2d: a withdrawn
                 // candidate is no longer a legal ballot.
-                (0..candidate_objects.len() as u32)
+                (0..count as u32)
                     .filter(|index| !withdrawn_candidates.contains(index))
                     .map(|candidate_index| {
                         candidate(
@@ -2286,7 +2291,17 @@ pub fn candidate_actions_broad_with_probe(
                         )
                     })
                     .collect()
+            };
+            if crate::types::game_state::VoteRoundState::from_waiting_for(state.waiting_for.clone())
+                .is_some_and(|round| round.may_decline_votes())
+            {
+                actions.push(candidate(
+                    GameAction::DecideOptionalEffect { accept: false },
+                    TacticalClass::Selection,
+                    Some(actor),
+                ));
             }
+            actions
         }
         WaitingFor::ModeChoice {
             player,
