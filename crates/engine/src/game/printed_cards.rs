@@ -2804,7 +2804,7 @@ fn reread_copied_triggers(
         let readable = printed
             .filter(|printed| printed.description == trigger.description && !unread(printed));
         if let Some(printed) = readable {
-            // CR 709.5b: which half of a Room a trigger is in is copied too, and no card's
+            // CR 709.5: which half of a Room a trigger is in is copied too, and no card's
             // printed trigger says it.
             *trigger = TriggerDefinition {
                 room_door: trigger.room_door,
@@ -6506,34 +6506,59 @@ mod tests {
         CardDatabase::from_json_str(&json).expect("export db should parse")
     }
 
-    /// CR 707.2 + CR 709.5b: an unread copied trigger is replaced by the printed one and stays in
+    /// CR 707.2 + CR 709.5: an unread copied trigger is replaced by the printed one and stays in
     /// its half of a Room. One that this version can't read either is left alone.
+    ///
+    /// Ritual Chamber ("When you unlock this door, create a 6/6 black Demon creature token with
+    /// flying.") is the right half of Unholy Annex // Ritual Chamber. The unread input is
+    /// synthetic: this version reads the trigger, so its effect is taken out by hand to stand for
+    /// a save whose version could not read it. The door is the one that the Room gives its right
+    /// half.
     #[test]
     fn rereading_a_copied_trigger_keeps_its_room_door() {
-        let mut face = crate::test_support::shared_card_db()
-            .get_face_by_name("Voracious Dragon")
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::game::scenario_db::GameScenarioDbExt;
+
+        let cards = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        let room = scenario.add_real_card(P0, "Unholy Annex", Zone::Battlefield, cards);
+        rehydrate_game_from_card_db(&mut scenario.state, cards);
+        let values = crate::game::layers::compute_current_copiable_values(&scenario.state, room)
+            .expect("a permanent");
+        let mut face = cards
+            .get_face_by_name("Ritual Chamber")
             .expect("integration card fixture")
             .clone();
-        let origin = [Some(crate::types::ability::TriggerPrintedOrigin {
-            printed_ref: printed_ref_from_face(&face).expect("a printed card"),
-            printed_occurrence: 0,
-        })];
-        let in_right_half = |trigger: &TriggerDefinition| TriggerDefinition {
-            room_door: Some(crate::game::game_object::RoomDoor::Right),
-            ..trigger.clone()
+        let (trigger, origin) = values
+            .trigger_definitions
+            .iter()
+            .zip(values.trigger_printed_origins.iter())
+            .find(|(trigger, _)| trigger.description == face.triggers[0].description)
+            .expect("the Room has both halves' triggers");
+        assert_eq!(
+            trigger.room_door,
+            Some(crate::game::game_object::RoomDoor::Right)
+        );
+        assert_eq!(
+            face.triggers[0].room_door, None,
+            "no printed trigger says it"
+        );
+        let origin = [origin.clone()];
+
+        let unread = |trigger: &TriggerDefinition| {
+            let mut unread = trigger.clone();
+            *unread.execute.as_mut().expect("it creates a token").effect =
+                Effect::unimplemented("create", "a 6/6 black Demon creature token with flying");
+            unread
         };
-        let printed = face.triggers[0].clone();
-        let mut unread = printed.clone();
-        *unread.execute.as_mut().expect("it deals damage").effect =
-            Effect::unimplemented("deal", "damage");
-        let copied = [in_right_half(&unread)];
+        let copied = [unread(trigger)];
 
         let db = db_from_faces(std::slice::from_ref(&face));
         let reread = reread_copied_triggers(&copied, &origin, &db).expect("it is read now");
-        assert_eq!(*reread, [in_right_half(&printed)]);
+        assert_eq!(*reread, std::slice::from_ref(trigger));
         assert!(reread_copied_triggers(&reread, &origin, &db).is_none());
 
-        face.triggers = vec![unread];
+        face.triggers = vec![unread(&face.triggers[0])];
         assert!(reread_copied_triggers(&copied, &origin, &db_from_faces(&[face])).is_none());
     }
 

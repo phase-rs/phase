@@ -9586,8 +9586,9 @@ fn devour_counters_per_sacrifice(effect: &Effect) -> Option<u32> {
 }
 
 /// CR 702.82a + CR 702.82c: whether a saved `execute` is a synthesized devour, of any N
-/// and quality. The quality must be one card type or subtype, so that Devouring Hellion's
-/// sacrifice of "creatures and/or planeswalkers" is not taken for devour.
+/// and quality. The quality must be one card type or subtype, as on every printed devour.
+/// Devouring Hellion ("creatures and/or planeswalkers") has no devour and isn't parsed today;
+/// its sacrifice must not be taken for one when it is.
 pub(crate) fn is_synthesized_devour_sacrifice(execute: &AbilityDefinition) -> bool {
     devour_sacrifice_shape(execute).is_some_and(|(_, quality)| {
         quality.named_card_type().is_some() || matches!(quality, TypeFilter::Subtype(_))

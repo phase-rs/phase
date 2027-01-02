@@ -13,7 +13,7 @@ use engine::ai_support::legal_actions;
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::{RoomDoor, RoomUnlockState};
-use engine::game::layers::mark_layers_full;
+use engine::game::layers::{flush_layers, mark_layers_full};
 use engine::game::object_reads::Reader;
 use engine::game::printed_cards::{
     apply_card_face_to_back_face, apply_card_face_to_object, install_card_db,
@@ -23,8 +23,9 @@ use engine::game::printed_cards::{
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
-    DoorLockOp, StaticDefinition, TargetRef, TriggerBaseSetInstanceRef, TriggerDefinition,
-    TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerPrintedOrigin,
+    ContinuousModification, DoorLockOp, Effect, StaticDefinition, TargetRef,
+    TriggerBaseSetInstanceRef, TriggerDefinition, TriggerDefinitionOccurrenceRef,
+    TriggerDefinitionRef, TriggerPrintedOrigin,
 };
 use engine::types::actions::GameAction;
 use engine::types::game_state::{
@@ -911,6 +912,91 @@ fn copy_of_a_room_ends_cleanly_after_loads() {
             ],
             "{case}"
         );
+    }
+}
+
+/// CR 707.2 + CR 709.5: the board above, saved by a version that could not read Ritual
+/// Chamber's trigger ("When you unlock this door, create a 6/6 black Demon creature token with
+/// flying."). That version is synthetic: this one reads the trigger, so the test takes its
+/// effect out of the copy by hand before the save. The load reads it again from the card, and
+/// it stays in the Mirror's right half: unlocking Unholy Annex there makes no Demon.
+#[test]
+fn copied_room_trigger_that_was_unread_returns_to_its_own_door() {
+    let (mut game, extra) = Game::cast(
+        "Unholy Annex",
+        RoomDoor::Right,
+        &[("Mirage Mirror", Zone::Battlefield)],
+    );
+    let (room, mirror) = (game.room, extra[0]);
+    game.fund();
+    game.runner
+        .activate(mirror, 0)
+        .target_object(room)
+        .resolve();
+    game.settle();
+    game.room = mirror;
+    let copied = |game: &Game| -> Vec<(TriggerDefinition, bool)> {
+        let object = &game.state().objects[&mirror];
+        object
+            .trigger_definitions
+            .iter_all()
+            .map(|entry| {
+                let trigger = entry.definition.clone();
+                let unread = trigger
+                    .execute
+                    .as_ref()
+                    .is_some_and(|ability| matches!(*ability.effect, Effect::Unimplemented { .. }));
+                (trigger, unread)
+            })
+            .collect()
+    };
+    let read = copied(&game);
+    assert_eq!(
+        read.iter()
+            .map(|(trigger, unread)| (trigger.mode.clone(), trigger.room_door, *unread))
+            .collect::<Vec<_>>(),
+        [
+            (TriggerMode::UnlockDoor, Some(RoomDoor::Right), false),
+            (TriggerMode::Phase, Some(RoomDoor::Left), false),
+        ]
+    );
+
+    let state = game.runner.state_mut();
+    let mut taken_out = 0;
+    for effect in state.transient_continuous_effects.iter_mut() {
+        for modification in effect.modifications.iter_mut() {
+            let ContinuousModification::CopyValues { values, .. } = modification else {
+                continue;
+            };
+            for trigger in Arc::make_mut(&mut values.trigger_definitions) {
+                if trigger.mode == TriggerMode::UnlockDoor {
+                    let ability = trigger.execute.as_mut().expect("it creates a token");
+                    *ability.effect = Effect::unimplemented(
+                        "create",
+                        "a 6/6 black Demon creature token with flying",
+                    );
+                    taken_out += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(taken_out, 1);
+    mark_layers_full(state);
+    flush_layers(state);
+    let unread: Vec<_> = copied(&game).iter().map(|(_, unread)| *unread).collect();
+    assert_eq!(unread, [true, false], "the save holds the unread trigger");
+
+    let once = game.loaded_with(db());
+    let twice = once.loaded_with(db());
+    for mut game in [once, twice] {
+        assert_eq!(copied(&game), read);
+        assert_eq!(game.demons(), 1, "from the cast");
+        game.unlock(RoomDoor::Left);
+        game.assert_unlocked(true, false);
+        assert_eq!(game.demons(), 1, "Ritual Chamber's door is still locked");
+        game.unlock(RoomDoor::Right);
+        game.assert_unlocked(true, true);
+        assert_eq!(game.demons(), 2);
     }
 }
 

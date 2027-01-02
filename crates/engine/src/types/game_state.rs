@@ -97513,9 +97513,12 @@ mod legacy_modular_trigger_restore_tests {
         let creature = |tagged| devour(1, TypeFilter::Creature, tagged);
         let land = |tagged| devour(3, TypeFilter::Land, tagged);
         let food = |tagged| devour(3, TypeFilter::Subtype("Food".to_string()), tagged);
-        // Devouring Hellion: "any number of creatures and/or planeswalkers".
+        // Synthetic: no printed devour has a quality of two card types. The nearest card is
+        // Devouring Hellion, which has no devour ("you may sacrifice any number of creatures
+        // and/or planeswalkers. If you do, it enters with twice that many +1/+1 counters on
+        // it.") and isn't parsed today. Once it is, its sacrifice can look like this.
         let either = devour(
-            1,
+            2,
             TypeFilter::AnyOf(vec![TypeFilter::Creature, TypeFilter::Planeswalker]),
             false,
         );
