@@ -4299,7 +4299,7 @@ fn drive_basalt_rings_offer(db: &CardDatabase) -> Option<Driven> {
     let mut sc = scenario(db, 30)?;
     put(&mut sc, db, P0, "Basalt Monolith", Zone::Battlefield)?;
     put(&mut sc, db, P0, "Rings of Brighthearth", Zone::Battlefield)?;
-    put_n(&mut sc, db, P0, "Wastes", Zone::Battlefield, 2)?;
+    put_n(&mut sc, db, P0, "Island", Zone::Battlefield, 2)?;
     played(
         finish(sc),
         OFFER_STOP,
@@ -4314,8 +4314,8 @@ fn drive_basalt_rings_offer(db: &CardDatabase) -> Option<Driven> {
                 return None;
             }
             if pool(s) < 5 {
-                if let Some(wastes) = tap_for_mana(s, "Wastes") {
-                    return Some(wastes);
+                if let Some(island) = tap_for_mana(s, "Island") {
+                    return Some(island);
                 }
             }
             (pool(s) >= 3)
@@ -7900,8 +7900,8 @@ mod tests {
         }
     }
 
-    /// The untap for {3} and its copy for {2} against two taps for {C}{C}{C}. A take of a
-    /// thousand from three {C} leaves 1,003.
+    /// The untap for {3} and its copy for {2} against two taps for {C}{C}{C}; the first copy is
+    /// paid for with {U}{U}. A take of a thousand from three {C} leaves 1,003.
     #[test]
     fn basalt_monolith_with_rings_of_brighthearth_leaves_what_it_makes_by_hand() {
         let [offer, _] = ManaLoop {
@@ -7909,10 +7909,10 @@ mod tests {
                 let mut sc = scenario(db, 30)?;
                 put(&mut sc, db, P0, "Basalt Monolith", Zone::Battlefield)?;
                 put(&mut sc, db, P0, "Rings of Brighthearth", Zone::Battlefield)?;
-                put_n(&mut sc, db, P0, "Wastes", Zone::Battlefield, 2)?;
+                put_n(&mut sc, db, P0, "Island", Zone::Battlefield, 2)?;
                 Some(finish(sc))
             },
-            tap: |s| tap_for_mana(s, "Basalt Monolith"),
+            tap: |s| tap_for_mana(s, "Island").or_else(|| tap_for_mana(s, "Basalt Monolith")),
             next: |s| ab(s, "Basalt Monolith", nonmana),
             begins: |_| true,
             by_hand: |s| {
@@ -7924,9 +7924,9 @@ mod tests {
             gain: &[(ManaType::Colorless, 1)],
         }
         .leaves_what_it_makes_by_hand();
-        assert_eq!(mana(&offer, ManaType::Colorless), 3);
+        assert_eq!(colors(&offer), [0, 0, 0, 0, 0, 3]);
         let take = responded(&offer, 1000, ShortcutResponse::Accept);
-        assert_eq!(mana(take.state(), ManaType::Colorless), 1003);
+        assert_eq!(colors(take.state()), [0, 0, 0, 0, 0, 1003]);
     }
 
     /// The untap for {4} less {2} against a tap for {C}{C}{C}.

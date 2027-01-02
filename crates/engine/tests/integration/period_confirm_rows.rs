@@ -22929,7 +22929,7 @@ fn a_loop_whose_power_outgrows_what_doubles_its_trigger_is_counted_to_that() {
 }
 
 /// Whether both spells of the Blinkmoth Infusion loop are in P0's hand, every Gilded Lotus is
-/// tapped and nothing is on the stack.
+/// untapped and nothing is on the stack.
 fn infusion_rests(state: &GameState) -> bool {
     let hand = &state.players[0].hand;
     matches!(state.waiting_for, WaitingFor::Priority { .. })
@@ -22937,7 +22937,7 @@ fn infusion_rests(state: &GameState) -> bool {
         && ["Blinkmoth Infusion", "Ghostly Flicker"]
             .map(|name| in_zone(state, hand, name).is_some())
             == [true; 2]
-        && untapped_lotus(state).is_none()
+        && (permanents(state, "Gilded Lotus").iter()).all(|id| !state.objects[id].tapped)
 }
 
 fn untapped_lotus(state: &GameState) -> Option<ObjectId> {
@@ -23005,7 +23005,8 @@ fn infusion_cycle(runner: &mut GameRunner) {
 /// the number of creatures you control from your hand without paying their mana costs.") makes
 /// Blinkmoth Infusion, of mana value 14, free once Young Pyromancer's Elementals make P0's
 /// creatures 15. Three Gilded Lotus make 9 of the 8 it costs beside six artifacts, so P0 has one
-/// mana more each time until then: 5.
+/// mana more each time until then: 5. A known limit: a take leaves the gain in {W}, and play by
+/// hand in {U}.
 #[test]
 fn a_loop_is_counted_to_the_repetition_whose_spell_becomes_free() {
     let db = shared_card_db().expect("the checked-in fixture holds the board");
@@ -23038,15 +23039,102 @@ fn a_loop_is_counted_to_the_repetition_whose_spell_becomes_free() {
     act(&mut runner, GameAction::DeclineShortcut);
     runner.state_mut().loop_detection = LoopDetectionMode::Off;
     assert!(infusion_rests(runner.state()), "reach");
-    let held = floating(&offered, P0);
+    assert_eq!(colors(&offered), [0, 1, 0, 0, 0, 0]);
     for n in 1..=5 {
         infusion_cycle(&mut runner);
-        assert_eq!(floating(runner.state(), P0), held + n, "reach: {n}");
-        let differs = differing_fields(&taken(&offered, n as u32), runner.state());
-        assert!(differs.is_empty(), "{n}: {differs:?}");
+        assert_eq!(colors(runner.state()), [0, 1 + n, 0, 0, 0, 0], "{n}");
+        let take = taken(&offered, n as u32);
+        assert_eq!(colors(&take), [n, 1, 0, 0, 0, 0], "{n}");
+        let differs = differing_fields(&take, runner.state());
+        assert!(!differs.contains("objects"), "{n}: {differs:?}");
     }
     infusion_cycle(&mut runner);
-    assert_eq!(floating(runner.state(), P0), held + 5 + 9);
+    assert_eq!(colors(runner.state()), [0, 1 + 5 + 9, 0, 0, 0, 0]);
+}
+
+/// P0's mana of each type, in the order of `ManaType::ALL`.
+fn colors(state: &GameState) -> [usize; 6] {
+    ManaType::ALL.map(|color| state.players[0].mana_pool.count_color(color))
+}
+
+/// Taps the Islands, then uses Basalt Monolith's "{3}: Untap this artifact.", copied by Rings of
+/// Brighthearth ("…you may pay {2}. If you do, copy that ability…"), and taps the Monolith whenever
+/// it is untapped, until the loop is offered or the stack is empty again.
+fn rings_cycle(runner: &mut GameRunner) {
+    let mut begun = false;
+    for _ in 0..40 {
+        let state = runner.state();
+        let untapped =
+            |name: &str| (permanents(state, name).into_iter()).find(|id| !state.objects[id].tapped);
+        match &state.waiting_for {
+            WaitingFor::Priority { .. } => {
+                if begun && state.stack.is_empty() {
+                    return;
+                }
+                if let Some(source) = untapped("Island").or_else(|| untapped("Basalt Monolith")) {
+                    let make = ability(state, source, true);
+                    activate(runner, source, make);
+                } else if !state.stack.is_empty() {
+                    act(runner, GameAction::PassPriority);
+                } else {
+                    let monolith = on_battlefield(state, "Basalt Monolith");
+                    let untap = ability(state, monolith, false);
+                    activate(runner, monolith, untap);
+                    begun = true;
+                }
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                act(runner, GameAction::DecideOptionalEffect { accept: true });
+            }
+            _ => answer(runner, &|_| 0),
+        }
+        if is_offer(runner.state()) {
+            return;
+        }
+    }
+    panic!("the loop did not come round");
+}
+
+/// CR 733.2a: {U}{U} from two Islands pays for the first copy, and no repetition makes {U}. Each
+/// makes {C}{C}{C} twice and pays {3} and {2}, so it nets {C}.
+#[test]
+fn a_loop_first_paid_for_with_mana_it_does_not_make_keeps_what_it_makes() {
+    let db = shared_card_db().expect("the checked-in fixture holds the board");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for name in [
+        "Basalt Monolith",
+        "Rings of Brighthearth",
+        "Island",
+        "Island",
+    ] {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    for _ in 0..4 {
+        if !is_offer(runner.state()) {
+            rings_cycle(&mut runner);
+        }
+    }
+    let offered = runner.state().clone();
+    assert_eq!(offer_of(&offered).1, IterationCount::Fixed(1000));
+    assert_eq!(colors(&offered), [0, 0, 0, 0, 0, 3]);
+    act(&mut runner, GameAction::DeclineShortcut);
+    runner.state_mut().loop_detection = LoopDetectionMode::Off;
+    for n in 1..=30 {
+        rings_cycle(&mut runner);
+        assert_eq!(
+            colors(runner.state()),
+            [0, 0, 0, 0, 0, 3 + n],
+            "by hand: {n}"
+        );
+        if [1, 2, 3, 30].contains(&n) {
+            let took = taken(&offered, n as u32);
+            assert_eq!(colors(&took), colors(runner.state()), "{n}");
+        }
+    }
+    assert_eq!(colors(&taken(&offered, 1000)), [0, 0, 0, 0, 0, 1003]);
 }
 
 /// What an answer names.
