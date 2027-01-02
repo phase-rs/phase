@@ -462,8 +462,14 @@ export function useDeckBuilder({
     });
   }, []);
 
+  // True while a scheduled search has not yet reported its batch: covers the
+  // debounce window and the in-flight query, including same-scope follow-ups
+  // whose stamp already matches the live key (a text edit under a settled
+  // scope). Cleared by every result batch, including withholds and clears.
+  const [searchRequestPending, setSearchRequestPending] = useState(false);
   const handleSearchTrigger = useCallback(() => {
     setActiveSurface("deck");
+    setSearchRequestPending(true);
   }, []);
 
   const handleAddCard = useCallback((card: ScryfallCard) => {
@@ -1203,6 +1209,7 @@ export function useDeckBuilder({
       }
       setSearchResults(cards);
       setSearchResultsScope(scope);
+      setSearchRequestPending(false);
       cacheCards(cards);
     },
     [cacheCards, initialDeckName, searchFilters],
@@ -1247,6 +1254,7 @@ export function useDeckBuilder({
     deck,
     searchResults,
     searchResultsScope,
+    searchRequestPending,
     deckName,
     bracket,
     comboDeclaration,

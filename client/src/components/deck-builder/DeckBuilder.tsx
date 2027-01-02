@@ -107,6 +107,7 @@ export function DeckBuilder({
     searchColorIdentityFailed,
     cardCounts,
     warnings,
+    searchRequestPending,
     handleListContextMenu,
     handleListChooseArt,
     handleListClearOverride,
@@ -563,11 +564,13 @@ export function DeckBuilder({
               <div className="flex items-center gap-2">
                 {searchScopeReadiness === "failed" ? (
                   <span className="text-xs text-red-400">{t("search.searchFailed")}</span>
-                ) : searchScopeReadiness === "pending" || searchResultsScope !== searchScopeKey ? (
-                  // No batch for the live scope has landed yet (the scope
-                  // change cleared the old results and the fresh query is
-                  // still debounced or in flight): report search progress,
-                  // not the cleared array's zero count.
+                ) : searchScopeReadiness === "pending" || searchResultsScope !== searchScopeKey || searchRequestPending ? (
+                  // No batch for the live scope has landed yet: either the
+                  // scope change cleared the old results and the fresh query
+                  // is still debounced or in flight, or a same-scope follow-up
+                  // query (e.g. a text edit under a settled scope) has been
+                  // scheduled but not answered. Report search progress, not
+                  // the settled array's zero count.
                   <span className="text-xs text-slate-400">{t("search.searching")}</span>
                 ) : (
                   <span className="text-xs text-slate-400">{t("search.results", { count: searchResults.length })}</span>

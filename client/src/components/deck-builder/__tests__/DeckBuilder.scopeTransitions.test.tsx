@@ -822,4 +822,75 @@ describe("DeckBuilder scope transitions", () => {
     await findVisibleText("0 results", { timeout: 8000 });
     expect(queryVisibleText("Searching...")).toHaveLength(0);
   }, 30000);
+
+  it("the results header shows progress for a same-scope follow-up query with the panel closed", async () => {
+    // F1 (round-7): with compatibility ready and an empty result settled,
+    // changing only the search text keeps the scope (text is not a scope
+    // segment), so the stored stamp still matches the live key — but a
+    // second query is pending. The header must show progress until it
+    // resolves. The panel closes mid-query, so the hidden owner picks up
+    // the request.
+    const user = userEvent.setup();
+    seedDeck("Krenko Deck", [{ name: "Mountain", count: 1 }], ["Krenko, Mob Boss"]);
+    // Only the new-text query stays pending; every other query resolves
+    // empty at once. The visible owner fires the first new-text query and the
+    // hidden owner (mounted by closing the panel) fires a replacement, so
+    // every held resolver is released together.
+    const followUpResolvers: ((value: { cards: ScryfallCard[]; total: number }) => void)[] = [];
+    engineMocks.searchCards.mockImplementation(async (query: { text?: string }) => {
+      if (query.text !== "zzz-no-match-2") return { cards: [], total: 0 };
+      return new Promise<{ cards: ScryfallCard[]; total: number }>((resolve) => {
+        followUpResolvers.push(resolve);
+      });
+    });
+    compatMock.mockResolvedValue(fixedNoChoiceAnswer(["Red"]));
+    render(
+      <Harness
+        initialDeckName="Krenko Deck"
+        initialFilters={{ text: "zzz-no-match", colors: [], type: "", sets: [], browseFormat: "Commander" }}
+      />,
+    );
+
+    // Settle the first (empty) search with the panel closed.
+    await findVisibleText("0 results", { timeout: 8000 });
+    expect(queryVisibleText("Searching...")).toHaveLength(0);
+
+    // Open the panel, change only the text, then close the panel while the
+    // follow-up query is pending.
+    await user.click(screen.getByRole("button", { name: "Search" }));
+    act(() => {
+      setFiltersRef.current!((filters) => ({ ...filters, text: "zzz-no-match-2" }));
+    });
+    await waitFor(
+      () => {
+        expect(engineMocks.searchCards).toHaveBeenCalledWith(
+          expect.objectContaining({ text: "zzz-no-match-2" }),
+        );
+      },
+      { timeout: 10000 },
+    );
+    await user.click(screen.getByRole("button", { name: "Search" }));
+    // Wait for the hidden owner's replacement query too: the visible
+    // owner's request is aborted by the unmount, so only the replacement
+    // batch can settle the header.
+    await waitFor(
+      () => {
+        const followUps = engineMocks.searchCards.mock.calls.filter(
+          ([query]) => (query as { text?: string }).text === "zzz-no-match-2",
+        );
+        expect(followUps).toHaveLength(2);
+      },
+      { timeout: 10000 },
+    );
+    await findVisibleText("Searching...");
+    expect(queryVisibleText("0 results")).toHaveLength(0);
+
+    // Releasing the follow-up batches flips the header to the zero count
+    // (the aborted visible request's release is ignored).
+    act(() => {
+      followUpResolvers.forEach((resolve) => resolve({ cards: [], total: 0 }));
+    });
+    await findVisibleText("0 results", { timeout: 8000 });
+    expect(queryVisibleText("Searching...")).toHaveLength(0);
+  }, 30000);
 });
