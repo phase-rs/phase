@@ -2864,8 +2864,7 @@ pub(crate) fn resolving_spell_is_still_on_the_stack(
 /// owed or already ran and parked a question of its own (a CR 616.1 ordering of
 /// its own move). `resolve_top` popped it from `state.stack` as it began
 /// resolving, so `targeting::zone_object_ids(Zone::Stack)` cannot list it; the
-/// player-leaves-the-game procedure and the end procedures (CR 725.1b /
-/// CR 725.2b) ask for it here. A card that is again a
+/// end procedures (CR 725.1b / CR 725.2b) ask for it here. A card that is again a
 /// live stack entry is a new cast of it, not this resolution. Permanent spells
 /// (CR 608.3) keep their own paused-entry carrier and are not included.
 pub(super) fn resolving_instant_or_sorcery_on_stack(state: &GameState) -> Option<&StackEntry> {
@@ -2873,7 +2872,8 @@ pub(super) fn resolving_instant_or_sorcery_on_stack(state: &GameState) -> Option
 }
 
 /// [`resolving_instant_or_sorcery_on_stack`], or the permanent spell (CR 608.3) that is being
-/// asked something before its permanent enters.
+/// asked something before its permanent enters. A layer pass (CR 613.1) and the objects that go
+/// with a player who leaves (CR 800.4a) include both.
 pub(super) fn resolving_spell_on_stack(state: &GameState) -> Option<&StackEntry> {
     state.resolving_stack_entry.as_ref().filter(|entry| {
         matches!(entry.kind, StackEntryKind::Spell { .. })

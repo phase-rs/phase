@@ -525,6 +525,9 @@ fn a_taken_clone_survives_only_its_thief_leaving() {
             entered, expected,
             "{leaves:?} leaves, second question: {at_second}"
         );
+        if leaves == P0 {
+            assert_eq!(r.state().objects[&clone].zone, Zone::Exile);
+        }
         assert!(r.state().stack.is_empty() && r.state().pending_replacement.is_none());
         assert!(
             matches!(r.state().waiting_for, WaitingFor::Priority { .. }),
@@ -573,6 +576,9 @@ fn a_taken_creature_enters_without_the_riot_of_a_player_who_left() {
             (leaves == P1).then_some((P0, Some(2))),
             "{leaves:?}"
         );
+        if leaves == P0 {
+            assert_eq!(state.objects[&bears].zone, Zone::Exile);
+        }
     }
 }
 
@@ -732,12 +738,15 @@ fn taken_from_a_third_player(at_riot: bool) -> (GameRunner, ObjectId) {
 }
 
 /// CR 110.2b + CR 800.4a: a spell P1 took is P1's, so it enters under P1 whoever else leaves, with
-/// the spell on the stack or at the riot choice. CR 800.4c: when P1 leaves after P0, who cast it,
-/// it is exiled, from the stack or from the battlefield.
+/// the spell on the stack or at the riot choice. It is exiled when its owner P2 leaves, and when P1
+/// leaves after P0, who cast it (CR 800.4c), from the stack or from the battlefield.
 #[test]
 fn a_taken_spell_of_a_third_players_card_outlives_its_caster() {
+    const P2: PlayerId = PlayerId(2);
     const P3: PlayerId = PlayerId(3);
     for (at_riot, leavers) in [
+        (false, vec![P2]),
+        (true, vec![P2]),
         (false, vec![P0]),
         (false, vec![P0, P1]),
         (true, vec![P0]),
@@ -750,10 +759,11 @@ fn a_taken_spell_of_a_third_players_card_outlives_its_caster() {
                 .expect("the player leaves");
         }
         r.advance_until_stack_empty();
-        if leavers.contains(&P1) {
+        if leavers.contains(&P1) || leavers.contains(&P2) {
             assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
             assert!(r.state().pending_replacement.is_none());
-            assert_eq!(r.state().objects[&bears].zone, Zone::Exile);
+            assert!(r.state().resolving_stack_entry.is_none());
+            assert_eq!(r.state().objects[&bears].zone, Zone::Exile, "{leavers:?}");
             continue;
         }
         assert_eq!(counters(&mut r, bears), u32::from(at_riot), "{leavers:?}");
