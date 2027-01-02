@@ -284,6 +284,7 @@ mod klaw_play_from_exile_trigger_msh_wave1;
 mod knighthood_first_strike_grant;
 mod knollspine_dragon_target_damage_draw;
 mod kodama_anti_recursion_intervening_if;
+mod kothophed_another_player_owns;
 mod kotis_sibsig_champion_graveyard_origin;
 mod kotis_the_fangkeeper_where_x_damage_dealt;
 mod kozilek_broken_reality_manifest_from_hands;

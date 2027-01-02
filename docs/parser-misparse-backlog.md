@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29 (numbered 1–31; 22 and 29 have no entries)
-- **Distinct cards implicated:** 4066
-- **Total card appearances across root causes:** 4093 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4065
+- **Total card appearances across root causes:** 4092 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -80,7 +80,7 @@ per-player target announcement.
 | 7 | Wrong / dropped zone parameters on zone-change effect | 184 | game/zones.rs + oracle parser zone routing — derive correct origin/destination/owner from Oracle |
 | 8 | Additional / alternative casting cost dropped | 201 | oracle_cost.rs — parse additional/alternative cost clauses into Spell.cost / AdditionalCost |
 | 9 | Wrong player/controller scope (You where Opponent/Scoped/Target/Defending needed) | 166 | oracle parser ControllerRef binding — resolve scoped/defending/iterated player refs instead of defaulting to You |
-| 10 | Trigger event/mode unrecognized → Unknown | 154 | oracle_trigger.rs — add typed TriggerMode variants for the unrecognized event classes |
+| 10 | Trigger event/mode unrecognized → Unknown | 153 | oracle_trigger.rs — add typed TriggerMode variants for the unrecognized event classes |
 | 11 | Replacement / prevention / 'instead' effect mis-modeled | 141 | add-replacement-effect: route 'would … instead' into replacements[]; preserve damage_source/target filters |
 | 12 | Modal 'choose one/N' parsed as independent abilities | 126 | oracle.rs modal dispatch — detect 'Choose one —' header, wrap modes in Effect::ChooseOneOf |
 | 13 | State/game-state condition → StaticCondition::Unrecognized | 119 | oracle_nom/condition.rs parse_inner_condition — add typed variant for the predicate class |
@@ -101,7 +101,7 @@ per-player target announcement.
 | 30 | Token/named-card name corrupted by normalization or overrun | 4 | oracle_util.rs SELF_REF normalization + Named-filter parsing — guard literal 'named X' spans |
 | 31 | Other / uncategorized misparse | 4 | manual triage |
 
-> The first **5** root causes cover 2128 of the 4093 card bullets below (≈ 52.0%); the first 10 cover 3045 (≈ 74.4%). Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
+> The first **5** root causes cover 2128 of the 4092 card bullets below (≈ 52.0%); the first 10 cover 3044 (≈ 74.4%). Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
 
 ## Full card lists per root cause
 
@@ -3097,7 +3097,7 @@ per-player target announcement.
 
 </details>
 
-### 10. Trigger event/mode unrecognized → Unknown  (154 cards)
+### 10. Trigger event/mode unrecognized → Unknown  (153 cards)
 
 **Signature.** TriggerMode parses as Unknown(text); the event/subject combinator (state-trigger, taps-for-mana, becomes-blocked, keyword-action, loyalty-activated, die-roll) doesn't recognize the phrasing so the trigger never fires.
 
@@ -3172,7 +3172,6 @@ per-player target announcement.
 - Kassandra, Eagle Bearer
 - Kishla Skimmer
 - Klaw, Master of Sound
-- Kothophed, Soul Hoarder
 - Kresh the Bloodbraided Avatar
 - Kutzil, Malamet Exemplar
 - Lady Octopus, Inspired Inventor

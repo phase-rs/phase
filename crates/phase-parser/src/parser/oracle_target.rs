@@ -10860,24 +10860,35 @@ fn parse_ownership_or_controller_suffix(
     // scoped player during per-ballot iteration.  Compositional: every
     // player-ref recognized by the active-voice combinator above is also
     // accepted in the passive voice here.
-    let passive_parsed: nom::IResult<&str, (ControllerRef, bool), OracleError<'_>> = (
-        tag("owned by "),
-        alt((
-            tag("the voter").map(|_| ControllerRef::ScopedPlayer),
-            tag("that player").map(|_| ControllerRef::TargetPlayer),
-            tag("an opponent").map(|_| ControllerRef::Opponent),
-            tag("you").map(|_| ControllerRef::You),
-        )),
-        alt((tag(" and controlled by").map(|_| true), success(false))),
-    )
-        .map(|(_, owner, also_control)| (owner, also_control))
+    // CR 102.1 + CR 102.3: "another player" (Kothophed, Soul Hoarder) is every
+    // player but you, teammates included, so it negates your ownership rather
+    // than naming an opponent.
+    let passive_parsed: nom::IResult<&str, (FilterProp, Option<ControllerRef>), OracleError<'_>> =
+        preceded(
+            tag("owned by "),
+            alt((
+                (
+                    alt((
+                        tag("the voter").map(|_| ControllerRef::ScopedPlayer),
+                        tag("that player").map(|_| ControllerRef::TargetPlayer),
+                        tag("an opponent").map(|_| ControllerRef::Opponent),
+                        tag("you").map(|_| ControllerRef::You),
+                    )),
+                    opt(tag(" and controlled by")),
+                )
+                    .map(|(owner, also_control)| {
+                        let pinned = also_control.map(|_| owner.clone());
+                        (FilterProp::Owned { controller: owner }, pinned)
+                    }),
+                tag("another player")
+                    .map(|_| (super::oracle_util::not_owned_by(ControllerRef::You), None)),
+            )),
+        )
         .parse(own_ctrl);
-    if let Ok((rest, (owner, also_control))) = passive_parsed {
-        properties.push(FilterProp::Owned {
-            controller: owner.clone(),
-        });
-        if also_control {
-            *controller = Some(owner);
+    if let Ok((rest, (ownership, pinned_controller))) = passive_parsed {
+        properties.push(ownership);
+        if pinned_controller.is_some() {
+            *controller = pinned_controller;
         }
         return own_ctrl_offset + (own_ctrl.len() - rest.len());
     }
@@ -30318,7 +30329,11 @@ mod tests {
     /// cards owned by your teammates and by opponents.
     #[test]
     fn parse_type_phrase_permanents_you_dont_own_negates_owned_you() {
-        for text in ["permanents you don't own", "permanents you do not own"] {
+        for text in [
+            "permanents you don't own",
+            "permanents you do not own",
+            "permanents owned by another player",
+        ] {
             let (filter, rest) = parse_type_phrase_folding(text);
             assert_eq!(rest, "", "fully consumed for {text:?}");
             let TargetFilter::Typed(tf) = filter else {
