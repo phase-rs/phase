@@ -363,12 +363,13 @@ describe("chooseBow", () => {
     expect(chooseBow(start, end, [label], [], [], panel) !== 0).toBe(counts);
   });
 
-  it("makes the stack panel's outline once for several arrows", () => {
-    const panel = { left: 500, top: 80, width: 160, height: 220 };
-    const label: Label = { x: 500, y: 190, width: 60, height: 20, turn: 0, ids: ["7"] };
+  it("makes the stack panel's outline once for several names and arrows", () => {
+    const panel = { left: 500, top: 80, width: 160, height: 520 };
+    const upper: Label = { x: 500, y: 190, width: 60, height: 20, turn: 0, ids: ["7"] };
+    const lower: Label = { ...upper, y: 450, ids: ["8"] };
     vi.mocked(polygonOf).mockClear();
-    expect(chooseBow({ x: 480, y: 100 }, { x: 480, y: 300 }, [label], [], [], panel)).not.toBe(0);
-    expect(chooseBow({ x: 485, y: 100 }, { x: 485, y: 300 }, [label], [], [], panel)).not.toBe(0);
+    expect(chooseBow({ x: 480, y: 100 }, { x: 480, y: 300 }, [upper], [], [], panel)).not.toBe(0);
+    expect(chooseBow({ x: 480, y: 350 }, { x: 480, y: 550 }, [lower], [], [], panel)).not.toBe(0);
     expect(polygonOf).toHaveBeenCalledTimes(1);
   });
 

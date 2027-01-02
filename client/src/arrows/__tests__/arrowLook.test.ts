@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { drawnPart } from "../arrowGeometry.ts";
+import { drawnPart, pointOn } from "../arrowGeometry.ts";
 import { ArrowDrawing, arrowSize } from "../arrowLook.ts";
+
+// The real geometry, with the two that make curves and points counted.
+vi.mock("../arrowGeometry.ts", async (original) => {
+  const real = await original<typeof import("../arrowGeometry.ts")>();
+  return { ...real, drawnPart: vi.fn(real.drawnPart), pointOn: vi.fn(real.pointOn) };
+});
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -40,6 +46,18 @@ it("ends a straight arrow's shaft under its head, straight along the way it came
   // Nothing has come out yet: a line of no length, not one with no numbers.
   drawing.draw(curve, drawnPart(curve, 0), null, look);
   expect(shaft()).toEqual([0, 0, 0, 0, 0, 0]);
+});
+
+it("draws a settled arrow's shaft without making a curve or a point for it", () => {
+  const plane = document.createElementNS("http://www.w3.org/2000/svg", "g");
+  const drawing = new ArrowDrawing(plane, "attack");
+  const curve = { from: { x: 0, y: 0 }, bend: { x: 200, y: 100 }, tip: { x: 400, y: 0 } };
+  vi.mocked(drawnPart).mockClear();
+  vi.mocked(pointOn).mockClear();
+  drawing.draw(curve, curve, null, { size: 1, blocked: false, concerning: true });
+  expect(plane.querySelector("[data-arrow-line]")!.getAttribute("d")).toMatch(/^M 0 0 Q /);
+  expect(drawnPart).not.toHaveBeenCalled();
+  expect(pointOn).not.toHaveBeenCalled();
 });
 
 it("is weaker along the way than where it leaves its card and at its tip", () => {
