@@ -1510,8 +1510,7 @@ fn finish_spell_stack_exit(
 
     // CR 716.3d: When an Adventure spell resolves to exile, grant the
     // AdventureCreature permission: the spell's controller, who exiled it, may
-    // play the card from exile — cast its permanent face, or play a land face
-    // as a land (CR 116.2a).
+    // cast the normal spell face or play the normal land face (CR 116.2a).
     // A Vengeance spell (Dark Tutor) states only "Then exile it." — it has no
     // Comprehensive Rules entry, so the Adventure follow-on cast (CR 716.3d,
     // which names "a spell that was cast as an Adventure") isn't granted.

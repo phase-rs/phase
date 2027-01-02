@@ -1774,10 +1774,9 @@ pub fn spell_objects_available_to_cast(state: &GameState, player: PlayerId) -> V
         );
     }
 
-    // CR 716.3d + CR 400.7i: Cards in exile with casting permissions are
-    // castable by their owner, except PlayFromExile binds to the player the
-    // resolving effect granted the permission to. CR 305.1 land exclusion lives
-    // in `exile_object_castable_by_permission`.
+    // CR 716.3d + CR 400.7i: Exile permissions admit the player identified
+    // by each grant. `exile_object_castable_by_permission` excludes land
+    // plays from cast enumeration (CR 305.1).
     // CR 723.3c + CR 601.2i: the linked prepare-spell copy is cast only through
     // its prepared permanent's `CastPreparedCopy` action, the one route that
     // unprepares the permanent as the spell becomes cast and rolls that back on
