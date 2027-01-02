@@ -1814,6 +1814,7 @@ const KEPT_RESOLUTION_SCOPED: &[&str] = &[
     "coin_flips_this_resolution",
     "player_actions_this_way",
     "current_trigger_events",
+    "simultaneous_sacrifice_snapshots",
 ];
 
 /// Kept: a scalar, an option or an id allocator.

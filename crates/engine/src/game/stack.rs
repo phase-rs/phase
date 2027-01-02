@@ -6149,6 +6149,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         illegal_targets_disposition,
         copy_count_status,
         forward_result,
+        simultaneous_pair_return,
         unless_pay,
         distribution,
         distribution_order: _,
@@ -6239,6 +6240,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         && *illegal_targets_disposition == IllegalTargetsDisposition::DoesNotResolve
         && *copy_count_status == CopyCountStatus::Pending
         && !*forward_result
+        && !*simultaneous_pair_return
         && unless_pay.is_none()
         && distribution.is_none()
         && distribute.is_none()
@@ -6428,6 +6430,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         illegal_targets_disposition,
         copy_count_status,
         forward_result,
+        simultaneous_pair_return,
         unless_pay,
         distribution,
         distribution_order: _,
@@ -6509,6 +6512,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         && *illegal_targets_disposition == IllegalTargetsDisposition::DoesNotResolve
         && *copy_count_status == CopyCountStatus::Pending
         && !*forward_result
+        && !*simultaneous_pair_return
         && unless_pay.is_none()
         && distribution.is_none()
         && distribute.is_none()
@@ -6686,6 +6690,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         illegal_targets_disposition,
         copy_count_status,
         forward_result,
+        simultaneous_pair_return,
         unless_pay,
         distribution,
         distribution_order: _,
@@ -6772,6 +6777,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         && *illegal_targets_disposition == IllegalTargetsDisposition::DoesNotResolve
         && *copy_count_status == CopyCountStatus::Pending
         && !*forward_result
+        && !*simultaneous_pair_return
         && unless_pay.is_none()
         && distribution.is_none()
         && distribute.is_none()
@@ -7179,6 +7185,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         illegal_targets_disposition: a_illegal_targets_disposition,
         copy_count_status: a_copy_count_status,
         forward_result: a_forward_result,
+        simultaneous_pair_return: a_simultaneous_pair_return,
         unless_pay: a_unless_pay,
         distribution: a_distribution,
         distribution_order: a_distribution_order,
@@ -7285,6 +7292,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         illegal_targets_disposition: b_illegal_targets_disposition,
         copy_count_status: b_copy_count_status,
         forward_result: b_forward_result,
+        simultaneous_pair_return: b_simultaneous_pair_return,
         unless_pay: b_unless_pay,
         distribution: b_distribution,
         distribution_order: b_distribution_order,
@@ -7416,6 +7424,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         && a_illegal_targets_disposition == b_illegal_targets_disposition
         && a_copy_count_status == b_copy_count_status
         && a_forward_result == b_forward_result
+        && a_simultaneous_pair_return == b_simultaneous_pair_return
         && a_unless_pay == b_unless_pay
         && a_distribution == b_distribution
         && a_distribution_order == b_distribution_order

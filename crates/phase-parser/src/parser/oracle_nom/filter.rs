@@ -7,13 +7,14 @@
 use nom::branch::alt;
 use nom::bytes::complete::tag;
 use nom::character::complete::{alphanumeric1, space0, space1};
-use nom::combinator::{map, not, opt, value};
+use nom::combinator::{map, map_res, not, opt, value};
 use nom::sequence::{delimited, preceded, terminated};
 use nom::Parser;
 
 use super::error::OracleResult;
 use super::primitives::{
-    parse_article, parse_property_keyword, parse_pt_modifier, parse_superlative_adjective,
+    parse_article, parse_number, parse_property_keyword, parse_pt_modifier,
+    parse_superlative_adjective,
 };
 use super::quantity::{parse_number_disjunction, parse_quantity_expr_number, parse_quantity_ref};
 use crate::types::ability::{
@@ -475,6 +476,23 @@ pub(crate) fn parse_mana_value_comparison_tail(input: &str) -> OracleResult<'_, 
 
     let (after_num_raw, value) = parse_quantity_expr_number(input)?;
     let after_num = after_num_raw.trim_start();
+    // CR 202.3: a trailing "plus N" offsets the bound ("mana value X plus 1" —
+    // Sidisi, Regent of the Mire; Next Iteration). Composes over any head the
+    // quantity grammar reads; absent, non-numeric, or out of `i32` range →
+    // falls through untouched and the comparator arms below see today's input
+    // byte-for-byte.
+    let (after_offset, value) =
+        match opt(preceded(tag("plus "), map_res(parse_number, i32::try_from))).parse(after_num)? {
+            (rest, Some(offset)) => (
+                rest,
+                QuantityExpr::Offset {
+                    inner: Box::new(value),
+                    offset,
+                },
+            ),
+            (rest, None) => (rest, value),
+        };
+    let after_num = after_offset.trim_start();
     let (after, (comparator, value)) = alt((
         map(terminated(tag("or greater"), not(alphanumeric1)), {
             let value = value.clone();
@@ -805,6 +823,29 @@ pub(crate) fn classify_chosen_color_grant(clause_text: &str) -> Option<ChosenCol
         (false, true) => Some(ChosenColorGrantReference::AnaphoricOnly),
         (false, false) => None,
     }
+}
+
+/// CR 608.2c: the simultaneity adverb as a whole word. The trailing word
+/// boundary rejects a longer word while leaving any real tail for the caller
+/// (same idiom as [`parse_has_abilities`]).
+fn parse_simultaneity_adverb(input: &str) -> OracleResult<'_, ()> {
+    value((), terminated(tag("simultaneously"), not(alphanumeric1))).parse(input)
+}
+
+/// SINGLE AUTHORITY for whether a clause's printed text carries the
+/// simultaneity adverb — trailing-subject ("that player simultaneously untaps
+/// ..." — Sands of Time, Goblin Welder) or sentence-initial ("Simultaneously
+/// untap ..." — Breaking Wave). Scanned over an explicitly lowercased copy
+/// because clause `source_text` is original-cased and `tag()` is
+/// case-sensitive (same shape as [`classify_chosen_color_grant`]).
+///
+/// This is the same adverb the subject parser strips in
+/// `oracle_effect/subject.rs`; the strip keeps the subject anaphor resolving
+/// identically, while this stamp preserves the chain-level timing signal the
+/// strip erases, for assembly's simultaneous-pair synthesis.
+pub(crate) fn clause_carries_simultaneity_adverb(clause_text: &str) -> bool {
+    let lower = clause_text.to_ascii_lowercase();
+    super::primitives::scan_at_word_boundaries(&lower, parse_simultaneity_adverb).is_some()
 }
 
 /// CR 614.1a + CR 109.1: the parsed "\[other\] `<plural-type>` you control" tail
@@ -1868,6 +1909,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn simultaneity_adverb_matches_both_grammatical_positions_as_a_whole_word() {
+        let cases: &[(&str, bool)] = &[
+            (
+                "that player simultaneously untaps each tapped artifact",
+                true,
+            ),
+            ("Simultaneously untap all tapped creatures", true),
+            ("that player simultaneously sacrifices an artifact", true),
+            (
+                "tap all lands that player controls and untap all lands",
+                false,
+            ),
+            ("draw a card", false),
+            // Trailing word boundary: a longer word is not the adverb.
+            ("they act nonsimultaneously", false),
+            ("simultaneouslyx untap all lands", false),
+        ];
+        for (i, (input, want)) in cases.iter().enumerate() {
+            assert_eq!(
+                clause_carries_simultaneity_adverb(input),
+                *want,
+                "case {} ({input:?})",
+                i + 1
+            );
+        }
+    }
+
     /// CR 202.3: the shared numeric mana-value tail covers threshold,
     /// exact-value-list, and malformed-tail behavior without accepting a
     /// partially parsed comparator.
@@ -1919,5 +1988,69 @@ mod tests {
         assert!(parse_mana_value_comparison_tail("4 or blue").is_err());
         assert!(parse_mana_value_comparison_tail("4 or").is_err());
         assert!(parse_mana_value_comparison_tail("4 or greaterish").is_err());
+    }
+
+    /// CR 202.3: a trailing "plus N" offsets the bound ("mana value X plus 1" —
+    /// Sidisi, Regent of the Mire; Next Iteration). A non-numeric "plus"
+    /// continuation falls through untouched, preserving today's remainder.
+    #[test]
+    fn mana_value_comparison_tail_reads_plus_offset() {
+        use crate::types::ability::QuantityRef;
+
+        let x = || QuantityExpr::Ref {
+            qty: QuantityRef::Variable {
+                name: "X".to_string(),
+            },
+        };
+        assert_eq!(
+            parse_mana_value_comparison_tail("x plus 1, rest"),
+            Ok((
+                ", rest",
+                FilterProp::Cmc {
+                    comparator: Comparator::EQ,
+                    value: QuantityExpr::Offset {
+                        inner: Box::new(x()),
+                        offset: 1,
+                    },
+                },
+            ))
+        );
+        assert_eq!(
+            parse_mana_value_comparison_tail("x plus one or less"),
+            Ok((
+                "",
+                FilterProp::Cmc {
+                    comparator: Comparator::LE,
+                    value: QuantityExpr::Offset {
+                        inner: Box::new(x()),
+                        offset: 1,
+                    },
+                },
+            ))
+        );
+        // Non-numeric "plus" keeps today's shape: EQ over the bare head with
+        // the continuation left in the remainder.
+        assert_eq!(
+            parse_mana_value_comparison_tail("x plus the sacrificedMV, rest"),
+            Ok((
+                "plus the sacrificedMV, rest",
+                FilterProp::Cmc {
+                    comparator: Comparator::EQ,
+                    value: x(),
+                },
+            ))
+        );
+        // Out-of-`i32`-range offsets fall through the same way instead of
+        // wrapping to a negative bound.
+        assert_eq!(
+            parse_mana_value_comparison_tail("x plus 4294967295, rest"),
+            Ok((
+                "plus 4294967295, rest",
+                FilterProp::Cmc {
+                    comparator: Comparator::EQ,
+                    value: x(),
+                },
+            ))
+        );
     }
 }

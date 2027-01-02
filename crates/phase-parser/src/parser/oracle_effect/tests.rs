@@ -14785,6 +14785,133 @@ fn for_each_sacrifice_self_subject_unaffected() {
     }
 }
 
+/// CR 608.2c + CR 603.2: Goblin Welder's full printed text — the
+/// "simultaneously" timing adverb lands on the subject side of the
+/// subject-predicate split (`find_predicate_start` leaves non-verb adverbs
+/// there) and must strip so "that player" resolves exactly as the bare
+/// form. Every clause lowers: two TargetOnly slots (slot B owned by slot
+/// A's controller), Sacrifice of slot 0, and the graveyard return.
+#[test]
+fn goblin_welder_simultaneous_sacrifice_parses() {
+    let creature = vec!["Creature".to_string()];
+    let subtypes = vec!["Goblin".to_string(), "Artificer".to_string()];
+    let pa = crate::parser::parse_oracle_text(
+        "{T}: Choose target artifact a player controls and target artifact card in that player's graveyard. If both targets are still legal as this ability resolves, that player simultaneously sacrifices the artifact and returns the artifact card to the battlefield.",
+        "Goblin Welder",
+        &[],
+        &creature,
+        &subtypes,
+    );
+    let def = pa
+        .abilities
+        .first()
+        .expect("Goblin Welder should produce its activated ability");
+    let mut current = Some(def);
+    let mut saw_sacrifice = false;
+    let mut saw_return = false;
+    while let Some(ability) = current {
+        match ability.effect.as_ref() {
+            Effect::Unimplemented { name, .. } => {
+                panic!("Goblin Welder chain must lower every clause, found gap {name}")
+            }
+            Effect::Sacrifice {
+                target: TargetFilter::ParentTargetSlot { index },
+                ..
+            } => {
+                assert_eq!(*index, 0, "sacrifice must name slot 0, got {index}");
+                // CR 608.2b: "If both targets are still legal as this ability
+                // resolves" gates the sacrifice node; the same-sentence
+                // return inherits it below, giving all-or-nothing with both
+                // instructions resolving empty (their events still fire).
+                assert!(
+                    matches!(
+                        ability.condition,
+                        Some(crate::types::ability::AbilityCondition::AllTargetsLegal)
+                    ),
+                    "sacrifice must carry AllTargetsLegal, got {:?}",
+                    ability.condition
+                );
+                saw_sacrifice = true;
+            }
+            Effect::ChangeZone { .. } => {
+                // CR 608.2b: the same-sentence "and returns ..." continuation
+                // inherits the sentence-head gate, so the return resolves
+                // empty (event fires, nothing moves) when any target is
+                // illegal instead of moving its still-legal slot.
+                assert!(
+                    matches!(
+                        ability.condition,
+                        Some(crate::types::ability::AbilityCondition::AllTargetsLegal)
+                    ),
+                    "return must inherit AllTargetsLegal, got {:?}",
+                    ability.condition
+                );
+                saw_return = true;
+            }
+            Effect::TargetOnly { .. } => {}
+            other => panic!("unexpected Goblin Welder chain node: {other:?}"),
+        }
+        current = ability.sub_ability.as_deref();
+    }
+    assert!(saw_sacrifice, "chain must sacrifice slot 0: {def:#?}");
+    assert!(saw_return, "chain must return the graveyard card: {def:#?}");
+    // Slot B's "that player's graveyard" binds the owner cross-target: only
+    // slot A's controller's graveyard offers candidates.
+    let mut slots = vec![];
+    let mut current = Some(def);
+    while let Some(ability) = current {
+        if let Effect::TargetOnly { target } = ability.effect.as_ref() {
+            slots.push(target.clone());
+        }
+        current = ability.sub_ability.as_deref();
+    }
+    assert_eq!(slots.len(), 2, "two target slots expected: {def:#?}");
+    let TargetFilter::Typed(slot_b) = &slots[1] else {
+        panic!("slot B should be Typed, got {:?}", slots[1]);
+    };
+    assert!(
+        slot_b.properties.iter().any(|p| matches!(
+            p,
+            crate::types::ability::FilterProp::Owned {
+                controller: ControllerRef::ParentTargetController
+            }
+        )),
+        "slot B should be owned by slot A's controller; got {:?}",
+        slot_b.properties
+    );
+}
+
+/// CR 608.2c: the "simultaneously" subject adverb is timing-neutral — the
+/// adverbial form lowers to the same chain as the bare form.
+#[test]
+fn simultaneous_subject_adverb_matches_bare_form() {
+    let bare = parse_effect_chain(
+        "Choose target artifact. That player sacrifices the artifact.",
+        AbilityKind::Spell,
+    );
+    let adverbial = parse_effect_chain(
+        "Choose target artifact. That player simultaneously sacrifices the artifact.",
+        AbilityKind::Spell,
+    );
+    let mut bare_current = Some(&bare);
+    let mut adverbial_current = Some(&adverbial);
+    loop {
+        match (bare_current, adverbial_current) {
+            (Some(b), Some(a)) => {
+                assert_eq!(
+                    format!("{:?}", b.effect),
+                    format!("{:?}", a.effect),
+                    "adverbial chain must match the bare chain"
+                );
+                bare_current = b.sub_ability.as_deref();
+                adverbial_current = a.sub_ability.as_deref();
+            }
+            (None, None) => break,
+            _ => panic!("chain lengths differ: {bare:#?} vs {adverbial:#?}"),
+        }
+    }
+}
+
 #[test]
 fn for_each_deal_damage() {
     let e = parse_effect("~ deals 1 damage to any target for each creature you control");

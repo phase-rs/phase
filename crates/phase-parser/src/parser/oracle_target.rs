@@ -9724,6 +9724,41 @@ fn parse_mana_value_suffix_with_referent(
         } else {
             (false, a)
         };
+        // CR 202.3: strict comparators desugar to an inclusive bound with an
+        // offset ("less than N" = "at most N - 1"), shared by the bare-value
+        // arm below and the dynamic-ref chain it joins.
+        let comparator_and_offset = |is_le: bool, is_equal: bool| -> (Comparator, i32) {
+            match (is_le, is_equal) {
+                (true, true) => (Comparator::LE, 0),
+                (true, false) => (Comparator::LE, -1),
+                (false, true) => (Comparator::GE, 0),
+                (false, false) => (Comparator::GE, 1),
+            }
+        };
+        // CR 202.3 + CR 107.3a: comparator-first literal/X thresholds ("less
+        // than 3", "less than X" — Scrap Welder). The dynamic-ref arms below
+        // decline bare values and the value-first tail further below only
+        // reads "<n/X> [or less|or greater]", so this shape needs its own
+        // arm. It runs first because it is the narrowest match (a single
+        // value token plus the same empty-or-zone-suffix gate the
+        // quantity-ref arm uses); the later arms never match its inputs, so
+        // it converts only total failures into matches.
+        if let Ok((after_value, base)) = nom_quantity::parse_quantity_expr_number(a) {
+            let tail = after_value.trim_start();
+            if tail.is_empty() || parse_zone_suffix(tail).is_some() {
+                let (comparator, offset) = comparator_and_offset(is_le, is_equal);
+                let value = if offset == 0 {
+                    base
+                } else {
+                    QuantityExpr::Offset {
+                        inner: Box::new(base),
+                        offset,
+                    }
+                };
+                let prop = FilterProp::Cmc { comparator, value };
+                return Some((prop, text.len() - after_value.len()));
+            }
+        }
         // CR 120.3: Anaphoric "that <noun>" forms — bind to the trigger context.
         // CR 119.3: Non-anaphoric quantity-ref forms — bind to a static or
         // game-state quantity ("the number of lands you control",
@@ -9829,23 +9864,10 @@ fn parse_mana_value_suffix_with_referent(
                 }
             }
         };
-        let prop = match (is_le, is_equal) {
-            (true, true) => FilterProp::Cmc {
-                comparator: Comparator::LE,
-                value: make_value(0),
-            },
-            (true, false) => FilterProp::Cmc {
-                comparator: Comparator::LE,
-                value: make_value(-1),
-            },
-            (false, true) => FilterProp::Cmc {
-                comparator: Comparator::GE,
-                value: make_value(0),
-            },
-            (false, false) => FilterProp::Cmc {
-                comparator: Comparator::GE,
-                value: make_value(1),
-            },
+        let (comparator, offset) = comparator_and_offset(is_le, is_equal);
+        let prop = FilterProp::Cmc {
+            comparator,
+            value: make_value(offset),
         };
         Some((prop, text.len() - after.len()))
     };
@@ -15049,6 +15071,148 @@ mod tests {
             &mut ParseContext::default(),
         )
         .is_some());
+    }
+
+    // CR 202.3 + CR 107.3a: comparator-first literal/X thresholds ("less
+    // than 3", "less than X" — Scrap Welder). Strict comparators desugar to
+    // an inclusive bound with an offset ("less than N" = "at most N - 1").
+    #[test]
+    fn comparator_first_literal_and_x_thresholds_desugar_with_offset() {
+        for (modifier, comparator, base, offset) in [
+            (
+                "with mana value less than 3",
+                Comparator::LE,
+                QuantityExpr::Fixed { value: 3 },
+                -1,
+            ),
+            (
+                // Suffix input is lowercase (callers lowercase first); the
+                // bound variable is still named "X".
+                "with mana value less than x",
+                Comparator::LE,
+                QuantityExpr::Ref {
+                    qty: QuantityRef::Variable {
+                        name: "X".to_string(),
+                    },
+                },
+                -1,
+            ),
+            (
+                "with mana value greater than x",
+                Comparator::GE,
+                QuantityExpr::Ref {
+                    qty: QuantityRef::Variable {
+                        name: "X".to_string(),
+                    },
+                },
+                1,
+            ),
+            (
+                "with mana value less than or equal to x",
+                Comparator::LE,
+                QuantityExpr::Ref {
+                    qty: QuantityRef::Variable {
+                        name: "X".to_string(),
+                    },
+                },
+                0,
+            ),
+        ] {
+            let (prop, consumed) = parse_mana_value_suffix(modifier, &mut ParseContext::default())
+                .unwrap_or_else(|| panic!("{modifier} must parse"));
+            assert_eq!(consumed, modifier.len(), "{modifier}");
+            let expected_value = if offset == 0 {
+                base
+            } else {
+                QuantityExpr::Offset {
+                    inner: Box::new(base),
+                    offset,
+                }
+            };
+            assert_eq!(
+                prop,
+                FilterProp::Cmc {
+                    comparator,
+                    value: expected_value,
+                },
+                "{modifier}"
+            );
+        }
+    }
+
+    // Scrap Welder's effect target keeps its bound: the zone tail still
+    // parses after the X threshold instead of swallowing it.
+    #[test]
+    fn scrap_welder_effect_target_keeps_less_than_x_bound() {
+        let (filter, rest) =
+            parse_target("target artifact card with mana value less than X from your graveyard");
+        assert!(rest.is_empty(), "{rest:?}");
+        assert_eq!(filter.extract_in_zone(), Some(Zone::Graveyard));
+        let TargetFilter::Typed(typed) = filter else {
+            panic!("expected typed artifact card");
+        };
+        assert_eq!(
+            typed
+                .properties
+                .iter()
+                .filter(|prop| matches!(prop, FilterProp::Cmc { .. }))
+                .count(),
+            1,
+            "exactly one mana-value bound: {:?}",
+            typed.properties
+        );
+        assert!(typed.properties.contains(&FilterProp::Cmc {
+            comparator: Comparator::LE,
+            value: QuantityExpr::Offset {
+                inner: Box::new(QuantityExpr::Ref {
+                    qty: QuantityRef::Variable {
+                        name: "X".to_string(),
+                    },
+                }),
+                offset: -1,
+            },
+        }));
+    }
+
+    // Scrap Welder end to end: the cost sacrifices an artifact with mana
+    // value X and the effect targets an artifact card with mana value less
+    // than X — no clause is dropped.
+    #[test]
+    fn scrap_welder_parses_cost_and_effect_x_bounds() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "{T}, Sacrifice an artifact with mana value X: Return target artifact card with mana value less than X from your graveyard to the battlefield. It gains haste until end of turn.",
+            "Scrap Welder",
+            &[],
+            &["Creature".to_string()],
+            &["Goblin".to_string(), "Artificer".to_string()],
+        );
+        assert!(
+            parsed.parse_warnings.is_empty(),
+            "unexpected warnings: {:?}",
+            parsed.parse_warnings
+        );
+        let ability = parsed
+            .abilities
+            .first()
+            .expect("Scrap Welder has its activated ability");
+        let crate::types::ability::Effect::ChangeZone { target, .. } = ability.effect.as_ref()
+        else {
+            panic!("expected ChangeZone effect, got {:?}", ability.effect);
+        };
+        let TargetFilter::Typed(typed) = target else {
+            panic!("expected typed target, got {target:?}");
+        };
+        assert!(
+            typed.properties.iter().any(|prop| matches!(
+                prop,
+                FilterProp::Cmc {
+                    comparator: Comparator::LE,
+                    ..
+                }
+            )),
+            "effect target keeps its less-than-X bound: {:?}",
+            typed.properties
+        );
     }
 
     #[test]

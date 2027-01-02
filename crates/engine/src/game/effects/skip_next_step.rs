@@ -179,6 +179,7 @@ mod tests {
             illegal_targets_disposition: Default::default(),
             copy_count_status: crate::types::ability::CopyCountStatus::Pending,
             forward_result: false,
+            simultaneous_pair_return: false,
             unless_pay: None,
             distribution: None,
             distribution_order: Default::default(),

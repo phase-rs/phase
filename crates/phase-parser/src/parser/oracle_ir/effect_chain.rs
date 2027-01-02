@@ -925,6 +925,27 @@ pub(crate) struct AcceptingPlayerBinding {
     pub(crate) seeded: TargetFilter,
 }
 
+/// CR 608.2c: whether a clause's printed text carries the simultaneity
+/// adverb. Typed (like [`ExileConcealment`]) so the stamp's failure polarity
+/// reads at every use: [`SimultaneityAdverb::Absent`] means "no adverb
+/// found" and consumers treat the pair as sequential.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
+pub(crate) enum SimultaneityAdverb {
+    #[default]
+    Absent,
+    Present,
+}
+
+impl SimultaneityAdverb {
+    pub(crate) fn is_present(&self) -> bool {
+        matches!(self, Self::Present)
+    }
+
+    pub(crate) fn is_absent(&self) -> bool {
+        matches!(self, Self::Absent)
+    }
+}
+
 /// Per-clause IR: captures everything about a single parsed chunk before chain assembly.
 ///
 /// Each field corresponds to a local variable extracted during the chunk loop's
@@ -1122,6 +1143,31 @@ pub(crate) struct ClauseIr {
     /// nothing to distribute, including for a clause whose window is trailing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) head_window: Option<Duration>,
+    /// CR 608.2c: this clause's printed text carries the simultaneity adverb
+    /// ("that player simultaneously untaps ..." / "Simultaneously untap ..."),
+    /// DERIVED ONCE from this clause's own verbatim `source_text` at
+    /// `ClauseDraft::push` — the sealed single construction gate, the same
+    /// derivation shape as [`ClauseIr::chosen_color_grant`]. Because EVERY
+    /// `ClauseIr` is minted here, no `.push()` site can forget it, and
+    /// `absorb_clause` RE-DERIVES it from the re-located fragment rather than
+    /// copying it.
+    ///
+    /// The subject parser strips the adverb off the subject anaphor (where it
+    /// has no semantic weight), which erases the chain-level timing signal a
+    /// simultaneous instruction pair needs. This stamp preserves it: assembly's
+    /// simultaneous-pair synthesis reads it to tell Sands of Time's pair
+    /// (adverb present — the second leg must exclude the first leg's
+    /// population) from Nature's Will's and Thoughtweft Gambit's
+    /// same-sentence opposite pairs (no adverb — sequential execution is
+    /// already correct and the parse stays untouched).
+    ///
+    /// FAILURE POLARITY, stated once: [`SimultaneityAdverb::Absent`] means "no
+    /// adverb found", which the consumer treats as sequential, so today's
+    /// behaviour is preserved byte-for-byte. The exclusion is synthesized
+    /// ONLY on an affirmative [`SimultaneityAdverb::Present`] stamp. A missed
+    /// clause therefore cannot mis-toggle a pair.
+    #[serde(default, skip_serializing_if = "SimultaneityAdverb::is_absent")]
+    pub(crate) simultaneous_adverb: SimultaneityAdverb,
     /// CR 406.3: whether this clause's head exile conceals its cards ("exile all creature
     /// cards from target player's graveyard in a face-down pile", "exile all cards
     /// from your hand face down"). Derived once
@@ -1246,6 +1292,7 @@ impl ClauseIr {
             chosen_color_grant,
             placement,
             head_window,
+            simultaneous_adverb,
             exile_concealment,
             _sealed: _,
         } = self;
@@ -1289,6 +1336,10 @@ impl ClauseIr {
         *chosen_color_grant = None;
         *placement = ClausePlacement::Sibling;
         *head_window = None;
+        // A gap half can never join a simultaneous tap-pair (the synthesis
+        // requires two parsed mass tap/untap instructions), so the stamp resets
+        // with the executable metadata rather than surviving as text trivia.
+        *simultaneous_adverb = SimultaneityAdverb::Absent;
         *exile_concealment = ExileConcealment::Public;
     }
 }
@@ -2269,6 +2320,14 @@ impl ClauseDraftFields<'_> {
             chosen_color_grant: crate::parser::oracle_nom::filter::classify_chosen_color_grant(
                 &self.source_text,
             ),
+            simultaneous_adverb:
+                if crate::parser::oracle_nom::filter::clause_carries_simultaneity_adverb(
+                    &self.source_text,
+                ) {
+                    SimultaneityAdverb::Present
+                } else {
+                    SimultaneityAdverb::Absent
+                },
             declared_player_group: self.declared_player_group,
             placement: self.placement,
             head_window: self.head_window,

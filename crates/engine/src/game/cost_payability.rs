@@ -391,6 +391,24 @@ pub(crate) fn cost_filter_before_x_announcement(
     })
 }
 
+/// CR 107.3a + CR 601.2b: pre-announcement sacrifice listing for payability
+/// gates — the X-relaxed twin of `casting::find_eligible_sacrifice_targets`.
+/// Before X is announced, an X-MV constraint ("Sacrifice an artifact with
+/// mana value X" — Scrap Welder) admits every type-matching permanent, since
+/// the payment choice defines X; filters without an X constraint are
+/// unaffected (relaxation is the identity on them).
+pub(crate) fn find_payable_sacrifice_targets(
+    state: &GameState,
+    player: PlayerId,
+    source: ObjectId,
+    granting_object: Option<ObjectIncarnationRef>,
+    filter: &TargetFilter,
+) -> Vec<ObjectId> {
+    let relaxed = cost_filter_before_x_announcement(Some(filter));
+    let filter = relaxed.as_ref().unwrap_or(filter);
+    super::casting::find_eligible_sacrifice_targets(state, player, source, granting_object, filter)
+}
+
 /// CR 118.3 + CR 601.2h + CR 701.9a: Joint payability of a cost's chosen
 /// hand-discard legs ("discard an Island card and another card"). A per-leg
 /// "enough eligible cards" check lets one physical card satisfy two legs, so
@@ -819,13 +837,7 @@ fn object_leg_demand_and_candidates(
                     source_in(Zone::Battlefield)
                 }
             } else {
-                super::casting::find_eligible_sacrifice_targets(
-                    state,
-                    player,
-                    source,
-                    granting_object,
-                    &cost.target,
-                )
+                find_payable_sacrifice_targets(state, player, source, granting_object, &cost.target)
             };
             let demand = match &cost.requirement {
                 SacrificeRequirement::ObjectCount {
@@ -2067,7 +2079,7 @@ impl AbilityCostLegPayability for AbilityCost {
                                 state, player, source,
                             );
                     }
-                    let eligible = super::casting::find_eligible_sacrifice_targets(
+                    let eligible = find_payable_sacrifice_targets(
                         state,
                         player,
                         source,
@@ -2090,7 +2102,7 @@ impl AbilityCostLegPayability for AbilityCost {
                     {
                         return false;
                     }
-                    let eligible = super::casting::find_eligible_sacrifice_targets(
+                    let eligible = find_payable_sacrifice_targets(
                         state,
                         player,
                         source,
@@ -2104,7 +2116,7 @@ impl AbilityCostLegPayability for AbilityCost {
                     comparator,
                     value,
                 } => {
-                    let eligible = super::casting::find_eligible_sacrifice_targets(
+                    let eligible = find_payable_sacrifice_targets(
                         state,
                         player,
                         source,

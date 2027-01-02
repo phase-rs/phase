@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "AbilityCondition gains AllTargetsLegal (Goblin Welder's If both targets are still legal gate, CR 608.2b), AbilityDefinition gains simultaneous_pair_return, and GameState gains simultaneous_sacrifice_snapshots (the simultaneous sacrifice+return pair's entry gate, CR 608.2c + CR 101.2: a sacrificed Grafdigger's Cage still prohibits the paired entry). A pre-bump peer cannot parse the new condition tag and would let the paired return dodge the sacrificed static."
+}

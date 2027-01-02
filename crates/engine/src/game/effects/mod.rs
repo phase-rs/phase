@@ -365,6 +365,19 @@ pub(crate) fn resolved_effect_object_ids_with(
     target_filter: &TargetFilter,
     read: crate::game::targeting::ReferentRead,
 ) -> Vec<ObjectId> {
+    // CR 608.2b: a resolve-empty gate (`AllTargetsLegal`) that fails drops
+    // every affecting referent — the instruction still dispatches (its event
+    // fires) but its executors take their existing dropped-referent no-op
+    // paths. `Inform` (CR 608.2h) reads flow through: naming information is
+    // not affecting. Pre-resolution the stamp is empty so the gate reads
+    // true (fail-open, mirroring the live slot authority).
+    if read == crate::game::targeting::ReferentRead::Affect
+        && ability.condition.as_ref().is_some_and(|condition| {
+            condition.resolves_empty_when_false() && !evaluate_condition(condition, state, ability)
+        })
+    {
+        return Vec::new();
+    }
     match target_filter {
         TargetFilter::ParentTargetSlot { .. } => {
             crate::game::targeting::resolved_object_ids_for_filter(state, ability, target_filter)
@@ -12455,6 +12468,7 @@ fn instruction_outlives_declined_gate(
         modal,
         mode_abilities,
         forward_result,
+        simultaneous_pair_return,
         announced_x,
         distribute,
         distribution,
@@ -12559,6 +12573,7 @@ fn instruction_outlives_declined_gate(
         && modal.is_none()
         && mode_abilities.is_empty()
         && !forward_result
+        && !simultaneous_pair_return
         && announced_x.is_none()
         && distribute.is_none()
         && distribution.is_none()
@@ -13484,6 +13499,7 @@ fn condition_reads_filter_population(
         | AbilityCondition::CompletedDungeon { .. }
         | AbilityCondition::TargetHasKeywordInstead { .. }
         | AbilityCondition::HasObjectTarget
+        | AbilityCondition::AllTargetsLegal
         | AbilityCondition::IsYourTurn
         | AbilityCondition::WasStartingPlayer { .. }
         | AbilityCondition::PlayerAttackedPlayer { .. }
@@ -16614,6 +16630,9 @@ fn should_resolve_subability_on_optional_decline(ability: &ResolvedAbility) -> b
             // CR 601.2c: a presence guard, not a decline-alternative selector —
             // declining the optional effect does not pick a `HasObjectTarget` branch.
             | AbilityCondition::HasObjectTarget
+            // CR 608.2b: a legality gate, not a decline-alternative selector —
+            // declining the optional effect does not pick an `AllTargetsLegal` branch.
+            | AbilityCondition::AllTargetsLegal
             | AbilityCondition::TriggeringSpellTargetsFilter { .. }
             | AbilityCondition::SourceMatchesFilter { .. }
             | AbilityCondition::PostReplacementDamageSourceMatchesFilter { .. }
@@ -17701,6 +17720,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         illegal_targets_disposition: _, // CR 608.2b disposition
         copy_count_status: _,  // status tag
         forward_result: _,     // bool
+        simultaneous_pair_return: _, // bool
         chosen_x: _,           // announce-time X
         cost_paid_object: _,   // captured snapshot
         cost_paid_objects: _,  // captured membership records
@@ -29974,6 +29994,12 @@ fn perform_player_scope_sacrifices(
     events: &mut Vec<GameEvent>,
 ) -> Result<PlayerScopeSacrificePerformOutcome, EffectError> {
     let mut completion = completion.unwrap_or_default();
+    // CR 608.2c + CR 101.2: a fresh sacrifice instruction owns the
+    // simultaneous-sacrifice snapshots (a resumed batch keeps appending to
+    // the set its first entry started).
+    if !completion.spans_replacement_pause && completion.pending_deliveries.is_empty() {
+        state.simultaneous_sacrifice_snapshots.clear();
+    }
     // A resumed replacement has already delivered its selected ZoneChange into
     // this action's event buffer before we regain control here. Treat that
     // entire buffer as part of the persisted simultaneous sacrifice span; an
@@ -30078,6 +30104,23 @@ fn perform_player_scope_sacrifices(
     while !completion.pending_deliveries.is_empty() {
         let delivery = completion.pending_deliveries.remove(0);
         let member_id = delivery.sacrifice.object_id();
+        // CR 608.2c + CR 101.2: snapshot pre-move — a token copy has no
+        // readable object after it departs, but its static applied now.
+        // Only consulted by a `simultaneous_pair_return` leg.
+        if let Some(id) = member_id {
+            let snapshots: Vec<(ObjectId, StaticDefinition)> = state
+                .objects
+                .get(&id)
+                .map(|obj| {
+                    obj.static_definitions
+                        .iter_all()
+                        .filter(|def| def.mode == StaticMode::CantEnterBattlefieldFrom)
+                        .map(|def| (id, def.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            state.simultaneous_sacrifice_snapshots.extend(snapshots);
+        }
         let events_before_card = events.len();
         let outcome = match member_id {
             Some(id) => crate::game::zones::with_departure_snapshot(
@@ -32069,6 +32112,12 @@ pub fn resolve_ability_chain(
     events: &mut Vec<GameEvent>,
     depth: u32,
 ) -> Result<(), EffectError> {
+    // CR 608.2c + CR 101.2: a marked pair's legs are adjacent, so no chain
+    // can interleave them — clearing at the outermost entry keeps a marked
+    // return from reading a previous resolution's snapshots.
+    if depth == 0 {
+        state.simultaneous_sacrifice_snapshots.clear();
+    }
     let result = resolve_ability_chain_step(state, ability, events, depth).map(|_| ());
     if depth == 0 {
         state.staged_population_parent = None;
@@ -35847,7 +35896,12 @@ fn resolve_chain_body(
         _ => {}
     }
     if let Some(ref condition) = ability.condition {
-        if !instruction_gate_met(condition, state, ability, ability) {
+        // CR 608.2b: a resolve-empty gate (`AllTargetsLegal`) never skips —
+        // the node resolves and its executors no-op through the referent
+        // authority, so the instruction's event still fires.
+        if !instruction_gate_met(condition, state, ability, ability)
+            && !condition.resolves_empty_when_false()
+        {
             publish_unperformed_instruction_tracked_set(state, ability);
             // CR 608.2c: A skipped return instruction has a settled empty
             // result. Publish before an independent following instruction can
@@ -35998,12 +36052,16 @@ fn resolve_chain_body(
                                 .condition
                                 .as_ref()
                                 .is_some_and(|condition| {
-                                    !instruction_gate_met(
-                                        condition,
-                                        state,
-                                        &sibling_resolved,
-                                        &sibling_resolved,
-                                    ) && sibling_resolved.else_ability.is_none()
+                                    // CR 608.2b: resolve-empty gates never skip
+                                    // dispatch, here or at the parent-side gate.
+                                    !condition.resolves_empty_when_false()
+                                        && !instruction_gate_met(
+                                            condition,
+                                            state,
+                                            &sibling_resolved,
+                                            &sibling_resolved,
+                                        )
+                                        && sibling_resolved.else_ability.is_none()
                                 })
                             {
                                 if let Some(result_id) = sibling_resolved.declares_return_result {
@@ -39929,7 +39987,10 @@ fn resolve_chain_body(
                         condition,
                         state.last_parent_target_missing_reason,
                     );
-            if !condition_met {
+            // CR 608.2b: a resolve-empty gate (`AllTargetsLegal`) never skips
+            // dispatch — the sub resolves and its executors no-op through the
+            // referent authority, so the instruction's event still fires.
+            if !condition_met && !condition.resolves_empty_when_false() {
                 // CR 608.2c: This parent-side gate skips dispatching the sub
                 // entirely, so its own false-condition path cannot publish the
                 // empty result. Settle it before a later independent sibling
@@ -40039,12 +40100,16 @@ fn resolve_chain_body(
                                 .condition
                                 .as_ref()
                                 .is_some_and(|condition| {
-                                    !instruction_gate_met(
-                                        condition,
-                                        state,
-                                        &sibling_resolved,
-                                        &sibling_resolved,
-                                    ) && sibling_resolved.else_ability.is_none()
+                                    // CR 608.2b: resolve-empty gates never skip
+                                    // dispatch, here or at the parent-side gate.
+                                    !condition.resolves_empty_when_false()
+                                        && !instruction_gate_met(
+                                            condition,
+                                            state,
+                                            &sibling_resolved,
+                                            &sibling_resolved,
+                                        )
+                                        && sibling_resolved.else_ability.is_none()
                                 })
                             {
                                 if let Some(result_id) = sibling_resolved.declares_return_result {
@@ -43867,6 +43932,16 @@ fn evaluate_condition_for_reader(
                 .targets
                 .iter()
                 .any(|t| matches!(t, TargetRef::Object(_)))
+        }
+        // CR 608.2b: True iff every declared target is still legal — read from
+        // the carrier's frozen legality stamp, recorded before any instruction
+        // runs. Never live state: an instruction's own zone changes (Goblin
+        // Welder's sacrifice) must not invalidate the siblings the same
+        // sentence gates. An unjudged slot (PassThrough — no binding to be
+        // legal) fails the strict "still legal" reading.
+        AbilityCondition::AllTargetsLegal => {
+            let root = super::targeting::resolving_root_ability(state, ability);
+            root.illegal_target_slots.is_empty() && root.unjudged_target_slots.is_empty()
         }
         // CR 608.2c: Compound condition — all inner conditions must be true.
         AbilityCondition::And { conditions } => conditions

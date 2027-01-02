@@ -996,10 +996,23 @@ pub(super) fn resolve_with_occurrence(
                 TargetRef::Player(_) => None,
             })
             .collect()
+    } else if matches!(filter, TargetFilter::ParentTargetSlot { .. }) {
+        // CR 608.2c: bind through the live slot authority, not the direct
+        // parent's targets. Each `TargetOnly` link holds only its own
+        // announced target and blocks inheritance (a node with its own
+        // targets keeps them), so in a deep chain the local list is the
+        // parent link's view — not the declared chain the slot indexes
+        // (Goblin Welder's sacrifice node mirrors slot B's one-entry view,
+        // where index 0 would name the graveyard card). The authority reads
+        // declared numbering from the root and drops illegal/stale referents
+        // itself, so no pin-filtered slice is handed to positional indexing.
+        crate::game::effects::resolved_effect_object_ids(state, ability, filter)
     } else {
         // CR 400.7 + CR 603.7c: `effect_object_targets` indexes ParentTargetSlot
         // by DECLARED position, so a pin-filtered slice would renumber every
-        // later slot. Pass the raw list for that filter shape.
+        // later slot. Pass the raw list for that filter shape. (Bare
+        // ParentTargetSlot filters branch to the live authority above; this
+        // covers And-wrapped legs, where the authority's bare match misses.)
         let pool: &[TargetRef] = if matches!(object_ref, TargetFilter::ParentTargetSlot { .. }) {
             &ability.targets
         } else {
@@ -1008,16 +1021,20 @@ pub(super) fn resolve_with_occurrence(
         crate::game::effects::effect_object_targets(object_ref, pool)
     };
 
-    // CR 400.7 + CR 603.7c: preserve declared slot numbering while rejecting
+    // CR 400.7 + CR 603.7c + CR 608.2b: preserve declared slot numbering while rejecting
     // the individual stale referent after indexing. Falling through to the
     // untargeted sacrifice path would make a controller sacrifice a different
     // permanent, so this exact stale-slot shape resolves as a no-op instead.
+    // A slot the live authority dropped (illegal target or stale pin) names
+    // nothing — the same hard no-op, never the untargeted pool.
     let stale_parent_target_slot = matches!(object_ref, TargetFilter::ParentTargetSlot { .. })
         && targeted_objects
             .iter()
             .any(|id| !ability.target_pin_is_current(*id, state));
     targeted_objects.retain(|id| ability.target_pin_is_current(*id, state));
-    if stale_parent_target_slot {
+    let dropped_parent_target_slot =
+        matches!(object_ref, TargetFilter::ParentTargetSlot { .. }) && targeted_objects.is_empty();
+    if stale_parent_target_slot || dropped_parent_target_slot {
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::from(&ability.effect),
             source_id: ability.source_id,

@@ -10272,7 +10272,7 @@ pub enum TargetFilter {
 
 /// CR 115.1 + CR 601.2c: does this slot filter reference an object chosen in an
 /// EARLIER slot of the same ability, in a form a `.targets`-prefilled ability
-/// actually resolves? Exactly three encodings:
+/// actually resolves? Exactly four encodings:
 ///
 ///   * `ObjectScope::Target` inside a quantity threshold (Puca's Mischief `Cmc`,
 ///     Spawnbroker `PtComparison`) — resolved by `quantity::object_id_for_scope`.
@@ -10282,6 +10282,12 @@ pub enum TargetFilter {
 ///     player controls", Mutiny) — resolved by the engine's
 ///     `parent_target_controller_player` through its parent-target-controller
 ///     lookup.
+///   * `FilterProp::Owned { ParentTargetController }` ("target artifact card
+///     in that player's graveyard", Goblin Welder) — resolved by the same
+///     `parent_target_controller_player` lookup through the `Owned` evaluator
+///     (`owned_axis_admits`), which reads the same first `.targets` entry as
+///     the controller encoding. The other `Owned` controllers name no earlier
+///     slot and stay excluded.
 ///
 /// Each reads the first entry of `ability.targets`, and none consults
 /// `target_incarnations`.
@@ -10321,6 +10327,9 @@ fn filter_prop_binds_prior_target(prop: &FilterProp) -> bool {
         }
         FilterProp::SharesQuality { reference, .. } => {
             matches!(reference.as_deref(), Some(TargetFilter::ParentTarget))
+        }
+        FilterProp::Owned { controller } => {
+            matches!(controller, ControllerRef::ParentTargetController)
         }
         // CR 701.3a: the filter-matched host axis boxes a `TargetFilter`; the
         // OUTER `filter_contains` traversal visits it (through
@@ -10368,7 +10377,6 @@ fn filter_prop_binds_prior_target(prop: &FilterProp) -> bool {
         | FilterProp::ManaValueParity { .. }
         | FilterProp::ManaCostIn { .. }
         | FilterProp::InZone { .. }
-        | FilterProp::Owned { .. }
         | FilterProp::Foretold
         | FilterProp::HasAdventure
         | FilterProp::EnchantedBy
@@ -42418,6 +42426,13 @@ pub struct AbilityDefinition {
     /// creating source instead. Use the forwarded-object operands for the result,
     /// independently of the printed source identity.
     pub forward_result: bool,
+    /// CR 608.2c + CR 101.2: this `ChangeZone` return is the second leg of a
+    /// simultaneous sacrifice+return pair (Goblin Welder). Its battlefield
+    /// entry gate also consults permanents sacrificed earlier in this
+    /// resolution as if still present — the simultaneous sacrifice does not
+    /// dodge their "can't enter" statics. Set only by the parser, only on
+    /// the return leg, only when the pair carries the simultaneity adverb.
+    pub simultaneous_pair_return: bool,
     /// Player scope for "each player/opponent [effect]" patterns.
     /// When set, the effect iterates over matching players (each becomes the acting player).
     /// Produced by "each opponent discards", "each player draws", etc.
@@ -42908,6 +42923,8 @@ struct AbilityDefinitionRepr<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     cost_reduction: &'a Option<CostReduction>,
     forward_result: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    simultaneous_pair_return: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     player_scope: &'a Option<PlayerFilter>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -42991,6 +43008,7 @@ impl Serialize for AbilityDefinition {
             illegal_targets_disposition,
             cost_reduction,
             forward_result,
+            simultaneous_pair_return,
             player_scope,
             starting_with,
             target_selection_mode,
@@ -43053,6 +43071,7 @@ impl Serialize for AbilityDefinition {
             illegal_targets_disposition: *illegal_targets_disposition,
             cost_reduction,
             forward_result: *forward_result,
+            simultaneous_pair_return: *simultaneous_pair_return,
             player_scope,
             starting_with,
             target_selection_mode: *target_selection_mode,
@@ -43191,6 +43210,8 @@ struct AbilityDefinitionDe {
     cost_reduction: Option<CostReduction>,
     #[serde(default)]
     forward_result: bool,
+    #[serde(default)]
+    simultaneous_pair_return: bool,
     #[serde(default)]
     player_scope: Option<PlayerFilter>,
     #[serde(default)]
@@ -43514,6 +43535,7 @@ impl<'de> Deserialize<'de> for AbilityDefinition {
             illegal_targets_disposition: de.illegal_targets_disposition,
             cost_reduction: de.cost_reduction,
             forward_result: de.forward_result,
+            simultaneous_pair_return: de.simultaneous_pair_return,
             player_scope: de.player_scope,
             starting_with: de.starting_with,
             target_selection_mode: de.target_selection_mode,
@@ -43962,6 +43984,7 @@ impl AbilityDefinition {
             illegal_targets_disposition: IllegalTargetsDisposition::DoesNotResolve,
             cost_reduction: None,
             forward_result: false,
+            simultaneous_pair_return: false,
             player_scope: None,
             starting_with: None,
             target_selection_mode: TargetSelectionMode::Chosen,
@@ -44936,9 +44959,29 @@ pub enum AbilityCondition {
         attacker: PlayerScope,
         defender: PlayerScope,
     },
+    /// CR 608.2b: True when every declared target of the resolving ability is
+    /// still legal — the resolution-time legality check ("If both targets are
+    /// still legal as this ability resolves", Goblin Welder), stricter than
+    /// the general rule (which skips resolution when every target is illegal).
+    /// Evaluated by reading the carrier's frozen legality stamp
+    /// (`illegal_target_slots` + `unjudged_target_slots`), recorded before
+    /// any instruction runs — never live state, so an instruction's own
+    /// zone changes cannot invalidate a later sibling's read.
+    AllTargetsLegal,
 }
 
 impl AbilityCondition {
+    /// CR 608.2b: whether a false gate resolves its instruction as an empty
+    /// event instead of skipping dispatch. Only `AllTargetsLegal`: the gated
+    /// instruction still resolves (its `EffectResolved` event fires, pinned by
+    /// `parent_target_slot_illegal_at_resolution`), but the referent authority
+    /// drops every slot-bound referent, so slot-bound executors take their
+    /// existing dropped-referent no-op paths. Non-referent effects do not
+    /// consult the authority — no printed sentence pairs this gate with one.
+    pub fn resolves_empty_when_false(&self) -> bool {
+        matches!(self, AbilityCondition::AllTargetsLegal)
+    }
+
     /// CR 608.2c: whether any quantity this condition compares satisfies `pred`,
     /// through the `Not` / `ConditionInstead` / `And` / `Or` wrappers. The single
     /// traversal for "does this gate measure <population>" questions (a gate that
@@ -44971,6 +45014,7 @@ impl AbilityCondition {
             | AbilityCondition::HasEnduringStory
             | AbilityCondition::IsRingBearer
             | AbilityCondition::HasObjectTarget
+            | AbilityCondition::AllTargetsLegal
             | AbilityCondition::IsYourTurn
             | AbilityCondition::FirstCombatPhaseOfTurn
             | AbilityCondition::FirstEndStepOfTurn
@@ -45101,6 +45145,7 @@ impl AbilityCondition {
             | AbilityCondition::CompletedDungeon { .. }
             | AbilityCondition::TargetHasKeywordInstead { .. }
             | AbilityCondition::HasObjectTarget
+            | AbilityCondition::AllTargetsLegal
             | AbilityCondition::IsYourTurn
             | AbilityCondition::WasStartingPlayer { .. }
             | AbilityCondition::SpellCastWithVariantThisTurn { .. }
@@ -45219,6 +45264,7 @@ impl AbilityCondition {
             | AbilityCondition::DiscardedCardMatchesFilter { .. }
             | AbilityCondition::IsRingBearer
             | AbilityCondition::HasObjectTarget
+            | AbilityCondition::AllTargetsLegal
             | AbilityCondition::IsYourTurn
             | AbilityCondition::FirstCombatPhaseOfTurn
             | AbilityCondition::FirstEndStepOfTurn
@@ -45304,6 +45350,7 @@ impl AbilityCondition {
             | AbilityCondition::DiscardedCardMatchesFilter { .. }
             | AbilityCondition::IsRingBearer
             | AbilityCondition::HasObjectTarget
+            | AbilityCondition::AllTargetsLegal
             | AbilityCondition::IsYourTurn
             | AbilityCondition::FirstCombatPhaseOfTurn
             | AbilityCondition::FirstEndStepOfTurn
@@ -45464,6 +45511,7 @@ impl AbilityCondition {
             | AbilityCondition::DiscardedCardMatchesFilter { .. }
             | AbilityCondition::IsRingBearer
             | AbilityCondition::HasObjectTarget
+            | AbilityCondition::AllTargetsLegal
             | AbilityCondition::IsYourTurn
             | AbilityCondition::FirstCombatPhaseOfTurn
             | AbilityCondition::FirstEndStepOfTurn
@@ -45547,6 +45595,7 @@ impl AbilityCondition {
             | AbilityCondition::DiscardedCardMatchesFilter { .. }
             | AbilityCondition::IsRingBearer
             | AbilityCondition::HasObjectTarget
+            | AbilityCondition::AllTargetsLegal
             | AbilityCondition::IsYourTurn
             | AbilityCondition::FirstCombatPhaseOfTurn
             | AbilityCondition::FirstEndStepOfTurn

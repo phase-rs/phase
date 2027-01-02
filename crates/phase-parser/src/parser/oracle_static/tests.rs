@@ -4997,6 +4997,237 @@ fn continuous_mods_replace_noncreature_subtype_set_for_bare_becomes_clause() {
     }));
 }
 
+// CR 205.1a + CR 105.3 + CR 613.1d-e: the bare "is a/an" copula is the twin
+// verb of "becomes a/an" for replacement-form type changes — in static
+// position (Nim Deathmantle) and in one-shot position (Werewolf Pack Leader).
+// "is a black Zombie" replaces colors (CR 105.3) and creature subtypes
+// (CR 205.1a) without touching card types (a subtype-only setting leaves the
+// Creature card type alone, the Lignify-class property).
+#[test]
+fn continuous_mods_replace_subtypes_for_bare_is_copula_twin() {
+    let mods = parse_continuous_modifications("gets +2/+2, has intimidate, and is a black Zombie");
+    assert!(mods.contains(&ContinuousModification::AddPower { value: 2 }));
+    assert!(mods.contains(&ContinuousModification::AddToughness { value: 2 }));
+    assert!(mods.contains(&ContinuousModification::AddKeyword {
+        keyword: Keyword::Intimidate,
+    }));
+    assert!(mods.contains(&ContinuousModification::SetColor {
+        colors: vec![ManaColor::Black],
+    }));
+    assert!(mods.contains(&ContinuousModification::RemoveAllSubtypes {
+        set: SubtypeSet::Creature,
+    }));
+    assert!(mods.contains(&ContinuousModification::AddSubtype {
+        subtype: "Zombie".to_string(),
+    }));
+    assert!(
+        !mods.iter().any(|modification| matches!(
+            modification,
+            ContinuousModification::SetCardTypes { .. }
+        )),
+        "subtype-only setting must not touch card types: {mods:?}"
+    );
+    let wipe = mods
+        .iter()
+        .position(|modification| {
+            matches!(
+                modification,
+                ContinuousModification::RemoveAllSubtypes { .. }
+            )
+        })
+        .expect("subtype wipe emitted");
+    let grant = mods
+        .iter()
+        .position(|modification| matches!(modification, ContinuousModification::AddSubtype { .. }))
+        .expect("subtype grant emitted");
+    assert!(
+        wipe < grant,
+        "the granted subtype must survive the wipe: {mods:?}"
+    );
+}
+
+// CR 613.1d: Nim Deathmantle's attached static composes the P/T grant, the
+// keyword grant, and the non-additive "is a black Zombie" replacement.
+#[test]
+fn nim_deathmantle_equipped_creature_is_a_black_zombie() {
+    let def =
+        parse_static_line("Equipped creature gets +2/+2, has intimidate, and is a black Zombie.")
+            .expect("Nim Deathmantle static must parse");
+    assert_eq!(def.mode, StaticMode::Continuous);
+    match &def.affected {
+        Some(TargetFilter::Typed(tf)) => {
+            assert!(tf.type_filters.contains(&TypeFilter::Creature));
+            assert!(tf.properties.contains(&FilterProp::EquippedBy));
+        }
+        other => panic!("expected EquippedBy creature filter, got {other:?}"),
+    }
+    for expected in [
+        ContinuousModification::AddPower { value: 2 },
+        ContinuousModification::AddToughness { value: 2 },
+        ContinuousModification::AddKeyword {
+            keyword: Keyword::Intimidate,
+        },
+        ContinuousModification::SetColor {
+            colors: vec![ManaColor::Black],
+        },
+        ContinuousModification::RemoveAllSubtypes {
+            set: SubtypeSet::Creature,
+        },
+        ContinuousModification::AddSubtype {
+            subtype: "Zombie".to_string(),
+        },
+    ] {
+        assert!(
+            def.modifications.contains(&expected),
+            "missing {expected:?} in {:?}",
+            def.modifications
+        );
+    }
+}
+
+// CR 613.1d: the "is" twin accepts both articles and produces exactly the
+// "becomes" twin's modifications for the same descriptor.
+#[test]
+fn bare_is_copula_matches_becomes_twin_for_either_article() {
+    for (is_text, becomes_text) in [
+        ("gets +1/+1 and is a Bear", "gets +1/+1 and becomes a Bear"),
+        ("gets +1/+1 and is an Elk", "gets +1/+1 and becomes an Elk"),
+    ] {
+        assert_eq!(
+            parse_continuous_modifications(is_text),
+            parse_continuous_modifications(becomes_text),
+            "{is_text:?} must twin {becomes_text:?}"
+        );
+    }
+    let mods = parse_continuous_modifications("gets +1/+1 and is an Elk");
+    assert!(mods.contains(&ContinuousModification::RemoveAllSubtypes {
+        set: SubtypeSet::Creature,
+    }));
+    assert!(mods.contains(&ContinuousModification::AddSubtype {
+        subtype: "Elk".to_string(),
+    }));
+}
+
+// CR 608.2c + CR 613.1d: an "is" copula inside a condition tests
+// characteristics; it must never issue type changes. Only the grant-list
+// conjunct ("and is a ...") issues a replacement, so condition copulas
+// (Conspicuous Snoop, Tarelily, Meddle) never match the verb.
+#[test]
+fn bare_is_copula_inside_condition_issues_no_type_change() {
+    for line in [
+        "As long as the top card of your library is a Goblin card, this creature has all activated abilities of that card",
+        "As long as a card exiled with this creature is a creature card, this creature has the power, toughness, and creature types of the last creature card exiled with it",
+        "If that creature is a Dwarf, both creatures have lifelink",
+        "If target spell has only one target and that target is a creature, change that spell's target to another creature",
+    ] {
+        let mods = parse_continuous_modifications(line);
+        assert!(
+            !mods.iter().any(|modification| matches!(
+                modification,
+                ContinuousModification::AddSubtype { .. }
+                    | ContinuousModification::RemoveAllSubtypes { .. }
+                    | ContinuousModification::SetCardTypes { .. }
+                    | ContinuousModification::AddType { .. }
+            )),
+            "condition copula must not emit type changes for {line:?}: {mods:?}"
+        );
+    }
+    // A declined condition copula does not hide a payload copula later in
+    // the line: only the payload change is issued.
+    let mods = parse_continuous_modifications(
+        "As long as the top card of your library is a Goblin card, this creature gets +1/+1 and is a Warrior",
+    );
+    assert!(mods.contains(&ContinuousModification::AddSubtype {
+        subtype: "Warrior".to_string(),
+    }));
+    assert!(
+        !mods.iter().any(|modification| matches!(
+            modification,
+            ContinuousModification::AddSubtype { subtype } if subtype == "Goblin"
+        )),
+        "condition subtype must not leak into payload mods: {mods:?}"
+    );
+}
+
+// CR 608.2c: the Snoop static gains no phantom Goblin subtype from the
+// condition's copula. (At this level the condition parses as its honest
+// Unrecognized marker; the full pipeline resolves TopOfLibraryMatches —
+// verified by the card-data diff, not here.)
+#[test]
+fn conspicuous_snoop_condition_preserved_without_phantom_subtypes() {
+    let def = parse_static_line(
+        "As long as the top card of your library is a Goblin card, this creature has all activated abilities of that card.",
+    )
+    .expect("Snoop static must parse");
+    assert!(
+        def.condition.is_some(),
+        "condition must survive, got {:?}",
+        def.condition
+    );
+    assert!(
+        !def.modifications.iter().any(|modification| matches!(
+            modification,
+            ContinuousModification::AddSubtype { .. }
+                | ContinuousModification::RemoveAllSubtypes { .. }
+        )),
+        "no phantom subtypes from the condition: {:?}",
+        def.modifications
+    );
+}
+
+// CR 608.2c: Meddle's spell text is not a static type change — the static
+// dispatch must decline the line (as before the "is" twin) so the effect
+// pipeline keeps its honest Unimplemented marker.
+#[test]
+fn meddle_spell_text_declines_static_type_change_dispatch() {
+    assert!(
+        parse_static_line("If target spell has only one target and that target is a creature, change that spell's target to another creature.")
+            .is_none(),
+        "Meddle must not parse as a static"
+    );
+}
+
+// CR 205.3: "Enchanted permanent is a Sol Ring" names a card, not types —
+// without the grant-list "and" the verb never matches, so the line keeps
+// its honest gap marker instead of minting AddSubtype(Sol/Ring).
+#[test]
+fn bare_is_copula_declines_card_name_descriptors() {
+    let mods = parse_continuous_modifications("Enchanted permanent is a Sol Ring");
+    assert!(
+        mods.is_empty(),
+        "card-name descriptor must yield no mods: {mods:?}"
+    );
+}
+
+// The bare "is" copula must not claim non-type-change clauses: "is a copy of"
+// is the copy effect (owned elsewhere), "isn't a" is negation (a removal
+// shape, not a replacement), and "is goaded" is a designation.
+#[test]
+fn bare_is_copula_declines_copy_negation_and_designation() {
+    for text in [
+        "gets +1/+1 and is a copy of target creature",
+        "gets +1/+1 and isn't a Human",
+        "gets +1/+1 and is goaded",
+    ] {
+        let mods = parse_continuous_modifications(text);
+        assert!(
+            !mods.iter().any(|modification| matches!(
+                modification,
+                ContinuousModification::SetColor { .. }
+                    | ContinuousModification::SetCardTypes { .. }
+                    | ContinuousModification::AddType { .. }
+                    | ContinuousModification::AddSubtype { .. }
+                    | ContinuousModification::RemoveAllSubtypes { .. }
+            )),
+            "{text:?} must gain no type-change mods, got {mods:?}"
+        );
+    }
+    let mods = parse_continuous_modifications("gets +1/+1 and is goaded");
+    assert!(mods.contains(&ContinuousModification::AddStaticMode {
+        mode: StaticMode::Goaded,
+    }));
+}
+
 #[test]
 fn static_merfolk_lord() {
     let def = parse_static_line("Other Merfolk you control get +1/+1.").unwrap();

@@ -3794,6 +3794,27 @@ fn parse_subject_application_for(
         .strip_suffix(" also")
         .map(str::trim_end)
         .unwrap_or(subject);
+    // CR 608.2c + CR 603.2: A trailing "simultaneously" adverb is a timing
+    // connector ("that player simultaneously sacrifices …" — Goblin Welder)
+    // with no semantic weight on the subject — it marks the instruction
+    // atomic, and the engine resolves sibling sub-abilities within one
+    // resolution step in written order (triggers and SBA observe only the
+    // post-resolution state either way), so the anaphor resolves identically
+    // to its non-"simultaneously" form. Stripped here for the same
+    // `find_predicate_start` reason as "also" above: it is not a predicate
+    // verb, so it lands on the subject side of the split.
+    //
+    // The strip erases the chain-level timing signal a simultaneous
+    // instruction pair needs (Sands of Time's second leg must exclude the
+    // first leg's population), so that signal is preserved separately: the
+    // clause's `ClauseIr::simultaneous_adverb` stamp (derived from the same
+    // printed text at push) carries it to assembly's pair synthesis.
+    let subject = subject
+        .trim()
+        // allow-noncombinator: structural adverb cleanup on already-isolated subject text (not parsing dispatch); same authority as the "also" strip above (PATTERNS.md §9)
+        .strip_suffix(" simultaneously")
+        .map(str::trim_end)
+        .unwrap_or(subject);
     if subject.trim().is_empty() {
         return None;
     }

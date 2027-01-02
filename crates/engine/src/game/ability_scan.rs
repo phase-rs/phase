@@ -491,6 +491,7 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
         illegal_targets_disposition: _,  // CR 608.2b resolution disposition, not a dynamic read
         copy_count_status: _,            // status tag
         forward_result: _,               // bool
+        simultaneous_pair_return: _,     // bool
         distribution: _,                 // concrete pre-assigned (TargetRef, u32) portions
         distribution_order: _,           // order tag of those portions
         chosen_x: _,                     // concrete cast-time X
@@ -4908,6 +4909,10 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
             acc
         }
         AbilityCondition::HasObjectTarget => Axes::NONE,
+        // CR 608.2b: reads only the carrier's frozen legality stamp
+        // (`illegal_target_slots` / `unjudged_target_slots`) — declared-chain
+        // state, no dynamic game-state read.
+        AbilityCondition::AllTargetsLegal => Axes::NONE,
         AbilityCondition::TriggeringSpellTargetsFilter { filter } => {
             let mut acc = Axes {
                 event: true,
@@ -8326,6 +8331,7 @@ fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> 
         cant_be_copied: _,
         illegal_targets_disposition: _, // CR 608.2b resolution disposition, not a dynamic read
         forward_result: _,
+        simultaneous_pair_return: _,
         target_selection_mode: _,
         sub_link: _,
         target_reads: _, // TargetReadOrigin tag; `Target` reads are classified on condition/effect
@@ -12513,6 +12519,7 @@ fn ability_condition_comparators(condition: &AbilityCondition, out: &mut Vec<Com
         | AbilityCondition::TargetHasKeywordInstead { .. }
         | AbilityCondition::TargetMatchesFilter { .. }
         | AbilityCondition::HasObjectTarget
+        | AbilityCondition::AllTargetsLegal
         | AbilityCondition::TriggeringSpellTargetsFilter { .. }
         | AbilityCondition::SourceMatchesFilter { .. }
         | AbilityCondition::PostReplacementDamageSourceMatchesFilter { .. }

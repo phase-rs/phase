@@ -4529,6 +4529,12 @@ pub struct ResolvedAbility {
     /// When true, moved/created objects from this effect are forwarded to the sub_ability.
     #[serde(default)]
     pub forward_result: bool,
+    /// CR 608.2c + CR 101.2: simultaneous sacrifice+return pair's return leg
+    /// (Goblin Welder). Copied from the definition; the `ChangeZone`
+    /// resolver drops members blocked by permanents sacrificed earlier in
+    /// this resolution.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub simultaneous_pair_return: bool,
     /// CR 118.12: "Effect unless [player] pays {cost}" — tax trigger modifier.
     /// When set, the payer is offered a choice before this effect executes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4938,6 +4944,7 @@ impl PartialEq for ResolvedAbility {
             illegal_targets_disposition: a_illegal_targets_disposition,
             copy_count_status: a_copy_count_status,
             forward_result: a_forward_result,
+            simultaneous_pair_return: a_simultaneous_pair_return,
             unless_pay: a_unless_pay,
             distribution: a_distribution,
             distribution_order: a_distribution_order,
@@ -5030,6 +5037,7 @@ impl PartialEq for ResolvedAbility {
             illegal_targets_disposition: b_illegal_targets_disposition,
             copy_count_status: b_copy_count_status,
             forward_result: b_forward_result,
+            simultaneous_pair_return: b_simultaneous_pair_return,
             unless_pay: b_unless_pay,
             distribution: b_distribution,
             distribution_order: b_distribution_order,
@@ -5127,6 +5135,7 @@ impl PartialEq for ResolvedAbility {
             && a_illegal_targets_disposition == b_illegal_targets_disposition
             && a_copy_count_status == b_copy_count_status
             && a_forward_result == b_forward_result
+            && a_simultaneous_pair_return == b_simultaneous_pair_return
             && a_unless_pay == b_unless_pay
             && a_distribution == b_distribution
             && a_distribution_order == b_distribution_order
@@ -5719,6 +5728,7 @@ impl ResolvedAbility {
             illegal_targets_disposition: IllegalTargetsDisposition::DoesNotResolve,
             copy_count_status: CopyCountStatus::Pending,
             forward_result: false,
+            simultaneous_pair_return: false,
             unless_pay: None,
             distribution: None,
             distribution_order: DivisionOrder::default(),

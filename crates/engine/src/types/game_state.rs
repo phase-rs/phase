@@ -39,10 +39,10 @@ use super::ability::{
     LibraryPosition, ModalChoice, PermanentEntryMode, PileSource, QuantityExpr,
     ReplacementDefinition, ResolvedAbility, ReturnResultId, SearchDestinationSplit,
     SearchOrderingHint, SearchSelectionConstraint, StackAbilityKind, StaticCondition,
-    TapCreaturesSelectionMode, TapStateChange, TargetFilter, TargetRef, ThisWayCause,
-    TriggerBaseSetInstanceRef, TriggerCondition, TriggerConstraint, TriggerDefinition,
-    TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerEntry, TriggerGrantProducerKey,
-    TriggerLimitSpend, TriggerProducerOrigin,
+    StaticDefinition, TapCreaturesSelectionMode, TapStateChange, TargetFilter, TargetRef,
+    ThisWayCause, TriggerBaseSetInstanceRef, TriggerCondition, TriggerConstraint,
+    TriggerDefinition, TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerEntry,
+    TriggerGrantProducerKey, TriggerLimitSpend, TriggerProducerOrigin,
 };
 use super::actions::{DebugCardCreationKind, GameAction, ResolveAllScope};
 use super::attribution::ObjectAttribution;
@@ -43184,6 +43184,18 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub restrictions: Vec<GameRestriction>,
 
+    /// CR 608.2c + CR 101.2: `CantEnterBattlefieldFrom` static snapshots from
+    /// the most recent sacrifice this resolution, as `(source, definition)`
+    /// pairs. Overwritten by every sacrifice, cleared at chain start. Only
+    /// a `simultaneous_pair_return` leg consults it: the simultaneous pair's
+    /// return reads these as if their sources were still on the battlefield
+    /// (Goblin Welder cannot dodge Grafdigger's Cage by sacrificing it).
+    /// Unmarked (sequential) returns never read this field, so their dodge
+    /// still works. Snapshots (not ids): a sacrificed token copy has no
+    /// readable object left, but its static still applied pre-sacrifice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub simultaneous_sacrifice_snapshots: Vec<(ObjectId, StaticDefinition)>,
+
     /// CR 614.1a + CR 615.3: Game-state-level pending damage replacements.
     /// Instant/sorcery prevention effects (e.g., Fog: "prevent all combat damage")
     /// and resolving-trigger replacements that are not tied to a permanent live here.
@@ -55145,6 +55157,7 @@ impl GameState {
             epic_effects: Vec::new(),
             replacement_continuations: Box::default(),
             restrictions: Vec::new(),
+            simultaneous_sacrifice_snapshots: Vec::new(),
             pending_damage_replacements: Vec::new(),
             pending_step_end_mana_handlers: Vec::new(),
             pending_phase_transition_progress: None,
@@ -60157,6 +60170,12 @@ impl GameState {
             // per-turn instruction state here.
             die_result_publication: _,
             resolution_source_relatch: _,
+            // CR 608.2c + CR 101.2: simultaneous-sacrifice snapshots, excluded
+            // from `impl PartialEq` (see `_gamestate_partition_is_total`) and
+            // dead at every sample — the depth-0 chain-entry clear overwrites
+            // them before any marked return can read them — so unranked pins
+            // inside a snapshot definition can neither merge nor split frames.
+            simultaneous_sacrifice_snapshots: _,
             // PRE-EXISTING RAW PIN LIMITATIONS — outside the named issue rows:
             // hideaway source incarnations and cached LKI attachment pins remain raw.
             exile_links: _,
@@ -61810,6 +61829,19 @@ fn _gamestate_partition_is_total(s: &GameState) {
         //     object-growth lives in `objects` (stripped+compared by `eq_except_growable`), so
         //     excluding this single-object identity field cannot hide growth.
         resolution_source_relatch: _,
+        //   - `simultaneous_sacrifice_snapshots` (CR 608.2c + CR 101.2 Goblin
+        //     Welder pair memory): EXCLUDED-REQUIRED. The clears fire at the START
+        //     of the next chain (`resolve_ability_chain` depth 0) and the next
+        //     sacrifice instruction, while the loop compares the frame at the
+        //     Priority window AFTER this resolution — so at the sample beat it
+        //     HOLDS this iteration's snapshots, whose source `ObjectId`s are
+        //     per-iteration allocator identities. COMPARING it would make every
+        //     sacrifice-recurring loop compare UNEQUAL (a false negative).
+        //     Exclusion cannot hide divergence: the field is dead at every
+        //     sample — the only read (the marked return's filter in
+        //     `change_zone.rs`) is dominated by the depth-0 entry clear — and
+        //     it is overwritten per sacrifice, never accumulated.
+        simultaneous_sacrifice_snapshots: _,
         scoped_reveal_sets: _,
         tracked_set_publication_generation: _,
     } = s;
@@ -83619,6 +83651,47 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(
             loop_states_equal(&a, &b),
             "loop_states_equal (CR 104.4b/733.2a) must exclude pending_trigger_abandons"
+        );
+    }
+
+    /// CR 608.2c + CR 101.2: stale simultaneous-sacrifice snapshots MUST compare
+    /// EQUAL through the loop comparators. The clears fire at the START of the
+    /// next chain, so at the Priority sample beat the field HOLDS this
+    /// iteration's snapshots, whose source `ObjectId`s are per-iteration
+    /// allocator identities — comparing them would make every
+    /// sacrifice-recurring loop compare UNEQUAL (a false negative). Exclusion
+    /// cannot hide divergence: the field is dead at every sample (the only
+    /// read is dominated by the depth-0 chain-entry clear) and overwritten per
+    /// sacrifice, never accumulated.
+    ///
+    /// REVERT-PROBE: add `&& self.simultaneous_sacrifice_snapshots ==
+    /// other.simultaneous_sacrifice_snapshots` to the manual `impl PartialEq
+    /// for GameState` → both assertions below fail.
+    #[test]
+    fn simultaneous_sacrifice_snapshots_excluded_from_loop_equality() {
+        use crate::types::ability::StaticDefinition;
+        use crate::types::identifiers::ObjectId;
+        use crate::types::statics::StaticMode;
+
+        let a = GameState::new_two_player(7);
+        let mut b = a.clone();
+        b.simultaneous_sacrifice_snapshots.push((
+            ObjectId(1),
+            StaticDefinition::new(StaticMode::CantEnterBattlefieldFrom),
+        ));
+        // Sanity: the populated field really does differ between the two states.
+        assert_ne!(
+            a.simultaneous_sacrifice_snapshots, b.simultaneous_sacrifice_snapshots,
+            "fixture must actually differ in simultaneous_sacrifice_snapshots"
+        );
+
+        assert!(
+            a == b,
+            "manual PartialEq must exclude simultaneous_sacrifice_snapshots (dead-at-sample pair memory)"
+        );
+        assert!(
+            loop_states_equal(&a, &b),
+            "loop_states_equal (CR 104.4b/733.2a) must exclude simultaneous_sacrifice_snapshots"
         );
     }
 
