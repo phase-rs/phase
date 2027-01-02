@@ -251,18 +251,26 @@ describe("ChooseFromZone modal", () => {
     });
     render(<CardChoiceModal />);
 
+    const confirmBtn = screen.getByRole("button", { name: "Confirm" });
+
     // CR 716.4 negative control: Adventure projected as Creature-only.
+    // Reach-guard: each card is individually selectable before pairing disables Confirm.
     select(bonecrusher);
+    expect(confirmBtn).toBeEnabled();
     select(bear);
-    expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
+    expect(confirmBtn).toBeDisabled();
     select(bonecrusher);
+    expect(confirmBtn).toBeEnabled();
     select(bear);
 
     // CR 712.6a negative control: MDFC projected as Sorcery-only.
+    // Reach-guard: each card is individually selectable before pairing disables Confirm.
     select(balaGed);
+    expect(confirmBtn).toBeEnabled();
     select(divination);
-    expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
+    expect(confirmBtn).toBeDisabled();
     select(balaGed);
+    expect(confirmBtn).toBeEnabled();
     select(divination);
 
     // CR 709.4c positive: Commit // Memory projected as [Instant, Sorcery] pairs with Bolt.

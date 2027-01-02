@@ -1081,7 +1081,7 @@ fn atraxa_revealed_cards_are_public_to_opponent_during_choice_and_hidden_after_b
 #[test]
 fn atraxa_distinct_card_types_bipartite_multi_type_kindred_battle_and_supertype_exclusion() {
     // Part A: Multi-type bipartite matching & supertype/subtype rejection.
-    {
+    let setup_part_a = || {
         let mut sc = GameScenario::new();
         sc.at_phase(Phase::PreCombatMain);
         sc.with_mana_pool(P0, atraxa_mana_pool());
@@ -1138,15 +1138,40 @@ fn atraxa_distinct_card_types_bipartite_multi_type_kindred_battle_and_supertype_
         );
         cast_from_hand(&mut runner, atraxa);
         resolve_until_prompt_or_empty_stack(&mut runner);
+        let WaitingFor::ChooseFromZoneChoice { cards, .. } = &runner.state().waiting_for else {
+            panic!(
+                "expected ChooseFromZoneChoice, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        for id in [
+            art_crea_1, art_crea_2, ench_crea, solo_art, leg_crea_a, leg_crea_b,
+        ] {
+            assert!(
+                cards.contains(&id),
+                "reach-guard: candidate {id:?} must be offered in ChooseFromZoneChoice"
+            );
+        }
+        (
+            runner, art_crea_1, art_crea_2, ench_crea, solo_art, leg_crea_a, leg_crea_b,
+        )
+    };
+
+    {
+        let (mut runner, art_crea_1, art_crea_2, ench_crea, solo_art, leg_crea_a, leg_crea_b) =
+            setup_part_a();
 
         // Negative 1: 3 cards covering only {Artifact, Creature} must be rejected.
+        let err = runner.act(GameAction::SelectCards {
+            cards: vec![art_crea_1, solo_art, leg_crea_a],
+        });
         assert!(
-            runner
-                .act(GameAction::SelectCards {
-                    cards: vec![art_crea_1, solo_art, leg_crea_a],
-                })
-                .is_err(),
-            "3 cards covering only Artifact + Creature must be rejected"
+            matches!(
+                err,
+                Err(EngineError::InvalidAction(ref msg))
+                    if msg == "Selected cards do not satisfy the tracked-set choice constraint"
+            ),
+            "3 cards covering only Artifact + Creature must be rejected by DistinctCardTypes; got {err:?}"
         );
         assert!(matches!(
             runner.state().waiting_for,
@@ -1154,13 +1179,16 @@ fn atraxa_distinct_card_types_bipartite_multi_type_kindred_battle_and_supertype_
         ));
 
         // Negative 2: Two Legendary Creatures with different subtypes share only Creature.
+        let err = runner.act(GameAction::SelectCards {
+            cards: vec![leg_crea_a, leg_crea_b],
+        });
         assert!(
-            runner
-                .act(GameAction::SelectCards {
-                    cards: vec![leg_crea_a, leg_crea_b],
-                })
-                .is_err(),
-            "supertypes (Legendary) and subtypes (Elf/Goblin) are not card types"
+            matches!(
+                err,
+                Err(EngineError::InvalidAction(ref msg))
+                    if msg == "Selected cards do not satisfy the tracked-set choice constraint"
+            ),
+            "supertypes (Legendary) and subtypes (Elf/Goblin) are not card types; got {err:?}"
         );
         assert!(matches!(
             runner.state().waiting_for,
@@ -1179,6 +1207,27 @@ fn atraxa_distinct_card_types_bipartite_multi_type_kindred_battle_and_supertype_
         assert_eq!(runner.state().objects[&ench_crea].zone, Zone::Hand);
         assert_eq!(runner.state().objects[&leg_crea_a].zone, Zone::Hand);
         assert_eq!(runner.state().objects[&art_crea_2].zone, Zone::Library);
+    }
+
+    // Paired positive reach-guard for `solo_art` and `leg_crea_b`: both are positively
+    // accepted when covering distinct types ({Artifact, Creature}).
+    {
+        let (mut runner, _art_crea_1, _art_crea_2, _ench_crea, solo_art, _leg_crea_a, leg_crea_b) =
+            setup_part_a();
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![solo_art, leg_crea_b],
+            })
+            .expect(
+                "reach-guard: Sol Ring (Artifact) + Legendary Creature B (Creature) must succeed",
+            );
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert_eq!(runner.state().objects[&solo_art].zone, Zone::Hand);
+        assert_eq!(runner.state().objects[&leg_crea_b].zone, Zone::Hand);
     }
 
     // Part B: Two Artifact Creatures accepted (covering Artifact + Creature).
@@ -1591,6 +1640,23 @@ fn atraxa_split_card_exposes_both_halves_while_adventure_and_mdfc_use_front_only
             WaitingFor::Priority { .. }
         ));
         assert_eq!(runner.state().objects[&cards.bala_ged].zone, Zone::Hand);
+        assert_eq!(runner.state().objects[&cards.bear].zone, Zone::Hand);
+    }
+
+    // Paired positive reach-guard for Divination (Sorcery): positively accepted alongside a Creature.
+    {
+        let (mut runner, cards) = setup_atraxa_multiface_choice();
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![cards.divination, cards.bear],
+            })
+            .expect("reach-guard: Divination (Sorcery) + Grizzly Bears (Creature) must succeed");
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert_eq!(runner.state().objects[&cards.divination].zone, Zone::Hand);
         assert_eq!(runner.state().objects[&cards.bear].zone, Zone::Hand);
     }
 }

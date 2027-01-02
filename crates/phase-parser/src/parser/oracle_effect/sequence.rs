@@ -7113,25 +7113,7 @@ pub(super) fn apply_clause_continuation(
             });
             if for_each_bound.is_some() && destination != Zone::Hand && complement_of_put.is_none()
             {
-                defs.push(AbilityDefinition::new(
-                    kind,
-                    Effect::ChangeZoneAll {
-                        actor: crate::types::ability::LibraryInstructionActor::Controller,
-                        origin: Some(Zone::Library),
-                        destination,
-                        target: TargetFilter::LastRevealed,
-                        enters_under: None,
-                        enter_tapped: crate::types::zones::EtbTapState::Unspecified,
-                        enters_attacking: false,
-                        enter_with_counters: vec![],
-                        conditional_enter_with_counters: vec![],
-                        face_down_profile: None,
-                        library_position: None,
-                        library_shuffle: Default::default(),
-                        random_order: false,
-                        host_restriction: None,
-                    },
-                ));
+                defs.push(last_revealed_library_move(kind, destination, rest_order));
                 return;
             }
             // Absorbed into preceding Dig or RevealUntil — sets rest_destination
