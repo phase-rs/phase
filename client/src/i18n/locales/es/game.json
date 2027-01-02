@@ -2901,6 +2901,9 @@
     "keep": "No descartar una tierra"
   },
   "choicePrompt": {
+    "castQuestion": "¿Lanzar {{card}} sin pagar su coste de maná?",
+    "cast": "Lanzar {{card}}",
+    "leaveExiled": "Dejar {{card}} en el exilio",
     "move": {
       "hand": "Regresar {{card}} a tu mano",
       "handQuestion": "¿Regresar {{card}} a tu mano?",

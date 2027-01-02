@@ -2945,6 +2945,9 @@
     "keep": "Don't discard a land"
   },
   "choicePrompt": {
+    "castQuestion": "Cast {{card}} without paying its mana cost?",
+    "cast": "Cast {{card}}",
+    "leaveExiled": "Leave {{card}} in exile",
     "move": {
       "hand": "Return {{card}} to your hand",
       "handQuestion": "Return {{card}} to your hand?",

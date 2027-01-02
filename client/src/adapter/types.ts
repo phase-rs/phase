@@ -2825,6 +2825,7 @@ export type SearchedCard = { type: "BasicLand" };
 
 export type ChoiceQuestion =
   | { type: "SearchLibrary"; library: PlayerRef; find: SearchedCard | null }
+  | { type: "CastWithoutPaying"; card: VisibleCard }
   | { type: "MoveCard"; card: VisibleCard; from: MoveOrigin; to: MoveDestination }
   | { type: "ChooseCastingCost"; caster: PlayerRef; alternative: CastingCostOperand | null; otherwise: OtherwiseCost }
   | { type: "PayResolutionMana"; payer: PlayerRef; cost: ManaCost; description: string; consequence: PaymentConsequence | null }
@@ -2843,6 +2844,7 @@ export type ChoiceQuestion =
 export type ChoiceOutcomeLabel =
   | { type: "SearchLibrary"; library: PlayerRef }
   | { type: "DontSearch" }
+  | { type: "CastWithoutPaying"; answer: AutoMayChoice }
   | { type: "MoveCard"; answer: AutoMayChoice }
   | { type: "ResolutionPayment"; answer: AutoMayChoice }
   | { type: "Kick" | "DeclineKicker"; family: KickerFamily; damage_instruction?: { amount: number } }
