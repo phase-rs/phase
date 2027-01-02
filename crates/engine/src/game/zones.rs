@@ -236,6 +236,45 @@ pub enum ExitLkiScope {
     IncarnationOnly,
 }
 
+/// CR 113.7a + CR 608.2b: whether an ability on the stack has this exact object as
+/// its source, and so may still read it after it leaves its zone.
+fn is_stack_ability_source(state: &GameState, object: ObjectIncarnationRef) -> bool {
+    state.stack.iter().any(|entry| {
+        matches!(
+            entry.kind,
+            StackEntryKind::ActivatedAbility { .. } | StackEntryKind::TriggeredAbility { .. }
+        ) && entry.source_id == object.object_id
+            && entry.ability().is_some_and(|ability| {
+                super::filter::ability_source_incarnation(
+                    state,
+                    ability.trigger_source.as_ref(),
+                    Some(ability),
+                    object.object_id,
+                ) == Some(object)
+            })
+    })
+}
+
+/// CR 601.2h + CR 602.2b + CR 608.2b: record a card that is about to leave its
+/// owner's hand to pay for its own ability (cycling, Locutus). The ability is not
+/// on the stack yet, so the exit itself can't tell that the card is a source.
+/// A source in a graveyard, in exile or on the battlefield needs no such record.
+pub(super) fn capture_hand_source_paying_own_cost(state: &mut GameState, source_id: ObjectId) {
+    if state
+        .objects
+        .get(&source_id)
+        .is_some_and(|source| source.zone == Zone::Hand)
+    {
+        capture_exit_lki(
+            state,
+            source_id,
+            Vec::new(),
+            ExitLkiScope::IncarnationOnly,
+            None,
+        );
+    }
+}
+
 pub(super) fn capture_exit_lki(
     state: &mut GameState,
     object_id: ObjectId,
@@ -279,6 +318,7 @@ pub(super) fn capture_exit_lki(
         is_suspected: obj.is_suspected,
         // CR 723.3a + CR 400.7: keep the old object's prepared designation.
         was_prepared: obj.prepared.is_some(),
+        is_commander: obj.is_commander_object(),
         // CR 701.54b: captured before the zone pipeline clears the designation.
         ring_bearer_of: (crate::game::effects::ring::ring_bearer_for(state, obj.controller)
             == Some(object_id))
@@ -492,11 +532,15 @@ fn apply_zone_exit_cleanup(
             ExitLkiScope::Latest,
             observed,
         );
-    } else if from == Zone::Graveyard {
+    } else if from == Zone::Graveyard
+        || (from == Zone::Hand && is_stack_ability_source(state, occurrence))
+    {
         // CR 115.7d + CR 608.2h: a target may be kept after it leaves the
         // graveyard, and a relational restriction is then compared against
         // that card as it last existed there, so the departing incarnation
         // keeps its own record.
+        // CR 113.7a + CR 608.2b: so does a card that leaves the hand while an
+        // ability it is the source of (forecast) is on the stack.
         capture_exit_lki(
             state,
             object_id,
@@ -5776,6 +5820,47 @@ mod tests {
             assert_eq!(
                 crate::game::layers::evaluate_condition(&state, &fresh, PlayerId(0), source),
                 !before_departure
+            );
+        }
+    }
+
+    /// CR 113.7a + CR 608.2b: a card leaving a hand is recorded as it last existed
+    /// there only while an ability on the stack has it as its source.
+    #[test]
+    fn hand_exit_is_recorded_only_for_the_source_of_a_stack_ability() {
+        for is_source in [false, true] {
+            let mut state = setup();
+            let card = create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(0),
+                "Forecaster".into(),
+                Zone::Hand,
+            );
+            let in_hand = state.objects[&card].incarnation;
+            if is_source {
+                let mut ability = crate::types::ability::ResolvedAbility::new(
+                    crate::types::ability::Effect::NoOp,
+                    vec![],
+                    card,
+                    PlayerId(0),
+                );
+                ability.set_departure_pin_recursive(card, in_hand);
+                state.stack.push_back(StackEntry {
+                    id: ObjectId(900),
+                    source_id: card,
+                    controller: PlayerId(0),
+                    kind: StackEntryKind::ActivatedAbility {
+                        source_id: card,
+                        ability: Box::new(ability),
+                    },
+                });
+            }
+            move_to_zone(&mut state, card, Zone::Graveyard, &mut Vec::new());
+            assert_eq!(
+                crate::game::filter::exit_lki_for_incarnation(&state, card, in_hand)
+                    .map(|lki| lki.name.as_str()),
+                is_source.then_some("Forecaster")
             );
         }
     }

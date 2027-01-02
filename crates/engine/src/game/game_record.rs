@@ -862,8 +862,9 @@ fn tally_source_name<'a>(
             object.emblem_source.as_ref()?.name.as_str()
         }
         PublicSource::Live(_) => dealt_as,
-        // The engine keeps no last known information of a card that left a hidden zone, and
-        // drops the rest when the step changes. The zone-change record then has the name.
+        // Of the cards that left a hidden zone, the engine keeps last known information only
+        // for a hand card that is an ability's source, and it drops all of it when the step
+        // changes. The zone-change record then has the name.
         PublicSource::Departed(context)
             if dealt_as.is_empty()
                 && filter::exit_lki_for_incarnation(

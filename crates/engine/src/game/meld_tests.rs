@@ -226,6 +226,39 @@ fn leave_split_returns_front_faces() {
     );
 }
 
+/// CR 903.3b: a permanent melded from a commander is that player's commander, also
+/// when the commander is the card that was melded into the other. CR 713.8: the two
+/// cards it leaves behind are not both one.
+#[test]
+fn a_melded_permanent_is_the_commander_of_either_half() {
+    use crate::game::commander::controls_own_commander;
+    for partner_is_commander in [true, false] {
+        let (mut state, source, partner) = both_halves();
+        let designated = if partner_is_commander {
+            partner
+        } else {
+            source
+        };
+        state.objects.get_mut(&designated).unwrap().is_commander = true;
+        perform_meld(
+            &mut state,
+            &meld_ability(source, P0, "Bruna, the Fading Light"),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(state.objects[&source].merged_components.len(), 2);
+        assert!(controls_own_commander(&state, P0));
+
+        crate::game::zones::move_to_zone(&mut state, source, Zone::Graveyard, &mut Vec::new());
+        for half in [source, partner] {
+            assert_eq!(
+                state.objects[&half].is_commander_object(),
+                half == designated
+            );
+        }
+    }
+}
+
 /// CR 701.42c: if the partner is absent (or not co-owned/controlled), the meld is
 /// a no-op — the instigator stays on the battlefield, nothing is exiled.
 #[test]

@@ -9,7 +9,8 @@ use crate::types::ability::{
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    BattlefieldDepartureSourceContext, DelayedTrigger, GameState, TriggerSourceContext,
+    exact_battlefield_departure_row, BattlefieldDepartureSourceContext, DelayedTrigger, GameState,
+    TriggerSourceContext,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TrackedSetId};
 use crate::types::zones::Zone;
@@ -19,11 +20,11 @@ use crate::types::zones::Zone;
 /// that ability's own capture — the exact incarnation that triggered, whose
 /// history and last known information answer source-relative questions
 /// ("creatures it blocked this turn", CR 113.7a). Spell and activated-ability
-/// sources carry no trigger provenance, so the storage object's incarnation is
-/// captured here rather than later rebinding the stored `ObjectId` — except an
-/// activated ability announced before a blink names its announced incarnation
-/// (CR 603.7c), so the epoch guards compare against the creator, not a
-/// successor that entered since.
+/// sources carry no trigger provenance, so the source is captured here rather
+/// than later rebinding the stored `ObjectId`. An activated ability names the
+/// incarnation it was announced from: if that permanent has left the
+/// battlefield, the capture is its own departure record (CR 113.7a), never the
+/// object that has its id now, if any.
 ///
 /// When the source changed zones before the delayed ability is created, the
 /// binding follows it only if the creating ability can find the new object it
@@ -39,17 +40,43 @@ pub(crate) fn delayed_source_context(
     delayed_source_id: ObjectId,
 ) -> Option<TriggerSourceContext> {
     let mut source_context = ability.trigger_source.clone().or_else(|| {
+        // CR 113.7a + CR 400.7: the permanent the ability was activated from, as
+        // it last existed on the battlefield.
+        if let Some(departed) = ability
+            .announced_source_incarnation
+            .map(|announced| ObjectIncarnationRef::of(ability.source_id, announced))
+            .and_then(|announced| exact_battlefield_departure_row(state, announced))
+            .and_then(|row| row.trigger_source_context())
+        {
+            return Some(departed.clone());
+        }
         let source = state.objects.get(&ability.source_id)?;
         let mut context = crate::game::triggers::trigger_source_context_for_latch(state, source);
         // CR 603.7c: an activated ability's delayed child names the announced
-        // source incarnation, not whatever the storage id holds now. A blink
-        // between announcement and resolution leaves a successor that is a new
-        // object (CR 400.7); the epoch guards compare against this capture.
+        // source incarnation, not whatever the storage id holds now: a card that
+        // left another zone since (discarded or exiled for the cost) is a new
+        // object (CR 400.7). The epoch guards compare against this capture.
         if let Some(announced) = ability.announced_source_incarnation {
             context.identity.reference.incarnation = announced;
         }
         Some(context)
     })?;
+    // CR 113.7a: a trigger latched its source when it triggered. If that permanent
+    // has left since, its departure record is how it last existed.
+    if let Some(departed) =
+        exact_battlefield_departure_row(state, source_context.identity.reference)
+            .and_then(|row| row.trigger_source_context())
+    {
+        source_context.lki = departed.lki.clone();
+        // CR 603.7e + CR 109.5: "you" in the delayed ability is the creator's
+        // controller, not whoever controlled the source as it left.
+        source_context.lki.controller = ability.original_controller.unwrap_or(ability.controller);
+    }
+    // CR 400.7: a card captured outside the battlefield is not the permanent it
+    // may once have been.
+    if source_context.identity.expected_zone != Zone::Battlefield {
+        source_context.entered_battlefield_turn = None;
+    }
     // The successor verdict is about `ability.source_id`, so it may only move a
     // capture of that same object: a forwarded `CreateBoon` child can carry a
     // rebound `source_id` while its delayed source stays the trigger source.
@@ -58,8 +85,13 @@ pub(crate) fn delayed_source_context(
         && ability.finds_source_successor(state)
     {
         if let Some(obj) = state.objects.get(&delayed_source_id) {
+            let found = ObjectIncarnationRef::from_object(obj);
+            // CR 603.7e: the source stays the object whose ability created this one.
+            if found != source_context.identity.reference {
+                source_context.moved_ability_source = Some(source_context.ability_source());
+            }
             source_context.identity.expected_zone = obj.zone;
-            source_context.identity.reference.incarnation = obj.incarnation;
+            source_context.identity.reference = found;
         }
     }
     Some(source_context)
@@ -7327,6 +7359,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),

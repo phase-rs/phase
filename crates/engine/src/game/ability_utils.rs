@@ -8071,8 +8071,8 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         // Every remaining prop enumerated explicitly (no `_ =>`): none carries a
         // `QuantityExpr` threshold. Props that box a nested `TargetFilter`
         // (`CanEnchant`, `DifferentNameFrom`, `DistinctFrom`, `SharesQuality`,
-        // `Targets`, `TargetsOnly`, `ControllerMatches`) are handled by the
-        // OUTER `filter_contains` traversal, which independently visits every
+        // `Targets`, `TargetsOnly`, `AbilitySource`, `ControllerMatches`) are
+        // handled by the OUTER `filter_contains` traversal, which independently visits every
         // nested `TargetFilter` and re-invokes the leaf closure there — this
         // classifier only answers for props attached directly to the `Typed`
         // node it is called on.
@@ -8169,6 +8169,7 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::AbilitySource { .. }
         | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
@@ -8458,8 +8459,8 @@ fn target_filter_needs_ability_context(filter: &TargetFilter) -> bool {
 /// nesting variant cannot be silently classified as a leaf. A hand-rolled
 /// `Typed` / `And` / `Or` / `Not` walk with a `_ => false` tail would miss the
 /// prop under `TrackedSetFiltered`, `ChosenDamageSource`, `PlayerMatching {
-/// ControlsCount { filter } }`, or any of the six `TargetFilter`-boxing props
-/// (`Targets`, `TargetsOnly`, `SharesQuality`, `DistinctFrom`,
+/// ControlsCount { filter } }`, or any of the `TargetFilter`-boxing props
+/// (`Targets`, `TargetsOnly`, `AbilitySource`, `SharesQuality`, `DistinctFrom`,
 /// `DifferentNameFrom`, `CanEnchant`) — each of which would keep the bare
 /// `find_legal_targets` door and reproduce the CR 603.3d removal above.
 ///
@@ -8540,6 +8541,7 @@ fn filter_prop_contains_chosen_x_ref(prop: &FilterProp) -> bool {
         FilterProp::CanEnchant { target } => target_filter_contains_chosen_x_ref(target),
         FilterProp::DifferentNameFrom { filter }
         | FilterProp::TargetsOnly { filter }
+        | FilterProp::AbilitySource { filter }
         | FilterProp::CastWithManaFrom { filter }
         | FilterProp::Targets { filter } => target_filter_contains_chosen_x_ref(filter),
         FilterProp::SharesQuality { reference, .. } => reference
@@ -14529,8 +14531,8 @@ struct ConstraintMember<'a> {
 /// which records `ExitLkiScope::IncarnationOnly` exit LKI — with card types —
 /// in `zones.rs::apply_zone_exit_cleanup`), never with a later object that
 /// reuses its id (a blinked creature returned under another controller). An
-/// occurrence that left a zone which keeps no exit record (`Zone::Hand` or
-/// `Zone::Library`) was neither a permanent nor a spell there, so its
+/// occurrence that left a zone which keeps no exit record (`Zone::Library`, or
+/// `Zone::Hand` unless the card is an ability's source) was neither a permanent nor a spell there, so its
 /// controller is its owner (CR 108.4a), and its owner is a property of the card
 /// that the move does not change (CR 108.3).
 fn constraint_member(
@@ -19545,7 +19547,7 @@ mod tests {
             count: Box::new(QuantityExpr::Fixed { value: 1 }),
         };
 
-        // The six `TargetFilter`-boxing props, plus the two player-axis
+        // The `TargetFilter`-boxing props, plus the two player-axis
         // crossings. Each is a nesting site `filter_prop_contains` /
         // `player_filter_contains` enumerate exhaustively and the hand-rolled
         // walk skipped entirely.
@@ -19554,6 +19556,9 @@ mod tests {
                 filter: Box::new(bare.clone()),
             },
             FilterProp::TargetsOnly {
+                filter: Box::new(bare.clone()),
+            },
+            FilterProp::AbilitySource {
                 filter: Box::new(bare.clone()),
             },
             FilterProp::CanEnchant {
@@ -32445,6 +32450,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),

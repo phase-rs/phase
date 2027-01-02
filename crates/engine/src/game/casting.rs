@@ -1450,6 +1450,7 @@ fn captured_cast_name_property(prop: &FilterProp) -> bool {
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::AbilitySource { .. }
         | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
@@ -17699,6 +17700,7 @@ impl<'a> SpellCostView<'a> {
                 | FilterProp::FaceDown
                 | FilterProp::Transformed
                 | FilterProp::TargetsOnly { .. }
+                | FilterProp::AbilitySource { .. }
                 | FilterProp::CastWithManaFrom { .. }
                 | FilterProp::Targets { .. }
                 | FilterProp::CouldBeTargetedByTriggeringSpell
@@ -45048,6 +45050,7 @@ fn filter_prop_reads_chosen_target(prop: &FilterProp, read: TargetRead) -> bool 
         | FilterProp::DifferentNameFrom { filter }
         | FilterProp::DistinctFrom { reference: filter }
         | FilterProp::TargetsOnly { filter }
+        | FilterProp::AbilitySource { filter }
         | FilterProp::CastWithManaFrom { filter }
         | FilterProp::Targets { filter } => target_filter_reads_chosen_target(filter, read),
         // CR 701.3a: the filter-matched host axis nests its own `TargetFilter`, so

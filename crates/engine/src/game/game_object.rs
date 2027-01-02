@@ -1794,6 +1794,15 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pre_merge_is_token: Option<bool>,
 
+    /// CR 903.3b + CR 903.3c: a card representing this melded or merged permanent is
+    /// a commander, so the permanent is one too. Written beside `merged_components`
+    /// and kept until the exit reset, so the departure snapshot still reads it after
+    /// the components split. Unlike `is_commander` it designates no card: the card
+    /// that holds this `ObjectId` gets no command-zone rules from it (CR 903.9c).
+    /// Read through [`GameObject::is_commander_object`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commander_component: bool,
+
     /// CR 731.2e: this object's own face-down status as a component of the merged
     /// permanent it survives as, while `face_down` holds the topmost component's
     /// status, and the two differ. `None` otherwise. Written by
@@ -2536,6 +2545,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         merge_kind: _,
         merge_layer_effect_id: _,
         pre_merge_is_token: _,
+        commander_component: _,
         component_face_down: _,
         split_from_merge_survivor: _,
         cleave_form: _,
@@ -3765,6 +3775,14 @@ impl GameObject {
         self.signature_spell = Some(SignatureSpellState {});
     }
 
+    /// CR 903.3 + CR 903.3b + CR 903.3c: whether this object is a commander: its card
+    /// is designated, or it is a melded or merged permanent with a commander among
+    /// the cards that represent it. Rules about the designated card itself (tax, the
+    /// command zone) read `is_commander`.
+    pub fn is_commander_object(&self) -> bool {
+        self.is_commander || self.commander_component
+    }
+
     /// CR 903 + Oathbreaker RC: command-zone cards that use commander tax and
     /// zone-return handling.
     pub fn uses_command_zone_rules(&self) -> bool {
@@ -4079,6 +4097,7 @@ impl GameObject {
                 printed_ref: self.printed_ref.clone(),
                 printing: self.printing.clone(),
                 is_token: self.is_token,
+                moved_ability_source: None,
                 created_outside_game: self.created_outside_game,
                 face_down: self.face_down,
                 mana_cost: self.mana_cost.clone(),
@@ -4414,6 +4433,7 @@ impl GameObject {
             merged_components: Vec::new(),
             merge_kind: None,
             pre_merge_is_token: None,
+            commander_component: false,
             component_face_down: None,
             merge_layer_effect_id: None,
             split_from_merge_survivor: None,
@@ -4542,6 +4562,7 @@ impl GameObject {
             // object is still in its public zone, so `self.prepared` is
             // authoritative.
             was_prepared: self.prepared.is_some(),
+            is_commander: self.is_commander_object(),
             // CR 701.54b: the designation lives in game state, which this
             // object-only snapshot cannot read; the protection matcher reads a
             // departed source's exit snapshot (`zones::capture_exit_lki`), not this.
@@ -4683,7 +4704,7 @@ impl GameObject {
             ordinal_this_turn: None,
             lki: self.snapshot_public_characteristics(),
             is_token: self.is_token,
-            is_commander: self.is_commander,
+            is_commander: self.is_commander_object(),
         }
     }
 
@@ -5444,6 +5465,8 @@ impl GameObject {
         // this reset runs; clear it defensively so a re-entering object never
         // carries a stale override value.
         self.pre_merge_is_token = None;
+        // CR 400.7 + CR 731.3: the cards are separate objects again.
+        self.commander_component = false;
         // CR 731.2e + CR 400.7: component status belongs to this battlefield object.
         self.component_face_down = None;
         self.forget_face_down_marks();

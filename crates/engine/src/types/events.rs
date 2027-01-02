@@ -990,6 +990,7 @@ impl EventObjectSnapshot {
             // CR 701.50a: the subject is a permanent, not a spell/ability on the stack, so
             // these are decided `false` rather than fabricated from a fake target list.
             FilterProp::HasSingleTarget
+            | FilterProp::AbilitySource { .. }
             | FilterProp::Targets { .. }
             | FilterProp::TargetsOnly { .. }
             | FilterProp::Modal

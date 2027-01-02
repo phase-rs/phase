@@ -1,5 +1,6 @@
 use crate::game::ability_utils::declared_targets_in_chain;
 use crate::game::effects::destroy::{self, DestroyOutcome};
+use crate::game::filter::stack_ability_source;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::stack::{self, CounteredSpell};
 use crate::game::static_abilities::{check_static_ability, StaticCheckContext};
@@ -97,7 +98,13 @@ pub fn resolve(
     // counter outcome — it runs only when an ability (not a spell) was actually
     // countered. EffectResolved is already pushed above, so an early return on a
     // mid-resolution replacement choice loses nothing.
-    if let Some(source_permanent_id) = countered_ability_source {
+    // CR 113.7 + CR 400.7: a source that left and returned is a new object, not
+    // the permanent whose ability was countered.
+    // CR 702.26b: a phased-out source is treated as though it doesn't exist.
+    if let Some(source_permanent_id) = countered_ability_source
+        .and_then(|source| crate::game::targeting::phased_in_permanent_for_pin(state, source))
+        .map(|source| source.id)
+    {
         match source_rider {
             // CR 611.2: Apply the "loses all abilities ..." static to the
             // countered ability's source permanent (Tishana's Tidebinder).
@@ -379,7 +386,7 @@ fn drive_counters(
     state: &mut GameState,
     ability: &ResolvedAbility,
     targets: Vec<AdmittedCounter>,
-    countered_ability_source: &mut Option<ObjectId>,
+    countered_ability_source: &mut Option<ObjectIncarnationRef>,
     events: &mut Vec<GameEvent>,
 ) -> BatchMoveResult {
     let mut population = CounterPopulation {
@@ -426,7 +433,7 @@ fn drive_counters(
             requests.push(spell.request);
             population.countered.push((target.entry, spell.cause));
         } else {
-            *countered_ability_source = Some(removed.entry.source_id);
+            *countered_ability_source = stack_ability_source(state, &removed.entry);
             population.countered.push((target.entry, None));
             stack::report_countered_ability(removed, events);
         }

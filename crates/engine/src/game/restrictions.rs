@@ -3304,7 +3304,7 @@ fn you_control_subtype_count(
                     return false;
                 }
                 if subtype.eq_ignore_ascii_case("commander") {
-                    return obj.is_commander;
+                    return obj.is_commander_object();
                 }
                 obj.card_types
                     .subtypes

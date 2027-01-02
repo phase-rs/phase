@@ -11743,7 +11743,8 @@ fn collect_pending_triggers_with_collection(
                         .subtypes
                         .iter()
                         .any(|s| s == "Assassin");
-                let is_commander = source_obj.is_commander;
+                // CR 903.3c: a merged permanent can be one through a component.
+                let is_commander = source_obj.is_commander_object();
                 // CR 702.76a + CR 608.2i: snapshot the controller and the source's
                 // creature types AT DAMAGE TIME (LKI) before any later mutation.
                 let controller = source_obj.controller;
@@ -20698,6 +20699,7 @@ fn latched_property_kind(
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::AbilitySource { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
         | FilterProp::HasXInManaCost
@@ -23200,6 +23202,7 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         FilterProp::DifferentNameFrom { filter }
         | FilterProp::CastWithManaFrom { filter }
         | FilterProp::TargetsOnly { filter }
+        | FilterProp::AbilitySource { filter }
         | FilterProp::Targets { filter } => filter_binding_diverges(filter, reader),
         // CR 701.3a: the filter-matched host axis resolves its host set from the
         // RESOLVING ability (the parent target) or from the trigger event
@@ -37900,6 +37903,7 @@ pub mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),

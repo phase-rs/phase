@@ -7243,6 +7243,7 @@ fn prop_reads_creature_pt(prop: &FilterProp) -> bool {
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::AbilitySource { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CastWithManaFrom { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
@@ -10048,6 +10049,7 @@ fn rebind_compound_slot_referent_in_prop(prop: &mut FilterProp) {
         | FilterProp::DifferentNameFrom { filter: target }
         | FilterProp::DistinctFrom { reference: target }
         | FilterProp::TargetsOnly { filter: target }
+        | FilterProp::AbilitySource { filter: target }
         | FilterProp::Targets { filter: target } => {
             rebind_compound_slot_referent_to_prior_target(target);
         }
@@ -12684,6 +12686,28 @@ fn parse_supertype_relative_clause_suffix(
         FilterProp::HasSupertype { value: supertype }
     };
     Some((vec![prop], consumed))
+}
+
+/// CR 903.3: "that's [not] a commander" after a noun. Not in the shared
+/// relative-clause cascade: besides a "source" noun, only Lozhan's "any target
+/// that isn't a commander" prints it, and that phrase does not go through it.
+pub(crate) fn parse_commander_relative_clause(input: &str) -> OracleResult<'_, FilterProp> {
+    let (rest, _) = space1.parse(input)?;
+    let (rest, _, negated) = parse_relative_clause_intro(rest).ok_or_else(|| oracle_err(rest))?;
+    let (rest, _) = (
+        nom_primitives::parse_article,
+        tag("commander"),
+        peek(not(satisfy(char::is_alphanumeric))),
+    )
+        .parse(rest)?;
+    let prop = if negated {
+        FilterProp::Not {
+            prop: Box::new(FilterProp::IsCommander),
+        }
+    } else {
+        FilterProp::IsCommander
+    };
+    Ok((rest, prop))
 }
 
 /// CR 700.6: "that's historic" / "that's not historic" relative clauses on typed

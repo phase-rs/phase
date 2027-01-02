@@ -5943,11 +5943,9 @@ fn b12_5_self_sacrificed_source_deals_with_its_last_known_lifelink() {
 /// Verbatim Oracle text of Ghost-Lit Raider.
 const GHOST_LIT_RAIDER_ORACLE_TEXT: &str = "{2}{R}, {T}: This creature deals 2 damage to target creature.\nChannel — {3}{R}, Discard this card: It deals 4 damage to target creature.";
 
-/// B12-6 - CR 113.7a + CR 608.2h: a source moved by its own cost into a
-/// hidden-to-public move that records no exit LKI (Channel: discarded from
-/// hand). The activation's source incarnation has no surviving record, so the
-/// context fails closed: the damage is still dealt, from the announced
-/// incarnation, by the activator (no keyword riders).
+/// B12-6 - CR 400.7j + CR 113.7a: a source moved by its own cost from a hidden
+/// zone to a public one (Channel: discarded from hand). The ability finds the
+/// object the card became, so the damage is dealt by the card in the graveyard.
 #[test]
 fn b12_6_channel_discarded_source_still_deals_its_damage() {
     let mut scenario = base_scenario();
@@ -5987,6 +5985,8 @@ fn b12_6_channel_discarded_source_still_deals_its_damage() {
         Zone::Graveyard,
         "reach-guard: discarded"
     );
+    let discarded = state.objects[&raider].incarnation;
+    assert_ne!(discarded, announced, "CR 400.7: a new object");
     assert_eq!(
         state.objects[&wall].damage_marked(Reader::Outside),
         4,
@@ -5995,7 +5995,7 @@ fn b12_6_channel_discarded_source_still_deals_its_damage() {
     assert!(events.iter().any(|event| matches!(
         event,
         GameEvent::DamageDealt { source_id, amount: 4, source_incarnation, .. }
-            if *source_id == raider && *source_incarnation == Some(announced)
+            if *source_id == raider && *source_incarnation == Some(discarded)
     )));
 }
 

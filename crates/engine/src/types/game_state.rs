@@ -1385,6 +1385,11 @@ pub struct LKISnapshot {
     /// (fail closed, the pre-change behavior).
     #[serde(default)]
     pub was_prepared: bool,
+    /// CR 903.3 + CR 903.3b + CR 903.3c + CR 608.2h: whether the object was a
+    /// commander, through its own card or one merged or melded into it. The cards
+    /// are separate objects once it leaves, so the card at its id can't answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_commander: bool,
     /// CR 701.54b + CR 608.2h: the player whose Ring-bearer the object was as
     /// it last existed on the battlefield, if any. The designation lives in
     /// `GameState::ring_bearer` and is cleared when the permanent leaves
@@ -1465,6 +1470,13 @@ pub struct TriggerSourceContext {
     pub printing: DisplayOnly<Option<SharedPrinting>>,
     #[serde(default)]
     pub is_token: bool,
+    /// CR 603.7e + CR 400.7e/f/j: on a delayed triggered ability whose creator moved its
+    /// own source, the exact object that is the delayed ability's source. `identity`
+    /// then names the new object that source became, which the ability's instructions
+    /// find ("exile it"). `None` while the two are the same object. Read through
+    /// [`TriggerSourceContext::ability_source`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_ability_source: Option<ObjectIncarnationRef>,
     /// CR 601.2a + CR 707.13 + CR 400.11: whether the observed object was
     /// created outside the game. Its `cast_from_zone` value is only the
     /// casting pipeline's staging zone and is not a cast origin.
@@ -1634,6 +1646,7 @@ impl PartialEq for TriggerSourceContext {
             printed_ref,
             printing,
             is_token,
+            moved_ability_source,
             created_outside_game,
             face_down,
             mana_cost,
@@ -1683,6 +1696,7 @@ impl PartialEq for TriggerSourceContext {
             && card_id == &other.card_id
             && printed_ref == &other.printed_ref
             && is_token == &other.is_token
+            && moved_ability_source == &other.moved_ability_source
             && created_outside_game == &other.created_outside_game
             && face_down == &other.face_down
             && mana_cost == &other.mana_cost
@@ -1739,6 +1753,7 @@ impl std::fmt::Debug for TriggerSourceContext {
             printed_ref,
             printing: _,
             is_token,
+            moved_ability_source,
             created_outside_game,
             face_down,
             mana_cost,
@@ -1797,6 +1812,9 @@ impl std::fmt::Debug for TriggerSourceContext {
             .field("is_saddled", is_saddled);
         if *transformed_permanent {
             debug.field("transformed_permanent", transformed_permanent);
+        }
+        if moved_ability_source.is_some() {
+            debug.field("moved_ability_source", moved_ability_source);
         }
         if *created_outside_game {
             debug.field("created_outside_game", created_outside_game);
@@ -1895,6 +1913,13 @@ impl TriggerSourceContext {
             .trigger_source_context()
             .cloned()
             .expect("zone-change source snapshot always owns its trigger source context")
+    }
+
+    /// CR 113.7 + CR 603.7e: the object that is the source of the ability carrying this
+    /// context, for a question about the ability itself ("counter target ability from
+    /// an artifact source"). An instruction that acts on the source reads `identity`.
+    pub fn ability_source(&self) -> ObjectIncarnationRef {
+        self.moved_ability_source.unwrap_or(self.identity.reference)
     }
 
     /// Returns the exact definition reference for an entry captured with this
@@ -27535,8 +27560,14 @@ impl GameState {
     pub(crate) fn settle_marks_of_an_older_save(&mut self) {
         let ids: Vec<ObjectId> = self.battlefield.iter().copied().collect();
         for id in ids {
+            // CR 903.3b + CR 903.3c: an older save doesn't say that a melded or
+            // merged permanent is a commander; its cards do.
+            let commander_component = self.objects.get(&id).is_some_and(|object| {
+                crate::game::merge::any_is_commander(self, &object.merged_components)
+            });
             if let Some(object) = self.objects.get_mut(&id) {
                 object.settle_marks_of_an_older_save();
+                object.commander_component |= commander_component;
             }
         }
     }
@@ -52161,7 +52192,7 @@ impl GameState {
                 mana_value: object.effective_mana_value(),
                 counters: (object.counters(Reader::Bookkeeping).clone()).into(),
                 is_token: object.is_token,
-                is_commander: object.is_commander,
+                is_commander: object.is_commander_object(),
                 tapped: object.tapped,
                 face_down: object.face_down,
                 // CR 701.27h: whether the subject was a transformed permanent when observed
@@ -52349,9 +52380,8 @@ impl GameState {
                 mana_value: lki.mana_value,
                 counters: (lki.counters.read(Reader::Bookkeeping).clone()).into(),
                 is_token: context.is_some_and(|context| context.is_token),
-                // CR 903.3: commander status is a property of the card, but the
-                // departure evidence does not record it; absent, not inferred.
-                is_commander: false,
+                // CR 903.3 + CR 903.3c: the departed permanent's own designation.
+                is_commander: lki.is_commander,
                 tapped: lki.tapped,
                 face_down: context.is_some_and(|context| context.face_down),
                 // CR 701.27h + CR 400.7: the departed incarnation's latched answer.
@@ -57509,8 +57539,8 @@ impl GameState {
         }
     }
 
-    /// Rank each keyword source with the live object. Only Equip also checks
-    /// a target and can read its source's last-known characteristics.
+    /// Rank each keyword source with the live object. A pending keyword ability's
+    /// source can be read after it leaves (CR 113.7a), so its record is kept too.
     fn visit_loop_keyword_pins_mut(
         &mut self,
         mut source_lki: impl FnMut(ObjectIncarnationRef),
@@ -57530,9 +57560,6 @@ impl GameState {
                     equipment,
                     target_creature,
                 } => {
-                    if equipment.incarnation != LEGACY_INCARNATION {
-                        source_lki(*equipment);
-                    }
                     if target_creature.incarnation != LEGACY_INCARNATION {
                         visit_pin(target_creature);
                     }
@@ -57543,6 +57570,7 @@ impl GameState {
                 | KeywordAction::Station { source, .. } => source,
             };
             if source.incarnation != LEGACY_INCARNATION {
+                source_lki(*source);
                 visit_pin(source);
             }
         }
@@ -57765,7 +57793,9 @@ impl GameState {
     /// `retain_own_copy_source_values` alone and `lki_by_incarnation` by
     /// `retain_carrier_referenced_lki` (comparison only: the donor's values are
     /// fixed by the compared grant stamp, and the dropped display data has no
-    /// behavioural effect).
+    /// behavioural effect). CR 603.7e + CR 113.7a: `lki_by_incarnation` also
+    /// keeps the source of every pending delayed trigger, which can fire in a
+    /// later step and is read as it last existed.
     pub(crate) fn retain_readable_lki_at_step_change(
         &mut self,
         own_copy_sources: &HashSet<ObjectIncarnationRef>,
@@ -57776,9 +57806,22 @@ impl GameState {
             .chain(self.granted_ability_donor_incarnations())
             .collect();
         self.retain_own_copy_source_values(&readable_values);
+        let readable_records: HashSet<ObjectIncarnationRef> = own_copy_sources
+            .iter()
+            .copied()
+            .chain(
+                self.delayed_triggers
+                    .iter()
+                    .flat_map(|delayed| {
+                        let source = delayed.ability.trigger_source.as_ref();
+                        source.map(|source| [source.identity.reference, source.ability_source()])
+                    })
+                    .flatten(),
+            )
+            .collect();
         self.lki_by_incarnation = retain_named_incarnations(
             std::mem::take(&mut self.lki_by_incarnation),
-            own_copy_sources,
+            &readable_records,
         );
     }
 
@@ -58347,11 +58390,11 @@ impl GameState {
                 trigger_source_context_incarnations(context, incarnations, grant_generations);
             }
         }
-        /// Every incarnation pin a `TriggerSourceContext` names: the identity binding,
-        /// the LKI snapshot, the attachments and linked-exile snapshots, the trigger
-        /// entries' occurrences and layer-6 grant generations, the captured combat
-        /// target, the saddle riders, every mana-spent source snapshot, the cast's paid
-        /// object and the granting object.
+        /// Every incarnation pin a `TriggerSourceContext` names: the identity binding, a
+        /// delayed ability's moved source, the LKI snapshot, the attachments and
+        /// linked-exile snapshots, the trigger entries' occurrences and layer-6 grant
+        /// generations, the captured combat target, the saddle riders, every mana-spent
+        /// source snapshot, the cast's paid object and the granting object.
         fn trigger_source_context_incarnations<I, G>(
             context: &mut TriggerSourceContext,
             incarnations: &mut I,
@@ -58367,6 +58410,7 @@ impl GameState {
                 printed_ref: _,
                 printing: _,
                 is_token: _,
+                moved_ability_source,
                 created_outside_game: _,
                 face_down: _,
                 mana_cost: _,
@@ -58416,6 +58460,9 @@ impl GameState {
                 expected_zone: _,
             } = identity;
             incarnations(reference.object_id, &mut reference.incarnation);
+            if let Some(source) = moved_ability_source {
+                incarnations(source.object_id, &mut source.incarnation);
+            }
             lki_incarnations(lki, incarnations);
             attachment_incarnations(attachments, incarnations);
             linked_exile_incarnations(linked_exile_snapshot, incarnations);
@@ -58877,6 +58924,7 @@ impl GameState {
                 tapped: _,
                 is_suspected: _,
                 was_prepared: _,
+                is_commander: _,
                 ring_bearer_of: _,
                 attachments,
                 produceable_mana_types: _,
@@ -76094,6 +76142,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -76219,6 +76268,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -76680,6 +76730,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 tapped: true,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -76944,7 +76995,31 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             let current = resolving(live);
             assert!(current.1);
             assert_eq!(current, resolving(renumbered));
-            assert!(!resolving(returned).1);
+            assert!(!resolving(returned.clone()).1);
+
+            // CR 113.7a: Abstruse Archaic's "from a colorless source" can still be
+            // asked of the departed source, so the record of its colors is part of
+            // the position. A record nothing pending names is not.
+            let with_record = |state: &GameState, incarnation: u64, color: ManaColor| {
+                let mut state = state.clone();
+                let mut record = state.objects[&id].snapshot_public_characteristics();
+                record.colors = vec![color];
+                state
+                    .lki_by_incarnation
+                    .entry(id)
+                    .or_default()
+                    .insert(incarnation, record);
+                state
+            };
+            let red = with_record(&returned, 3, ManaColor::Red);
+            assert!(!normalized_equal(
+                &red,
+                &with_record(&returned, 3, ManaColor::Blue)
+            ));
+            assert!(normalized_equal(
+                &red,
+                &with_record(&red, 4, ManaColor::Blue)
+            ));
         }
     }
 
@@ -81307,6 +81382,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 tapped: true,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -81642,6 +81718,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             tapped: true,
             is_suspected: false,
             was_prepared: false,
+            is_commander: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),

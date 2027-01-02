@@ -242,6 +242,7 @@ fn lki_fallback_resolves_source_power_after_zone_change() {
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            is_commander: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),

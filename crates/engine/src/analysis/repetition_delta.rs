@@ -3289,6 +3289,7 @@ fn lki_operands(lki: &mut LKISnapshot, object: ObjectId, f: &mut impl FnMut(Oper
         tapped: _,
         is_suspected: _,
         was_prepared: _,
+        is_commander: _,
         ring_bearer_of: _,
         attachments,
         produceable_mana_types: _,
@@ -4269,6 +4270,7 @@ impl AdvanceOperands for TriggerSourceContext {
             printed_ref: _,
             printing: _,
             is_token: _,
+            moved_ability_source,
             created_outside_game: _,
             face_down: _,
             mana_cost: _,
@@ -4314,6 +4316,7 @@ impl AdvanceOperands for TriggerSourceContext {
             subject_scope: _,
         } = self;
         identity.operands(f);
+        moved_ability_source.operands(f);
         lki_operands(lki, identity.reference.object_id, f);
         saddled_by.operands(f);
         convoked_creatures.operands(f);

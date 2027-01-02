@@ -1713,11 +1713,10 @@ fn preserve_ability_copy_source_recursive(ability: &mut ResolvedAbility) {
 
 fn stack_entry_source_id_for_copy(kind: &StackEntryKind, copy_id: ObjectId) -> ObjectId {
     match kind {
-        StackEntryKind::Spell { .. }
-        | StackEntryKind::KeywordAction { .. }
-        | StackEntryKind::CombatDamage { .. } => copy_id,
+        StackEntryKind::Spell { .. } | StackEntryKind::CombatDamage { .. } => copy_id,
         StackEntryKind::ActivatedAbility { source_id, .. }
         | StackEntryKind::TriggeredAbility { source_id, .. } => *source_id,
+        StackEntryKind::KeywordAction { action } => action.source().object_id,
     }
 }
 
@@ -5302,6 +5301,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),

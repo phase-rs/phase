@@ -40,7 +40,7 @@ use crate::types::events::EventObjectSnapshot;
 use crate::types::game_state::{
     battlefield_departure_source_context_from_record, AttackDeclarationRecord,
     BattlefieldDepartureSourceContext, CounterAddedRecord, DamageEventKey, DamageRecord, FaceState,
-    GameState, LKISnapshot, SpellCastRecord, StackEntryKind, TriggerSourceContext,
+    GameState, LKISnapshot, SpellCastRecord, StackEntry, StackEntryKind, TriggerSourceContext,
     ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TriggeringObjectRef};
@@ -324,6 +324,7 @@ fn filter_prop_uses_object_population(prop: &FilterProp) -> bool {
         | FilterProp::HasAttachment { .. }
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::AbilitySource { .. }
         | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::ColorCount { .. }
@@ -976,7 +977,9 @@ fn filter_prop_characteristic_reads_at(
         // CR 608.2c: negation does not change WHICH state the inner prop reads.
         FilterProp::Not { prop } => filter_prop_characteristic_reads_at(prop, depth, binding),
         // CR 115.9b/c: the stack entry's targets are matched by the inner filter.
-        FilterProp::TargetsOnly { filter } | FilterProp::Targets { filter } => {
+        FilterProp::TargetsOnly { filter }
+        | FilterProp::Targets { filter }
+        | FilterProp::AbilitySource { filter } => {
             target_filter_characteristic_reads_at(filter, depth)
         }
         // CR 603.4: the shared quality names exactly which characteristic is
@@ -1284,6 +1287,7 @@ fn entered_object_perturbs_filter_prop(
         | FilterProp::HasAttachment { .. }
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::AbilitySource { .. }
         | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::ColorCount { .. }
@@ -3380,6 +3384,7 @@ fn filter_prop_contains_input(
             }
             FilterProp::Targets { filter }
             | FilterProp::TargetsOnly { filter }
+            | FilterProp::AbilitySource { filter }
             | FilterProp::CastWithManaFrom { filter } => filter_contains_input(
                 filter,
                 predicate,
@@ -4361,6 +4366,7 @@ fn declared_group_controller(prop: &mut FilterProp) -> Option<&mut ControllerRef
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::AbilitySource { .. }
         | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
@@ -5028,6 +5034,7 @@ fn absent_search_property_truth(prop: &FilterProp) -> Option<bool> {
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::AbilitySource { .. }
         | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
@@ -5709,6 +5716,9 @@ fn matches_stack_entry_filter(
                 ),
                 FilterProp::InZone { zone } => *zone == Zone::Stack,
                 FilterProp::InAnyZone { zones } => zones.contains(&Zone::Stack),
+                FilterProp::AbilitySource { filter } => {
+                    stack_ability_source_matches(state, entry, filter, ctx)
+                }
                 _ => {
                     state.objects.contains_key(&stack_obj_id)
                         && matches_target_filter(state, stack_obj_id, filter, ctx)
@@ -8305,6 +8315,7 @@ fn record_property_threshold_reads_candidate(prop: &FilterProp) -> bool {
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::AbilitySource { .. }
         | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
@@ -8808,9 +8819,10 @@ pub(crate) fn source_subject_matches_filter(
 
 /// CR 400.7 + CR 608.2h: The exit last-known information recorded for one exact
 /// object incarnation, if any survives. `lki_by_incarnation` is written as an
-/// object leaves the battlefield, exile, or the stack, and rolls at step
-/// transitions, so a missing entry means no record survives — never that a
-/// later object at the same storage id may answer in the captured
+/// object leaves the battlefield, exile, the stack, or a graveyard, or leaves a
+/// hand as the source of an ability, and rolls at step transitions, so a missing
+/// entry means no record survives — never that a later object at the same storage
+/// id may answer in the captured
 /// incarnation's place.
 pub(crate) fn exit_lki_for_incarnation(
     state: &GameState,
@@ -8873,8 +8885,9 @@ pub(crate) fn read_pinned_permanent<T>(
 /// blinked source can never satisfy the live branch. Otherwise the captured
 /// incarnation's EXIT last-known information is the answer (CR 113.7a: "its
 /// last known information is used"). With no surviving exit record — a
-/// hidden-zone departure records none — the incarnation cannot be affirmed and
-/// the read fails closed. The resolution-source relatch (CR 400.7j, an object
+/// hidden-zone departure records one only for a hand card that is the source of
+/// an ability on the stack — the incarnation cannot be affirmed and the read
+/// fails closed. The resolution-source relatch (CR 400.7j, an object
 /// moved by the ability's own resolution) is deliberately not consulted here,
 /// mirroring the trigger authority: this is a source-fact look-back, not an
 /// effect's referent lookup.
@@ -11776,6 +11789,7 @@ pub(super) fn filter_reads_pt(filter: &TargetFilter) -> bool {
             | FilterProp::FaceDown
             | FilterProp::Transformed
             | FilterProp::TargetsOnly { .. }
+            | FilterProp::AbilitySource { .. }
             | FilterProp::CastWithManaFrom { .. }
             | FilterProp::Targets { .. }
             | FilterProp::CouldBeTargetedByTriggeringSpell
@@ -12437,6 +12451,7 @@ fn spell_record_matches_property(
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::Transformed
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::AbilitySource { .. }
         | FilterProp::Targets { .. }
         // CR 201.2: Source-/target-relative name predicates require
         // resolution context the spell-history scan doesn't currently plumb
@@ -12557,6 +12572,7 @@ impl<'a> SourceContext<'a> {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -12695,6 +12711,92 @@ fn source_is_current_object(
     object_matches_trigger_source(state, object_id, source.id, source.trigger_source)
 }
 
+/// CR 109.1 + CR 400.7: whether the live `object` is the source itself, which
+/// "another" excludes. An activated ability's source is the incarnation that was
+/// announced; the object it became after it left and returned is another one,
+/// unless the ability still finds it.
+fn object_is_asking_source(
+    state: &GameState,
+    source: &SourceContext<'_>,
+    object: &GameObject,
+    object_id: ObjectId,
+) -> bool {
+    source_is_current_object(state, source, object_id)
+        && (source.trigger_source.is_some()
+            || announced_source_incarnation(source).is_none_or(|announced| {
+                announced == object.incarnation || asking_ability_finds_source(state, source)
+            }))
+}
+
+/// CR 602.2a + CR 400.7: the incarnation the asking activated ability was
+/// announced from, where that ability's source is the one the filter is read for.
+fn announced_source_incarnation(source: &SourceContext<'_>) -> Option<u64> {
+    source
+        .ability
+        .filter(|ability| ability.source_id == source.id)?
+        .announced_source_incarnation
+}
+
+/// CR 400.7j: whether the object now at the source's id is the one the asking
+/// ability calls "this", because its own cost or effect put it there: Calim's
+/// Breath discards Calim, and then "other cards" excludes that card.
+fn asking_ability_finds_source(state: &GameState, source: &SourceContext<'_>) -> bool {
+    source
+        .ability
+        .is_some_and(|ability| ability.source_id == source.id && ability.source_is_current(state))
+}
+
+/// CR 109.1 + CR 400.7: whether `record` describes the source itself, which
+/// "another" excludes. A record that names the permanent it describes
+/// (`entered_incarnation`) is compared with the exact source: the permanent a
+/// trigger latched, the one an activated ability was announced from, or, before
+/// either capture, the permanent now on the battlefield. Where one side is not
+/// known, the storage id decides.
+fn record_describes_source(
+    state: &GameState,
+    record: &ZoneChangeRecord,
+    source: &SourceContext<'_>,
+) -> bool {
+    if record.object_id != source.id {
+        return false;
+    }
+    let recorded = record
+        .entered_incarnation
+        .filter(|incarnation| *incarnation != crate::types::identifiers::LEGACY_INCARNATION);
+    let asking = match source.trigger_source {
+        Some(context) => (context.identity.expected_zone == Zone::Battlefield)
+            .then_some(context.identity.reference.incarnation),
+        None => announced_source_incarnation(source).or_else(|| {
+            state
+                .objects
+                .get(&source.id)
+                .filter(|object| object.zone == Zone::Battlefield)
+                .map(|object| object.incarnation)
+        }),
+    };
+    recorded
+        .zip(asking)
+        .is_none_or(|(recorded, asking)| recorded == asking)
+}
+
+/// CR 903.3 + CR 903.3b + CR 903.3c: whether the object `record` describes was a
+/// commander. CR 603.10a + CR 608.2h: a permanent is read as it left, since a card
+/// that made it one by being merged or melded into it is a separate object now. The
+/// designation of the card itself survives zone changes.
+fn record_subject_is_commander(state: &GameState, record: &ZoneChangeRecord) -> bool {
+    let departed = match record.trigger_source_context() {
+        Some(context) => Some(&context.lki),
+        None => record
+            .entered_incarnation
+            .and_then(|entered| exit_lki_for_incarnation(state, record.object_id, entered)),
+    };
+    departed.is_some_and(|lki| lki.is_commander)
+        || state
+            .objects
+            .get(&record.object_id)
+            .is_some_and(|object| object.is_commander)
+}
+
 fn object_matches_trigger_source(
     state: &GameState,
     object_id: ObjectId,
@@ -12815,6 +12917,7 @@ fn source_context_from_filter<'a>(
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -13086,7 +13189,7 @@ pub(crate) fn ability_source_incarnation(
     id: ObjectId,
 ) -> Option<ObjectIncarnationRef> {
     trigger_source
-        .map(|context| context.identity.reference)
+        .map(TriggerSourceContext::ability_source)
         // CR 113.7: the ability's capture describes its own source, so it does not answer
         // for a context rebound to another object (a damage source chosen as a target).
         .or_else(|| {
@@ -13098,6 +13201,68 @@ pub(crate) fn ability_source_incarnation(
                 })
         })
         .or_else(|| live_incarnation(state, id))
+}
+
+/// CR 113.7 + CR 707.10b: the object that generated the activated or triggered
+/// ability `entry`, as the incarnation it was then. A delayed trigger's source is
+/// its creator's (CR 603.7e), even where its instructions act on the object that
+/// source became (`TriggerSourceContext::ability_source`). `None` for an entry that
+/// is not an ability, or an ability with no source.
+pub(crate) fn stack_ability_source(
+    state: &GameState,
+    entry: &StackEntry,
+) -> Option<ObjectIncarnationRef> {
+    match &entry.kind {
+        StackEntryKind::Spell { .. } | StackEntryKind::CombatDamage { .. } => None,
+        StackEntryKind::KeywordAction { action } => Some(action.source()),
+        StackEntryKind::ActivatedAbility { ability, .. }
+        | StackEntryKind::TriggeredAbility { ability, .. } => ability_source_incarnation(
+            state,
+            ability.trigger_source.as_ref(),
+            Some(ability),
+            ability.source_id,
+        ),
+    }
+}
+
+/// CR 109.2c + CR 113.7: whether the source of the activated or triggered
+/// ability `entry` matches `filter`. `context` is the spell or ability asking,
+/// so "another" excludes its source. Shared by the target enumeration in
+/// `game::targeting` (CR 601.2c, repeated under CR 608.2b) and by
+/// `matches_stack_entry_filter`.
+pub(crate) fn stack_ability_source_matches(
+    state: &GameState,
+    entry: &StackEntry,
+    filter: &TargetFilter,
+    context: &FilterContext<'_>,
+) -> bool {
+    let Some(source) = stack_ability_source(state, entry) else {
+        return false;
+    };
+    let matches_lki = |lki: &LKISnapshot| {
+        matches_target_filter_on_lki_snapshot_for_incarnation(
+            state,
+            source.object_id,
+            lki,
+            filter,
+            context,
+            source.incarnation,
+        )
+    };
+    // CR 608.2h: the exact incarnation while it exists, else its exit record.
+    if source.is_current(state) {
+        // CR 702.26d: a phased-out source is still in its zone.
+        return matches_target_filter_including_phased_out(
+            state,
+            source.object_id,
+            filter,
+            context,
+        );
+    }
+    exit_lki_for_incarnation(state, source.object_id, source.incarnation)
+        // CR 113.7a: no exit record survives; the trigger latched its own.
+        .or_else(|| Some(&entry.ability()?.trigger_source.as_ref()?.lki))
+        .is_some_and(matches_lki)
 }
 
 /// CR 400.7 + CR 603.7c + CR 608.2i: the incarnation the object target at
@@ -14439,7 +14604,7 @@ fn matches_filter_prop(
         // recipient when it belongs to the reference population
         // (`object_shares_quality_with_reference_filter`).
         FilterProp::Another => source.recipient_id.map_or_else(
-            || !source_is_current_object(state, source, object_id),
+            || !object_is_asking_source(state, source, obj, object_id),
             |recipient| object_id != recipient,
         ),
         // CR 702.95b: An unpaired creature is one that is not paired.
@@ -14954,10 +15119,13 @@ fn matches_filter_prop(
             filter,
             false,
         ),
+        // CR 113.7: an ability on the stack has no object here; the stack-entry gates answer this.
+        FilterProp::AbilitySource { .. } => false,
         // CR 903.3d: "If an effect refers to controlling a commander, it refers
         // to a permanent on the battlefield that is a commander." `is_commander`
         // is the deck-construction designation per CR 903.3.
-        FilterProp::IsCommander => obj.is_commander,
+        // CR 903.3b + CR 903.3c: so is the permanent it is melded or merged into.
+        FilterProp::IsCommander => obj.is_commander_object(),
         // CR 205.3m + CR 903.3: the object must be a creature AND share at least one
         // creature type with the filter-controller's commander(s) (Path of Ancestry).
         //
@@ -15342,7 +15510,7 @@ fn zone_change_record_matches_property(
         // CR 109.1 "another": `record.object_id` is event attribution, not a
         // read of a current object. It identifies the historical object this
         // zone-change record describes.
-        FilterProp::Another => record.object_id != source.id,
+        FilterProp::Another => !record_describes_source(state, record, source),
         // CR 603.4 + CR 603.6a: Record-variant of OtherThanTriggerObject, keyed
         // on the record's own event attribution rather than a live object read.
         // `record.object_id` IS the zone-change subject, so when a triggering
@@ -15795,6 +15963,7 @@ fn zone_change_record_matches_property(
         // a preparation after triggering but before departure suppresses the
         // ability at resolution.
         FilterProp::Prepared => record.was_prepared,
+        FilterProp::IsCommander => record_subject_is_commander(state, record),
         // CR 702.171b + CR 508.1m: saddled is no longer snapshotted onto
         // zone-change records — the "attacks while saddled" attack gate is a
         // declaration-time subject match folded into the trigger's `valid_card`
@@ -15838,6 +16007,7 @@ fn zone_change_record_matches_property(
         // object id; a zone-change snapshot does not carry it. Fail closed.
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::AbilitySource { .. }
         | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         // CR 107.3 + CR 202.1: X-in-cost is a spell-cast-time predicate; it has no
@@ -15855,13 +16025,8 @@ fn zone_change_record_matches_property(
         // CR 113.1 + CR 113.3: Zone-change records do not snapshot all
         // ability lists, so "no abilities" cannot be proven here.
         | FilterProp::HasNoAbilities
-        // CR 903.3d + CR 903.3: Commander designation is preserved across zones,
-        // but zone-change records do not carry it. Fail closed — zone-change
-        // triggers that need to filter by commander status will require record
-        // plumbing (no current consumer).
-        | FilterProp::IsCommander
-        // CR 205.3m: the zone-change record path carries no commander identity;
-        // fail closed, as `IsCommander` does.
+        // CR 205.3m: the zone-change record does not carry the controller's
+        // commander, whose creature types this compares against. Fail closed.
         | FilterProp::SharesCreatureTypeWithCommander
         // CR 607 (by analogy): the controller's per-player anchor label is a
         // live-game read; a zone-change snapshot does not carry it. Fail closed.
@@ -16542,6 +16707,7 @@ fn source_context_from_spell_filter(context: SpellFilterContext<'_>) -> SourceCo
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            is_commander: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
@@ -21479,6 +21645,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -26468,6 +26635,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -30632,6 +30800,7 @@ mod tests {
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            is_commander: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
@@ -30684,6 +30853,7 @@ mod tests {
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            is_commander: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
@@ -30827,6 +30997,7 @@ mod tests {
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            is_commander: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
@@ -30981,6 +31152,7 @@ mod tests {
             tapped,
             is_suspected: false,
             was_prepared: false,
+            is_commander: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
@@ -32114,6 +32286,7 @@ mod tests {
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            is_commander: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
@@ -32139,6 +32312,7 @@ mod tests {
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            is_commander: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
@@ -32390,6 +32564,7 @@ mod tests {
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            is_commander: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
@@ -32543,6 +32718,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -32618,6 +32794,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -33792,6 +33969,7 @@ mod characteristic_read_classification_tests {
             | FilterProp::FaceDown
             | FilterProp::Transformed
             | FilterProp::TargetsOnly { .. }
+            | FilterProp::AbilitySource { .. }
             | FilterProp::CastWithManaFrom { .. }
             | FilterProp::Targets { .. }
             | FilterProp::CouldBeTargetedByTriggeringSpell
@@ -36789,6 +36967,7 @@ mod attached_set_host_filter_tests {
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            is_commander: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
@@ -36994,6 +37173,7 @@ mod attached_set_host_filter_tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: vec![crate::types::game_state::AttachmentSnapshot {
                     object_id: att,

@@ -5,7 +5,7 @@ use crate::game::combat::AttackTarget;
 use crate::game::game_object::{DisplaySource, GameObject};
 use crate::game::match_flow::game_on_board;
 use crate::game::planechase::PlanarDieFace;
-use crate::types::ability::{AbilityTag, EffectKind, KeywordAction, TargetRef};
+use crate::types::ability::{AbilityTag, EffectKind, TargetRef};
 use crate::types::card::TokenImageRef;
 use crate::types::contest::{ContestKind, ContestOutcome, ContestResult};
 use crate::types::events::{
@@ -1232,12 +1232,7 @@ fn stack_failure_subject(
         }
         // CR 707.10b: a copied ability keeps the original's source.
         StackEntryKind::KeywordAction { action } => {
-            let source = match action {
-                KeywordAction::Equip { equipment, .. } => equipment,
-                KeywordAction::Crew { source, .. }
-                | KeywordAction::Saddle { source, .. }
-                | KeywordAction::Station { source, .. } => source,
-            };
+            let source = action.source();
             (source.object_id, Some(source.incarnation))
         }
         StackEntryKind::ActivatedAbility { ability, .. } => {
@@ -3177,6 +3172,7 @@ mod tests {
         apply, start_game, start_game_skip_mulligan, start_game_with_starting_player,
     };
     use crate::game::zones::create_object;
+    use crate::types::ability::KeywordAction;
     use crate::types::actions::GameAction;
     use crate::types::game_state::terminal_battlefield_departure_row;
     use crate::types::game_state::StackEntryKind;
@@ -4056,6 +4052,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),

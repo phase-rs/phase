@@ -1,7 +1,9 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::game::layers;
+use crate::game::triggers::trigger_source_context_for_latch;
 use crate::types::format::FormatConfig;
 use crate::types::player::PlayerId;
 
@@ -23,6 +25,10 @@ pub enum VentureSource {
 
 // ─── Per-Player Progress ─────────────────────────────────────────────────────
 
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
 /// CR 309 / CR 701.49: Per-player dungeon venture progress.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct DungeonProgress {
@@ -35,6 +41,10 @@ pub struct DungeonProgress {
     /// - "completed Tomb of Annihilation" → `completed.contains(&TombOfAnnihilation)`
     /// - dungeon count quantity → `completed.len()`
     pub completed: BTreeSet<DungeonId>,
+    /// CR 400.7: tells this dungeon card apart from the player's earlier ones that were
+    /// still the source of a room ability on the stack when it came in. Usually zero.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub card_incarnation: u64,
 }
 
 // ─── Static Dungeon Definitions ──────────────────────────────────────────────
@@ -57,6 +67,8 @@ pub struct RoomDefinition {
 pub struct DungeonDefinition {
     pub id: DungeonId,
     pub name: &'static str,
+    /// CR 205.3p: the card's dungeon types.
+    pub subtypes: &'static [&'static str],
     pub rooms: &'static [RoomDefinition],
 }
 
@@ -511,9 +523,186 @@ pub fn dungeon_sentinel_id(player: PlayerId) -> crate::types::identifiers::Objec
     crate::types::identifiers::ObjectId(DUNGEON_SENTINEL_BASE + player.0 as u64)
 }
 
+/// CR 309.4c + CR 113.7: the dungeon card `owner` owns in the command zone, as the
+/// source of its room abilities. The engine keeps no object for that card, so each
+/// room ability carries this record of it.
+///
+/// CR 613.1: continuous effects that reach the command zone (Painter's Servant) apply to a
+/// dungeon card like to any other, so with one in play the card is there for a layer pass.
+pub(crate) fn room_ability_source(
+    state: &mut GameState,
+    dungeon: DungeonId,
+    owner: PlayerId,
+) -> TriggerSourceContext {
+    let card = dungeon_card(state, dungeon, owner);
+    if !layers::continuous_effects_may_reach_zone(state, Zone::Command) {
+        return trigger_source_context_for_latch(state, &card);
+    }
+    let id = card.id;
+    place_card(state, card);
+    layers::mark_layers_full(state);
+    layers::flush_layers(state);
+    let source = trigger_source_context_for_latch(state, &state.objects[&id]);
+    remove_cards(state, &[id]);
+    source
+}
+
+/// The dungeon card by itself. With no mana cost, it is colorless (CR 202.2b) and has mana
+/// value 0 (CR 202.3a).
+fn dungeon_card(state: &GameState, dungeon: DungeonId, owner: PlayerId) -> GameObject {
+    let definition = get_definition(dungeon);
+    let mut card = GameObject::new(
+        dungeon_sentinel_id(owner),
+        CardId(0),
+        owner,
+        definition.name.to_string(),
+        Zone::Command,
+    );
+    card.incarnation = state
+        .dungeon_progress
+        .get(&owner)
+        .map_or(0, |progress| progress.card_incarnation);
+    card.card_types.core_types.push(CoreType::Dungeon);
+    card.card_types
+        .subtypes
+        .extend(definition.subtypes.iter().map(|name| name.to_string()));
+    card.sync_missing_base_characteristics();
+    card
+}
+
+/// Puts `card` in the command zone for the length of a layer pass.
+fn place_card(state: &mut GameState, card: GameObject) {
+    // allow-raw-zone: the card is in that zone already (CR 309.2b); only its object is new.
+    state.command_zone.push_back(card.id);
+    state.objects.insert(card.id, card);
+}
+
+/// Undoes [`place_card`], with what the pass recorded about the cards.
+fn remove_cards(state: &mut GameState, cards: &[ObjectId]) {
+    if cards.is_empty() {
+        return;
+    }
+    // allow-raw-zone: the cards stay in that zone (CR 309.2b); only their objects go.
+    state.command_zone.retain(|id| !cards.contains(id));
+    for id in cards {
+        state.objects.remove(id);
+        state.attribution.remove(id);
+        state.remote_type_layer_recipients.remove(id);
+        state.remote_ability_layer_recipients.remove(id);
+    }
+}
+
+/// The room abilities on the stack whose dungeon card is still in the command zone.
+/// CR 800.4a: a player who leaves the game takes the card with them.
+fn rooms_with_their_card(state: &GameState) -> Vec<(ObjectId, WaitingRoom)> {
+    state
+        .stack
+        .iter()
+        .filter_map(|entry| Some((entry.id, room_of(entry)?)))
+        .filter(|(_, room)| {
+            crate::game::players::is_alive(state, room.owner)
+                && state
+                    .dungeon_progress
+                    .get(&room.owner)
+                    .is_some_and(|progress| {
+                        progress.current_dungeon == Some(room.dungeon)
+                            && progress.card_incarnation == room.card.incarnation
+                    })
+        })
+        .collect()
+}
+
+/// CR 613.1: puts the dungeon cards that waiting room abilities read into the command zone,
+/// so that the layer pass about to run over the game applies to them too. Returns the cards
+/// that [`refresh_room_ability_sources`] is to remove after that pass; a pass within another
+/// one finds them in place.
+pub(crate) fn place_waiting_dungeon_cards(state: &mut GameState) -> Vec<ObjectId> {
+    let mut placed = Vec::new();
+    for (_, room) in rooms_with_their_card(state) {
+        // CR 309.3: a player owns one dungeon card in the command zone at a time.
+        if !state.objects.contains_key(&room.card.object_id) {
+            let card = dungeon_card(state, room.dungeon, room.owner);
+            place_card(state, card);
+            placed.push(room.card.object_id);
+        }
+    }
+    placed
+}
+
+/// CR 113.7a: a room ability on the stack reads its dungeon card as it is now while the
+/// card is in the command zone, and as it last existed there afterwards. So after each full
+/// layer pass the record is taken again until the card is gone. An incremental pass changes
+/// no object but the ones that entered.
+pub(crate) fn refresh_room_ability_sources(state: &mut GameState, placed: &[ObjectId]) {
+    let mut sources: BTreeMap<ObjectId, TriggerSourceContext> = BTreeMap::new();
+    for (id, room) in rooms_with_their_card(state) {
+        let card = room.card.object_id;
+        let source = sources
+            .entry(card)
+            .or_insert_with(|| trigger_source_context_for_latch(state, &state.objects[&card]));
+        crate::game::stack::edit_stack_entry(state, id, |entry| {
+            if let Some(ability) = entry.ability_mut() {
+                relatch_source(ability, source);
+            }
+        });
+    }
+    remove_cards(state, placed);
+}
+
+/// CR 400.7: the number that tells a dungeon card `owner` brings into the game now apart
+/// from the earlier ones a room ability on the stack still has as its source.
+#[expect(clippy::disallowed_methods, reason = "numbers object identities")]
+pub(crate) fn next_dungeon_card_incarnation(state: &GameState, owner: PlayerId) -> u64 {
+    state
+        .stack
+        .iter()
+        .filter_map(room_of)
+        .filter(|room| room.owner == owner)
+        .map(|room| room.card.incarnation + 1)
+        .max()
+        .unwrap_or(0)
+}
+
+/// A room ability on the stack: its dungeon's owner, the dungeon, and the exact card.
+struct WaitingRoom {
+    owner: PlayerId,
+    dungeon: DungeonId,
+    card: ObjectIncarnationRef,
+}
+
+/// `entry` as a room ability, if it is one.
+fn room_of(entry: &StackEntry) -> Option<WaitingRoom> {
+    match &entry.kind {
+        StackEntryKind::TriggeredAbility {
+            ability,
+            trigger_event:
+                Some(GameEvent::RoomEntered {
+                    player_id, dungeon, ..
+                }),
+            ..
+        } if ability.source_id == dungeon_sentinel_id(*player_id) => Some(WaitingRoom {
+            owner: *player_id,
+            dungeon: *dungeon,
+            card: ability.trigger_source.as_ref()?.identity.reference,
+        }),
+        _ => None,
+    }
+}
+
+/// Replaces the source record alone: a copy of the ability keeps its own controller.
+fn relatch_source(ability: &mut ResolvedAbility, source: &TriggerSourceContext) {
+    if let Some(latched) = ability.trigger_source.as_mut() {
+        *latched = source.clone();
+    }
+    for (_, child) in ability.child_links_mut() {
+        relatch_source(child, source);
+    }
+}
+
 // ─── Room Effects ───────────────────────────────────────────────────────────
 
 use crate::game::ability_utils::build_resolved_from_def;
+use crate::game::game_object::GameObject;
 use crate::parser::oracle_effect::parse_effect_chain;
 use crate::types::ability::{
     AbilityCondition, AbilityKind, AggregateFunction, CardPlayMode, CardTypeSetSource,
@@ -523,10 +712,13 @@ use crate::types::ability::{
     SearchSelectionConstraint, StaticDefinition, TargetFilter, TokenAttackDestination,
     TrackedAnaphorSource, TypeFilter, TypedFilter,
 };
-use crate::types::card_type::Supertype;
+use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
-use crate::types::game_state::TargetSelectionConstraint;
-use crate::types::identifiers::{ObjectId, TrackedSetId};
+use crate::types::events::GameEvent;
+use crate::types::game_state::{
+    GameState, StackEntry, StackEntryKind, TargetSelectionConstraint, TriggerSourceContext,
+};
+use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TrackedSetId};
 use crate::types::keywords::Keyword;
 use crate::types::mana::ManaColor;
 use crate::types::statics::StaticMode;
@@ -1544,6 +1736,7 @@ fn treasure_token() -> Effect {
 static LOST_MINE_OF_PHANDELVER: DungeonDefinition = DungeonDefinition {
     id: DungeonId::LostMineOfPhandelver,
     name: "Lost Mine of Phandelver",
+    subtypes: &[],
     rooms: &[
         // 0: Cave Entrance → {Goblin Lair, Mine Tunnels}
         RoomDefinition {
@@ -1595,6 +1788,7 @@ static LOST_MINE_OF_PHANDELVER: DungeonDefinition = DungeonDefinition {
 static DUNGEON_OF_THE_MAD_MAGE: DungeonDefinition = DungeonDefinition {
     id: DungeonId::DungeonOfTheMadMage,
     name: "Dungeon of the Mad Mage",
+    subtypes: &[],
     rooms: &[
         // 0: Yawning Portal → Dungeon Level
         RoomDefinition {
@@ -1658,6 +1852,7 @@ static DUNGEON_OF_THE_MAD_MAGE: DungeonDefinition = DungeonDefinition {
 static TOMB_OF_ANNIHILATION: DungeonDefinition = DungeonDefinition {
     id: DungeonId::TombOfAnnihilation,
     name: "Tomb of Annihilation",
+    subtypes: &[],
     rooms: &[
         // 0: Trapped Entry → {Veils of Fear, Oubliette}
         RoomDefinition {
@@ -1697,6 +1892,7 @@ static TOMB_OF_ANNIHILATION: DungeonDefinition = DungeonDefinition {
 static UNDERCITY: DungeonDefinition = DungeonDefinition {
     id: DungeonId::Undercity,
     name: "Undercity",
+    subtypes: &["Undercity"],
     rooms: &[
         // 0: Secret Entrance → {Forge, Lost Well}
         RoomDefinition {
@@ -1763,6 +1959,7 @@ static UNDERCITY: DungeonDefinition = DungeonDefinition {
 static BALDURS_GATE_WILDERNESS: DungeonDefinition = DungeonDefinition {
     id: DungeonId::BaldursGateWilderness,
     name: "Baldur's Gate Wilderness",
+    subtypes: &[],
     rooms: &[
         // Row 1 (top). Three doors: one over each second-row room.
         // 0: Crash Landing → {Goblin Camp, Emerald Grove, Auntie's Teahouse}
@@ -1968,6 +2165,31 @@ mod tests {
                 }
             }
             other => panic!("expected a GenericEffect grant, got {other:?}"),
+        }
+    }
+
+    /// CR 309.4c + CR 202.2b + CR 205.3p: a room ability's source is its dungeon card.
+    #[test]
+    fn room_ability_source_is_the_dungeon_card() {
+        let mut state = GameState::new_two_player(42);
+        for id in ALL_DUNGEONS {
+            let source = room_ability_source(&mut state, id, PlayerId(1));
+            assert_eq!(
+                source.identity.reference.object_id,
+                dungeon_sentinel_id(PlayerId(1))
+            );
+            assert_eq!(source.identity.expected_zone, Zone::Command);
+            assert_eq!(source.lki.name, get_definition(id).name);
+            assert_eq!(source.lki.card_types, [CoreType::Dungeon]);
+            let expected: &[&str] = if id == DungeonId::Undercity {
+                &["Undercity"]
+            } else {
+                &[]
+            };
+            assert_eq!(source.lki.subtypes, expected, "{id}");
+            assert!(source.lki.colors.is_empty(), "{id}");
+            assert_eq!(source.lki.mana_value, 0, "{id}");
+            assert_eq!(source.lki.controller, PlayerId(1));
         }
     }
 

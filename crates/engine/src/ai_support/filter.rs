@@ -904,7 +904,7 @@ fn object_fingerprint(state: &GameState, id: ObjectId) -> Option<ObjectFingerpri
         is_saddled: obj.is_saddled,
         is_suspected: obj.is_suspected,
         is_renowned: obj.is_renowned,
-        is_commander: obj.is_commander,
+        is_commander: obj.is_commander_object(),
         loyalty: obj.loyalty(Reader::Outside),
         loyalty_activations_this_turn: obj.loyalty_activations_this_turn,
         extra_loyalty_activations_this_turn: obj.extra_loyalty_activations_this_turn,
@@ -1200,6 +1200,7 @@ fn filterprop_reads_only_candidate_fp(p: &FilterProp) -> bool {
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::HasKeywordKind { .. }
         | FilterProp::WithoutKeywordKind { .. }
+        | FilterProp::AbilitySource { .. }
         | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::TargetsOnly { .. }

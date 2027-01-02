@@ -2715,6 +2715,7 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         FilterProp::CanEnchant { target } => legacy_target_filter(target),
         FilterProp::DifferentNameFrom { filter }
         | FilterProp::TargetsOnly { filter }
+        | FilterProp::AbilitySource { filter }
         | FilterProp::CastWithManaFrom { filter }
         | FilterProp::Targets { filter } => legacy_target_filter(filter),
         FilterProp::DistinctFrom { reference } => legacy_target_filter(reference),
@@ -3039,6 +3040,7 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         FilterProp::CanEnchant { target } => member_bound_target_filter(target),
         FilterProp::DifferentNameFrom { filter }
         | FilterProp::TargetsOnly { filter }
+        | FilterProp::AbilitySource { filter }
         | FilterProp::CastWithManaFrom { filter }
         | FilterProp::Targets { filter } => member_bound_target_filter(filter),
         FilterProp::DistinctFrom { reference } => member_bound_target_filter(reference),
@@ -4655,6 +4657,7 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
             to: AttachmentReferent::Host { .. },
         }
         | FilterProp::SharesQuality { .. }
+        | FilterProp::AbilitySource { .. }
         | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::TargetsOnly { .. }

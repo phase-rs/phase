@@ -1775,10 +1775,7 @@ fn effect_interacts_with_stack(effect: &Effect) -> bool {
 }
 
 fn target_filter_interacts_with_stack(filter: &TargetFilter) -> bool {
-    matches!(
-        filter,
-        TargetFilter::StackSpell | TargetFilter::StackAbility { .. }
-    ) || filter.extract_zones().contains(&Zone::Stack)
+    filter.population_zones().contains(&Zone::Stack)
 }
 
 fn low_value_empty_stack_phase(phase: Phase) -> bool {
@@ -14349,6 +14346,40 @@ mod tests {
                 countered_spell_zone: None,
             },
         );
+        let actions = vec![
+            GameAction::PassPriority,
+            GameAction::ActivateAbility {
+                source_id,
+                ability_index,
+                payment_mode: CastPaymentMode::Auto,
+            },
+        ];
+
+        assert_eq!(
+            low_value_priority_pass_from_actions(&state, PlayerId(0), &actions),
+            None
+        );
+    }
+
+    /// Tawnos, Urza's Apprentice: a stack-ability target restricted by its
+    /// source is still a stack target.
+    #[test]
+    fn low_value_priority_does_not_skip_a_source_restricted_copy_activation() {
+        let mut state = make_state();
+        let source_id = add_creature(&mut state, PlayerId(0), 1, 3);
+        state.stack.push_back(no_op_stack_entry(10, PlayerId(0)));
+        let copy = engine::parser::oracle_effect::parse_effect_chain(
+            "Copy target activated or triggered ability you control from an artifact source. You may choose new targets for the copy.",
+            engine::types::ability::AbilityKind::Activated,
+        );
+        assert!(matches!(
+            copy.effect.as_ref(),
+            Effect::CopySpell {
+                target: TargetFilter::And { .. },
+                ..
+            }
+        ));
+        let ability_index = add_activated_ability(&mut state, source_id, *copy.effect);
         let actions = vec![
             GameAction::PassPriority,
             GameAction::ActivateAbility {

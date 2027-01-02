@@ -1424,6 +1424,9 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
             FilterProp::Targets { filter } => {
                 parts.push(format!("targets {}", fmt_target(filter)));
             }
+            FilterProp::AbilitySource { filter } => {
+                parts.push(format!("from source {}", fmt_target(filter)));
+            }
             FilterProp::CastWithManaFrom { filter } => {
                 parts.push(format!("cast with mana from {}", fmt_target(filter)));
             }
