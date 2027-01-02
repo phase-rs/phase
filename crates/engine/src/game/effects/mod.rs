@@ -27029,7 +27029,7 @@ fn resolve_context_player(
         return ability.original_controller.unwrap_or(ability.controller);
     }
     // CR 108.3 + CR 608.2c: `ParentTargetOwner` AttachedTo fallback when no
-    // inherited targets and no trigger-event referent (Enslave phase trigger).
+    // inherited targets and no trigger-event referent.
     if matches!(target_filter, TargetFilter::ParentTargetOwner) {
         if let Some(player) =
             crate::game::targeting::resolve_effect_player_ref(state, ability, target_filter)

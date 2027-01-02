@@ -20,18 +20,23 @@
 //! shape (the `oracle_target.rs` unit tests pin the shape). Each negative is
 //! paired with a positive in the same test.
 
+use engine::game::effects::attach::attach_to;
 use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
-use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const SPOROGENIC_NAME: &str = "Sporogenic Infection";
 const SPOROGENIC_ORACLE: &str = "Enchant creature\nWhen this Aura enters, target player sacrifices a creature of their choice other than enchanted creature.\nWhen enchanted creature is dealt damage, destroy it.";
@@ -409,5 +414,213 @@ fn secret_invasion_up_to_one_target_excludes_host_and_allows_zero() {
         state.objects[&aura].attached_to,
         Some(AttachTarget::Object(host)),
         "the Aura stays on its host"
+    );
+}
+
+fn printed(scenario: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> ObjectId {
+    let db = shared_card_db().expect("integration card fixture must load");
+    scenario.add_real_card(player, name, zone, db)
+}
+
+/// Cast `spell` at `targets` and resolve that spell only.
+fn cast_and_resolve_above_the_trigger(
+    runner: &mut GameRunner,
+    player: PlayerId,
+    spell: ObjectId,
+    mana: &[ManaType],
+    targets: &[ObjectId],
+) {
+    let pool = &mut runner.state_mut().players[usize::from(player.0)].mana_pool;
+    for &kind in mana {
+        pool.add(ManaUnit::new(kind, ObjectId(0), false, vec![]));
+    }
+    let waiting = runner.state().stack.len();
+    runner.cast(spell).target_objects(targets).commit();
+    assert_eq!(runner.state().stack.len(), waiting + 1);
+    runner.resolve_top();
+    assert_eq!(runner.state().stack.len(), waiting);
+}
+
+/// CR 400.7 + CR 608.2h: a blinked host is a new object that the departed Aura never
+/// enchanted, so it is among the creatures "other than enchanted creature".
+#[test]
+fn sporogenic_infection_blinked_host_may_be_sacrificed() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let host = printed(&mut scenario, P1, "Memnite", Zone::Battlefield);
+    let giant = printed(&mut scenario, P1, "Hill Giant", Zone::Battlefield);
+    let cloudshift = printed(&mut scenario, P1, "Cloudshift", Zone::Hand);
+    let aura = aura_in_hand(&mut scenario, P0, SPOROGENIC_NAME, SPOROGENIC_ORACLE);
+    let mut runner = scenario.build();
+
+    runner.cast(aura).target_object(host).commit();
+    runner.resolve_top();
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("P1 is a legal target player");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes to P1");
+    let first = runner.state().objects[&host].incarnation;
+    cast_and_resolve_above_the_trigger(&mut runner, P1, cloudshift, &[ManaType::White], &[host]);
+    assert_ne!(runner.state().objects[&host].incarnation, first);
+    assert_eq!(runner.state().objects[&host].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&aura].zone, Zone::Graveyard);
+
+    runner.advance_until_stack_empty();
+    let WaitingFor::EffectZoneChoice { player, cards, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected P1's sacrifice choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P1);
+    assert_eq!(cards.len(), 2, "{cards:?}");
+    assert!(cards.contains(&host) && cards.contains(&giant), "{cards:?}");
+    runner
+        .act(GameAction::SelectCards { cards: vec![host] })
+        .expect("the returned creature is a legal choice");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&host].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Battlefield);
+}
+
+/// CR 608.2b + CR 608.2h: Due Diligence moved onto its trigger's target and then
+/// destroyed: that target is the creature it enchanted as it left, so it is illegal.
+/// Without the move the target is legal and gets the bonus.
+#[test]
+fn due_diligence_target_that_became_the_departed_auras_host_is_illegal() {
+    for (grafted, power_toughness) in [(true, 3), (false, 5)] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let host = printed(&mut scenario, P0, "Memnite", Zone::Battlefield);
+        let giant = printed(&mut scenario, P0, "Hill Giant", Zone::Battlefield);
+        let graft = printed(&mut scenario, P0, "Aura Graft", Zone::Hand);
+        let naturalize = printed(&mut scenario, P0, "Naturalize", Zone::Hand);
+        let aura = aura_in_hand(&mut scenario, P0, DUE_DILIGENCE_NAME, DUE_DILIGENCE_ORACLE);
+        let mut runner = scenario.build();
+
+        runner.cast(aura).target_object(host).commit();
+        // `resolve_top` waits for a shorter stack, but the enters trigger takes the
+        // Aura spell's place at once when its only legal target is chosen for it.
+        for _ in 0..4 {
+            if runner.state().objects[&aura].zone == Zone::Battlefield {
+                break;
+            }
+            runner.act(GameAction::PassPriority).expect("pass");
+        }
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ) {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(giant)),
+                })
+                .expect("Hill Giant is a legal target");
+        }
+        assert_eq!(runner.state().stack.len(), 1, "the enters trigger waits");
+        if grafted {
+            cast_and_resolve_above_the_trigger(
+                &mut runner,
+                P0,
+                graft,
+                &[ManaType::Blue; 2],
+                &[aura],
+            );
+            assert_eq!(
+                runner.state().objects[&aura].attached_to,
+                Some(AttachTarget::Object(giant)),
+                "reach guard: Hill Giant is the only other permanent it can enchant"
+            );
+        }
+        cast_and_resolve_above_the_trigger(
+            &mut runner,
+            P0,
+            naturalize,
+            &[ManaType::Green; 2],
+            &[aura],
+        );
+        assert_eq!(runner.state().objects[&aura].zone, Zone::Graveyard);
+
+        runner.advance_until_stack_empty();
+        let state = runner.state();
+        assert!(state.stack.is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        assert_eq!(
+            (
+                state.objects[&giant].power(Reader::Outside),
+                state.objects[&giant].toughness(Reader::Outside)
+            ),
+            (Some(power_toughness), Some(power_toughness)),
+            "grafted: {grafted}"
+        );
+    }
+}
+
+/// CR 301.5a + CR 608.2h and the card's ruling: once Blade of the Bloodchief has left,
+/// "equipped creature" is the creature it was attached to as it left, not the one it was
+/// on when its ability triggered.
+#[test]
+fn blade_of_the_bloodchief_departed_reads_its_last_equipped_creature() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let memnite = printed(&mut scenario, P0, "Memnite", Zone::Battlefield);
+    let vampire = printed(&mut scenario, P0, "Gifted Aetherborn", Zone::Battlefield);
+    let blade = printed(
+        &mut scenario,
+        P0,
+        "Blade of the Bloodchief",
+        Zone::Battlefield,
+    );
+    let victim = printed(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    let bolt = printed(&mut scenario, P0, "Lightning Bolt", Zone::Hand);
+    let theft = printed(&mut scenario, P0, "Magnetic Theft", Zone::Hand);
+    let naturalize = printed(&mut scenario, P0, "Naturalize", Zone::Hand);
+    let mut runner = scenario.build();
+    attach_to(runner.state_mut(), blade, memnite);
+
+    let pool = &mut runner.state_mut().players[0].mana_pool;
+    pool.add(ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]));
+    runner.cast(bolt).target_object(victim).commit();
+    // The trigger takes the spell's place on the stack, so `resolve_top` would go on.
+    for _ in 0..4 {
+        if runner.state().objects[&victim].zone == Zone::Graveyard {
+            break;
+        }
+        runner.act(GameAction::PassPriority).expect("pass");
+    }
+    assert_eq!(runner.state().stack.len(), 1, "Blade's trigger waits");
+
+    // CR 701.3a: Magnetic Theft takes Blade off Memnite and puts it onto the Vampire.
+    cast_and_resolve_above_the_trigger(&mut runner, P0, theft, &[ManaType::Red], &[blade, vampire]);
+    assert_eq!(
+        runner.state().objects[&blade].attached_to,
+        Some(AttachTarget::Object(vampire)),
+        "reach guard: Magnetic Theft moved Blade"
+    );
+    cast_and_resolve_above_the_trigger(
+        &mut runner,
+        P0,
+        naturalize,
+        &[ManaType::Green; 2],
+        &[blade],
+    );
+    assert_eq!(runner.state().objects[&blade].zone, Zone::Graveyard);
+
+    runner.advance_until_stack_empty();
+    let counters = |id: ObjectId| {
+        runner.state().objects[&id]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0)
+    };
+    assert_eq!(
+        (counters(memnite), counters(vampire)),
+        (0, 2),
+        "the last equipped creature is a Vampire"
     );
 }

@@ -15,13 +15,14 @@ use crate::game::effects::player_counter;
 use crate::game::effects::{append_to_pending_continuation, mark_pending_continuation_parent};
 use crate::game::engine::{self, EngineError};
 use crate::game::filter;
-use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use crate::game::keywords;
 use crate::game::quantity::{
     resolve_amount_with_targets, resolve_quantity_with_targets,
     resolve_quantity_with_targets_and_recipient, resolve_quantity_with_targets_slice,
 };
 use crate::game::replacement::{self, ReplacementResult};
+use crate::game::targeting::source_attachment_host_as_last_existed;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     names_resolution_chosen_recipient, quantity_expr_uses_recipient, AwaitedDamageRecipient,
@@ -42,7 +43,7 @@ use crate::types::events::PreventedHit;
 use crate::types::events::{DamageResultSource, GameEvent};
 use crate::types::game_state::{
     prevented_shares, CombatPreventionTally, DamageIntercept, DamageRecord, DistributionScope,
-    DrainStatus, EventLosses, GameState, HeldBatchRider, PendingContinuation,
+    DrainStatus, EventLosses, GameState, HeldBatchRider, LKISnapshot, PendingContinuation,
     PendingDamagePostCounter, PendingLifelinkGain, PendingPlayerScopeSacrificeCompletion,
     PreventedDamageEntry, ReplacementChoiceKind, ResidentDrainPolicy, RiderTiming, StackEntryKind,
     TriggerSourceRead, WaitingFor,
@@ -143,6 +144,43 @@ fn player_context_target(
     bound_player_context_target(state, ability, target_filter).map(PlayerRecipient::Bound)
 }
 
+/// CR 108.3 + CR 109.4 + CR 608.2h: in "enchanted creature deals 1 damage to its
+/// owner", "its" is the clause's subject, so the recipient is read from the same
+/// incarnation that deals the damage. `None` when the clause has another dealer or
+/// another recipient. `dealer` is that incarnation where the caller already bound it.
+fn attached_dealer_player(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_filter: &TargetFilter,
+    dealer: Option<ObjectIncarnationRef>,
+) -> Option<PlayerRecipient> {
+    if named_damage_dealer(&ability.effect) != Some(Some(DamageSource::AttachedHost)) {
+        return None;
+    }
+    let read = |live: fn(&GameObject) -> PlayerId, departed: fn(&LKISnapshot) -> PlayerId| {
+        dealer
+            .or_else(|| attached_damage_dealer(state, ability))
+            .and_then(|pin| {
+                filter::read_pinned_permanent(
+                    state,
+                    pin,
+                    |object| Some(live(object)),
+                    |lki| Some(departed(lki)),
+                )
+            })
+    };
+    let player = match target_filter {
+        TargetFilter::ParentTargetOwner => read(|object| object.owner, |lki| lki.owner),
+        TargetFilter::ParentTargetController => {
+            read(|object| object.controller, |lki| lki.controller)
+        }
+        _ => return None,
+    };
+    Some(player.map_or(PlayerRecipient::NoReferent, |player| {
+        PlayerRecipient::Bound(TargetRef::Player(player))
+    }))
+}
+
 fn bound_player_context_target(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -166,8 +204,9 @@ fn bound_player_context_target(
     // source's own controller. The normal (target-chosen) path is unchanged:
     // `resolve_player_for_context_ref` already resolves this case via
     // `parent_target_controller` first. `ParentTargetOwner` is intentionally NOT
-    // routed here — it relies on its AttachedTo fallback for Aura phase triggers
-    // (Enslave's "enchanted creature deals 1 damage to its owner").
+    // routed here: it goes through `resolve_player_for_context_ref`. Enslave
+    // ("enchanted creature deals 1 damage to its owner") never gets here: its dealer
+    // is the attachment host, see `attached_dealer_player`.
     if matches!(target_filter, TargetFilter::ParentTargetController) {
         return crate::game::ability_utils::parent_target_controller(ability, state)
             .map(TargetRef::Player);
@@ -219,11 +258,15 @@ fn bound_player_context_target(
 /// more than one target was chosen, the recipients are `ability.targets[1..]`.
 /// Effects with no `Target` damage source (including every `EachSourceDealsDamage`)
 /// pass `false`.
+///
+/// `dealer` is the incarnation the caller already bound as an `AttachedHost` clause's
+/// dealer, or `None` to look it up (see `attached_dealer_player`).
 fn resolve_effect_recipients(
     state: &GameState,
     ability: &ResolvedAbility,
     target_filter: &TargetFilter,
     skip_first_target: bool,
+    dealer: Option<ObjectIncarnationRef>,
 ) -> Vec<TargetRef> {
     // `SelfRef` is the printed-name anaphor (`~`) — always the source object,
     // short-circuited before the `ability.targets` fallback so chained
@@ -252,6 +295,12 @@ fn resolve_effect_recipients(
             .post_replacement_event_source()
             .map(|id| vec![TargetRef::Object(id)])
             .unwrap_or_default();
+    }
+    if let Some(recipient) = attached_dealer_player(state, ability, target_filter, dealer) {
+        return match recipient {
+            PlayerRecipient::Bound(target) => vec![target],
+            PlayerRecipient::NoReferent => Vec::new(),
+        };
     }
     match player_context_target(state, ability, target_filter) {
         Some(PlayerRecipient::Bound(target)) => return vec![target],
@@ -1541,46 +1590,6 @@ fn damage_would_result_in_counters_with_statics(
             |object| keywords::has_keyword_kind(object, kind),
         )
     })
-}
-
-/// CR 120.2b + CR 608.2h: capture the bound dealer as resolution would read it.
-pub(super) fn bound_stack_damage_source(
-    state: &GameState,
-    ability: &ResolvedAbility,
-) -> Option<DamageContextSnapshot> {
-    let Effect::DealDamage { damage_source, .. } = &ability.effect else {
-        return None;
-    };
-    let context = match damage_source {
-        Some(DamageSource::Target) => match ability.context.target_damage_source {
-            Some(TargetDamageSourceBinding::Illegal) => None,
-            Some(TargetDamageSourceBinding::Bound) => bound_damage_source_id(state, ability),
-            None => ability
-                .targets
-                .iter()
-                .enumerate()
-                .find_map(|(index, target)| match *target {
-                    TargetRef::Object(id) => Some((index, id)),
-                    TargetRef::Player(_) => None,
-                })
-                .filter(|&(index, id)| {
-                    state.objects.contains_key(&id)
-                        && ability.target_pin_is_current(id, state)
-                        && ability.target_occurrence_is_current(index, state)
-                })
-                .map(|(_, id)| id),
-        }
-        .and_then(|id| DamageContext::from_source(state, id)),
-        Some(DamageSource::EachTarget) => None,
-        // The resolution board has bound this entry's event and referents.
-        None
-        | Some(
-            DamageSource::TriggeringSource
-            | DamageSource::EventTarget
-            | DamageSource::Referent { .. },
-        ) => single_damage_source(state, ability, *damage_source),
-    }?;
-    Some(DamageContextSnapshot::from(&context))
 }
 
 /// CR 120.3d: classify pending damage. An unknown dealer supplies no source
@@ -6947,11 +6956,11 @@ fn remaining_damage_chain(
             | Effect::DamageEachPlayer { damage_source, .. } => damage_source.is_none(),
             _ => false,
         };
-    // CR 120.1 + CR 400.7 + CR 608.2h: a resumed portion for an event-bound
-    // damage dealer (`TriggeringSource` or `EventTarget`) carries the triggering
-    // event's pinned incarnation so a departed attacker/spell/damaged permanent
+    // CR 120.1 + CR 400.7 + CR 608.2h: a resumed portion for a dealer the clause
+    // names (`TriggeringSource`, `EventTarget` or `AttachedHost`) carries that
+    // dealer's pinned incarnation so a departed attacker/spell/damaged permanent/host
     // still resolves via its exit LKI after a replacement pause.
-    let event_dealer_incarnation = if own_source {
+    let named_dealer_incarnation = if own_source {
         None
     } else {
         match named_damage_dealer(&ability.effect) {
@@ -6975,6 +6984,11 @@ fn remaining_damage_chain(
                     .map(|pin| pin.incarnation)
                 })
             }
+            // CR 303.4b + CR 301.5a: the source's attachment host is bound by the
+            // attachment, not by an event.
+            Some(Some(DamageSource::AttachedHost)) => attached_damage_dealer(state, ability)
+                .filter(|host| host.object_id == damage_source_id)
+                .map(|host| host.incarnation),
             _ => None,
         }
     };
@@ -6991,7 +7005,7 @@ fn remaining_damage_chain(
         if own_source {
             node.source_incarnation = ability.source_incarnation;
             node.announced_source_incarnation = ability.announced_source_incarnation;
-        } else if let Some(incarnation) = event_dealer_incarnation {
+        } else if let Some(incarnation) = named_dealer_incarnation {
             node.source_incarnation = Some(incarnation);
         }
         node
@@ -7107,13 +7121,30 @@ fn keep_chain_identity(
 /// CR 120.2b: the one object a damage node names as the dealer: `Some(None)` for the
 /// spell or ability itself. `None` for any other effect, and for a node with several
 /// sources.
-fn named_damage_dealer(effect: &Effect) -> Option<Option<DamageSource>> {
+pub(crate) fn named_damage_dealer(effect: &Effect) -> Option<Option<DamageSource>> {
     match effect {
         Effect::DealDamage { damage_source, .. }
         | Effect::DamageAll { damage_source, .. }
         | Effect::DamageEachPlayer { damage_source, .. } => Some(*damage_source),
         _ => None,
     }
+}
+
+/// CR 120.1 + CR 303.4b + CR 301.5a + CR 608.2h: the exact incarnation that deals an
+/// `AttachedHost` clause's damage ("enchanted creature deals ..."): the source's
+/// current host, or the host as it most recently existed once it has left.
+///
+/// `None` when the effect names another dealer, when no host is provable, and when
+/// the host is phased out (CR 702.26b: it can't affect anything). The caller must
+/// then deal no damage; the attachment itself never deals it.
+pub fn attached_damage_dealer(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<ObjectIncarnationRef> {
+    if named_damage_dealer(&ability.effect) != Some(Some(DamageSource::AttachedHost)) {
+        return None;
+    }
+    source_attachment_host_as_last_existed(state, ability)
 }
 
 /// CR 608.2c: the node holding this clause's next instruction, when it is unconditional: a
@@ -7899,6 +7930,20 @@ fn damage_shares<'a>(
         }))
 }
 
+/// CR 120.1 + CR 608.2h: the amount a `DealDamage` node would deal each of `recipients` as the
+/// board stands, 0 included, computed as its resolver does.
+pub(super) fn proposed_damage_shares(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    recipients: &[TargetRef],
+) -> Vec<(TargetRef, u32)> {
+    let Effect::DealDamage { amount, .. } = &ability.effect else {
+        return Vec::new();
+    };
+    let uniform = resolve_amount_with_targets(state, amount, ability);
+    damage_shares(ability, recipients, Some(uniform)).collect()
+}
+
 /// CR 601.2d: retain the prepared node's amounts before the resolution board
 /// is dropped. Undivided nonconstant quantities remain unknown.
 pub(super) fn pending_damage_shares(
@@ -8254,6 +8299,17 @@ fn departed_identified_sources(
         .collect()
 }
 
+/// CR 400.7 + CR 608.2h: the exact incarnation `pin` names as a damage dealer, live
+/// or as it last existed.
+fn pinned_damage_context(state: &GameState, pin: ObjectIncarnationRef) -> Option<DamageContext> {
+    filter::read_pinned_permanent(
+        state,
+        pin,
+        |live| Some(exact_live_damage_context(state, live)),
+        |lki| Some(latched_damage_context(pin.object_id, pin.incarnation, lki)),
+    )
+}
+
 /// CR 120.2b: the object that deals a single-source `DealDamage` node's damage,
 /// or `None` where no object deals it.
 fn single_damage_source(
@@ -8320,14 +8376,14 @@ fn single_damage_source(
                 })
                 .unwrap_or_else(|| DamageContext::fallback(ability.source_id, ability.controller)),
         ),
-        Some(DamageSource::Referent { object }) => object.and_then(|pin| {
-            filter::read_pinned_permanent(
-                state,
-                pin,
-                |live| Some(exact_live_damage_context(state, live)),
-                |lki| Some(latched_damage_context(pin.object_id, pin.incarnation, lki)),
-            )
-        }),
+        Some(DamageSource::Referent { object }) => {
+            object.and_then(|pin| pinned_damage_context(state, pin))
+        }
+        // CR 120.1 + CR 608.2h: the enchanted/equipped object deals the damage. No
+        // host means no damage; the attachment is never the fallback dealer.
+        Some(DamageSource::AttachedHost) => {
+            attached_damage_dealer(state, ability).and_then(|pin| pinned_damage_context(state, pin))
+        }
         None => Some(damage_context_from_ability(state, ability)),
         // CR 120.1: multi-source per-power damage is dispatched to
         // `resolve_each_target_power_damage` (each source has its own
@@ -8844,33 +8900,118 @@ pub fn division_source_has_deathtouch(state: &GameState, scope: &DistributionSco
         .is_some_and(|source| source.has_deathtouch)
 }
 
-/// CR 120.2b: the objects that may deal a `DealDamage` node's damage: the one
-/// `resolve` binds for a single-source node, and every source target of a
-/// multi-source one. Shared with `stack_reach`, which proposes the node's
-/// damage events from them.
-pub(super) fn damage_sources(state: &GameState, ability: &ResolvedAbility) -> Vec<ObjectId> {
-    let Effect::DealDamage {
-        damage_source,
-        target: target_filter,
-        ..
-    } = &ability.effect
-    else {
-        return Vec::new();
-    };
-    if matches!(damage_source, Some(DamageSource::EachTarget)) {
-        return each_target_damage_split(state, ability, target_filter)
-            .map(|(_, sources)| sources)
-            .unwrap_or_default();
+/// CR 120.1 + CR 120.3 + CR 608.2h: who deals a pending `DealDamage` node's damage and
+/// whom it reaches. Bound once for `stack_reach`, through the bindings `resolve` uses.
+#[derive(Default)]
+pub(super) struct PendingDamage {
+    /// CR 120.2b: empty where no object deals the damage. Each dealer is paired with the
+    /// incarnation it was bound as (CR 400.7), or `None` where no object could be read.
+    pub(super) dealers: Vec<(ObjectId, Option<u64>)>,
+    pub(super) recipients: Vec<TargetRef>,
+    /// CR 608.2h: a single dealer's live or last-known characteristics.
+    pub(super) dealer_snapshot: Option<DamageContextSnapshot>,
+}
+
+impl PendingDamage {
+    /// `None` for any other effect.
+    pub(super) fn bind(state: &GameState, ability: &ResolvedAbility) -> Option<Self> {
+        let Effect::DealDamage {
+            damage_source,
+            target,
+            ..
+        } = &ability.effect
+        else {
+            return None;
+        };
+        Some(match *damage_source {
+            // CR 120.1: with no source target, nothing deals the damage.
+            Some(DamageSource::EachTarget) => each_target_damage_split(state, ability, target)
+                .filter(|(_, dealers)| !dealers.is_empty())
+                .map(|(recipient, dealers)| Self {
+                    dealers: dealers
+                        .into_iter()
+                        .map(|id| (id, state.objects.get(&id).map(|object| object.incarnation)))
+                        .collect(),
+                    recipients: vec![recipient],
+                    dealer_snapshot: None,
+                })
+                .unwrap_or_default(),
+            // `stack_reach` doesn't answer a node whose declared subject is illegal
+            // (`resolution_board`, `handed_child`). What is left is `damage_source_eligible`
+            // rejecting a legal noncreature subject: Compel Brutality's "Target planeswalker
+            // you control deals damage equal to its loyalty". That card's planeswalker does
+            // deal the damage, so the forecast keeps its recipient.
+            Some(DamageSource::Target) => {
+                let dealer = single_damage_source(state, ability, *damage_source);
+                Self {
+                    recipients: damage_recipients(state, ability),
+                    dealer_snapshot: dealer
+                        .as_ref()
+                        .filter(|_| target_subject_is_current(state, ability))
+                        .map(DamageContextSnapshot::from),
+                    dealers: dealer
+                        .map(|ctx| (ctx.source_id, ctx.source_incarnation))
+                        .into_iter()
+                        .collect(),
+                }
+            }
+            // CR 120.1 + CR 702.26b: a named object that isn't there, such as a phased-out
+            // host, deals nothing. The other sources always bind a dealer.
+            None
+            | Some(
+                DamageSource::TriggeringSource
+                | DamageSource::EventTarget
+                | DamageSource::Referent { .. }
+                | DamageSource::AttachedHost,
+            ) => {
+                let Some(dealer) = single_damage_source(state, ability, *damage_source) else {
+                    return Some(Self::default());
+                };
+                let pin = dealer
+                    .source_incarnation
+                    .map(|incarnation| ObjectIncarnationRef::of(dealer.source_id, incarnation));
+                Self {
+                    recipients: damage_recipients_from(state, ability, pin),
+                    dealer_snapshot: Some(DamageContextSnapshot::from(&dealer)),
+                    dealers: vec![(dealer.source_id, dealer.source_incarnation)],
+                }
+            }
+        })
     }
-    single_damage_source(state, ability, *damage_source)
-        .map(|ctx| ctx.source_id)
-        .into_iter()
-        .collect()
+}
+
+/// CR 400.7: whether a "Target" clause's subject, its first object target, is still the
+/// object chosen.
+fn target_subject_is_current(state: &GameState, ability: &ResolvedAbility) -> bool {
+    ability
+        .targets
+        .iter()
+        .enumerate()
+        .find_map(|(index, target)| match *target {
+            TargetRef::Object(id) => Some((index, id)),
+            TargetRef::Player(_) => None,
+        })
+        .filter(|&(index, id)| {
+            state.objects.contains_key(&id)
+                && ability.target_pin_is_current(id, state)
+                && ability.target_occurrence_is_current(index, state)
+        })
+        .is_some()
 }
 
 /// CR 120.3: the recipients of a `DealDamage` node. Shared by `resolve` and
 /// `stack_reach`, so a pending node is read with the resolver's own binding.
 pub(crate) fn damage_recipients(state: &GameState, ability: &ResolvedAbility) -> Vec<TargetRef> {
+    damage_recipients_from(state, ability, None)
+}
+
+/// [`damage_recipients`], where `dealer` is the incarnation the caller already bound as
+/// the node's dealer, or `None` to look it up.
+fn damage_recipients_from(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    dealer: Option<ObjectIncarnationRef>,
+) -> Vec<TargetRef> {
     let Effect::DealDamage {
         damage_source,
         target: target_filter,
@@ -8910,6 +9051,7 @@ pub(crate) fn damage_recipients(state: &GameState, ability: &ResolvedAbility) ->
         ability,
         target_filter,
         matches!(damage_source, Some(DamageSource::Target)),
+        dealer,
     )
 }
 
@@ -10605,7 +10747,7 @@ fn resolve_each_source_deals_damage_portions(
     // referent) means no damage is dealt, per CR 608.2b/c.
     let shared_recipients = match recipient {
         EachDamageRecipient::Shared(filter) => {
-            resolve_effect_recipients(state, ability, filter, false)
+            resolve_effect_recipients(state, ability, filter, false, None)
         }
         EachDamageRecipient::EachController
         | EachDamageRecipient::Itself
@@ -18460,10 +18602,10 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
         };
         let player = vec![TargetRef::Player(PlayerId(1))];
         for (damage_source, legal_sources, illegal_sources) in [
-            (None, vec![ObjectId(99)], vec![ObjectId(99)]),
+            (None, vec![(ObjectId(99), None)], vec![(ObjectId(99), None)]),
             (
                 Some(DamageSource::EachTarget),
-                vec![ObjectId(1), ObjectId(2)],
+                vec![(ObjectId(1), None), (ObjectId(2), None)],
                 vec![],
             ),
         ] {
@@ -18471,12 +18613,16 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
             let mut root = damage(damage_source);
             state.resolving_stack_entry = Some(carrier(&root));
             assert_eq!(damage_recipients(&state, &root), player);
-            assert_eq!(damage_sources(&state, &root), legal_sources);
+            let pending = PendingDamage::bind(&state, &root).expect("a damage node");
+            assert_eq!(pending.dealers, legal_sources);
+            assert_eq!(pending.recipients, player);
 
             root.illegal_target_slots = vec![0];
             state.resolving_stack_entry = Some(carrier(&root));
             assert_eq!(damage_recipients(&state, &root), Vec::<TargetRef>::new());
-            assert_eq!(damage_sources(&state, &root), illegal_sources);
+            let pending = PendingDamage::bind(&state, &root).expect("a damage node");
+            assert_eq!(pending.dealers, illegal_sources);
+            assert_eq!(pending.recipients, Vec::<TargetRef>::new());
         }
     }
 
@@ -18985,12 +19131,12 @@ mod attacked_referent_recipient_tests {
             Some(PlayerRecipient::NoReferent)
         ));
         assert_eq!(
-            resolve_effect_recipients(&state, &ability, &referent, false),
+            resolve_effect_recipients(&state, &ability, &referent, false, None),
             vec![]
         );
         // Positive control: a propagating filter on the same node reaches the target.
         assert_eq!(
-            resolve_effect_recipients(&state, &ability, &TargetFilter::ParentTarget, false),
+            resolve_effect_recipients(&state, &ability, &TargetFilter::ParentTarget, false, None),
             vec![TargetRef::Object(bystander)]
         );
 
@@ -19008,7 +19154,7 @@ mod attacked_referent_recipient_tests {
             Some(PlayerRecipient::Bound(TargetRef::Player(PlayerId(1))))
         ));
         assert_eq!(
-            resolve_effect_recipients(&state, &ability, &referent, false),
+            resolve_effect_recipients(&state, &ability, &referent, false, None),
             vec![TargetRef::Player(PlayerId(1))]
         );
     }

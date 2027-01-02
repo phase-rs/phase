@@ -1,12 +1,12 @@
-use crate::game::game_object::{ObjectIdentityBindingExt, ObjectIncarnationRefExt};
+use crate::game::game_object::{GameObject, ObjectIdentityBindingExt, ObjectIncarnationRefExt};
 use crate::game::keywords::ProtectionSourceRef;
 use crate::game::static_abilities::{
     cant_be_targeted_grants, transient_cant_be_targeted_prohibits, CantBeTargetedGrant,
 };
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
-    ChosenGroupId, ControllerRef, FilterProp, ResolvedAbility, TargetChoiceTiming, TargetFilter,
-    TargetRef, TriggerCondition, TypeFilter, TypedFilter,
+    is_any_target_filter, ChosenGroupId, ControllerRef, FilterProp, ResolvedAbility,
+    TargetChoiceTiming, TargetFilter, TargetRef, TriggerCondition, TypeFilter, TypedFilter,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
@@ -595,17 +595,10 @@ fn find_legal_targets_with_context(
     // existing `Any` breadth) but exclude the source; the object loop's
     // `matches_target_filter` honors `FilterProp::Another` (CR 109.1) to drop the
     // source. This is what lets Screaming Nemesis redirect "to any other target"
-    // hit a creature, not just a player.
-    let is_any_other_target = matches!(
-        filter,
-        TargetFilter::Typed(tf)
-            if tf.type_filters.is_empty()
-                && tf.controller.is_none()
-                && matches!(
-                    tf.properties.as_slice(),
-                    [FilterProp::Another | FilterProp::OtherThanEarlierTargets]
-                )
-    );
+    // hit a creature, not just a player. `is_any_target_filter` is the shape
+    // authority; it also covers "other" that excludes the source's attachment host
+    // (`[Another, Not { EnchantedBy }]`, Pain for All).
+    let is_any_other_target = !matches!(filter, TargetFilter::Any) && is_any_target_filter(filter);
 
     // Check if filter could match players
     if matches!(filter, TargetFilter::Any | TargetFilter::Player) || is_any_other_target {
@@ -2991,8 +2984,9 @@ pub(crate) enum HostProvenance {
     /// The host, live on the battlefield as the very object the source is, or
     /// was as it left, attached to.
     Live(ObjectIncarnationRef),
-    /// CR 608.2h: the source has left the battlefield, and so has the host it
-    /// was last attached to; `record` indexes that host's departure in
+    /// CR 608.2h: the host the source was last attached to has left the
+    /// battlefield, and the source has left too or was phased out as the host
+    /// left; `record` indexes that host's departure in
     /// `zone_changes_this_turn`, its last known information.
     Departed { host: ObjectId, record: usize },
     /// No provable host.
@@ -3020,8 +3014,9 @@ impl HostProvenance {
 ///   so an edge that still names a battlefield object was made to that object,
 ///   never to an earlier incarnation under the same storage id; transforming
 ///   or turning either object face up or down leaves it untouched. A live
-///   source attached to nothing names nothing: CR 608.2h, its current
-///   information governs.
+///   source attached to nothing names nothing (CR 608.2h: its current
+///   information governs), unless its host left while it was phased out: then
+///   that host's departure is the answer (`Departed`).
 /// - The captured source incarnation has left the battlefield: CR 608.2h, the
 ///   source's own information is its last known information, so its exact
 ///   departure record says what it was attached to. The named host is `Live`
@@ -3047,9 +3042,16 @@ pub(crate) fn source_attachment_host_provenance(
         object.zone == Zone::Battlefield && ObjectIncarnationRef::from_object(object) == source
     });
     if let Some(object) = live_source {
-        return object
-            .attached_to
-            .and_then(|target| target.as_object())
+        let Some(attached) = object.attached_to else {
+            return lost_host_departure(state, object).map_or(HostProvenance::Unknown, |record| {
+                HostProvenance::Departed {
+                    host: state.zone_changes_this_turn[record].object_id,
+                    record,
+                }
+            });
+        };
+        return attached
+            .as_object()
             .and_then(|host| live_battlefield_object(state, host))
             .map_or(HostProvenance::Unknown, HostProvenance::Live);
     }
@@ -3113,6 +3115,19 @@ pub(crate) fn source_attachment_host_provenance(
         })
 }
 
+/// CR 608.2h + CR 702.26i: the index in `zone_changes_this_turn` of the departure of the
+/// host `source` lost while it was phased out. CR 400.7: matched by exact incarnation, so
+/// never a later departure of the object it returned as.
+fn lost_host_departure(state: &GameState, source: &GameObject) -> Option<usize> {
+    let host = source.host_lost_while_phased_out?;
+    state.zone_changes_this_turn.iter().rposition(|record| {
+        record.from_zone == Some(Zone::Battlefield)
+            && record
+                .trigger_source_context()
+                .is_some_and(|context| context.identity.reference == host)
+    })
+}
+
 fn live_battlefield_object(state: &GameState, id: ObjectId) -> Option<ObjectIncarnationRef> {
     state
         .objects
@@ -3127,6 +3142,30 @@ pub(crate) fn source_attachment_host(
     ability: &ResolvedAbility,
 ) -> Option<ObjectIncarnationRef> {
     source_attachment_host_provenance(state, ability).live()
+}
+
+/// CR 608.2h: the exact incarnation "enchanted/equipped X" names when its current or
+/// last known information is read: the live host, or the host as it left.
+///
+/// `None` when no host is provable, and when the host is phased out (CR 702.26b: it's
+/// treated as though it doesn't exist).
+pub(crate) fn source_attachment_host_as_last_existed(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<ObjectIncarnationRef> {
+    match source_attachment_host_provenance(state, ability) {
+        HostProvenance::Live(host) => state
+            .objects
+            .get(&host.object_id)
+            .is_some_and(|object| object.is_phased_in())
+            .then_some(host),
+        HostProvenance::Departed { record, .. } => state
+            .zone_changes_this_turn
+            .get(record)?
+            .trigger_source_context()
+            .map(|context| context.identity.reference),
+        HostProvenance::Unknown => None,
+    }
 }
 
 /// CR 301.5a + CR 301.5f + CR 303.4b + CR 115.10a: an untargeted "equipped
@@ -3202,8 +3241,9 @@ pub(crate) enum ResolutionHostBinding {
     /// after it that read only its controller or owner ("that land's
     /// controller", "its owner's library"):
     ///
-    /// - CR 608.2h + CR 400.7: the source and the host it was last attached to
-    ///   have both left the battlefield — the host's last known information,
+    /// - CR 608.2h + CR 400.7: the host the source was last attached to has left
+    ///   the battlefield, and the source has left too or was phased out as the
+    ///   host left — the host's last known information,
     ///   pinned to the incarnation that left, so it names no current object.
     /// - CR 702.26b + CR 702.26d: the host is still on the battlefield but
     ///   phased out (treated as though it does not exist) — the live host's
@@ -3950,6 +3990,16 @@ pub(crate) fn resolve_event_context_target_for_event_or_state(
             {
                 return Some(TargetRef::Player(controller));
             }
+            // CR 608.2h + CR 702.26i: a host that left while the source was phased out.
+            if let Some(record) = state
+                .objects
+                .get(&source_id)
+                .and_then(|source| lost_host_departure(state, source))
+            {
+                return Some(TargetRef::Player(
+                    state.zone_changes_this_turn[record].controller,
+                ));
+            }
             // CR 301.5 + CR 303.4 + CR 113.7a: Aura/Equipment fallback — the controller of the
             // source's attached host is the controller of "that creature/permanent".
             // CR 608.2h: a host that left the battlefield answers with its
@@ -3979,10 +4029,10 @@ pub(crate) fn resolve_event_context_target_for_event_or_state(
         // mirrors `ParentTargetController` but returns the *owner* of the
         // resolved object. Zone-change triggers prefer the record/LKI owner,
         // because the departing object may already be a new object by the time
-        // the ability resolves. When no trigger event supplies a source object
-        // (Enslave's phase trigger), fall back to the ability source's
-        // AttachedTo host — the Aura/Equipment context where "its owner"
-        // anaphorically refers to the equipped/enchanted permanent.
+        // the ability resolves. When no trigger event supplies a source object,
+        // fall back to the ability source's AttachedTo host — the Aura/Equipment
+        // context where "its owner" anaphorically refers to the equipped/enchanted
+        // permanent.
         TargetFilter::ParentTargetOwner => {
             if let Some(GameEvent::ZoneChanged { record, .. }) = event {
                 return Some(TargetRef::Player(record.arrival.owner));

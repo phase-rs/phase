@@ -175,6 +175,8 @@ pub fn phase_in_object(
             continue;
         }
         obj.phase_status = PhaseStatus::PhasedIn;
+        // CR 702.26i: an attachment whose host left "phases in unattached".
+        obj.host_lost_while_phased_out = None;
         phased.push(id);
 
         // CR 702.26g: phase in any permanents that phased out indirectly

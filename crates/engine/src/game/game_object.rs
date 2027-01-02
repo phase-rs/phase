@@ -1207,6 +1207,13 @@ pub struct GameObject {
     /// CR 303.4 + CR 301.5: Host this attachment is attached to.
     /// `None` if unattached. See `AttachTarget` for variants.
     pub attached_to: Option<AttachTarget>,
+    /// CR 702.26i + CR 608.2h: the object this attachment was attached to when that object
+    /// left the battlefield while this was phased out. The departure record lists phased-in
+    /// attachments only, so this is what still names the host. Written by the sever in
+    /// `zones`, cleared on phasing in and on leaving the battlefield; read through
+    /// `targeting::lost_host_departure`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) host_lost_while_phased_out: Option<ObjectIncarnationRef>,
     pub attachments: Vec<ObjectId>,
     /// CR 702.16p: per protection effect this object's statics produce and per
     /// host incarnation, the controlled attachments matching that effect's
@@ -2429,6 +2436,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         dealt_deathtouch_damage: _,
         dealt_damage_kinds: _,
         attached_to: _,
+        host_lost_while_phased_out: _,
         attachments: _,
         paired_with: _,
         pair_controller: _,
@@ -4319,6 +4327,7 @@ impl GameObject {
             dealt_deathtouch_damage: false,
             dealt_damage_kinds: DealtDamageKinds::default(),
             attached_to: None,
+            host_lost_while_phased_out: None,
             attachments: Vec::new(),
             protection_start_snapshots: HashMap::new(),
             legacy_protection_start_exempt_attachments: HashMap::new(),
@@ -5341,6 +5350,8 @@ impl GameObject {
     /// by `apply_zone_exit_cleanup` in zones.rs.
     pub fn reset_for_battlefield_exit(&mut self) {
         self.base_controller = Some(self.owner);
+        // CR 400.7: the new object was never attached to the host this one lost.
+        self.host_lost_while_phased_out = None;
         // CR 400.7: the new object has made no linked choice (CR 607.5a).
         self.linked_color = LinkedColor::Undefined;
         // CR 720.3b: keep the designation through copy changes, not through battlefield exit.

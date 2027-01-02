@@ -2399,8 +2399,8 @@ fn pain_for_all_preserves_first_damaged_incarnation_across_cloudshift_and_identi
 
     let mut runner = scenario.build();
 
-    // Enchant Grizzly Bears with Lifelink and Pain for All.
-    runner.cast(lifelink_aura).target_object(bears).resolve();
+    // Enchant Grizzly Bears with Pain for All, then Lifelink. The enters trigger's
+    // damage to Catacomb Slug is dealt before Bears has lifelink, so it gains no life.
     runner.cast(pain_for_all).target_object(bears).commit();
     resolve_top_entry_collecting_events(&mut runner);
     if matches!(
@@ -2414,7 +2414,8 @@ fn pain_for_all_preserves_first_damaged_incarnation_across_cloudshift_and_identi
             .expect("select Catacomb Slug for Pain for All ETB");
     }
     resolve_stack_collecting_events(&mut runner);
-    assert_settled(&runner, "Lifelink + Pain for All attached to Bears");
+    runner.cast(lifelink_aura).target_object(bears).resolve();
+    assert_settled(&runner, "Pain for All + Lifelink attached to Bears");
 
     let first_incarnation = runner.state().objects[&bears].incarnation;
     assert!(

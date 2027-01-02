@@ -18,6 +18,7 @@ use engine::game::combat::AttackTarget;
 use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityDefinition, Effect, TargetChoiceTiming};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -29,6 +30,8 @@ use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const MALFUNCTION: &str = "Enchant artifact or creature\nWhen this Aura enters, tap enchanted permanent.\nEnchanted permanent doesn't untap during its controller's untap step.";
 const CLAUSTROPHOBIA: &str = "Enchant creature\nWhen this Aura enters, tap enchanted creature.\nEnchanted creature doesn't untap during its controller's untap step.";
@@ -2539,6 +2542,19 @@ fn aura_etb_awaiting_response(runner: &mut GameRunner, aura: ObjectId, host: Obj
 /// Cast P1's instant `spell` at `target` and resolve it alone (the enters
 /// trigger below it stays on the stack).
 fn p1_responds(runner: &mut GameRunner, spell: ObjectId, target: ObjectId) {
+    respond(runner, P1, spell, target);
+}
+
+/// [`p1_responds`] for either player, who first gets priority.
+fn respond(runner: &mut GameRunner, player: PlayerId, spell: ObjectId, target: ObjectId) {
+    let holder = |runner: &GameRunner| match runner.state().waiting_for {
+        WaitingFor::Priority { player } => Some(player),
+        _ => None,
+    };
+    if holder(runner) != Some(player) {
+        runner.act(GameAction::PassPriority).expect("pass");
+    }
+    assert_eq!(holder(runner), Some(player), "reach: priority");
     let _ = runner.cast(spell).target_object(target).commit();
     for _ in 0..8 {
         if runner.state().objects[&spell].zone != Zone::Stack {
@@ -3144,4 +3160,288 @@ fn orcish_mine_damages_a_phased_out_lands_controller() {
         s.players[P0.0 as usize].life, 20,
         "not the Mine's controller"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The host leaves while the attachment is phased out.
+// ---------------------------------------------------------------------------
+
+const CLEVER_CONCEALMENT: &str = "Convoke (Your creatures can help cast this spell. Each creature you tap while casting this spell pays for {1} or one mana of that creature's color.)\nAny number of target nonland permanents you control phase out. (Treat them and anything attached to them as though they don't exist until your next turn.)";
+const UNSUMMON: &str = "Return target creature to its owner's hand.";
+const CLOUDSHIFT: &str =
+    "Exile target creature you control, then return that card to the battlefield under your control.";
+const CALL_TO_THE_KINDRED: &str = "Enchant creature\nAt the beginning of your upkeep, you may look at the top five cards of your library. If you do, you may put a creature card that shares a creature type with enchanted creature from among them onto the battlefield, then you put the rest of those cards on the bottom of your library in any order.";
+const GREMLIN_INFESTATION: &str = "Enchant artifact\nAt the beginning of your end step, this Aura deals 2 damage to enchanted artifact's controller.\nWhen enchanted artifact is put into a graveyard, create a 2/2 red Gremlin creature token.";
+const STEAL_ARTIFACT: &str = "Enchant artifact\nYou control enchanted artifact.";
+
+fn free_instant(sc: &mut GameScenario, player: PlayerId, name: &str, text: &str) -> ObjectId {
+    sc.add_spell_to_hand_from_oracle(player, name, true, text)
+        .with_mana_cost(free_cost())
+        .id()
+}
+
+/// Clever Concealment, whose Convoke MTGJSON lists as a keyword.
+fn clever_concealment(sc: &mut GameScenario, player: PlayerId) -> ObjectId {
+    sc.add_spell_to_hand(player, "Clever Concealment", true)
+        .from_oracle_text_with_keywords(&["Convoke"], CLEVER_CONCEALMENT)
+        .with_mana_cost(free_cost())
+        .id()
+}
+
+/// `player` phases out `attachment` alone in response to its ability, and its
+/// host stays.
+fn phase_out_attachment(
+    runner: &mut GameRunner,
+    player: PlayerId,
+    spell: ObjectId,
+    attachment: ObjectId,
+    host: ObjectId,
+) {
+    respond(runner, player, spell, attachment);
+    let s = runner.state();
+    assert!(!s.objects[&attachment].is_phased_in(), "reach: phased out");
+    assert!(s.objects[&host].is_phased_in(), "reach: the host stayed");
+    assert_eq!(
+        s.objects[&attachment].attached_to,
+        Some(AttachTarget::Object(host)),
+        "reach: still attached"
+    );
+}
+
+fn token_names(runner: &GameRunner) -> Vec<String> {
+    let s = runner.state();
+    s.battlefield
+        .iter()
+        .map(|id| &s.objects[id])
+        .filter(|object| object.is_token)
+        .map(|object| object.name.clone())
+        .collect()
+}
+
+/// CR 704.5n + CR 608.2h: Helm of the Host was on the battlefield attached to
+/// nothing before it phased out, so its pending trigger copies nothing. A Helm
+/// that phased out attached still copies its creature.
+#[test]
+fn helm_of_the_host_unattached_before_it_phased_out_copies_nothing() {
+    for creature_died in [false, true] {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let bears = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let helm = equipment_on_battlefield(&mut sc, "Helm of the Host", HELM_OF_THE_HOST);
+        let blade = free_instant(&mut sc, P1, "Doom Blade", DOOM_BLADE);
+        let ripple = free_instant(&mut sc, P1, "Reality Ripple", REALITY_RIPPLE);
+        let mut runner = sc.build();
+        attach(&mut runner, helm, bears);
+        runner.advance_to_phase(Phase::BeginCombat);
+
+        if creature_died {
+            respond(&mut runner, P1, blade, bears);
+            assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
+            assert_eq!(runner.state().objects[&helm].attached_to, None);
+        }
+        respond(&mut runner, P1, ripple, helm);
+        let s = runner.state();
+        assert!(!s.objects[&helm].is_phased_in(), "reach: phased out");
+        assert!(trigger_on_stack(s, helm), "reach: the trigger waits");
+
+        drive_until(&mut runner, helm, false, stack_settled);
+        let expected: &[&str] = if creature_died {
+            &[]
+        } else {
+            &["Grizzly Bears"]
+        };
+        assert_eq!(token_names(&runner), expected);
+    }
+}
+
+const MIRROR_MOCKERY: &str = "Enchant creature\nWhenever enchanted creature attacks, you may create a token that's a copy of that creature. Exile that token at end of combat.";
+
+/// CR 608.2h + CR 702.26i: Mirror Mockery has phased out when its attacking
+/// host dies, so the pending trigger copies the host as it last existed.
+#[test]
+fn mirror_mockery_phased_out_before_its_host_died_copies_it() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let bears = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let aura = aura_on_battlefield(&mut sc, P0, "Mirror Mockery", MIRROR_MOCKERY);
+    let concealment = clever_concealment(&mut sc, P0);
+    let blade = free_instant(&mut sc, P1, "Doom Blade", DOOM_BLADE);
+    let mut runner = sc.build();
+    attach(&mut runner, aura, bears);
+    drive_until(&mut runner, aura, false, |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        )
+    });
+    runner
+        .declare_attackers(&[(bears, AttackTarget::Player(P1))])
+        .expect("attack");
+    assert!(
+        trigger_on_stack(runner.state(), aura),
+        "reach: the trigger waits"
+    );
+
+    phase_out_attachment(&mut runner, P0, concealment, aura, bears);
+    respond(&mut runner, P1, blade, bears);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
+
+    let watched = drive_until(&mut runner, aura, true, stack_settled);
+    assert_eq!(watched.optional_prompts, 1, "reach: the copy was offered");
+    assert_eq!(token_names(&runner), ["Grizzly Bears"]);
+}
+
+/// CR 608.2h + CR 400.7: P1's Call to the Kindred has phased out when Fyndhorn
+/// Elves leaves, so the look reads the types Fyndhorn Elves had as it left.
+fn assert_kindred_reads_the_departed_host(name: &str, text: &str, end_zone: Zone) {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let host = sc.add_real_card(P1, "Fyndhorn Elves", Zone::Battlefield, db);
+    let aura = aura_on_battlefield(&mut sc, P1, "Call to the Kindred", CALL_TO_THE_KINDRED);
+    let [llanowar, _, mystic, ..] = [
+        "Llanowar Elves",
+        "Raging Goblin",
+        "Elvish Mystic",
+        "Forest",
+        "Island",
+        "Forest",
+    ]
+    .map(|card| sc.add_real_card(P1, card, Zone::Library, db));
+    let concealment = clever_concealment(&mut sc, P1);
+    let removal = free_instant(&mut sc, P1, name, text);
+    let mut runner = sc.build();
+    runner.state_mut().all_creature_types = ["Elf", "Druid", "Goblin", "Berserker"]
+        .map(String::from)
+        .to_vec();
+    attach(&mut runner, aura, host);
+    enter_p1_upkeep(&mut runner);
+    assert!(
+        trigger_on_stack(runner.state(), aura),
+        "reach: the trigger waits"
+    );
+
+    let first = runner.state().objects[&host].incarnation;
+    phase_out_attachment(&mut runner, P1, concealment, aura, host);
+    respond(&mut runner, P1, removal, host);
+    assert_eq!(runner.state().objects[&host].zone, end_zone);
+    assert_ne!(runner.state().objects[&host].incarnation, first);
+
+    drive_until(&mut runner, aura, true, |runner| {
+        !matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. } | WaitingFor::OptionalEffectChoice { .. }
+        )
+    });
+    let WaitingFor::DigChoice {
+        selectable_cards, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected the look, got {:?}", runner.state().waiting_for);
+    };
+    let mut offered = selectable_cards.clone();
+    offered.sort();
+    assert_eq!(offered, [llanowar, mystic], "{name}: the two Elves");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![llanowar],
+        })
+        .expect("put Llanowar Elves");
+    assert!(stack_settled(&runner));
+    assert_eq!(runner.state().objects[&llanowar].zone, Zone::Battlefield);
+}
+
+#[test]
+fn call_to_the_kindred_phased_out_before_its_host_was_bounced_reads_its_types() {
+    assert_kindred_reads_the_departed_host("Unsummon", UNSUMMON, Zone::Hand);
+}
+
+#[test]
+fn call_to_the_kindred_phased_out_before_its_host_was_blinked_reads_its_types() {
+    assert_kindred_reads_the_departed_host("Cloudshift", CLOUDSHIFT, Zone::Battlefield);
+}
+
+/// CR 608.2h + CR 113.7a: P0 controls P1's Ornithopter through Steal Artifact
+/// when it leaves, with P1's Gremlin Infestation phased out. "Enchanted
+/// artifact's controller" is its last controller, P0, not its owner.
+#[test]
+fn gremlin_infestation_phased_out_damages_the_last_controller_of_its_host() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let thopter = sc.add_real_card(P1, "Ornithopter", Zone::Battlefield, db);
+    let gremlin = aura_on_battlefield(&mut sc, P1, "Gremlin Infestation", GREMLIN_INFESTATION);
+    let steal = aura_in_hand(&mut sc, P0, "Steal Artifact", STEAL_ARTIFACT);
+    let concealment = clever_concealment(&mut sc, P1);
+    let unsummon = free_instant(&mut sc, P0, "Unsummon", UNSUMMON);
+    let mut runner = sc.build();
+    attach(&mut runner, gremlin, thopter);
+    runner.cast(steal).target_object(thopter).resolve();
+    assert_eq!(
+        runner.state().objects[&thopter].controller,
+        P0,
+        "reach: P0 controls the artifact"
+    );
+
+    // P1's turn, so its "your end step" trigger goes on the stack.
+    {
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.phase = Phase::PostCombatMain;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+    }
+    runner.advance_to_phase(Phase::End);
+    assert!(
+        trigger_on_stack(runner.state(), gremlin),
+        "reach: the trigger waits"
+    );
+    phase_out_attachment(&mut runner, P1, concealment, gremlin, thopter);
+    respond(&mut runner, P0, unsummon, thopter);
+    assert_eq!(runner.state().objects[&thopter].zone, Zone::Hand);
+    assert!(trigger_on_stack(runner.state(), gremlin));
+    assert_eq!((runner.life(P0), runner.life(P1)), (20, 20));
+
+    drive_until(&mut runner, gremlin, false, stack_settled);
+    assert_eq!((runner.life(P0), runner.life(P1)), (18, 20));
+}
+
+/// CR 701.24c + CR 608.2h: Dramatic Accusation has phased out when its host is
+/// returned to hand, so its ability moves nothing, and the host's last owner
+/// still shuffles.
+#[test]
+fn dramatic_accusation_phased_out_shuffles_a_departed_hosts_owners_library() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.with_library_top(P1, &["Bears Card A", "Bears Card B", "Bears Card C"]);
+    let host = sc.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let aura = aura_on_battlefield(&mut sc, P0, "Dramatic Accusation", DRAMATIC_ACCUSATION);
+    let concealment = clever_concealment(&mut sc, P0);
+    let unsummon = free_instant(&mut sc, P1, "Unsummon", UNSUMMON);
+    sc.with_mana_pool(P0, pool(2, 0));
+    let mut runner = sc.build();
+    attach(&mut runner, aura, host);
+    let index = ability_index(&runner, aura, |e| matches!(e, Effect::ChangeZone { .. }));
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: aura,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the activation is legal");
+
+    phase_out_attachment(&mut runner, P0, concealment, aura, host);
+    respond(&mut runner, P1, unsummon, host);
+    assert_eq!(runner.state().stack.len(), 1, "reach: the ability waits");
+
+    drive_until(&mut runner, aura, false, stack_settled);
+    let s = runner.state();
+    assert!(s.players[P1.0 as usize].hand.contains(&host));
+    let shuffles: Vec<_> = s
+        .player_actions_this_turn
+        .iter()
+        .filter(|(_, action)| *action == PlayerActionKind::ShuffledLibrary)
+        .map(|(player, _)| *player)
+        .collect();
+    assert_eq!(shuffles, [P1]);
 }

@@ -4304,6 +4304,23 @@ fn member_bound_read() -> RwProfile {
     p
 }
 
+/// CR 603.3b + CR 608.2h: "enchanted creature deals ..." reads the dealer from each
+/// ability's own source attachment, so two such triggers are not interchangeable
+/// even when their text is.
+fn attached_host_dealer_read(damage_source: &Option<DamageSource>) -> RwProfile {
+    match damage_source {
+        Some(DamageSource::AttachedHost) => member_bound_read(),
+        Some(
+            DamageSource::Target
+            | DamageSource::TriggeringSource
+            | DamageSource::EventTarget
+            | DamageSource::Referent { .. }
+            | DamageSource::EachTarget,
+        )
+        | None => RwProfile::empty(),
+    }
+}
+
 /// Profile where a zone-choice candidate pool comes from.
 ///
 /// A direct pool reads live zone membership. `Tracked` reads a set bound to
@@ -5438,6 +5455,7 @@ fn rw_effect(
                     p.writes_event_sourced_player_damage = true;
                 }
             }
+            p.merge(attached_host_dealer_read(damage_source));
             (p, None)
         }
         Effect::DamageAll {
@@ -5470,6 +5488,7 @@ fn rw_effect(
                     p.writes_event_sourced_player_damage = true;
                 }
             }
+            p.merge(attached_host_dealer_read(damage_source));
             p.merge(rw_quantity_expr(amount));
             (p, None)
         }
@@ -5486,6 +5505,7 @@ fn rw_effect(
                 p.reads_event_live = true;
                 p.writes_event_sourced_player_damage = true;
             }
+            p.merge(attached_host_dealer_read(damage_source));
             p.merge(rw_quantity_expr(amount));
             (p, None)
         }

@@ -302,6 +302,15 @@ fn aura_hosted_trigger_retarget_pool_uses_the_abilitys_own_filter() {
         !pool.contains(&TargetRef::Object(victim)),
         "the current occurrence must be excluded; got {pool:?}"
     );
+    // CR 115.4 + CR 303.4b: "enchanted creature deals ... to any other target":
+    // "other" excludes the clause's subject, the enchanted creature, and the Aura
+    // can't be dealt damage.
+    for excluded in [host, aura] {
+        assert!(
+            !pool.contains(&TargetRef::Object(excluded)),
+            "{excluded:?} must not be offered; got {pool:?}"
+        );
+    }
 }
 
 /// Row 1d — CR 115.7a: "If a target can't be changed to another legal target,

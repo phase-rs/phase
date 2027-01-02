@@ -2557,6 +2557,7 @@ fn fmt_damage_source(source: DamageSource) -> String {
         DamageSource::TriggeringSource => "event source".into(),
         DamageSource::EventTarget => "event target".into(),
         DamageSource::Referent { .. } => "earlier object".into(),
+        DamageSource::AttachedHost => "attached host".into(),
         DamageSource::EachTarget => "each target".into(),
     }
 }
@@ -21518,6 +21519,7 @@ mod tests {
             (DamageSource::Target, "target"),
             (DamageSource::TriggeringSource, "event source"),
             (DamageSource::EventTarget, "event target"),
+            (DamageSource::AttachedHost, "attached host"),
         ] {
             let ep = each_player_details(Some(source));
             assert!(

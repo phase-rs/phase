@@ -4,6 +4,7 @@
 use crate::game::object_reads::Reader;
 use std::borrow::Cow;
 
+use super::deal_damage::PendingDamage;
 use crate::game::ability_utils::{
     apply_instead_swap, flatten_specified_targets_in_chain, validate_targets_in_chain,
 };
@@ -14,9 +15,9 @@ use crate::game::replacement::{
 };
 use crate::game::{stack, targeting};
 use crate::types::ability::{
-    AbilityCondition, AbilityTag, DamageContextSnapshot, Effect, EffectOutcomeSignal, EffectScope,
-    FilterProp, ObjectScope, ReplacementDefinition, ResolvedAbility, TapStateChange, TargetFilter,
-    TargetRef, TypedFilter,
+    AbilityCondition, AbilityTag, DamageContextSnapshot, DamageSource, Effect, EffectOutcomeSignal,
+    EffectScope, FilterProp, ObjectScope, ReplacementDefinition, ResolvedAbility, TapStateChange,
+    TargetFilter, TargetRef, TypedFilter,
 };
 use crate::types::counter::CounterType;
 use crate::types::game_state::{GameState, StackEntry, StackEntryKind};
@@ -306,25 +307,28 @@ impl Walk<'_, '_> {
         };
         let board = board.filter(|_| swap.is_some() && resolves_once_as_bound(&performed));
         let runs = board.map_or(Runs::No, |board| self.runs(board, &performed, before));
-        let acted_on = match (board, &runs) {
-            (Some(board), Runs::Yes) => {
+        let (acted_on, damage_source) = match (board, &runs) {
+            (Some(board), Runs::Yes)
+                if !names_resolution_product(&performed.effect)
+                    && !names_unbound_referent(board, &performed) =>
+            {
                 let declared = if swapped {
                     performed.as_ref()
                 } else {
                     prepared
                 };
-                let acted_on = self.acted_on(board, declared, &performed);
-                if reads_what_was_written(board, &performed, &acted_on, &before.written) {
-                    Vec::new()
+                let damage = PendingDamage::bind(board, &performed);
+                let acted_on = self.acted_on(board, declared, &performed, damage.as_ref(), before);
+                if acted_on.is_empty()
+                    || reads_what_was_written(board, &performed, &acted_on, damage.as_ref(), before)
+                {
+                    (Vec::new(), None)
                 } else {
-                    acted_on
+                    (acted_on, damage.and_then(|damage| damage.dealer_snapshot))
                 }
             }
-            _ => Vec::new(),
+            _ => (Vec::new(), None),
         };
-        let damage_source = board
-            .filter(|_| !acted_on.is_empty())
-            .and_then(|board| super::deal_damage::bound_stack_damage_source(board, &performed));
         let written = board.and_then(|board| {
             instruction_writes(board, &performed, &acted_on, &before.written)
                 .map(|own| before.written.clone().and(own))
@@ -465,18 +469,19 @@ impl Walk<'_, '_> {
         owned
     }
 
-    /// What `bound`'s resolver acts on, or nothing where this authority cannot
-    /// say exactly.
+    /// What `bound`'s resolver acts on, or nothing where a replacement effect may
+    /// apply. `push_node` asks only for a node whose referents are bound before its
+    /// entry resolves (`names_resolution_product`, `names_unbound_referent`), and
+    /// `damage` is its `PendingDamage`, if it deals damage.
     fn acted_on(
         &self,
         board: &GameState,
         declared: &ResolvedAbility,
         bound: &ResolvedAbility,
+        damage: Option<&PendingDamage>,
+        before: &Before,
     ) -> Vec<TargetRef> {
-        if names_resolution_product(&bound.effect) || names_unbound_referent(board, bound) {
-            return Vec::new();
-        }
-        let acted_on: Vec<TargetRef> = node_acted_on(board, declared, bound)
+        let acted_on: Vec<TargetRef> = node_acted_on(board, declared, bound, damage)
             .into_iter()
             .filter(|target| {
                 !matches!(target, TargetRef::Object(id) if self.resolves_first.contains(id))
@@ -484,7 +489,14 @@ impl Walk<'_, '_> {
             .collect();
         match self.gate {
             ReplacementGate::Applies
-                if replacement_may_apply(board, bound, &acted_on, self.replacements) =>
+                if replacement_may_apply(
+                    board,
+                    bound,
+                    &acted_on,
+                    damage,
+                    before,
+                    self.replacements,
+                ) =>
             {
                 Vec::new()
             }
@@ -614,8 +626,10 @@ fn reads_what_was_written(
     board: &GameState,
     bound: &ResolvedAbility,
     acted_on: &[TargetRef],
-    written: &Written,
+    damage: Option<&PendingDamage>,
+    before: &Before,
 ) -> bool {
+    let written = &before.written;
     if !written.anything {
         return false;
     }
@@ -632,7 +646,12 @@ fn reads_what_was_written(
                 .is_none_or(|object| written.moved_from.contains(&object.zone)),
             TargetRef::Player(_) => false,
         });
-    moved || replacement_may_come_to_apply(board, &proposed_events(board, bound, acted_on), written)
+    moved
+        || replacement_may_come_to_apply(
+            board,
+            &proposed_events(board, bound, acted_on, damage, before),
+            written,
+        )
 }
 
 /// A node whose resolver chooses what it acts on from referents fixed before
@@ -792,6 +811,8 @@ fn replacement_may_apply(
     board: &GameState,
     bound: &ResolvedAbility,
     acted_on: &[TargetRef],
+    damage: Option<&PendingDamage>,
+    before: &Before,
     replacements: &crate::game::replacement::PreparedDamageReplacements<'_>,
 ) -> bool {
     let hidden_move_replaced =
@@ -802,15 +823,17 @@ fn replacement_may_apply(
             })
         });
     hidden_move_replaced
-        || proposed_events(board, bound, acted_on).iter().any(|event| {
-            if matches!(event, ProposedEvent::Damage { .. }) {
-                replacements.resolution_has_replacement(board, event)
-            } else {
-                find_applicable_replacements(board, event, replacement_registry())
-                    .into_iter()
-                    .any(|rid| !is_stack_exit_exile_replacement(rid))
-            }
-        })
+        || proposed_events(board, bound, acted_on, damage, before)
+            .iter()
+            .any(|event| {
+                if matches!(event, ProposedEvent::Damage { .. }) {
+                    replacements.resolution_has_replacement(board, event)
+                } else {
+                    find_applicable_replacements(board, event, replacement_registry())
+                        .into_iter()
+                        .any(|rid| !is_stack_exit_exile_replacement(rid))
+                }
+            })
 }
 
 /// CR 701.17a: where a `Mill` node moves cards off its player's library edge
@@ -974,12 +997,14 @@ fn evaluate_ownership_filter_inner(
 }
 
 /// The events `bound`'s resolver proposes to the replacement pipeline for what
-/// is in `acted_on`. Each amount is 1, which a proposed event of these kinds
-/// always reaches.
+/// is in `acted_on`. Damage carries the amount its resolver would deal, and
+/// nothing is proposed for 0 (CR 120.8). Every other count is 1.
 fn proposed_events(
     board: &GameState,
     bound: &ResolvedAbility,
     acted_on: &[TargetRef],
+    pending_damage: Option<&PendingDamage>,
+    before: &Before,
 ) -> Vec<ProposedEvent> {
     let objects: Vec<ObjectId> = acted_on
         .iter()
@@ -993,14 +1018,28 @@ fn proposed_events(
         TargetRef::Object(_) => None,
     });
     let source = Some(bound.source_id);
-    let damage = |source_id: ObjectId, target: TargetRef| ProposedEvent::Damage {
-        source_id,
-        target,
-        amount: 1,
-        is_combat: false,
-        source_name: None,
-        source_incarnation: None,
-        applied: Default::default(),
+    // CR 400.7 + CR 609.7a: a shield for a chosen source matches the object the dealer was
+    // bound as, so the event carries that incarnation, as the resolver's does.
+    // CR 608.2c + CR 608.2h: the amount is determined as the damage is dealt, so after an
+    // instruction that changed the game the board's amount is out of date, and a 0 may no
+    // longer be one (Ambuscade: "gets +1/+0", then "damage equal to its power").
+    let damage = |(source_id, source_incarnation): (ObjectId, Option<u64>),
+                  target: TargetRef,
+                  amount: u32| {
+        let amount = if before.written.anything {
+            amount.max(1)
+        } else {
+            amount
+        };
+        (amount > 0).then(|| ProposedEvent::Damage {
+            source_id,
+            target,
+            amount,
+            is_combat: false,
+            source_name: None,
+            source_incarnation,
+            applied: Default::default(),
+        })
     };
     let add_counters = |counter_type: &CounterType, ability_tag: Option<AbilityTag>| {
         objects
@@ -1035,26 +1074,38 @@ fn proposed_events(
     match &bound.effect {
         // Damage from each object the resolver deals it from to each
         // recipient, the object itself among them ("and X damage to itself").
-        Effect::DealDamage { .. } => super::deal_damage::damage_sources(board, bound)
-            .into_iter()
-            .flat_map(|source_id| {
-                acted_on
-                    .iter()
-                    .map(move |target| damage(source_id, target.clone()))
-            })
-            .collect(),
+        // `EachTarget` dealers each deal their own amount, which is not read here.
+        Effect::DealDamage { damage_source, .. } => {
+            let shares = if matches!(damage_source, Some(DamageSource::EachTarget)) {
+                acted_on.iter().map(|target| (target.clone(), 1)).collect()
+            } else {
+                super::deal_damage::proposed_damage_shares(board, bound, acted_on)
+            };
+            pending_damage
+                .into_iter()
+                .flat_map(|pending| pending.dealers.iter().copied())
+                .flat_map(|dealer| {
+                    shares
+                        .iter()
+                        .filter_map(move |(target, amount)| damage(dealer, target.clone(), *amount))
+                })
+                .collect()
+        }
         // CR 701.14a + CR 701.14c: each fighter deals damage to the other, and
         // a creature that fights itself deals damage to itself.
         Effect::Fight { .. } => super::fight::resolve_fight_fighters(board, bound)
             .ok()
             .flatten()
-            .map(|(subject, fought)| {
-                vec![
-                    damage(subject, TargetRef::Object(fought)),
-                    damage(fought, TargetRef::Object(subject)),
-                ]
+            .into_iter()
+            .flat_map(|(subject, fought)| super::fight::fight_portions(board, subject, fought))
+            .filter_map(|(dealer, target, amount)| {
+                damage(
+                    (dealer.source_id, dealer.source_incarnation),
+                    target,
+                    amount,
+                )
             })
-            .unwrap_or_default(),
+            .collect(),
         Effect::Destroy {
             cant_regenerate, ..
         } => objects
@@ -1205,6 +1256,7 @@ fn node_acted_on(
     state: &GameState,
     declared: &ResolvedAbility,
     bound: &ResolvedAbility,
+    damage: Option<&PendingDamage>,
 ) -> Vec<TargetRef> {
     match &bound.effect {
         Effect::Fight { .. } => super::fight::resolve_fight_fighters(state, bound)
@@ -1212,7 +1264,10 @@ fn node_acted_on(
             .flatten()
             .map(|(subject, fought)| vec![TargetRef::Object(subject), TargetRef::Object(fought)])
             .unwrap_or_default(),
-        Effect::DealDamage { .. } => super::deal_damage::damage_recipients(state, bound),
+        // CR 120.1 + CR 120.3: bound with its dealer (`PendingDamage::bind`).
+        Effect::DealDamage { .. } => damage
+            .map(|damage| damage.recipients.clone())
+            .unwrap_or_default(),
         Effect::Counter { .. } => super::counter::countered_targets(state, bound),
         Effect::Destroy { .. } => super::destroy::destroyed_targets(state, bound),
         Effect::Bounce { target, .. } => targeting::resolved_targets(bound, target, state)

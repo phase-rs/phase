@@ -12,6 +12,7 @@ use crate::game::arithmetic::{
     i64_to_i32_saturating, i64_to_u32_saturating, sum_exact_i64, sum_saturating_i32,
     u32_to_i32_saturating, usize_to_i32_saturating,
 };
+use crate::game::effects::deal_damage::{attached_damage_dealer, named_damage_dealer};
 use crate::game::extremum::{greatest, least};
 use crate::game::filter::{
     matches_target_filter, matches_target_filter_on_attack_declaration_record,
@@ -33,11 +34,11 @@ use crate::types::ability::{
     AbilityDefinition, AggregateFunction, BasicLandType, CardTypeSetSource, CastManaObjectScope,
     CastManaSpentMetric, CastPermissionConstraint, CastingPermission, CombatHistoryScope,
     ContinuousModification, ControllerRef, CostPaidObjectSnapshot, CountScope, CrewRelation,
-    DamageChannel, DieResultTally, Duration, Effect, FilterProp, ModalSelectionCondition,
-    ModalSelectionConstraint, NameStickerSet, ObjectProperty, ObjectScope, ObjectScopeRead,
-    ParentTargetMissingReason, ParsedCondition, PlayerFilter, PlayerScope, PossessionAxis,
-    QuantityExpr, QuantityRef, RecipientRead, RepeatContinuation, ResolvedAbility, RoundingMode,
-    SpellCastingOption, StaticCondition, StaticDefinition, SubtypeExclusion,
+    DamageChannel, DamageSource, DieResultTally, Duration, Effect, FilterProp,
+    ModalSelectionCondition, ModalSelectionConstraint, NameStickerSet, ObjectProperty, ObjectScope,
+    ObjectScopeRead, ParentTargetMissingReason, ParsedCondition, PlayerFilter, PlayerScope,
+    PossessionAxis, QuantityExpr, QuantityRef, RecipientRead, RepeatContinuation, ResolvedAbility,
+    RoundingMode, SpellCastingOption, StaticCondition, StaticDefinition, SubtypeExclusion,
     TargetDamageSourceBinding, TargetFilter, TargetRef, ThisWayCause, TrackedAnaphorSource,
     TriggerCondition, TriggerDefinition, TurnJournalKind, TurnWindow, TypeFilter, TypedFilter,
     ZoneRef,
@@ -10376,6 +10377,19 @@ where
         })
     {
         return 0;
+    }
+    // CR 208.1 + CR 608.2h: "enchanted creature deals damage equal to its power":
+    // "its" is the clause's dealer, read from the same incarnation that deals the
+    // damage. No dealer means no information, never the trigger event's object.
+    if let Some(ability) = ability.filter(|ability| {
+        scope == ObjectScope::Anaphoric
+            && named_damage_dealer(&ability.effect) == Some(Some(DamageSource::AttachedHost))
+    }) {
+        return attached_damage_dealer(state, ability)
+            .and_then(|pin| {
+                crate::game::filter::read_pinned_permanent(state, pin, obj_extract, lki_extract)
+            })
+            .unwrap_or(0);
     }
     match scope {
         // CR 608.2h: a source's P/T is read from the zone the ability EXPECTS it

@@ -9003,6 +9003,11 @@ impl FilterProp {
         std::mem::discriminant(self) == std::mem::discriminant(other)
     }
 
+    /// CR 303.4b + CR 301.5a: "enchanted/equipped by the source".
+    fn names_source_attachment_host(&self) -> bool {
+        matches!(self, FilterProp::EnchantedBy | FilterProp::EquippedBy)
+    }
+
     /// True when this property restricts membership to a resolution-chain
     /// tracked set, at any nesting depth. See
     /// [`TargetFilter::references_tracked_set`](TargetFilter::references_tracked_set).
@@ -10093,6 +10098,7 @@ pub enum TargetFilter {
     /// its owner". Resolution mirrors `ParentTargetController` (parent target slot →
     /// trigger-event source → AttachedTo host on source for Aura phase triggers), but
     /// returns the resolved object's `owner` rather than `controller` per CR 108.3.
+    /// In a `DamageSource::AttachedHost` clause (Enslave) "its" is the dealer instead.
     ///
     /// Distinct from `Owner` (which always reads the source object's owner) and
     /// `ParentTargetController` (which returns the controller per CR 109.4).
@@ -24630,6 +24636,10 @@ pub enum DamageSource {
     Referent {
         object: Option<ObjectIncarnationRef>,
     },
+    /// CR 120.1 + CR 303.4b + CR 301.5a + CR 608.2h: the object the ability's
+    /// source is attached to ("enchanted creature deals ...") deals the damage:
+    /// its current host, or the host as it last existed.
+    AttachedHost,
     /// CR 120.1 + CR 601.2c: Every leading object target is an independent
     /// damage source; each deals damage to the shared recipient (the final
     /// object target). The amount (`QuantityExpr::Power { scope: Target }`) is
@@ -31432,7 +31442,9 @@ impl<'a> DamageReplacementTargetRole<'a> {
 }
 
 /// CR 115.4: "any target" or "any other target" in damage effects denotes a creature, player,
-/// planeswalker or battle.
+/// planeswalker or battle. When the clause's subject is the source's attachment host
+/// ("enchanted creature deals ... to any other target"), "other" also excludes that host
+/// (CR 303.4b + CR 301.5a).
 pub fn is_any_target_filter(filter: &TargetFilter) -> bool {
     matches!(filter, TargetFilter::Any)
         || matches!(
@@ -31440,10 +31452,13 @@ pub fn is_any_target_filter(filter: &TargetFilter) -> bool {
             TargetFilter::Typed(tf)
                 if tf.type_filters.is_empty()
                     && tf.controller.is_none()
-                    && matches!(
-                        tf.properties.as_slice(),
-                        [FilterProp::Another | FilterProp::OtherThanEarlierTargets]
-                    )
+                    && match tf.properties.as_slice() {
+                        [FilterProp::Another | FilterProp::OtherThanEarlierTargets] => true,
+                        [FilterProp::Another, FilterProp::Not { prop }] => {
+                            prop.names_source_attachment_host()
+                        }
+                        _ => false,
+                    }
         )
 }
 
@@ -35331,16 +35346,83 @@ impl TargetFilter {
         }
     }
 
-    pub fn contains_source_attachment_host(&self) -> bool {
+    /// CR 303.4b + CR 301.5a: the property through which this filter names the object the
+    /// source is attached to ("enchanted creature", "equipped creature you control").
+    /// `None` where it names no such object.
+    pub fn source_attachment_host_prop(&self) -> Option<&FilterProp> {
         match self {
             TargetFilter::Typed(TypedFilter { properties, .. }) => properties
                 .iter()
-                .any(|prop| matches!(prop, FilterProp::EnchantedBy | FilterProp::EquippedBy)),
+                .find(|prop| prop.names_source_attachment_host()),
             TargetFilter::And { filters } => filters
                 .iter()
-                .any(TargetFilter::contains_source_attachment_host),
-            _ => false,
+                .find_map(TargetFilter::source_attachment_host_prop),
+            TargetFilter::None
+            | TargetFilter::Any
+            | TargetFilter::Player
+            | TargetFilter::Controller
+            | TargetFilter::SourceController
+            | TargetFilter::ControllerAndControlledPermanents { .. }
+            | TargetFilter::Opponent
+            | TargetFilter::SelfRef
+            | TargetFilter::GrantingObject { .. }
+            | TargetFilter::SourceOrPaired
+            | TargetFilter::StackAbility { .. }
+            | TargetFilter::StackSpell
+            | TargetFilter::SpecificObject { .. }
+            | TargetFilter::SpecificPlayer { .. }
+            | TargetFilter::PlayerWhoChoseLabel { .. }
+            | TargetFilter::Neighbor { .. }
+            | TargetFilter::ScopedPlayer
+            | TargetFilter::AttachedTo
+            | TargetFilter::LastCreated
+            | TargetFilter::LastRevealed
+            | TargetFilter::LastZoneChanged
+            | TargetFilter::CostPaidObject
+            | TargetFilter::AmassedArmy
+            | TargetFilter::ChosenCard
+            | TargetFilter::ChoiceResult
+            | TargetFilter::ChoiceAssignment { .. }
+            | TargetFilter::ExiledBySource
+            | TargetFilter::ExiledCardByIndex { .. }
+            | TargetFilter::TriggeringSpellController
+            | TargetFilter::TriggeringSpellOwner
+            | TargetFilter::TriggeringPlayer
+            | TargetFilter::TriggeringSource
+            | TargetFilter::CastingSpell
+            | TargetFilter::EventTarget
+            | TargetFilter::TriggeringSourceController
+            | TargetFilter::EventTargetController
+            | TargetFilter::ParentTarget
+            | TargetFilter::ParentTargetSlot { .. }
+            | TargetFilter::DeclaredPlayer { .. }
+            | TargetFilter::ParentTargetController
+            | TargetFilter::ParentTargetOwner
+            | TargetFilter::SourceChosenPlayer
+            | TargetFilter::OriginalController
+            | TargetFilter::OriginalSource
+            | TargetFilter::PostReplacementSourceController
+            | TargetFilter::PostReplacementDamageSource
+            | TargetFilter::PostReplacementDamageTarget
+            | TargetFilter::PostReplacementDamageTargetOwner
+            | TargetFilter::DefendingPlayer { .. }
+            | TargetFilter::AttackedPlayerOrPlaneswalker
+            | TargetFilter::HasChosenName
+            | TargetFilter::Named { .. }
+            | TargetFilter::Owner
+            | TargetFilter::AffectedObjectOwner
+            | TargetFilter::AllPlayers
+            | TargetFilter::Or { .. }
+            | TargetFilter::Not { .. }
+            | TargetFilter::TrackedSet { .. }
+            | TargetFilter::TrackedSetFiltered { .. }
+            | TargetFilter::ChosenDamageSource { .. }
+            | TargetFilter::PlayerMatching { .. } => None,
         }
+    }
+
+    pub fn contains_source_attachment_host(&self) -> bool {
+        self.source_attachment_host_prop().is_some()
     }
 
     /// CR 303.4b + CR 301.5f: this filter with its "enchanted/equipped by the
@@ -35353,9 +35435,9 @@ impl TargetFilter {
         match self {
             TargetFilter::Typed(typed) => {
                 let mut typed = typed.clone();
-                typed.properties.retain(|prop| {
-                    !matches!(prop, FilterProp::EnchantedBy | FilterProp::EquippedBy)
-                });
+                typed
+                    .properties
+                    .retain(|prop| !prop.names_source_attachment_host());
                 TargetFilter::Typed(typed)
             }
             TargetFilter::And { filters } => TargetFilter::And {
@@ -63206,6 +63288,46 @@ mod single_damage_source_serde_tests {
             serde_json::from_str::<Effect>(&encoded).expect("EventTarget deserializes"),
             event_target
         );
+    }
+}
+
+#[cfg(test)]
+mod any_target_shape_tests {
+    use super::*;
+
+    fn typed(type_filters: Vec<TypeFilter>, properties: Vec<FilterProp>) -> TargetFilter {
+        TargetFilter::Typed(TypedFilter {
+            type_filters,
+            properties,
+            ..TypedFilter::default()
+        })
+    }
+
+    fn not(prop: FilterProp) -> FilterProp {
+        FilterProp::Not {
+            prop: Box::new(prop),
+        }
+    }
+
+    /// CR 115.4 + CR 303.4b + CR 301.5a: "any other target" stays the any-target domain
+    /// when its "other" also excludes the source's attachment host, and only then.
+    #[test]
+    fn other_than_the_attachment_host_is_any_target() {
+        for host in [FilterProp::EnchantedBy, FilterProp::EquippedBy] {
+            assert!(is_any_target_filter(&typed(
+                vec![],
+                vec![FilterProp::Another, not(host.clone())]
+            )));
+            assert!(!is_any_target_filter(&typed(
+                vec![TypeFilter::Creature],
+                vec![FilterProp::Another, not(host.clone())]
+            )));
+            assert!(!is_any_target_filter(&typed(vec![], vec![not(host)])));
+        }
+        assert!(!is_any_target_filter(&typed(
+            vec![],
+            vec![FilterProp::Another, not(FilterProp::Token)]
+        )));
     }
 }
 

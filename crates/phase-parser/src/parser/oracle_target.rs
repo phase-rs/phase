@@ -3983,16 +3983,26 @@ fn parse_type_phrase_folding_with_referent<'a>(
 /// the target's fellow objects, so its "other" excludes that target, not the
 /// ability's source (Craterous Stomp, Mark for Death, Flames of the Raze-Boar).
 pub(crate) fn exclude_parent_target_from_its_controllers_others(filter: &mut TargetFilter) {
-    rewrite_other_as_exclusion(filter, &TargetFilter::ParentTarget, &|typed| {
-        typed.controller == Some(ControllerRef::ParentTargetController)
-    });
+    rewrite_other_as_exclusion(
+        filter,
+        &[FilterProp::DistinctFrom {
+            reference: Box::new(TargetFilter::ParentTarget),
+        }],
+        &|typed| typed.controller == Some(ControllerRef::ParentTargetController),
+    );
 }
 
 /// CR 608.2c: rewrite every typed leg's "other" (`Another`) to "other than the
 /// parent target" — for a population whose "other" names the chain's target
 /// rather than the ability's source.
 pub(crate) fn exclude_parent_target_from_others(filter: &mut TargetFilter) {
-    rewrite_other_as_exclusion(filter, &TargetFilter::ParentTarget, &|_| true);
+    rewrite_other_as_exclusion(
+        filter,
+        &[FilterProp::DistinctFrom {
+            reference: Box::new(TargetFilter::ParentTarget),
+        }],
+        &|_| true,
+    );
 }
 
 /// CR 608.2c + CR 111.1 + CR 701.7a: rewrite every typed leg's "other"
@@ -4002,33 +4012,62 @@ pub(crate) fn exclude_parent_target_from_others(filter: &mut TargetFilter) {
 /// instruction (Command the Stage, Abyssal Harvester, Martial Coup,
 /// White Sun's Twilight).
 pub(crate) fn exclude_last_created_from_others(filter: &mut TargetFilter) {
-    rewrite_other_as_exclusion(filter, &TargetFilter::LastCreated, &|_| true);
+    rewrite_other_as_exclusion(
+        filter,
+        &[FilterProp::DistinctFrom {
+            reference: Box::new(TargetFilter::LastCreated),
+        }],
+        &|_| true,
+    );
 }
 
+/// CR 303.4b + CR 301.5a + CR 115.4: "enchanted/equipped creature deals ... to any
+/// other target": "other" excludes the clause's subject, the object `host` names
+/// through the source's attachment. Every typed leg's `Another` keeps excluding the
+/// source and gains that exclusion. No-op when `host` names no attachment host.
+pub(crate) fn exclude_attachment_host_from_others(filter: &mut TargetFilter, host: &TargetFilter) {
+    if let Some(host_prop) = host.source_attachment_host_prop() {
+        rewrite_other_as_exclusion(
+            filter,
+            &[
+                FilterProp::Another,
+                FilterProp::Not {
+                    prop: Box::new(host_prop.clone()),
+                },
+            ],
+            &|_| true,
+        );
+    }
+}
+
+/// Replace the "other" (`Another`) of every typed leg `applies` accepts with `replacement`.
 fn rewrite_other_as_exclusion(
     filter: &mut TargetFilter,
-    excluded: &TargetFilter,
+    replacement: &[FilterProp],
     applies: &dyn Fn(&TypedFilter) -> bool,
 ) {
     match filter {
         TargetFilter::Typed(typed) if applies(typed) => {
-            for prop in &mut typed.properties {
-                if matches!(prop, FilterProp::Another) {
-                    *prop = FilterProp::DistinctFrom {
-                        reference: Box::new(excluded.clone()),
-                    };
-                }
-            }
+            typed.properties = std::mem::take(&mut typed.properties)
+                .into_iter()
+                .flat_map(|prop| {
+                    if matches!(prop, FilterProp::Another) {
+                        replacement.to_vec()
+                    } else {
+                        vec![prop]
+                    }
+                })
+                .collect();
         }
         TargetFilter::Or { filters } | TargetFilter::And { filters } => filters
             .iter_mut()
-            .for_each(|leg| rewrite_other_as_exclusion(leg, excluded, applies)),
+            .for_each(|leg| rewrite_other_as_exclusion(leg, replacement, applies)),
         // CR 608.2c: the sweep's member filter nests inside the tracked-set
         // wrapper ("all other cards revealed this way" — the Marionette
         // sweep), so descend through it (and through negation) to reach the
         // typed legs.
         TargetFilter::TrackedSetFiltered { filter, .. } | TargetFilter::Not { filter } => {
-            rewrite_other_as_exclusion(filter, excluded, applies)
+            rewrite_other_as_exclusion(filter, replacement, applies)
         }
         _ => {}
     }
