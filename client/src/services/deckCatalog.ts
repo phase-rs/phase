@@ -22,12 +22,13 @@ import { BUNDLED_CEDH_DECKS } from "../data/cedhDecks";
 import { CEDH_BRACKET } from "./cedhLock";
 import type { Feed, FeedDeck } from "../types/feed";
 import {
-  isCommanderPreconDeck,
   loadPreconDeckMap,
+  preconFormat,
   type DeckEntry as PreconDeckEntry,
 } from "../hooks/useDecks";
 import type { ParsedDeck } from "./deckParser";
-import { preconDeckEntryToParsedDeck } from "./preconDecks";
+import { isDuelDeck } from "./duelDecks";
+import { preconDeckEntryToParsedDeck, preconDisplayName } from "./preconDecks";
 
 export type DeckCatalogSource =
   | { type: "saved"; feedId?: string }
@@ -105,9 +106,11 @@ function cachedFeed(feedId: string, feedCache?: Record<string, Feed>): Feed | nu
  * (kept at the call site, not pushed in here).
  *
  * Mutates `candidates` and `savedDisplayNames` in place — they are the
- * loop accumulators owned by `buildDeckCatalog`. Skips non-Commander
- * decks and decks whose display name collides with an already-emitted
- * candidate, matching the pre-extraction behavior exactly.
+ * loop accumulators owned by `buildDeckCatalog`. Skips product lines the
+ * client does not offer (`preconFormat`) and decks whose display name
+ * collides with an already-emitted candidate. A Duel Deck is listed even then:
+ * its other half's opponent seat is pinned to the published list, which a saved
+ * copy (editable, and possibly tagged for another format) cannot stand in for.
  */
 function pushPreconCandidate(
   candidates: DeckCatalogCandidate[],
@@ -116,16 +119,17 @@ function pushPreconCandidate(
   deck: PreconDeckEntry,
   bracket: CommanderBracket | null,
 ): void {
-  if (!isCommanderPreconDeck(deck)) return;
-  const name = `${deck.name} (${deck.code})`;
-  if (savedDisplayNames.has(name)) return;
+  const knownFormat = preconFormat(deck);
+  if (!knownFormat) return;
+  const name = preconDisplayName(deck);
+  if (savedDisplayNames.has(name) && !isDuelDeck(deck)) return;
   savedDisplayNames.add(name);
   candidates.push({
     id: preconDeckCatalogId(deckId),
     name,
     source: { type: "precon", deckId, code: deck.code, releaseDate: deck.releaseDate },
     deck: preconDeckEntryToParsedDeck(deck),
-    knownFormat: "Commander",
+    knownFormat,
     coveragePct: deck.coveragePct,
     bracket,
     comboDeclaration: UNDECLARED_COMBO,

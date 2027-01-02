@@ -32,8 +32,8 @@ import {
 import { SavedDeckChangedError, withSavedDeckLibrary } from "../../services/savedDeckTransaction";
 import { canonicalizeDeckNames } from "../../services/canonicalCardNames";
 import { attemptSavedDeckWrite } from "../../services/savedDeckWriteFailure";
-import { loadPreconDeckMap } from "../../hooks/useDecks";
-import { preconDeckEntryToParsedDeck } from "../../services/preconDecks";
+import { loadPreconDeckMap, preconFormat } from "../../hooks/useDecks";
+import { PRECON_DECK_PREFIX, preconDeckEntryToParsedDeck, preconDisplayName } from "../../services/preconDecks";
 import { useDeckCardData } from "../../hooks/useDeckCardData";
 import type { CardSearchFilters } from "./CardSearch";
 import { hasSearchCriteria } from "./searchFilters";
@@ -62,8 +62,6 @@ import {
 } from "../../services/engineRuntime";
 
 export type SupplementarySection = keyof Pick<ParsedDeck, "attraction_deck" | "contraption_deck" | "sticker_sheets">;
-
-const PRECON_PREFIX = "[Pre-built] ";
 
 /** "saved-then-changed": the write committed, but the editor changed while it was pending, so it no longer holds what was written. */
 export type SaveOutcome = "refused" | "saved" | "saved-then-changed";
@@ -668,7 +666,10 @@ export function useDeckBuilder({
     setComboDeclaration(next);
   }, [comboDeclaration, markDirty]);
 
-  const applyDeckToEditor = useCallback((next: ParsedDeck, targetFormat: GameFormat = format) => {
+  // A caller that passes the deck's own format also announces it; without one, a deck with a
+  // commander moves the page to Commander here.
+  const applyDeckToEditor = useCallback((next: ParsedDeck, deckFormat?: GameFormat) => {
+    const targetFormat = deckFormat ?? format;
     const projected = projectSignatureSpellForFormat(next, targetFormat);
     // This editor's companion slot is the commander family's (CommanderPanel).
     const targetHasDedicatedSlot =
@@ -699,7 +700,7 @@ export function useDeckBuilder({
       revision,
       commanderTargets: retargetCommanders(slots, identity, revision),
     });
-    if (projected.commander?.length && !isCommander) onFormatChange("Commander");
+    if (!deckFormat && projected.commander?.length && !isCommander) onFormatChange("Commander");
   }, [format, isCommander, onFormatChange, publishEditor]);
 
   const handleImport = useCallback((imported: ParsedDeck) => {
@@ -863,6 +864,19 @@ export function useDeckBuilder({
     return () => clearTimeout(timer);
   }, [justSaved]);
 
+  // The page's format as it stands when an awaited precon Load finishes. Changing it rewrites
+  // the page's address from the values the callback closed over, so an outdated callback would
+  // undo a search made meanwhile, and one called after leaving would navigate back here.
+  const liveFormat = useRef({ format, onFormatChange });
+  liveFormat.current = { format, onFormatChange };
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
   // Load opens the deck as stored. Save infers a commander in command-zone formats.
   // Returns whether the load actually replaced the editor. Callers that only fire-and-forget a
   // Load ignore it; resolveSaveConflict's "load" case uses it to tell a genuine load from a bail
@@ -874,19 +888,24 @@ export function useDeckBuilder({
     const parsed = loadSavedDeck(name);
     const stored = captureSavedDeck(name);
     if (!parsed || stored.raw === null) {
-      if (!name.startsWith(PRECON_PREFIX)) return false;
+      if (!name.startsWith(PRECON_DECK_PREFIX)) return false;
       const decks = await loadPreconDeckMap();
-      const found = Object.entries(decks ?? {}).find(([, entry]) => PRECON_PREFIX + `${entry.name} (${entry.code})` === name);
+      if (!mounted.current) return false;
+      const found = Object.entries(decks ?? {}).find(([, entry]) => PRECON_DECK_PREFIX + preconDisplayName(entry) === name);
       if (!found) return false;
       const [deckId, deckEntry] = found;
       const resolved = repairParsedDeck(preconDeckEntryToParsedDeck(deckEntry));
       const changedAfterPrecon = editorChangedSince(captured);
       if (changedAfterPrecon.reloaded || changedAfterPrecon.edited) return false;
-      applyDeckToEditor(resolved);
+      // Like a saved deck's tag: without it the editor keeps the format it was opened in,
+      // and Save would tag the copy with that.
+      const deckFormat = preconFormat(deckEntry);
+      applyDeckToEditor(resolved, deckFormat);
       setActiveSurface("deck");
       deckIdentityRevision.current += 1;
       setDirty(false);
-      setDeckName(`${deckEntry.name} (${deckEntry.code})`);
+      if (deckFormat && deckFormat !== liveFormat.current.format) liveFormat.current.onFormatChange(deckFormat);
+      setDeckName(preconDisplayName(deckEntry));
       savedDeckRef.current = null;
       setSleeve(undefined);
       pendingSleeve.current = undefined;

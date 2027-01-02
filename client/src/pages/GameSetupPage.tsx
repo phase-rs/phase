@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 
@@ -25,6 +25,7 @@ import {
   useSettledAiCatalog,
 } from "../services/aiDeckCatalog";
 import { PileSourceChoice } from "../components/menu/PileSourceChoice";
+import { DuelDeckPicker } from "../components/menu/DuelDeckPicker";
 import { FormatPicker } from "../components/menu/FormatPicker";
 import { MenuParticles } from "../components/menu/MenuParticles";
 import { MenuPanel, MenuShell } from "../components/menu/MenuShell";
@@ -44,9 +45,11 @@ import {
   isRandomDeckSelection,
   loadSavedDeckBracket,
   touchDeckPlayed,
+  type SavedDeckSnapshot,
 } from "../constants/storage";
 import { withSavedDeckLibraryOrSkip } from "../services/savedDeckTransaction";
 import { useCardImage } from "../hooks/useCardImage";
+import { preconFormat } from "../hooks/useDecks";
 import { BRACKET_LABEL } from "../types/bracket";
 import { effectiveAiDifficulty, isDeckCedhLegal } from "../services/cedhLock";
 import { canAttemptNativeEngine } from "../services/nativeEngine";
@@ -54,6 +57,10 @@ import { FORMAT_DEFAULTS } from "../stores/multiplayerStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
 import { useCardDataStore } from "../stores/cardDataStore";
 import { launchAiGame } from "../services/aiGameLaunch";
+import { preconDeckCatalogId } from "../services/deckCatalog";
+import type { DuelDeckHalf } from "../services/duelDecks";
+import { savePreconDeck } from "../services/preconDecks";
+import { attemptSavedDeckWrite } from "../services/savedDeckWriteFailure";
 import type { DeckCompatibilityResult } from "../services/deckCompatibility";
 import { DEFAULT_PILE_CHOICE, pileSourceParam, type PileChoice } from "../services/pileSource";
 
@@ -100,6 +107,17 @@ export function GameSetupPage() {
   // gets a full-screen sheet via <ModalPanelShell>; desktop centers it.
   const [formatPickerOpen, setFormatPickerOpen] = useState(false);
   const formatPickerTriggerRef = useRef<HTMLButtonElement>(null);
+  const [duelDecksOpen, setDuelDecksOpen] = useState(false);
+  // The picker reads the saved copies as it renders.
+  const [, refreshShownCopies] = useReducer((count: number) => count + 1, 0);
+  // Bumped by every matchup pick, by closing the picker and by leaving the page, so a
+  // pick whose save finishes after any of them no longer applies.
+  const duelDeckRequest = useRef(0);
+  useEffect(() => {
+    return () => {
+      duelDeckRequest.current += 1;
+    };
+  }, []);
 
   // Format & config state
   const [selectedFormat, setSelectedFormat] = useState<GameFormat | null>(null);
@@ -263,6 +281,40 @@ export function GameSetupPage() {
     },
     [location.pathname, location.search, navigate, selectedFormat],
   );
+
+  function closeDuelDecks() {
+    duelDeckRequest.current += 1;
+    setDuelDecksOpen(false);
+  }
+
+  /** Set the table up as a Duel Decks match: the picked half for the player, the other for the AI. */
+  async function handleDuelDeckPick(
+    chosen: DuelDeckHalf,
+    opposing: DuelDeckHalf,
+    shownCopy: SavedDeckSnapshot,
+  ) {
+    const format = preconFormat(chosen.deck);
+    if (!format) return;
+    const request = ++duelDeckRequest.current;
+    // "keep": a copy the player already has may carry their own edits. The picker says it is
+    // used, so the pick only goes through if the library still holds the copy it spoke of.
+    const saved = await attemptSavedDeckWrite("save", () =>
+      savePreconDeck(shownCopy.name, chosen.deck, { type: "keep", expected: shownCopy }),
+    );
+    if (request !== duelDeckRequest.current) return;
+    if (!saved.ok) {
+      // The library may have changed while the pick waited: show the copies it holds now.
+      refreshShownCopies();
+      return;
+    }
+    handleSelectDeck(shownCopy.name);
+    applyFormat(format);
+    // The published lists have no sideboard, which the engine requires for best of three.
+    setMatchType("Bo1");
+    setLastMatchType("Bo1");
+    usePreferencesStore.getState().setAiSeatDeckId(0, preconDeckCatalogId(opposing.deckId));
+    closeDuelDecks();
+  }
 
   const handleStartAI = () => {
     if (!formatConfig) return;
@@ -531,7 +583,7 @@ export function GameSetupPage() {
                     )}
                   </div>
                   <div className="mt-3 flex items-center gap-2">
-                    <h3 className="min-w-0 flex-1 truncate text-base font-semibold text-white">
+                    <h3 className="line-clamp-4 min-w-0 flex-1 break-words text-base font-semibold text-white">
                       {activeDeckName}
                     </h3>
                     <button
@@ -876,9 +928,21 @@ export function GameSetupPage() {
               applyFormat(format);
               setFormatPickerOpen(false);
             }}
+            onDuelDecksSelect={() => {
+              setFormatPickerOpen(false);
+              setDuelDecksOpen(true);
+            }}
           />
         </div>
       </ModalPanelShell>
+
+      <DuelDeckPicker
+        open={duelDecksOpen}
+        eyebrow={t("gameSetup.eyebrow")}
+        onClose={closeDuelDecks}
+        onPick={(chosen, opposing, shownCopy) => void handleDuelDeckPick(chosen, opposing, shownCopy)}
+        returnFocusRef={formatPickerTriggerRef}
+      />
     </div>
   );
 }

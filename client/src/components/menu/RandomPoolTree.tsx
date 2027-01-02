@@ -251,7 +251,7 @@ export function RandomPoolTree({ pool, items, baseIds, showBracketFilter, allIte
                             }
                             className="h-3.5 w-3.5 shrink-0 accent-indigo-400"
                           />
-                          <span className="truncate text-xs text-slate-300">{member.name}</span>
+                          <span className="line-clamp-4 min-w-0 break-words text-xs text-slate-300">{member.name}</span>
                         </label>
                       );
                     })}

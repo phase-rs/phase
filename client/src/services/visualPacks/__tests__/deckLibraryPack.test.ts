@@ -215,6 +215,8 @@ describe("deck-library membership planner", () => {
     state.catalog = [candidate("saved", { type: "saved" }, deck({ main: [{ count: 1, name: "Bolt" }] }))];
 
     await expect(planDeckLibraryPack(PACK)).rejects.toMatchObject({ kind: "network", detail: null });
+    // Not "available": a catalog still missing its Duel Decks would drop their images from the pack.
+    expect(loadPreconDeckMap).toHaveBeenCalledWith("complete");
     expect(buildDeckCatalog).not.toHaveBeenCalled();
     expect(planCuratedMembership).not.toHaveBeenCalled();
 

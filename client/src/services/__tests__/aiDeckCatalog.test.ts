@@ -20,6 +20,7 @@ import { buildDeckCatalog } from "../deckCatalog";
 import { getCachedFeed, getDeckFeedOrigin, listSubscriptions } from "../feedService";
 import { estimateDeckBracket, type BracketEstimateOutcome } from "../bracketEstimate";
 import { loadPreconDeckMap } from "../../hooks/useDecks";
+import { topRandomDeckPool } from "../randomDeckSelection";
 import { DECKS_CHANGED_EVENT, FEED_DECK_ORIGINS_KEY, STORAGE_KEY_PREFIX } from "../../constants/storage";
 import { BUNDLED_CEDH_DECKS } from "../../data/cedhDecks";
 import { CEDH_BRACKET } from "../cedhLock";
@@ -55,9 +56,9 @@ vi.mock("../feedService", () => ({
   listSubscriptions: vi.fn(),
 }));
 
-vi.mock("../../hooks/useDecks", () => ({
+vi.mock("../../hooks/useDecks", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../hooks/useDecks")>(),
   loadPreconDeckMap: vi.fn(),
-  isCommanderPreconDeck: (deck: { type: string }) => deck.type === "Commander Deck",
 }));
 
 function deck(firstCard: string, commander?: string): ParsedDeck {
@@ -398,8 +399,8 @@ describe("buildLegalAiDeckCatalog", () => {
     });
     const ids = catalog.candidates.map((candidate) => candidate.id);
 
-    // Legal precon kept; non-Commander (`type: "Starter"`) filtered before
-    // the engine check by `isCommanderPreconDeck` in `deckCatalog`.
+    // Legal precon kept; a product line the client does not offer
+    // (`type: "Starter"`) is filtered before the engine check by `preconFormat`.
     expect(ids).toContain("precon:secrets");
     expect(ids).not.toContain("precon:starter");
 
@@ -446,6 +447,67 @@ describe("buildLegalAiDeckCatalog", () => {
     expect(ids).toContain("saved:Tagged Commander");
   });
 
+  it("offers Duel Decks to a Freeform table only", async () => {
+    vi.mocked(loadPreconDeckMap).mockResolvedValue({
+      Elves_DD1: {
+        code: "DD1",
+        name: "Elves",
+        type: "Duel Deck",
+        coveragePct: 100,
+        mainBoard: deck("Llanowar Elves").main,
+      },
+    });
+
+    const freeform = await buildLegalAiDeckCatalog({ selectedFormat: "Freeform", selectedMatchType: "Bo1" });
+    const commander = await buildLegalAiDeckCatalog({ selectedFormat: "Commander", selectedMatchType: "Bo1" });
+
+    expect(freeform.candidates.map((candidate) => candidate.id)).toContain("precon:Elves_DD1");
+    // Positive reach-guard: the raw universe holds the deck, so its absence below is the format filter.
+    expect(commander.allCandidates.map((candidate) => candidate.id)).toContain("precon:Elves_DD1");
+    expect(commander.candidates.map((candidate) => candidate.id)).not.toContain("precon:Elves_DD1");
+  });
+
+  it("leaves a player's untagged deck in the Freeform Random draw beside the Duel Decks", async () => {
+    vi.mocked(loadPreconDeckMap).mockResolvedValue({
+      Goblins_DD1: {
+        code: "DD1",
+        name: "Goblins",
+        type: "Duel Deck",
+        coveragePct: 100,
+        mainBoard: deck("Goblin Cohort").main,
+      },
+    });
+    saveDeck("My Brew", deck("Sol Ring"));
+
+    const { candidates } = await buildLegalAiDeckCatalog({ selectedFormat: "Freeform", selectedMatchType: "Bo1" });
+
+    expect(topRandomDeckPool(candidates, { selectedFormat: "Freeform" }).map((candidate) => candidate.id))
+      .toEqual(["saved:My Brew", "precon:Goblins_DD1"]);
+  });
+
+  it("keeps a published Duel Deck listed beside a saved copy tagged for another format", async () => {
+    vi.mocked(loadPreconDeckMap).mockResolvedValue({
+      Goblins_DD1: {
+        code: "DD1",
+        name: "Goblins",
+        type: "Duel Deck",
+        coveragePct: 100,
+        mainBoard: deck("Goblin Cohort").main,
+      },
+    });
+    localStorage.setItem(
+      STORAGE_KEY_PREFIX + "Goblins (DD1)",
+      JSON.stringify({ ...deck("Skirk Prospector"), format: "Standard" }),
+    );
+
+    const { candidates } = await buildLegalAiDeckCatalog({ selectedFormat: "Freeform", selectedMatchType: "Bo1" });
+
+    expect(candidates.find((candidate) => candidate.id === "precon:Goblins_DD1")?.deck.main)
+      .toEqual(deck("Goblin Cohort").main);
+    // The saved copy the pinned seat used to resolve to is not a Freeform deck at all.
+    expect(candidates.map((candidate) => candidate.id)).not.toContain("saved:Goblins (DD1)");
+  });
+
   it("filters out precons that contain banned/illegal cards", async () => {
     // Simulate a precon whose main board includes a card the engine flags
     // as banned in the selected format. This is exactly the user-reported
@@ -483,8 +545,8 @@ describe("bundled cEDH decks", () => {
   it("exports the seeded Heliod + Walking Ballista demo deck", () => {
     const entry = BUNDLED_CEDH_DECKS[DEMO_ID];
     expect(entry).toBeDefined();
-    // isCommanderPreconDeck in deckCatalog filters non-Commander decks; the
-    // bundled type must match so the entry reaches the catalog.
+    // deckCatalog lists only product lines preconFormat knows; the bundled
+    // type must match so the entry reaches the catalog as Commander.
     expect(entry.type).toBe("Commander Deck");
     expect(entry.commander?.[0]?.name).toBe("Heliod, Sun-Crowned");
     expect(entry.mainBoard.some((c) => c.name === "Walking Ballista")).toBe(true);

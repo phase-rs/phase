@@ -22,9 +22,13 @@ export function randomDeckPriority(
 ): number {
   if (!selectedFormat) return 0;
   if (candidate.knownFormat === selectedFormat) return 0;
-  if (candidate.compatibility?.selected_format_compatible === true) return 1;
+  const compatible = candidate.compatibility?.selected_format_compatible;
+  // Freeform has no card pool, ban list or deck minimum, so its tag marks no better a
+  // fit: the Duel Decks that carry it must not shut out the player's other legal decks.
+  if (selectedFormat === "Freeform" && compatible === true) return 0;
+  if (compatible === true) return 1;
   if (candidate.knownFormat && candidate.knownFormat !== selectedFormat) return 4;
-  if (candidate.compatibility?.selected_format_compatible === false) return 4;
+  if (compatible === false) return 4;
   return 2;
 }
 

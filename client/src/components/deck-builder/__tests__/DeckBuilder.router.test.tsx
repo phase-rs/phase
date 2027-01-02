@@ -20,7 +20,10 @@ vi.mock("../../../hooks/useIsMobile", () => ({ useIsMobile: vi.fn(() => false) }
 vi.mock("../../../hooks/useDeckCardData", () => ({
   useDeckCardData: () => ({ cardDataCache: new Map(), cacheCards: vi.fn() }),
 }));
-vi.mock("../../../hooks/useDecks", () => ({ loadPreconDeckMap: vi.fn() }));
+vi.mock("../../../hooks/useDecks", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../hooks/useDecks")>(),
+  loadPreconDeckMap: vi.fn(),
+}));
 vi.mock("../../../services/commanderResolution", () => ({
   resolveCommander: vi.fn(async (deck) => deck),
 }));

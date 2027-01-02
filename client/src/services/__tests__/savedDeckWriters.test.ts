@@ -292,6 +292,23 @@ describe("precon overwrite consent inside the transaction", () => {
     expect(localStorage.getItem(STORAGE_KEY_PREFIX + "P")).toBe("HOLDER-DATA");
   });
 
+  it.each([
+    ["a copy appeared where none was shown", null, "OTHER"],
+    ["the shown copy changed", "SHOWN", "OTHER"],
+    ["the shown copy was deleted", "SHOWN", null],
+  ])("\"keep\" with a shown copy refuses when %s", async (_when, shown, stored) => {
+    if (stored !== null) localStorage.setItem(STORAGE_KEY_PREFIX + "P", stored);
+    await expect(savePreconDeck("P", precon, { type: "keep", expected: { name: "P", raw: shown } }))
+      .rejects.toBeInstanceOf(SavedDeckChangedError);
+    expect(localStorage.getItem(STORAGE_KEY_PREFIX + "P")).toBe(stored);
+  });
+
+  it("\"keep\" with no shown copy accepts one of the same list, as a second click finds", async () => {
+    const expected = { name: "P", raw: null };
+    await expect(savePreconDeck("P", precon, { type: "keep", expected })).resolves.toBe("saved");
+    await expect(savePreconDeck("P", precon, { type: "keep", expected })).resolves.toBe("kept-existing");
+  });
+
   it("\"replace\" overwrites the existing deck (paired positive)", async () => {
     localStorage.setItem(STORAGE_KEY_PREFIX + "P", "HOLDER-DATA");
     await expect(savePreconDeck("P", precon, { type: "replace" })).resolves.toBe("saved");

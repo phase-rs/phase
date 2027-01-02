@@ -89,6 +89,11 @@ export interface MenuSelectProps {
   wrapperClassName?: string;
   /** Class on the trigger button. */
   className?: string;
+  /**
+   * How the trigger's and options' text is laid out (default `truncate`). Wrap it where
+   * the end of a long label is what tells two options apart.
+   */
+  labelClassName?: string;
   /** Inline style on the trigger button (e.g. seat-color tint). */
   triggerStyle?: CSSProperties;
   /** Class on the chevron icon wrapper. */
@@ -200,6 +205,7 @@ export function MenuSelect({
   fitContainer = false,
   wrapperClassName = "",
   className = "",
+  labelClassName = "truncate",
   triggerStyle,
   chevronClassName = "text-white/70",
   menuClassName = "",
@@ -416,7 +422,7 @@ export function MenuSelect({
       ].join(" ")}
       title={item.label}
     >
-      <span className="min-w-0 truncate">{item.label}</span>
+      <span className={`min-w-0 ${labelClassName}`}>{item.label}</span>
     </button>
   );
 
@@ -451,7 +457,7 @@ export function MenuSelect({
         className={triggerClassName}
         style={triggerStyle}
       >
-        <span className="min-w-0 truncate" title={label}>
+        <span className={`min-w-0 ${labelClassName}`} title={label}>
           {label}
         </span>
         <ChevronDownIcon className={`h-4 w-4 shrink-0 ${chevronClassName}`} />

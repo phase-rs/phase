@@ -200,6 +200,18 @@
     "importedSuccessTitle": "Mazzo importato",
     "importedSuccessDescription": "\"{{name}}\" è stato aggiunto ai tuoi mazzi."
   },
+  "duelDecks": {
+    "title": "Duel Decks",
+    "tileDescription": "Due mazzi precostruiti pensati per affrontarsi",
+    "subtitle": "Scegli il mazzo che giocherai. L'IA gioca l'altro. Si usano le regole Freeform.",
+    "matchup": "{{first}} contro {{second}}",
+    "play": "Gioca {{name}}",
+    "savedCopy": "Usa la copia salvata nei tuoi mazzi, con le modifiche che hai apportato.",
+    "showLists": "Mostra liste dei mazzi",
+    "hideLists": "Nascondi liste dei mazzi",
+    "unsupportedCard": "non ancora supportata completamente",
+    "empty": "Nessun Duel Deck disponibile."
+  },
   "precon": {
     "savePrompt": "Salva il mazzo precostruito come:",
     "overwriteConfirm": "\"{{name}}\" esiste già. Sovrascrivere?",

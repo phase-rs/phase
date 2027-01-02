@@ -21,15 +21,36 @@ export type SetList = Record<string, SetMeta>;
 let cached: SetList | null = null;
 let fetchPromise: Promise<SetList | null> | null = null;
 
-function fetchSetList(): Promise<SetList | null> {
+function isSetList(value: unknown): value is SetList {
+  return !!value && typeof value === "object" && !Array.isArray(value)
+    && Object.keys(value).length > 0
+    && Object.values(value).every((set) => typeof (set as Partial<SetMeta> | null)?.name === "string");
+}
+
+/**
+ * The full set-list, or `null` if it could not be loaded; a failed load is tried again on the next call.
+ *
+ * `"refresh"` asks the server again even for a list already loaded, for a caller that found a
+ * set missing from it: the data files are published one by one and cached separately, so the
+ * list can be older than the file that names the set. If that fails, the list held stays.
+ */
+export function loadSetList(mode: "cached" | "refresh" = "cached"): Promise<SetList | null> {
+  if (mode === "refresh" && cached) fetchPromise = null;
   if (!fetchPromise) {
-    fetchPromise = fetch(__SET_LIST_URL__)
-      .then((res) => (res.ok ? (res.json() as Promise<SetList>) : null))
+    const pending = (mode === "refresh"
+      // The list is served with a short max-age, which would answer with the same copy.
+      ? fetch(__SET_LIST_URL__, { cache: "no-cache" })
+      : fetch(__SET_LIST_URL__))
+      .then((res): Promise<unknown> | null => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data && typeof data === "object") cached = data;
+        if (isSetList(data)) cached = data;
         return cached;
       })
-      .catch(() => null);
+      .catch(() => cached);
+    fetchPromise = pending;
+    void pending.then((data) => {
+      if (!data && fetchPromise === pending) fetchPromise = null;
+    });
   }
   return fetchPromise;
 }
@@ -43,7 +64,7 @@ export function useSetList(): SetList | null {
 
   useEffect(() => {
     if (cached) return;
-    fetchSetList().then((l) => { if (l) setList(l); });
+    loadSetList().then((l) => { if (l) setList(l); });
   }, []);
 
   return list;

@@ -200,6 +200,18 @@
     "importedSuccessTitle": "套牌已导入",
     "importedSuccessDescription": "“{{name}}”已添加到你的套牌。"
   },
+  "duelDecks": {
+    "title": "Duel Decks",
+    "tileDescription": "两副为相互对战而设计的预组套牌",
+    "subtitle": "选择你要使用的套牌，AI 将使用另一副。对局采用 Freeform 规则。",
+    "matchup": "{{first}} 对 {{second}}",
+    "play": "使用 {{name}}",
+    "savedCopy": "使用你已保存在套牌中的副本，包括你所做的更改。",
+    "showLists": "显示套牌列表",
+    "hideLists": "隐藏套牌列表",
+    "unsupportedCard": "尚未完全支持",
+    "empty": "没有可用的 Duel Decks。"
+  },
   "precon": {
     "savePrompt": "将预组套牌另存为：",
     "overwriteConfirm": "“{{name}}”已存在。是否覆盖？",

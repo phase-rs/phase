@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 import type { ChallengeDeck, GameFormat, MatchType } from "../adapter/types";
 import { estimateDeckBracket } from "./bracketEstimate";
-import { evaluateDeckCompatibility } from "./deckCompatibility";
+import { evaluateDeckCompatibility, type DeckCompatibilityResult } from "./deckCompatibility";
 import {
   buildDeckCatalog,
   savedDeckCatalogId,
@@ -32,6 +32,8 @@ export interface AiDeckCandidate {
   source: AiDeckSource;
   deck: ParsedDeck;
   knownFormat?: GameFormat;
+  /** The engine's verdict on a deck with no format tag, for the Random draw's ranking. */
+  compatibility?: Pick<DeckCompatibilityResult, "selected_format_compatible">;
   coveragePct: number | null;
   archetype: DeckArchetype | null;
   /** Bracket the pool filters on: the declared tag, else the engine's estimate. */
@@ -202,6 +204,8 @@ async function legalCandidate(
   if (result.selected_format_compatible !== true) return null;
   return {
     ...candidate,
+    // A tagged deck is ranked by its tag.
+    ...(!knownFormat && options.selectedFormat && { compatibility: { selected_format_compatible: true } }),
     bracket: await resolveBracket(
       candidate.deck,
       candidate.declaredBracket,

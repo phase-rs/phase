@@ -49,6 +49,20 @@ describe("random deck selection", () => {
     ).toBe("standard-b");
   });
 
+  it("draws every deck confirmed legal alongside the decks tagged Freeform", () => {
+    const pool = [
+      candidate("duel-deck", "Freeform"),
+      candidate("untagged", undefined, true),
+      candidate("unchecked"),
+      candidate("confirmed", "Pauper", true),
+      candidate("pauper", "Pauper"),
+      candidate("illegal", undefined, false),
+    ];
+
+    expect(topRandomDeckPool(pool, { selectedFormat: "Freeform" }).map((deck) => deck.id))
+      .toEqual(["duel-deck", "untagged", "confirmed"]);
+  });
+
   it("uses lower-ranked fresh decks before duplicating excluded top-tier decks", () => {
     const pool = [
       candidate("standard", "Standard"),

@@ -1,7 +1,21 @@
 import { loadSavedDeck } from "../../constants/storage";
+import type { DeckEntry } from "../../hooks/useDecks";
 import { getDeckFeedOrigin, getCachedFeed } from "../../services/feedService";
 import { commanderNames, representativeDeckVisual } from "../../services/deckParser";
 import type { DeckVisualIdentity, ParsedDeck } from "../../services/deckParser";
+
+/** Color the coverage % badge so a glance tells the user what to expect.
+ *  Mirrors the AiOpponentConfig coverage threshold UX. */
+export function coverageTone(pct: number): string {
+  if (pct >= 100) return "text-emerald-300";
+  if (pct >= 90) return "text-lime-300";
+  if (pct >= 75) return "text-amber-300";
+  return "text-rose-400";
+}
+
+export function mainBoardCount(deck: DeckEntry): number {
+  return deck.mainBoard.reduce((n, c) => n + c.count, 0);
+}
 
 export function loadDeck(deckName: string): ParsedDeck | null {
   return loadSavedDeck(deckName);

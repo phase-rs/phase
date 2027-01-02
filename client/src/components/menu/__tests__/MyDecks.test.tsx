@@ -79,9 +79,9 @@ vi.mock("../../../services/deckCompatibility", async (importOriginal) => ({
   evaluateDeckCompatibilityBatch: vi.fn(),
 }));
 
-vi.mock("../../../hooks/useDecks", () => ({
+vi.mock("../../../hooks/useDecks", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../hooks/useDecks")>(),
   loadPreconDeckMap: vi.fn(),
-  isCommanderPreconDeck: (deck: { type: string }) => deck.type === "Commander Deck",
   useDecks: vi.fn(() => ({ decks: null, status: "loading" as const })),
 }));
 
@@ -779,6 +779,106 @@ describe("MyDecks", () => {
     expect(onSelectDeck).toHaveBeenCalledWith("[Pre-built] Secrets of Strixhaven (SOS)");
     expect(localStorage.getItem(`${STORAGE_KEY_PREFIX}[Pre-built] Secrets of Strixhaven (SOS)`)).toBeTruthy();
     expect(loadPreconDeckMap).toHaveBeenCalled();
+  });
+
+  it("lists each precon only under the format its product line is played in", async () => {
+    const elves = {
+      code: "DD1",
+      name: "Elves",
+      type: "Duel Deck",
+      releaseDate: "2007-11-16",
+      coveragePct: 100,
+      mainBoard: [{ name: "Forest", count: 60 }],
+    };
+    vi.mocked(loadPreconDeckMap).mockResolvedValue({ ...commanderPrecon(), Elves_DD1: elves });
+    vi.mocked(evaluateDeckCompatibilityBatch).mockResolvedValue({});
+    const renderDecks = (format: "Commander" | "Freeform") => (
+      <MyDecks mode="select" selectedFormat={format} activeDeckName={null} onSelectDeck={vi.fn()} />
+    );
+
+    const { rerender } = render(renderDecks("Commander"));
+    expect(await screen.findByText("Secrets of Strixhaven (SOS)")).toBeInTheDocument();
+    expect(screen.queryByText("Elves (DD1)")).not.toBeInTheDocument();
+
+    rerender(renderDecks("Freeform"));
+    expect(await screen.findByText("Elves (DD1)")).toBeInTheDocument();
+    expect(screen.queryByText("Secrets of Strixhaven (SOS)")).not.toBeInTheDocument();
+  });
+
+  it("shows a Duel Deck's color identity from the engine, not from its basic lands", async () => {
+    // Merfolk (DDT) runs only Islands beside the green-blue Cold-Eyed Selkie.
+    vi.mocked(loadPreconDeckMap).mockResolvedValue({
+      Merfolk_DDT: {
+        code: "DDT",
+        name: "Merfolk",
+        type: "Duel Deck",
+        coveragePct: 100,
+        mainBoard: [{ name: "Cold-Eyed Selkie", count: 1 }, { name: "Island", count: 59 }],
+      },
+    });
+    vi.mocked(evaluateDeckCompatibilityBatch).mockImplementation(async (decks, options) => {
+      const result: DeckCompatibilityResult = {
+        standard: { compatible: false, reasons: [] },
+        commander: { compatible: false, reasons: [] },
+        bo3_ready: false,
+        unknown_cards: [],
+        selected_format_compatible: true,
+        selected_format_reasons: [],
+        color_identity: ["U", "G"],
+        color_distribution: [],
+      };
+      for (const { name } of decks) options?.onResult?.(name, result);
+      return Object.fromEntries(decks.map(({ name }) => [name, result]));
+    });
+    render(<MyDecks mode="select" selectedFormat="Freeform" activeDeckName={null} onSelectDeck={vi.fn()} />);
+
+    expect(await screen.findByText("Merfolk (DDT)")).toBeInTheDocument();
+    expect(await screen.findByAltText("G")).toBeInTheDocument();
+    expect(screen.getByAltText("U")).toBeInTheDocument();
+  });
+
+  it("reads a saved copy of a Duel Deck from the library, not from the published list", async () => {
+    vi.mocked(loadPreconDeckMap).mockResolvedValue({
+      Elves_DD1: {
+        code: "DD1",
+        name: "Elves",
+        type: "Duel Deck",
+        coveragePct: 100,
+        mainBoard: [{ name: "Forest", count: 60 }],
+      },
+    });
+    vi.mocked(evaluateDeckCompatibilityBatch).mockResolvedValue({});
+    saveDeck("Elves (DD1)", { main: [{ name: "Island", count: 60 }], sideboard: [] });
+    render(<MyDecks mode="select" selectedFormat="Freeform" activeDeckName={null} onSelectDeck={vi.fn()} />);
+
+    await waitFor(() => expect(vi.mocked(evaluateDeckCompatibilityBatch).mock.calls.flatMap(([batch]) => batch))
+      .toContainEqual({
+        name: "Elves (DD1)",
+        deck: expect.objectContaining({ main: [expect.objectContaining({ name: "Island", count: 60 })] }),
+      }));
+    expect(screen.getAllByText("Elves (DD1)")).toHaveLength(1);
+  });
+
+  it("lists a deck its caller saved and selected while the format stayed the same", async () => {
+    vi.mocked(loadPreconDeckMap).mockResolvedValue({});
+    vi.mocked(evaluateDeckCompatibilityBatch).mockResolvedValue({});
+    const renderDecks = (activeDeckName: string | null) => (
+      <MyDecks
+        mode="select"
+        selectedFormat="Freeform"
+        activeDeckName={activeDeckName}
+        onSelectDeck={vi.fn()}
+        onEditDeck={vi.fn()}
+      />
+    );
+    saveDeck("Already Here", { main: [{ name: "Island", count: 60 }], sideboard: [] });
+    const { rerender } = render(renderDecks(null));
+    expect(await screen.findByText("Already Here")).toBeInTheDocument();
+
+    saveDeck("Saved By Caller", { main: [{ name: "Forest", count: 60 }], sideboard: [] });
+    rerender(renderDecks("Saved By Caller"));
+
+    expect(await screen.findByRole("button", { name: /Edit Saved By Caller/ })).toBeInTheDocument();
   });
 
   it("selecting a precon refused by a busy library shows the busy toast and does not select the deck", async () => {
@@ -2342,7 +2442,7 @@ describe("MyDecks", () => {
     beforeEach(async () => {
       installFifoWebLocks();
       await resetSavedDeckLibraryForTests();
-      vi.mocked(useDecks).mockReturnValue({ decks: catalogDecks, status: "success" as const });
+      vi.mocked(useDecks).mockReturnValue({ decks: catalogDecks, status: "success", missing: null });
       // A different deck from a different catalog: it keeps MyDecks' own legal-precon
       // listing (and hence the "Preconstructed" CTA) non-empty without also
       // rendering "Aggro Deck" outside the modal under test.
@@ -2351,7 +2451,7 @@ describe("MyDecks", () => {
     });
     afterEach(() => {
       uninstallWebLocks();
-      vi.mocked(useDecks).mockReturnValue({ decks: null, status: "loading" as const });
+      vi.mocked(useDecks).mockReturnValue({ decks: null, status: "loading", missing: "loading" });
     });
 
     it("a precon imported after its modal was dismissed is listed but not selected", async () => {

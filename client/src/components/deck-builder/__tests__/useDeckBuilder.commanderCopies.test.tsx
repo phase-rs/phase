@@ -64,7 +64,8 @@ vi.mock("../../../hooks/useBracketEstimate", () => ({
   useBracketEstimate: () => ({ estimate: null, unsupported: true }),
 }));
 
-vi.mock("../../../hooks/useDecks", () => ({
+vi.mock("../../../hooks/useDecks", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../hooks/useDecks")>(),
   loadPreconDeckMap: vi.fn(async () => ({})),
 }));
 
