@@ -28855,18 +28855,12 @@ fn can_cast_prepared_now(
         }
         // CR 118.9d: the spell's own additional cost (Arbiter of Woe's sacrifice) is paid
         // beside emerge's.
-        let additional = match obj.additional_cost.as_ref() {
-            Some(AdditionalCost::Required(AbilityCost::Waterbend { .. })) => return true,
-            Some(AdditionalCost::Required(cost)) => std::slice::from_ref(cost),
-            Some(AdditionalCost::Choice(costs)) => costs.as_slice(),
-            _ => return true,
-        };
         return casting_costs::additional_cost_offerable_beside_emerge(
             state,
             player,
             &prepared_declaration_pending(prepared, player),
             &emerge_cost.sacrifice_filter,
-            additional,
+            obj.additional_cost.as_ref(),
         );
     }
 

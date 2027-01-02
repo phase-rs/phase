@@ -687,7 +687,39 @@ impl OptInMethod {
             CastingVariant::Freerunning => Some(Self::Freerunning),
             CastingVariant::Prowl => Some(Self::Prowl),
             CastingVariant::Spectacle => Some(Self::Spectacle),
-            _ => None,
+            CastingVariant::Normal
+            | CastingVariant::Adventure
+            | CastingVariant::Omen
+            | CastingVariant::Escape
+            | CastingVariant::Retrace
+            | CastingVariant::Harmonize
+            | CastingVariant::Mayhem
+            | CastingVariant::Flashback
+            | CastingVariant::Aftermath
+            | CastingVariant::Disturb
+            | CastingVariant::GraveyardPermission { .. }
+            | CastingVariant::HandPermission { .. }
+            | CastingVariant::ExilePermission { .. }
+            | CastingVariant::Sneak { .. }
+            | CastingVariant::Miracle
+            | CastingVariant::Madness
+            | CastingVariant::Dash
+            | CastingVariant::Suspend
+            | CastingVariant::Plot
+            | CastingVariant::Foretell
+            | CastingVariant::Warp
+            | CastingVariant::Overload
+            | CastingVariant::Bestow
+            | CastingVariant::Awaken
+            | CastingVariant::Cleave
+            | CastingVariant::MoreThanMeetsTheEye
+            | CastingVariant::Impending
+            | CastingVariant::Prototype
+            | CastingVariant::Mutate
+            | CastingVariant::JumpStart
+            | CastingVariant::Surge
+            | CastingVariant::FaceDown
+            | CastingVariant::Fuse => None,
         }
     }
 
@@ -727,7 +759,7 @@ pub(crate) fn cast_elects_among_instances(
     let offered = |method: OptInMethod| match zone {
         Zone::Hand => method != OptInMethod::WebSlinging,
         Zone::Graveyard => method == OptInMethod::Blitz,
-        _ => false,
+        Zone::Library | Zone::Battlefield | Zone::Stack | Zone::Exile | Zone::Command => false,
     };
     let instances = cast_time_keyword_instances(state, caster, object_id, |keyword| {
         OptInMethod::of_keyword(keyword).is_some_and(offered)

@@ -21704,16 +21704,27 @@ pub(super) fn can_pay_emerge_cost(
     })
 }
 
-/// CR 118.9d + CR 601.2h: whether one of `branches`, the spell's own additional cost, can
-/// be declared beside the sacrifice of an emerge cast. Each permanent that could be
-/// sacrificed is tried with the reduction it gives (CR 702.119a), and can't pay for both.
+/// CR 118.9d + CR 601.2h: whether the spell's own additional cost can be declared beside
+/// the sacrifice of an emerge cast. Each permanent that could be sacrificed is tried with
+/// the reduction it gives (CR 702.119a), and can't pay for both. A cost the player may
+/// decline stops no cast, and waterbend is mana, settled by the spell's payment step.
 pub(super) fn additional_cost_offerable_beside_emerge(
     state: &GameState,
     player: PlayerId,
     pending: &PendingCast,
     sacrifice_filter: &TargetFilter,
-    branches: &[AbilityCost],
+    additional: Option<&AdditionalCost>,
 ) -> bool {
+    let branches = match additional {
+        None
+        | Some(
+            AdditionalCost::Optional { .. }
+            | AdditionalCost::Kicker { .. }
+            | AdditionalCost::Required(AbilityCost::Waterbend { .. }),
+        ) => return true,
+        Some(AdditionalCost::Required(cost)) => std::slice::from_ref(cost),
+        Some(AdditionalCost::Choice(costs)) => costs.as_slice(),
+    };
     super::casting::find_eligible_sacrifice_targets(
         state,
         player,
