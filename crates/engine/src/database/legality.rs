@@ -141,6 +141,13 @@ impl LegalityStatus {
     pub fn is_legal(self) -> bool {
         matches!(self, Self::Legal)
     }
+
+    /// CR 100.6: cards a format's tournament rules mark `Restricted` are
+    /// playable at one copy, so deck-builder *search* admits them alongside
+    /// `Legal` cards. Deck validation still enforces the one-copy ceiling.
+    pub fn is_search_legal(self) -> bool {
+        matches!(self, Self::Legal | Self::Restricted)
+    }
 }
 
 pub fn normalize_legalities(raw: &HashMap<String, String>) -> CardLegalities {

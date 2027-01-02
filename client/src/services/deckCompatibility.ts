@@ -72,6 +72,27 @@ export interface DeckCompatibilityResult {
    * pre-game choice (The Prismatic Piper, Clara Oswald). Empty for a deck with no commander.
    */
   commander_color_identity?: ManaColor[];
+  /**
+   * CR 903.4b: whether a listed commander has a pre-game color choice the
+   * starting deck fixes no color for yet. Legal search treats this as
+   * unfiltered instead of colorless-only; the validator stays authoritative.
+   * Absent from older engines (treated as false).
+   */
+  commander_has_open_color_choice?: boolean;
+  /**
+   * CR 903.4b + CR 903.5c: how many pre-game colors Legal search may spend
+   * beyond `commander_color_identity`. Absent from older engines (treated as 0,
+   * unless the open-choice flag says otherwise).
+   */
+  commander_search_wildcards?: number;
+  /**
+   * Whether any listed commander has a pre-game color choice at all, open or
+   * already fixed by the starting deck. Unlike `commander_search_wildcards`,
+   * this stays true for a spent choice, so search treats the reported
+   * identity as deck-dependent and never reuses it after the deck changes.
+   * Absent from older engines (falls back to the open/wildcards heuristic).
+   */
+  commander_has_pregame_color_choice?: boolean;
   /** Engine-authored main-deck color distribution in canonical WUBRG order. */
   color_distribution: DeckColorDistributionEntry[];
   /** Engine coverage summary — how many unique cards are fully supported. */

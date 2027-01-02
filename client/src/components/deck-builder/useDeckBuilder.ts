@@ -39,7 +39,7 @@ import type { CardSearchFilters } from "./CardSearch";
 import { hasSearchCriteria } from "./searchFilters";
 import type { GroupMode } from "./deckGrouping";
 import type { DeckSizeRule, GameFormat } from "../../adapter/types";
-import { DECK_CONSTRUCTION_FORMATS, formatMetadata } from "../../data/formatRegistry";
+import { DECK_CONSTRUCTION_FORMATS, formatFiltersSearchByCommanderIdentity, formatMetadata } from "../../data/formatRegistry";
 import {
   BRACKET_TIER_BY_NUMERIC,
   UNDECLARED_COMBO,
@@ -152,6 +152,11 @@ export function useDeckBuilder({
     });
   }, [publishEditor]);
   const [searchResults, setSearchResults] = useState<ScryfallCard[]>([]);
+  // The scope key stamped on the rendered batch (see CardSearch onResults).
+  // DeckBuilder passes it back to the tiles so each tile reports the scope
+  // its batch was fetched under — not the live scope, which may already have
+  // moved on while the tile is still visible.
+  const [searchResultsScope, setSearchResultsScope] = useState<string | undefined>(undefined);
   const [deckName, setDeckName] = useState("");
   const [sleeve, setSleeve] = useState<DeckSleeveRecord>();
   const pendingSleeve = useRef<DeckSleeveRecord | undefined>(undefined);
@@ -228,12 +233,18 @@ export function useDeckBuilder({
     ...commanders,
   ]);
 
+  const commandersKey = useMemo(() => commanders.join("\0"), [commanders]);
   // The latest compatibility result and the request it answers.
   const [compatibilityAnswer, setCompatibilityAnswer] = useState<{
     request: ParsedDeck;
     format: GameFormat;
+    commandersKey: string;
     result: DeckCompatibilityResult;
   } | null>(null);
+  // Set once a compatibility request for the current deck has failed its
+  // final retry. Cleared when a new request starts or an answer resolves, so
+  // a stale failure never outlives the deck it belongs to.
+  const [compatibilityFailed, setCompatibilityFailed] = useState(false);
   const compatibility = compatibilityAnswer?.result ?? null;
   const [commanderEligibleNames, setCommanderEligibleNames] = useState<Set<string>>(new Set());
   const [signatureSpellCandidates, setSignatureSpellCandidates] = useState<string[] | null>(null);
@@ -296,15 +307,34 @@ export function useDeckBuilder({
       return;
     }
     let cancelled = false;
-    const timer = setTimeout(() => {
+    let attempts = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    setCompatibilityFailed(false);
+    const run = () => {
+      attempts += 1;
       evaluateDeckCompatibility(currentDeck, { selectedFormat: format }).then((result) => {
-        if (!cancelled) setCompatibilityAnswer({ request: currentDeck, format, result });
+        if (cancelled) return;
+        setCompatibilityAnswer({ request: currentDeck, format, commandersKey, result });
+        setCompatibilityFailed(false);
       }).catch(() => {
-        // WASM may not be loaded yet; silently ignore
+        if (cancelled) return;
+        // A rejected evaluation (e.g. card data still loading) must not leave
+        // Legal search unrestricted: retry boundedly so a transient failure
+        // still resolves the commander color restriction, then surface a
+        // distinct failed state instead of retrying forever. CardSearch
+        // withholds color-filtered results while pending and when failed.
+        if (attempts < 3) {
+          retryTimer = setTimeout(() => {
+            if (!cancelled) run();
+          }, 1500);
+        } else {
+          setCompatibilityFailed(true);
+        }
       });
-    }, 300);
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [currentDeck, format]);
+    };
+    const timer = setTimeout(run, 300);
+    return () => { cancelled = true; clearTimeout(timer); if (retryTimer) clearTimeout(retryTimer); };
+  }, [currentDeck, format, commandersKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -432,22 +462,14 @@ export function useDeckBuilder({
     });
   }, []);
 
-  const handleSearchResults = useCallback(
-    (cards: ScryfallCard[], total: number) => {
-      // Results render in the main canvas (the "deck" surface). On phone, make
-      // sure that surface is foregrounded so a search run from the Info tab or
-      // the filter sheet is visible.
-      if (!initialDeckName || total > 0 || hasSearchCriteria(searchFilters)) {
-        setActiveSurface("deck");
-      }
-      setSearchResults(cards);
-      cacheCards(cards);
-    },
-    [cacheCards, initialDeckName, searchFilters],
-  );
-
+  // True while a scheduled search has not yet reported its batch: covers the
+  // debounce window and the in-flight query, including same-scope follow-ups
+  // whose stamp already matches the live key (a text edit under a settled
+  // scope). Cleared by every result batch, including withholds and clears.
+  const [searchRequestPending, setSearchRequestPending] = useState(false);
   const handleSearchTrigger = useCallback(() => {
     setActiveSurface("deck");
+    setSearchRequestPending(true);
   }, []);
 
   const handleAddCard = useCallback((card: ScryfallCard) => {
@@ -1122,10 +1144,89 @@ export function useDeckBuilder({
   // CR 903.4b: the commanders' identity is shown only for the request it answers, so an edit
   // never shows the previous deck's identity beside the new commanders. It stays empty while
   // the current request is pending, and after it fails.
-  const commanderColorIdentity = compatibilityAnswer?.request === currentDeck
-    && compatibilityAnswer.format === format
+  const commanderColorIdentityReady = compatibilityAnswer?.request === currentDeck
+    && compatibilityAnswer.format === format;
+  const commanderColorIdentity = commanderColorIdentityReady
     ? compatibilityAnswer.result.commander_color_identity ?? []
     : [];
+  // Retain the search filter identity across main-deck edits while the format
+  // and commanders match, so editing a card never flashes unfiltered off-color
+  // results during evaluateDeckCompatibility's debounce. Still refreshes as
+  // soon as the new answer resolves (e.g. for CR 903.4b pre-game color choices).
+  const commanderAnswerMatches =
+    compatibilityAnswer?.format === format
+    && compatibilityAnswer.commandersKey === commandersKey;
+  const resolvedSearchIdentity = commanderAnswerMatches
+    ? compatibilityAnswer.result.commander_color_identity ?? []
+    : undefined;
+  // CR 903.4b: the engine reports the fixed identity plus how many pre-game
+  // colors search may still spend beyond it (`commander_search_wildcards`), so
+  // Legal never conflates a fixed colorless identity (Karn: no wildcards) with
+  // an open choice (Piper: one wildcard). The validator stays authoritative;
+  // the filter tightens once the deck fixes a color. Older engines omit the
+  // wildcards: an open choice from one still searches unfiltered.
+  const openColorChoice = commanderAnswerMatches
+    ? (compatibilityAnswer.result.commander_has_open_color_choice ?? false)
+    : false;
+  const reportedWildcards = commanderAnswerMatches
+    ? compatibilityAnswer.result.commander_search_wildcards
+    : undefined;
+  const legacyOpenUnfiltered = reportedWildcards === undefined && openColorChoice;
+  // Only a current compatibility answer may drive a deck-dependent scope.
+  // Any pre-game color choice — open OR already fixed by the starting deck —
+  // makes the reported identity deck-dependent (the engine computes the fixed
+  // colors and the remaining allowance from the starting deck, CR 903.4b), so
+  // the old answer goes stale as soon as the deck changes, even though the
+  // commanders and format still match. Treat the scope as pending until the
+  // new answer resolves, so the grid cannot keep driving off the previous
+  // scope (e.g. a spent green Piper choice reused after loading a Mountains
+  // list). Identities fixed by the commanders alone (no choice at all, e.g.
+  // Karn) are unaffected by main-deck edits, so retaining them still avoids
+  // a loading flash on every card add. Older engines omit the flag: an open
+  // choice from one still searches unfiltered, and anything else retains as
+  // before.
+  const hasPregameChoice = commanderAnswerMatches
+    ? (compatibilityAnswer.result.commander_has_pregame_color_choice
+      ?? (openColorChoice || (reportedWildcards ?? 0) > 0))
+    : false;
+  const answerIsCurrentRequest = compatibilityAnswer?.request === currentDeck
+    && compatibilityAnswer.format === format;
+  const staleChoiceScope = hasPregameChoice && !answerIsCurrentRequest;
+  const searchCommanderColorIdentity = staleChoiceScope || legacyOpenUnfiltered
+    ? undefined
+    : resolvedSearchIdentity;
+  const searchWildcards = staleChoiceScope || legacyOpenUnfiltered
+    ? undefined
+    : (reportedWildcards ?? 0);
+
+  const handleSearchResults = useCallback(
+    (cards: ScryfallCard[], total: number, scope?: string) => {
+      // Results render in the main canvas (the "deck" surface). On phone, make
+      // sure that surface is foregrounded so a search run from the Info tab or
+      // the filter sheet is visible.
+      if (!initialDeckName || total > 0 || hasSearchCriteria(searchFilters)) {
+        setActiveSurface("deck");
+      }
+      setSearchResults(cards);
+      setSearchResultsScope(scope);
+      setSearchRequestPending(false);
+      cacheCards(cards);
+    },
+    [cacheCards, initialDeckName, searchFilters],
+  );
+  // Pending (no answer yet) and failed (answer rejected after retries) are
+  // distinct outcomes, but neither may read as "unrestricted Legal":
+  // CardSearch shows checking while pending and an error when failed, and
+  // withholds color-filtered results in both states until the identity
+  // resolves. Color-identity filtering applies in Commander-family formats
+  // except Brawl/Historic Brawl (see `formatFiltersSearchByCommanderIdentity`).
+  const usesCommanderIdentity =
+    formatFiltersSearchByCommanderIdentity(format)
+    && commanders.length > 0;
+  const searchColorIdentityPending =
+    usesCommanderIdentity && searchCommanderColorIdentity === undefined && !compatibilityFailed;
+  const searchColorIdentityFailed =
+    usesCommanderIdentity && searchCommanderColorIdentity === undefined && compatibilityFailed;
 
   const cardCounts = countDeckEntriesByName(deck.main);
   for (const commander of commanders) {
@@ -1152,6 +1253,8 @@ export function useDeckBuilder({
     handleSleeveChange,
     deck,
     searchResults,
+    searchResultsScope,
+    searchRequestPending,
     deckName,
     bracket,
     comboDeclaration,
@@ -1186,6 +1289,11 @@ export function useDeckBuilder({
     cmcValues,
     colorDistribution,
     commanderColorIdentity,
+    commanderColorIdentityReady,
+    searchCommanderColorIdentity,
+    searchWildcards,
+    searchColorIdentityPending,
+    searchColorIdentityFailed,
     cardCounts,
     warnings,
     // Handlers

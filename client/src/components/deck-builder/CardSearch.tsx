@@ -2,10 +2,10 @@ import { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { scryfallLegalityKey, type ScryfallCard } from "../../services/scryfall";
 import { searchCards } from "../../services/engineRuntime";
-import type { GameFormat } from "../../adapter/types";
-import { DECK_CONSTRUCTION_FORMATS } from "../../data/formatRegistry";
+import type { GameFormat, ManaColor } from "../../adapter/types";
+import { DECK_CONSTRUCTION_FORMATS, formatMetadata } from "../../data/formatRegistry";
 import { useSetList } from "../../hooks/useSetList";
-import { hasSearchCriteria } from "./searchFilters";
+import { hasSearchCriteria, normalizeSearchScope } from "./searchFilters";
 import { MenuSelect } from "../ui/MenuSelect";
 
 const DEBOUNCE_MS = 300;
@@ -48,11 +48,53 @@ export interface CardSearchFilters {
 }
 
 interface CardSearchProps {
-  onResults: (cards: ScryfallCard[], total: number) => void;
+  /**
+   * Receives each result batch stamped with the scope key (browse format +
+   * deck format + color identity + wildcards + readiness) that produced it.
+   * The owner feeds the stamp back to the tiles, so a tile from a scope that
+   * is no longer active — e.g. an All-cards batch still exiting while Legal
+   * is already active — reports its old scope and its add is refused.
+   */
+  onResults: (cards: ScryfallCard[], total: number, scope: string) => void;
   onSearchTrigger?: () => void;
   filters: CardSearchFilters;
   onFiltersChange: (filters: CardSearchFilters) => void;
+  /**
+   * F3/F4: the explicit browse-format menu pins its selection (the All toggle
+   * does too; Legal clears the pin via `onLegalize` instead), including the
+   * current deck format. Every other filter edit follows. Falls back to
+   * `onFiltersChange` when the owner does not split the two paths.
+   */
+  onBrowseFormatChange?: (filters: CardSearchFilters) => void;
   onReset: () => void;
+  /** Legal follows the active deck: clears the pinned browseFormat param. */
+  onLegalize?: () => void;
+  /** Active deck format; used when toggling back from "All cards" to deck-legal. */
+  deckFormat?: GameFormat;
+  /**
+   * Allowed commander color identity when searching in the deck's commander-family
+   * format. Undefined when unfiltered (non-commander format, no commander selected,
+   * or compatibility check still pending).
+   */
+  legalColorIdentity?: ManaColor[];
+  /**
+   * CR 903.4b: pre-game colors search may spend beyond `legalColorIdentity`.
+   * Undefined (legacy: no answer yet, or stale after a main-deck edit) means
+   * the scope is unresolved — Legal withholds results while pending/failed.
+   */
+  legalColorIdentityWildcards?: number;
+  /**
+   * True while commander color identity is still resolving with commanders
+   * set. Legal search withholds results until it resolves instead of
+   * searching unrestricted.
+   */
+  legalColorIdentityPending?: boolean;
+  /**
+   * True after the commander color-identity check failed its retries with
+   * commanders set. Legal search withholds results and reports an error
+   * instead of searching unrestricted.
+   */
+  legalColorIdentityFailed?: boolean;
 }
 
 export function CardSearch({
@@ -60,7 +102,14 @@ export function CardSearch({
   onSearchTrigger,
   filters,
   onFiltersChange,
+  onBrowseFormatChange,
   onReset,
+  onLegalize,
+  deckFormat,
+  legalColorIdentity,
+  legalColorIdentityWildcards,
+  legalColorIdentityPending,
+  legalColorIdentityFailed,
 }: CardSearchProps) {
   const { t } = useTranslation("deck-builder");
   const browserFormats = useMemo<{ value: BrowserLegalityFilter; label: string }[]>(
@@ -105,6 +154,33 @@ export function CardSearch({
   const abortRef = useRef<AbortController | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const deckHasLegalityFilter = Boolean(
+    deckFormat
+      && (scryfallLegalityKey(deckFormat) || formatMetadata(deckFormat)?.default_config.uses_commander),
+  );
+  // One normalization supplies the engine query inputs, the batch stamp,
+  // and the invalidation key (shared with DeckBuilder's add-guard live key),
+  // so the three cannot diverge on the Legal-mode gate, the readiness
+  // mapping, or the identity/wildcard gating.
+  const searchScope = normalizeSearchScope({
+    browseFormat: filters.browseFormat,
+    deckFormat,
+    colorIdentity: legalColorIdentity,
+    wildcards: legalColorIdentityWildcards,
+    pending: Boolean(legalColorIdentityPending),
+    failed: Boolean(legalColorIdentityFailed),
+  });
+  const colorIdentityKey = searchScope.identity?.join(",");
+  const stableColorIdentity = useMemo(
+    () => (colorIdentityKey === undefined ? undefined : (colorIdentityKey ? (colorIdentityKey.split(",") as ManaColor[]) : [])),
+    [colorIdentityKey],
+  );
+  // Destructured so the scheduling effect below can depend on the primitive
+  // scope outputs (key + readiness + wildcards) instead of the per-render
+  // normalization object — the effect must refire on scope changes, not on
+  // every render.
+  const { readiness: scopeReadiness, wildcards: scopeWildcards } = searchScope;
+
   const doSearch = useCallback(
     async (
       searchText: string,
@@ -113,6 +189,12 @@ export function CardSearch({
       cmc: number | undefined,
       sets: string[],
       browseFormat: BrowserLegalityFilter,
+      colorIdentityWithin: ManaColor[] | undefined,
+      colorIdentityWildcards: number | undefined,
+      // The scope key computed by the scheduling effect. Passed through (not
+      // recomputed here) so batch creation uses the exact same definition as
+      // invalidation: one scope string flows from schedule to stamp.
+      batchScope: string,
     ) => {
       abortRef.current?.abort();
 
@@ -126,7 +208,7 @@ export function CardSearch({
       };
 
       if (!hasSearchCriteria(nextFilters)) {
-        onResults([], 0);
+        onResults([], 0, batchScope);
         setResultCount(null);
         setLoading(false);
         setError(null);
@@ -148,16 +230,18 @@ export function CardSearch({
           type: type || undefined,
           cmcMax: cmc,
           sets,
+          colorIdentityWithin,
+          colorIdentityWildcards,
           legalFormat: browseFormat === "all" ? undefined : scryfallLegalityKey(browseFormat),
         });
         if (!controller.signal.aborted) {
-          onResults(cards, total);
+          onResults(cards, total, batchScope);
           setResultCount(total);
         }
       } catch (err) {
         if (!controller.signal.aborted) {
           setError(err instanceof Error ? err.message : t("search.searchFailed"));
-          onResults([], 0);
+          onResults([], 0, batchScope);
           setResultCount(null);
         }
       } finally {
@@ -170,10 +254,20 @@ export function CardSearch({
   );
 
   const scheduleSearch = useCallback(
-    (nextFilters: CardSearchFilters) => {
+    (
+      nextFilters: CardSearchFilters,
+      batchScope: string,
+      colorIdentityWithin: ManaColor[] | undefined,
+      colorIdentityWildcards: number | undefined,
+    ) => {
       if (hasSearchCriteria(nextFilters)) {
         onSearchTrigger?.();
       }
+      // Invalidate superseded work at schedule time, not dispatch time: the
+      // previous query stays live through the debounce otherwise, and a
+      // completion in that window would clear the pending flag (and show its
+      // count) while the replacement is still outstanding.
+      abortRef.current?.abort();
       if (timerRef.current) clearTimeout(timerRef.current);
       timerRef.current = setTimeout(
         () => doSearch(
@@ -183,6 +277,9 @@ export function CardSearch({
           nextFilters.cmcMax,
           nextFilters.sets,
           nextFilters.browseFormat,
+          colorIdentityWithin,
+          colorIdentityWildcards,
+          batchScope,
         ),
         DEBOUNCE_MS,
       );
@@ -197,9 +294,47 @@ export function CardSearch({
     };
   }, []);
 
+  // The search scope, via the shared normalization: browse format plus the
+  // deck format it ran under plus the identity filter plus readiness. When
+  // it changes, the old results belong to the previous scope and must stop
+  // being actionable at once — the debounce must not leave them addable
+  // from the new scope. Readiness is part of the key: a ready search with no
+  // commander and a pending search with a stale Piper answer can otherwise
+  // share every other segment.
+  const scopeKey = searchScope.scopeKey;
+  const prevScopeKeyRef = useRef(scopeKey);
+
   useEffect(() => {
-    scheduleSearch(filters);
-  }, [filters, scheduleSearch]);
+    if (scopeReadiness === "pending" || scopeReadiness === "failed") {
+      // Commander identity unresolved (pending) or rejected after retries
+      // (failed): withhold results instead of searching unrestricted. The
+      // loading indicator surfaces checking; the error surfaces failure.
+      abortRef.current?.abort();
+      if (timerRef.current) clearTimeout(timerRef.current);
+      onResults([], 0, scopeKey);
+      setResultCount(null);
+      setError(scopeReadiness === "failed" ? t("search.searchFailed") : null);
+      setLoading(scopeReadiness !== "failed");
+      prevScopeKeyRef.current = scopeKey;
+      return;
+    }
+    if (prevScopeKeyRef.current !== scopeKey && hasSearchCriteria(filters)) {
+      // Scope changed: drop the previous scope's results immediately so a
+      // stale card (e.g. off-color under a previous All-cards search) can
+      // never be added from Legal while the fresh search is debounced. The
+      // cleared results keep the previous scope's stamp, so the stored stamp
+      // disagrees with the live key until the fresh batch lands — the grid
+      // tiles (none, while empty) and the results header both read the gap
+      // as "search in progress" rather than "empty answer".
+      abortRef.current?.abort();
+      if (timerRef.current) clearTimeout(timerRef.current);
+      onResults([], 0, prevScopeKeyRef.current);
+      setResultCount(null);
+      setError(null);
+    }
+    prevScopeKeyRef.current = scopeKey;
+    scheduleSearch(filters, scopeKey, stableColorIdentity, scopeWildcards);
+  }, [filters, deckFormat, stableColorIdentity, scopeReadiness, scopeWildcards, scheduleSearch, onResults, scopeKey, t]);
 
   const handleTextChange = (value: string) => {
     onFiltersChange({
@@ -234,7 +369,7 @@ export function CardSearch({
   };
 
   const handleBrowseFormatChange = (value: BrowserLegalityFilter) => {
-    onFiltersChange({
+    (onBrowseFormatChange ?? onFiltersChange)({
       ...filters,
       browseFormat: value,
     });
@@ -338,6 +473,42 @@ export function CardSearch({
           className="w-16 rounded-[12px] border border-white/10 bg-black/18 px-2 py-1 text-sm text-white focus:border-white/20 focus:outline-none"
         />
       </div>
+
+      {deckFormat && deckHasLegalityFilter && (
+        <div
+          role="group"
+          aria-label={t("stats.formatLegality")}
+          className="grid grid-cols-2 gap-1 rounded-lg border border-white/8 bg-black/18 p-0.5"
+        >
+          <button
+            type="button"
+            aria-pressed={filters.browseFormat === deckFormat}
+            onClick={() => {
+              if (deckFormat && onLegalize) onLegalize();
+              else if (deckFormat) handleBrowseFormatChange(deckFormat);
+            }}
+            className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+              filters.browseFormat === deckFormat
+                ? "bg-white/14 text-white"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            {t("legality.legal")}
+          </button>
+          <button
+            type="button"
+            aria-pressed={filters.browseFormat === "all"}
+            onClick={() => handleBrowseFormatChange("all")}
+            className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+              filters.browseFormat === "all"
+                ? "bg-white/14 text-white"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            {t("search.browseFormat.all")}
+          </button>
+        </div>
+      )}
 
       <MenuSelect
         ariaLabel={t("search.browseFormatFilter")}

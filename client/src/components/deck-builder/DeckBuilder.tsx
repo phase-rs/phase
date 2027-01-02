@@ -9,13 +9,16 @@ import { CardSearch } from "./CardSearch";
 import type { CardSearchFilters } from "./CardSearch";
 import { hasSearchCriteria } from "./searchFilters";
 import { CardGrid } from "./CardGrid";
+import { isStaleResultScope, normalizeSearchScope } from "./searchFilters";
 import { DeckStack } from "./DeckStack";
 import type { DeckEntry } from "../../services/deckParser";
 import { useCardOracleId, useDeckEntryPrinting, useHasAlternatePrintings, type DeckCardTarget } from "./deckGrouping";
+import type { ScryfallCard } from "../../services/scryfall";
 import { DeckList } from "./DeckList";
 import { ExportDeckControl } from "./ExportDeckControl";
 import { SupplementaryDeckEditor } from "./SupplementaryDeckEditor";
 import { StatsPanel } from "./StatsPanel";
+import { formatFiltersSearchByCommanderIdentity } from "../../data/formatRegistry";
 import type { GameFormat } from "../../adapter/types";
 import { CommanderPanel } from "./CommanderPanel";
 import { DeckBuilderToolbar } from "./DeckBuilderToolbar";
@@ -34,7 +37,16 @@ interface DeckBuilderProps {
   backPath?: string;
   searchFilters: CardSearchFilters;
   onSearchFiltersChange: (filters: CardSearchFilters) => void;
+  /**
+   * F4: explicit browse-format menu selections pin; every other filter edit
+   * follows. Forwarded to both CardSearch mounts as `onBrowseFormatChange`.
+   * Optional for test harnesses that render DeckBuilder directly — they fall
+   * back to `onSearchFiltersChange`; production (DeckBuilderPage) always
+   * splits the two paths.
+   */
+  onBrowseFormatChange?: (filters: CardSearchFilters) => void;
   onResetSearch: () => void;
+  onLegalize?: () => void;
 }
 
 export function DeckBuilder({
@@ -45,7 +57,9 @@ export function DeckBuilder({
   backPath = "/",
   searchFilters,
   onSearchFiltersChange,
+  onBrowseFormatChange,
   onResetSearch,
+  onLegalize,
 }: DeckBuilderProps) {
   const {
     sleeve,
@@ -53,6 +67,7 @@ export function DeckBuilder({
     handleSleeveChange,
     deck,
     searchResults,
+    searchResultsScope,
     deckName,
     bracket,
     comboDeclaration,
@@ -86,8 +101,13 @@ export function DeckBuilder({
     cmcValues,
     colorDistribution,
     commanderColorIdentity,
+    searchCommanderColorIdentity,
+    searchWildcards,
+    searchColorIdentityPending,
+    searchColorIdentityFailed,
     cardCounts,
     warnings,
+    searchRequestPending,
     handleListContextMenu,
     handleListChooseArt,
     handleListClearOverride,
@@ -348,6 +368,54 @@ export function DeckBuilder({
   const mainVisible = activeSurface === "deck" ? "flex" : "hidden md:flex";
   const infoVisible = activeSurface === "info" ? "flex" : "hidden md:flex";
 
+  // Commander-family formats filter Legal search by the commanders' color
+  // identity (engine-computed). Brawl/Historic Brawl, Oathbreaker, and Tiny
+  // Leaders hold a command-zone card too, but stay unfiltered by identity
+  // (see `formatFiltersSearchByCommanderIdentity`).
+  const usesCommanderIdentity =
+    formatFiltersSearchByCommanderIdentity(format) && commanders.length > 0;
+  const legalColorIdentity = usesCommanderIdentity
+    ? searchCommanderColorIdentity
+    : undefined;
+  const legalWildcards = usesCommanderIdentity
+    ? searchWildcards
+    : undefined;
+  // F2: the add action is scoped — a tile rendered under a previous scope must
+  // not add once the scope changes, including while its exit animation still
+  // shows it after the result array cleared. Tiles report the scope their
+  // batch was fetched under (the stored stamp, not the live key: the live
+  // scope may already have moved on while the tile is still visible, e.g.
+  // the one committed render between a filter change and the clear effect,
+  // or the debounce window before the replacement search lands). Anything
+  // that does not match the current scope is stale.
+  // The live scope key, via the same normalization CardSearch uses for the
+  // engine query inputs, the batch stamp, and the invalidation key — one
+  // call supplies all four, so the sites cannot diverge on the Legal-mode
+  // gate, the readiness mapping, or the identity/wildcard gating. The
+  // identity filter and readiness only apply in the deck's own Legal mode,
+  // so other modes stamp empty — but the deck format still differs, so a
+  // pinned format-only batch (e.g. Commander results browsed under an active
+  // Modern deck) never matches a later Legal-mode key for the same browse
+  // format.
+  // Readiness drives both the live key (an exiting tile cannot add while
+  // Legal is pending or failed) and the visible results header below, so the
+  // two cannot disagree about whether the scope is usable.
+  const searchScope = normalizeSearchScope({
+    browseFormat: searchFilters.browseFormat,
+    deckFormat: format,
+    colorIdentity: legalColorIdentity,
+    wildcards: legalWildcards,
+    pending: searchColorIdentityPending,
+    failed: searchColorIdentityFailed,
+  });
+  const searchScopeKey = searchScope.scopeKey;
+  const searchScopeReadiness = searchScope.readiness;
+  const searchScopeRef = useRef(searchScopeKey);
+  searchScopeRef.current = searchScopeKey;
+  const handleGridAddCard = useCallback((card: ScryfallCard, scope?: string) => {
+    if (isStaleResultScope(scope, searchScopeRef.current)) return;
+    handleAddCard(card);
+  }, [handleAddCard]);
   const filterPanel = filtersOpen ? (
     <div
       ref={filterPanelRef}
@@ -376,9 +444,41 @@ export function DeckBuilder({
           onSearchTrigger={handleSearchTrigger}
           filters={searchFilters}
           onFiltersChange={onSearchFiltersChange}
+          onBrowseFormatChange={onBrowseFormatChange ?? onSearchFiltersChange}
           onReset={onResetSearch}
+          onLegalize={onLegalize}
+          deckFormat={format}
+          legalColorIdentity={legalColorIdentity}
+          legalColorIdentityWildcards={legalWildcards}
+          legalColorIdentityPending={searchColorIdentityPending}
+          legalColorIdentityFailed={searchColorIdentityFailed}
         />
       </div>
+    </div>
+  ) : null;
+
+  // Keep search ownership mounted while the filter panel is closed so active
+  // results stay aligned with the current legal scope (commander identity +
+  // browse format). Only one CardSearch is mounted at a time: the visible
+  // panel when open, this hidden owner when closed. With no active search the
+  // grid shows the deck, so mount nothing (this also avoids firing searches
+  // — and result callbacks — for an empty filter set).
+  const hiddenSearchOwner = !filtersOpen && searchActive ? (
+    <div className="hidden" aria-hidden="true">
+      <CardSearch
+        onResults={handleSearchResults}
+        onSearchTrigger={handleSearchTrigger}
+        filters={searchFilters}
+        onFiltersChange={onSearchFiltersChange}
+        onBrowseFormatChange={onBrowseFormatChange ?? onSearchFiltersChange}
+        onReset={onResetSearch}
+        onLegalize={onLegalize}
+        deckFormat={format}
+        legalColorIdentity={legalColorIdentity}
+        legalColorIdentityWildcards={legalWildcards}
+        legalColorIdentityPending={searchColorIdentityPending}
+        legalColorIdentityFailed={searchColorIdentityFailed}
+      />
     </div>
   ) : null;
 
@@ -424,6 +524,7 @@ export function DeckBuilder({
           )}
         {/* Desktop inline filter rail (≥820px). */}
         {filtersOpen && !isNarrow && filterPanel}
+        {hiddenSearchOwner}
 
         {/* Main canvas: the deck (idle) or search results (searching). Tab panel
             for the phone tab bar; on md+ it's simply a visible column (the
@@ -461,7 +562,19 @@ export function DeckBuilder({
 
             {searchActive ? (
               <div className="flex items-center gap-2">
-                <span className="text-xs text-slate-400">{t("search.results", { count: searchResults.length })}</span>
+                {searchScopeReadiness === "failed" ? (
+                  <span className="text-xs text-red-400">{t("search.searchFailed")}</span>
+                ) : searchScopeReadiness === "pending" || searchResultsScope !== searchScopeKey || searchRequestPending ? (
+                  // No batch for the live scope has landed yet: either the
+                  // scope change cleared the old results and the fresh query
+                  // is still debounced or in flight, or a same-scope follow-up
+                  // query (e.g. a text edit under a settled scope) has been
+                  // scheduled but not answered. Report search progress, not
+                  // the settled array's zero count.
+                  <span className="text-xs text-slate-400">{t("search.searching")}</span>
+                ) : (
+                  <span className="text-xs text-slate-400">{t("search.results", { count: searchResults.length })}</span>
+                )}
                 <button
                   type="button"
                   onClick={onResetSearch}
@@ -523,10 +636,11 @@ export function DeckBuilder({
               <div className="thin-scrollbar h-full overflow-y-auto pb-16">
                 <CardGrid
                   cards={searchResults}
-                  onAddCard={handleAddCard}
+                  onAddCard={handleGridAddCard}
                   onCardHover={onCardHover}
                   cardCounts={cardCounts}
                   legalityFormat={searchFilters.browseFormat}
+                  scopeKey={searchResultsScope ?? searchScopeKey}
                 />
               </div>
             ) : (

@@ -4,6 +4,7 @@ import type {
   FormatConfig,
   GameFormat,
   HordeSeating,
+  ManaColor,
   MatchType,
   SideboardPolicy,
   TokenCharacteristics,
@@ -86,6 +87,10 @@ export interface CardSearchQuery {
   cmcMax?: number;
   /** Set codes; card must have a printing in at least one. */
   sets?: string[];
+  /** Optional allowed color-identity set (subset match); colorless always passes. */
+  colorIdentityWithin?: ManaColor[];
+  /** CR 903.4b: colors a card may need beyond `colorIdentityWithin` (open pre-game choices). */
+  colorIdentityWildcards?: number;
   /** A legality-format key (e.g. `"modern"`); card must be legal in it. */
   legalFormat?: string;
   limit?: number;
@@ -122,6 +127,8 @@ export async function searchCards(
     type_line: query.type ?? "",
     cmc_max: query.cmcMax ?? null,
     sets: query.sets ?? [],
+    color_identity_within: query.colorIdentityWithin ?? null,
+    color_identity_wildcards: query.colorIdentityWildcards ?? null,
     legal_format: query.legalFormat ?? null,
     limit: query.limit ?? null,
   })) as EngineCardSearchResults;
