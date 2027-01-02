@@ -1,8 +1,8 @@
 //! CR 115.7 + CR 603.2e + CR 702.21a: a permanent becomes the target of a spell
 //! or ability when an effect changes a target of it to that permanent.
 //!
-//! Card text is the printed card's, under its name. The unnamed creatures
-//! ("Vanilla", "Warded") are fillers.
+//! Card text is the printed card's, under its name, and each spell is cast when
+//! its printed type allows. The creatures added with `add_vanilla` are fillers.
 
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -11,9 +11,8 @@ use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, ShardChoice, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::{Keyword, WardCost};
-use engine::types::mana::ManaCost;
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 const MURDER: &str = "Destroy target creature.";
@@ -26,8 +25,14 @@ const WILD_RICOCHET: &str =
 const SEEDS_OF_STRENGTH: &str = "Target creature gets +1/+1 until end of turn.\n\
      Target creature gets +1/+1 until end of turn.\n\
      Target creature gets +1/+1 until end of turn.";
-const FLICKER: &str =
-    "Exile target nontoken permanent, then return it to the battlefield under its owner's control.";
+const FLICKER_OF_FATE: &str = "Exile target creature or enchantment, then return it to the \
+     battlefield under its owner's control.";
+const TOLARIAN_TERROR: &str = "This spell costs {1} less to cast for each instant and sorcery \
+     card in your graveyard.\nWard {2}";
+const CHIMERA: &str = "Whenever an opponent casts a spell, you may exchange control of this \
+     creature and that spell. If you do, you may choose new targets for the spell.";
+const SANCTUARY: &str = "Whenever a creature you control becomes the target of a spell or \
+     ability an opponent controls, you may draw a card.";
 const BOLT_BEND: &str =
     "This spell costs {3} less to cast if you control a creature with power 4 or greater.\n\
      Change the target of target spell or ability with a single target.";
@@ -113,10 +118,10 @@ fn activate_on(runner: &mut GameRunner, source: ObjectId, target: ObjectId) {
     }
 }
 
-fn warded(scenario: &mut GameScenario) -> ObjectId {
+fn tolarian_terror(scenario: &mut GameScenario, controller: PlayerId) -> ObjectId {
     scenario
-        .add_creature(P1, "Warded", 2, 2)
-        .with_keyword(Keyword::Ward(WardCost::Mana(ManaCost::generic(2))))
+        .add_creature(controller, "Tolarian Terror", 5, 5)
+        .from_oracle_text_with_keywords(&["Ward"], TOLARIAN_TERROR)
         .id()
 }
 
@@ -131,7 +136,7 @@ fn a_spell_redirected_to_a_warded_creature_triggers_ward() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let vanilla = scenario.add_vanilla(P1, 2, 2);
-    let warded = warded(&mut scenario);
+    let warded = tolarian_terror(&mut scenario, P1);
     let murder = spell(&mut scenario, "Murder", MURDER);
     let deflection = spell(&mut scenario, "Deflection", DEFLECTION);
     let mut runner = scenario.build();
@@ -221,7 +226,7 @@ fn an_ability_redirected_to_a_warded_creature_triggers_ward() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let vanilla = scenario.add_vanilla(P1, 2, 2);
-    let warded = warded(&mut scenario);
+    let warded = tolarian_terror(&mut scenario, P1);
     let pyromancer = scenario
         .add_creature(P0, "Prodigal Pyromancer", 1, 1)
         .from_oracle_text(PYROMANCER)
@@ -255,7 +260,7 @@ fn ward_judges_the_spells_controller_not_who_changed_the_target() {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         let vanilla = scenario.add_vanilla(P1, 2, 2);
-        let warded = warded(&mut scenario);
+        let warded = tolarian_terror(&mut scenario, P1);
         let murder = scenario
             .add_spell_to_hand_from_oracle(caster, "Murder", true, MURDER)
             .id();
@@ -284,33 +289,38 @@ fn ward_judges_the_spells_controller_not_who_changed_the_target() {
 }
 
 /// Wild Ricochet changes the target and then stops to ask about the copy's
-/// targets. Ward on the new target still triggers.
+/// targets. Ward on the new target still triggers, and counters the original.
 #[test]
 fn ward_triggers_when_a_later_prompt_follows_the_change() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let vanilla = scenario.add_vanilla(P1, 2, 2);
-    let warded = warded(&mut scenario);
+    let copys_victim = scenario.add_vanilla(P1, 2, 2);
+    let terror = tolarian_terror(&mut scenario, P1);
     let murder = spell(&mut scenario, "Murder", MURDER);
     let ricochet = spell(&mut scenario, "Wild Ricochet", WILD_RICOCHET);
     let mut runner = scenario.build();
     runner.cast(murder).target_object(vanilla).commit();
     runner.cast(ricochet).target_object(murder).commit();
 
-    let mut copy_prompts = 0;
+    let (mut retarget_prompts, mut copy_prompts) = (0, 0);
+    let mut events = Vec::new();
     for _ in 0..80 {
         let action = match runner.state().waiting_for.clone() {
             WaitingFor::OptionalEffectChoice { .. } => {
                 GameAction::DecideOptionalEffect { accept: true }
             }
-            WaitingFor::RetargetChoice { .. } => GameAction::RetargetSpell {
-                new_targets: vec![Some(TargetRef::Object(warded))],
-            },
-            // The copy is sent back to the vanilla creature.
+            WaitingFor::RetargetChoice { .. } => {
+                retarget_prompts += 1;
+                GameAction::RetargetSpell {
+                    new_targets: vec![Some(TargetRef::Object(terror))],
+                }
+            }
+            // The copy is sent to a creature only it names.
             WaitingFor::CopyRetarget { .. } => {
                 copy_prompts += 1;
                 GameAction::ChooseTarget {
-                    target: Some(TargetRef::Object(vanilla)),
+                    target: Some(TargetRef::Object(copys_victim)),
                 }
             }
             WaitingFor::UnlessPayment { .. } => GameAction::PayUnlessCost { pay: false },
@@ -320,13 +330,21 @@ fn ward_triggers_when_a_later_prompt_follows_the_change() {
             WaitingFor::Priority { .. } => break,
             other => panic!("unexpected prompt: {other:?}"),
         };
-        runner.act(action).expect("drive");
+        events.extend(runner.act(action).expect("drive").events);
     }
 
-    assert_eq!(copy_prompts, 1);
-    assert_eq!(runner.state().objects[&warded].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&vanilla].zone, Zone::Graveyard);
-    assert_eq!(runner.state().objects[&murder].zone, Zone::Graveyard);
+    assert_eq!((retarget_prompts, copy_prompts), (1, 1));
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            GameEvent::SpellCountered { object_id, countered_by, .. }
+                if *object_id == murder && *countered_by == terror
+        )),
+        "ward counters the original"
+    );
+    assert_eq!(runner.state().objects[&terror].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&vanilla].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&copys_victim].zone, Zone::Graveyard);
 }
 
 #[test]
@@ -368,13 +386,13 @@ fn a_returned_creature_becomes_a_target_only_when_chosen_again() {
             .from_oracle_text(ABOMINATION)
             .id();
         let growth = spell(&mut scenario, "Giant Growth", GIANT_GROWTH);
-        let flicker = spell(&mut scenario, "Flicker", FLICKER);
+        let flicker = spell(&mut scenario, "Flicker of Fate", FLICKER_OF_FATE);
         let redirect = spell(&mut scenario, "Redirect", REDIRECT);
         let mut runner = scenario.build();
         let life = runner.life(P0);
         runner.cast(growth).target_object(abomination).commit();
         runner.cast(flicker).target_object(abomination).commit();
-        // Flicker's targeting trigger, then Flicker.
+        // The Abomination's trigger for Flicker of Fate, then Flicker of Fate.
         runner.resolve_top();
         runner.resolve_top();
         assert_eq!(runner.state().objects[&flicker].zone, Zone::Graveyard);
@@ -394,7 +412,7 @@ fn a_departed_sources_ability_can_be_given_a_new_target() {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         let vanilla = scenario.add_vanilla(P1, 2, 2);
-        let warded = warded(&mut scenario);
+        let warded = tolarian_terror(&mut scenario, P1);
         let pyromancer = scenario
             .add_creature(P0, "Prodigal Pyromancer", 1, 1)
             .from_oracle_text(PYROMANCER)
@@ -447,5 +465,85 @@ fn a_departed_sources_ability_can_be_given_a_new_target() {
             0
         );
         assert_eq!(life - runner.life(P1), i32::from(to_player));
+    }
+}
+
+/// Perplexing Chimera gives P1 control of P0's Murder, and P1 moves it to a
+/// Tolarian Terror. Ward and "a spell or ability an opponent controls" ask who
+/// controls Murder now, not who cast it.
+#[test]
+fn ward_judges_an_exchanged_spell_by_its_new_controller() {
+    for (terrors_controller, ward_triggers) in [(P1, false), (P0, true)] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let chimera = scenario
+            .add_creature_from_oracle(P1, "Perplexing Chimera", 3, 3, CHIMERA)
+            .id();
+        let terror = tolarian_terror(&mut scenario, terrors_controller);
+        scenario.add_enchantment_from_oracle(terrors_controller, "Shapers' Sanctuary", SANCTUARY);
+        let murder = spell(&mut scenario, "Murder", MURDER);
+        // Sanctuary draws cards.
+        for player in [P0, P1] {
+            scenario.with_library_top(player, &["Island", "Island", "Island"]);
+        }
+        let mut runner = scenario.build();
+        // Cast by hand: Chimera's and Sanctuary's triggers ask for an order.
+        let card_id = runner.state().objects[&murder].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: murder,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("cast Murder");
+
+        let mut ward_payers = Vec::new();
+        let mut draws_offered_for_terror = 0;
+        let mut retargeted = false;
+        for _ in 0..80 {
+            let action = match runner.state().waiting_for.clone() {
+                WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(chimera)),
+                },
+                WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                    order: (0..triggers.len()).collect(),
+                },
+                WaitingFor::OptionalEffectChoice { .. } => {
+                    // Sanctuary's offer follows the change of target.
+                    draws_offered_for_terror += usize::from(retargeted);
+                    GameAction::DecideOptionalEffect { accept: true }
+                }
+                WaitingFor::RetargetChoice { .. } => {
+                    retargeted = true;
+                    GameAction::RetargetSpell {
+                        new_targets: vec![Some(TargetRef::Object(terror))],
+                    }
+                }
+                WaitingFor::UnlessPayment { player, .. } => {
+                    ward_payers.push(player);
+                    GameAction::PayUnlessCost { pay: false }
+                }
+                WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                    GameAction::PassPriority
+                }
+                WaitingFor::Priority { .. } => break,
+                other => panic!("unexpected prompt: {other:?}"),
+            };
+            runner.act(action).expect("drive");
+        }
+
+        assert!(retargeted, "the exchange offered new targets");
+        assert_eq!(runner.state().objects[&chimera].controller, P0);
+        assert_eq!(runner.state().objects[&murder].zone, Zone::Graveyard);
+        // P1 controls Murder and is the one asked to pay.
+        let (payers, zone, offers) = if ward_triggers {
+            (vec![P1], Zone::Battlefield, 1)
+        } else {
+            (vec![], Zone::Graveyard, 0)
+        };
+        assert_eq!(ward_payers, payers);
+        assert_eq!(runner.state().objects[&terror].zone, zone);
+        assert_eq!(draws_offered_for_terror, offers);
     }
 }
