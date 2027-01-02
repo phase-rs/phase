@@ -5,9 +5,140 @@
   "icon": "G",
   "format": "pioneer",
   "version": 1,
-  "updated": "2026-12-31T00:00:00Z",
+  "updated": "2027-01-02T00:00:00Z",
   "source": "https://www.mtggoldfish.com/metagame/pioneer",
   "decks": [
+    {
+      "name": "Golgari Midrange",
+      "author": "MTGGoldfish",
+      "colors": [
+        "B",
+        "G"
+      ],
+      "tags": [
+        "pioneer"
+      ],
+      "main": [
+        {
+          "count": 4,
+          "name": "Salt Vampire"
+        },
+        {
+          "count": 4,
+          "name": "Blooming Marsh"
+        },
+        {
+          "count": 4,
+          "name": "Llanowar Wastes"
+        },
+        {
+          "count": 1,
+          "name": "Castle Locthwain"
+        },
+        {
+          "count": 4,
+          "name": "Fatal Push"
+        },
+        {
+          "count": 2,
+          "name": "Swamp"
+        },
+        {
+          "count": 1,
+          "name": "Boseiju, Who Endures"
+        },
+        {
+          "count": 1,
+          "name": "Forest"
+        },
+        {
+          "count": 4,
+          "name": "Overgrown Tomb"
+        },
+        {
+          "count": 3,
+          "name": "Professor Dellian Fel"
+        },
+        {
+          "count": 3,
+          "name": "Sheoldred, the Apocalypse"
+        },
+        {
+          "count": 2,
+          "name": "Restless Cottage"
+        },
+        {
+          "count": 4,
+          "name": "Graveyard Trespasser"
+        },
+        {
+          "count": 1,
+          "name": "Takenuma, Abandoned Mire"
+        },
+        {
+          "count": 1,
+          "name": "Culling Ritual"
+        },
+        {
+          "count": 2,
+          "name": "Bitter Triumph"
+        },
+        {
+          "count": 4,
+          "name": "Abrupt Decay"
+        },
+        {
+          "count": 4,
+          "name": "Unholy Annex // Ritual Chamber"
+        },
+        {
+          "count": 4,
+          "name": "Mutavault"
+        },
+        {
+          "count": 4,
+          "name": "Thoughtseize"
+        },
+        {
+          "count": 1,
+          "name": "Urborg, Tomb of Yawgmoth"
+        },
+        {
+          "count": 2,
+          "name": "Duress"
+        }
+      ],
+      "sideboard": [
+        {
+          "count": 3,
+          "name": "Go Blank"
+        },
+        {
+          "count": 2,
+          "name": "Duress"
+        },
+        {
+          "count": 2,
+          "name": "Invoke Despair"
+        },
+        {
+          "count": 2,
+          "name": "Culling Ritual"
+        },
+        {
+          "count": 4,
+          "name": "Strategic Betrayal"
+        },
+        {
+          "count": 1,
+          "name": "Professor Dellian Fel"
+        },
+        {
+          "count": 1,
+          "name": "Ray of Enfeeblement"
+        }
+      ]
+    },
     {
       "name": "Temur Lessons",
       "author": "MTGGoldfish",
@@ -152,137 +283,6 @@
         {
           "count": 1,
           "name": "Spell Snare"
-        }
-      ]
-    },
-    {
-      "name": "Golgari Midrange",
-      "author": "MTGGoldfish",
-      "colors": [
-        "B",
-        "G"
-      ],
-      "tags": [
-        "pioneer"
-      ],
-      "main": [
-        {
-          "count": 4,
-          "name": "Salt Vampire"
-        },
-        {
-          "count": 4,
-          "name": "Blooming Marsh"
-        },
-        {
-          "count": 4,
-          "name": "Llanowar Wastes"
-        },
-        {
-          "count": 1,
-          "name": "Castle Locthwain"
-        },
-        {
-          "count": 4,
-          "name": "Fatal Push"
-        },
-        {
-          "count": 2,
-          "name": "Swamp"
-        },
-        {
-          "count": 1,
-          "name": "Boseiju, Who Endures"
-        },
-        {
-          "count": 1,
-          "name": "Forest"
-        },
-        {
-          "count": 4,
-          "name": "Overgrown Tomb"
-        },
-        {
-          "count": 3,
-          "name": "Professor Dellian Fel"
-        },
-        {
-          "count": 3,
-          "name": "Sheoldred, the Apocalypse"
-        },
-        {
-          "count": 2,
-          "name": "Restless Cottage"
-        },
-        {
-          "count": 4,
-          "name": "Graveyard Trespasser"
-        },
-        {
-          "count": 1,
-          "name": "Takenuma, Abandoned Mire"
-        },
-        {
-          "count": 1,
-          "name": "Culling Ritual"
-        },
-        {
-          "count": 2,
-          "name": "Bitter Triumph"
-        },
-        {
-          "count": 4,
-          "name": "Abrupt Decay"
-        },
-        {
-          "count": 4,
-          "name": "Unholy Annex // Ritual Chamber"
-        },
-        {
-          "count": 4,
-          "name": "Mutavault"
-        },
-        {
-          "count": 4,
-          "name": "Thoughtseize"
-        },
-        {
-          "count": 1,
-          "name": "Urborg, Tomb of Yawgmoth"
-        },
-        {
-          "count": 2,
-          "name": "Duress"
-        }
-      ],
-      "sideboard": [
-        {
-          "count": 3,
-          "name": "Go Blank"
-        },
-        {
-          "count": 2,
-          "name": "Duress"
-        },
-        {
-          "count": 2,
-          "name": "Invoke Despair"
-        },
-        {
-          "count": 2,
-          "name": "Culling Ritual"
-        },
-        {
-          "count": 4,
-          "name": "Strategic Betrayal"
-        },
-        {
-          "count": 1,
-          "name": "Professor Dellian Fel"
-        },
-        {
-          "count": 1,
-          "name": "Ray of Enfeeblement"
         }
       ]
     },
@@ -466,12 +466,8 @@
           "name": "Bitter Triumph"
         },
         {
-          "count": 2,
-          "name": "Yathan Roadwatcher"
-        },
-        {
-          "count": 1,
-          "name": "Boseiju, Who Endures"
+          "count": 4,
+          "name": "Concealed Courtyard"
         },
         {
           "count": 4,
@@ -479,15 +475,7 @@
         },
         {
           "count": 2,
-          "name": "Collective Brutality"
-        },
-        {
-          "count": 1,
-          "name": "The Unicomplex"
-        },
-        {
-          "count": 4,
-          "name": "Temple Garden"
+          "name": "Emptiness"
         },
         {
           "count": 4,
@@ -495,7 +483,7 @@
         },
         {
           "count": 4,
-          "name": "Formidable Speaker"
+          "name": "Temple Garden"
         },
         {
           "count": 4,
@@ -503,11 +491,7 @@
         },
         {
           "count": 1,
-          "name": "Jennifer Walters"
-        },
-        {
-          "count": 1,
-          "name": "Lush Portico"
+          "name": "Plains"
         },
         {
           "count": 1,
@@ -518,59 +502,67 @@
           "name": "Parhelion II"
         },
         {
-          "count": 1,
-          "name": "Shadowy Backstreet"
+          "count": 4,
+          "name": "Multiversal Passage"
         },
         {
           "count": 4,
           "name": "Professor of Symbology"
         },
         {
-          "count": 1,
-          "name": "Plains"
-        },
-        {
-          "count": 2,
-          "name": "Something Worth Saving"
-        },
-        {
           "count": 4,
-          "name": "Multiversal Passage"
-        },
-        {
-          "count": 2,
-          "name": "Emptiness"
-        },
-        {
-          "count": 4,
-          "name": "Concealed Courtyard"
+          "name": "Blooming Marsh"
         },
         {
           "count": 1,
-          "name": "Caves of Koilos"
+          "name": "Collective Brutality"
+        },
+        {
+          "count": 1,
+          "name": "Boseiju, Who Endures"
         },
         {
           "count": 2,
           "name": "Thundering Broodwagon"
         },
         {
+          "count": 2,
+          "name": "Yathan Roadwatcher"
+        },
+        {
+          "count": 1,
+          "name": "Caves of Koilos"
+        },
+        {
           "count": 4,
-          "name": "Blooming Marsh"
+          "name": "Formidable Speaker"
+        },
+        {
+          "count": 1,
+          "name": "Shadowy Backstreet"
+        },
+        {
+          "count": 2,
+          "name": "Something Worth Saving"
+        },
+        {
+          "count": 1,
+          "name": "Jennifer Walters"
+        },
+        {
+          "count": 1,
+          "name": "The Unicomplex"
+        },
+        {
+          "count": 1,
+          "name": "Lush Portico"
+        },
+        {
+          "count": 1,
+          "name": "Raffine's Informant"
         }
       ],
       "sideboard": [
-        {
-          "count": 2,
-          "name": "Duress"
-        },
-        {
-          "count": 2,
-          "name": "Culling Ritual"
-        },
-        {
-          "count": 2,
-          "name": "Abrupt Decay"
-        },
         {
           "count": 1,
           "name": "Enter the Avatar State"
@@ -580,16 +572,24 @@
           "name": "Origin of Metalbending"
         },
         {
-          "count": 1,
-          "name": "Skyclave Apparition"
+          "count": 2,
+          "name": "Abrupt Decay"
         },
         {
           "count": 1,
-          "name": "Surrak, Elusive Hunter"
+          "name": "Vanishing Verse"
         },
         {
           "count": 1,
           "name": "True Ancestry"
+        },
+        {
+          "count": 1,
+          "name": "Culling Ritual"
+        },
+        {
+          "count": 1,
+          "name": "Duress"
         },
         {
           "count": 3,
@@ -597,7 +597,19 @@
         },
         {
           "count": 1,
-          "name": "Vanishing Verse"
+          "name": "Beza, the Bounding Spring"
+        },
+        {
+          "count": 1,
+          "name": "Pest Control"
+        },
+        {
+          "count": 1,
+          "name": "Ral Zarek, Guest Lecturer"
+        },
+        {
+          "count": 1,
+          "name": "Reidane, God of the Worthy"
         }
       ]
     },
@@ -748,122 +760,6 @@
       ]
     },
     {
-      "name": "Jund Sacrifice",
-      "author": "MTGGoldfish",
-      "colors": [
-        "B",
-        "R",
-        "G"
-      ],
-      "tags": [
-        "pioneer"
-      ],
-      "main": [
-        {
-          "count": 4,
-          "name": "Biotech Specialist"
-        },
-        {
-          "count": 2,
-          "name": "Blood Crypt"
-        },
-        {
-          "count": 4,
-          "name": "Blooming Marsh"
-        },
-        {
-          "count": 4,
-          "name": "Overgrown Tomb"
-        },
-        {
-          "count": 4,
-          "name": "Cauldron Familiar"
-        },
-        {
-          "count": 4,
-          "name": "Deadly Dispute"
-        },
-        {
-          "count": 4,
-          "name": "Greedy Freebooter"
-        },
-        {
-          "count": 4,
-          "name": "Lively Dirge"
-        },
-        {
-          "count": 3,
-          "name": "Mayhem Devil"
-        },
-        {
-          "count": 2,
-          "name": "Stomping Ground"
-        },
-        {
-          "count": 4,
-          "name": "Shambling Ghast"
-        },
-        {
-          "count": 4,
-          "name": "Starting Town"
-        },
-        {
-          "count": 2,
-          "name": "Thoughtseize"
-        },
-        {
-          "count": 4,
-          "name": "Blackcleave Cliffs"
-        },
-        {
-          "count": 4,
-          "name": "The Sackville-Bagginses"
-        },
-        {
-          "count": 2,
-          "name": "Swamp"
-        },
-        {
-          "count": 1,
-          "name": "Umbral Collar Zealot"
-        },
-        {
-          "count": 4,
-          "name": "Witch's Oven"
-        }
-      ],
-      "sideboard": [
-        {
-          "count": 1,
-          "name": "Dark Betrayal"
-        },
-        {
-          "count": 2,
-          "name": "Fatal Push"
-        },
-        {
-          "count": 1,
-          "name": "Go for the Throat"
-        },
-        {
-          "count": 3,
-          "name": "Tormod's Crypt"
-        },
-        {
-          "count": 3,
-          "name": "Witherbloom Charm"
-        },
-        {
-          "count": 3,
-          "name": "Ygra, Eater of All"
-        },
-        {
-          "count": 2,
-          "name": "Thoughtseize"
-        }
-      ]
-    },
-    {
       "name": "Mono-Red Prowess",
       "author": "MTGGoldfish",
       "colors": [
@@ -966,6 +862,174 @@
         {
           "count": 1,
           "name": "Screaming Nemesis"
+        }
+      ]
+    },
+    {
+      "name": "Jund Sacrifice",
+      "author": "MTGGoldfish",
+      "colors": [
+        "B",
+        "G",
+        "R"
+      ],
+      "tags": [
+        "pioneer"
+      ],
+      "main": [
+        {
+          "count": 4,
+          "name": "Scavenger's Talent"
+        },
+        {
+          "count": 1,
+          "name": "Obsessive Pursuit"
+        },
+        {
+          "count": 1,
+          "name": "Lively Dirge"
+        },
+        {
+          "count": 2,
+          "name": "Blazemire Verge"
+        },
+        {
+          "count": 4,
+          "name": "Witch's Oven"
+        },
+        {
+          "count": 4,
+          "name": "Cauldron Familiar"
+        },
+        {
+          "count": 1,
+          "name": "Professor Dellian Fel"
+        },
+        {
+          "count": 2,
+          "name": "Overgrown Tomb"
+        },
+        {
+          "count": 4,
+          "name": "Blooming Marsh"
+        },
+        {
+          "count": 2,
+          "name": "Thoughtseize"
+        },
+        {
+          "count": 1,
+          "name": "Sokenzan, Crucible of Defiance"
+        },
+        {
+          "count": 3,
+          "name": "Blackcleave Cliffs"
+        },
+        {
+          "count": 1,
+          "name": "Blackcleave Cliffs"
+        },
+        {
+          "count": 1,
+          "name": "Blood Crypt"
+        },
+        {
+          "count": 1,
+          "name": "Blood Crypt"
+        },
+        {
+          "count": 2,
+          "name": "Mana Confluence"
+        },
+        {
+          "count": 1,
+          "name": "Swamp"
+        },
+        {
+          "count": 1,
+          "name": "Mountain"
+        },
+        {
+          "count": 4,
+          "name": "Deadly Dispute"
+        },
+        {
+          "count": 2,
+          "name": "Fatal Push"
+        },
+        {
+          "count": 1,
+          "name": "Mayhem Devil"
+        },
+        {
+          "count": 4,
+          "name": "Biotech Specialist"
+        },
+        {
+          "count": 2,
+          "name": "Eyetwitch"
+        },
+        {
+          "count": 1,
+          "name": "Copperline Gorge"
+        },
+        {
+          "count": 4,
+          "name": "The Sackville-Bagginses"
+        },
+        {
+          "count": 3,
+          "name": "Gilded Goose"
+        },
+        {
+          "count": 1,
+          "name": "Ygra, Eater of All"
+        },
+        {
+          "count": 2,
+          "name": "Multiversal Passage"
+        }
+      ],
+      "sideboard": [
+        {
+          "count": 2,
+          "name": "Fatal Push"
+        },
+        {
+          "count": 1,
+          "name": "Origin of Metalbending"
+        },
+        {
+          "count": 2,
+          "name": "Unlicensed Hearse"
+        },
+        {
+          "count": 2,
+          "name": "Thoughtseize"
+        },
+        {
+          "count": 2,
+          "name": "Pick Your Poison"
+        },
+        {
+          "count": 1,
+          "name": "Firebending Lesson"
+        },
+        {
+          "count": 1,
+          "name": "Withering Curse"
+        },
+        {
+          "count": 1,
+          "name": "Iroh's Demonstration"
+        },
+        {
+          "count": 1,
+          "name": "Abrade"
+        },
+        {
+          "count": 2,
+          "name": "Leyline of the Void"
         }
       ]
     },
@@ -1117,148 +1181,96 @@
       ]
     },
     {
-      "name": "Simic Scapeshift",
+      "name": "Mono-Red Aggro",
       "author": "MTGGoldfish",
       "colors": [
-        "G"
+        "R"
       ],
       "tags": [
         "pioneer"
       ],
       "main": [
         {
-          "count": 4,
-          "name": "Scapeshift"
+          "count": 1,
+          "name": "Den of the Bugbear"
         },
         {
           "count": 4,
-          "name": "Arboreal Grazer"
+          "name": "Eidolon of the Great Revel"
+        },
+        {
+          "count": 3,
+          "name": "Ramunap Ruins"
         },
         {
           "count": 1,
-          "name": "Arid Archway"
+          "name": "Sokenzan, Crucible of Defiance"
         },
         {
           "count": 2,
-          "name": "Boseiju, Who Endures"
+          "name": "Screaming Nemesis"
+        },
+        {
+          "count": 4,
+          "name": "Monastery Swiftspear"
+        },
+        {
+          "count": 4,
+          "name": "Bonecrusher Giant"
+        },
+        {
+          "count": 3,
+          "name": "Mutavault"
+        },
+        {
+          "count": 16,
+          "name": "Mountain"
+        },
+        {
+          "count": 4,
+          "name": "Burst Lightning"
         },
         {
           "count": 2,
-          "name": "Genesis Device"
+          "name": "Screaming Nemesis"
         },
         {
           "count": 4,
-          "name": "Crumbling Vestige"
-        },
-        {
-          "count": 2,
-          "name": "Echoing Deeps"
+          "name": "Kumano Faces Kakkazan"
         },
         {
           "count": 4,
-          "name": "Something Worth Saving"
+          "name": "Sunspine Lynx"
         },
         {
           "count": 4,
-          "name": "Hedge Maze"
-        },
-        {
-          "count": 1,
-          "name": "Ipnu Rivulet"
+          "name": "Lightning Strike"
         },
         {
           "count": 4,
-          "name": "Lotus Field"
-        },
-        {
-          "count": 4,
-          "name": "Lumra, Bellow of the Woods"
-        },
-        {
-          "count": 1,
-          "name": "Memorial to Folly"
-        },
-        {
-          "count": 2,
-          "name": "Botanical Sanctum"
-        },
-        {
-          "count": 1,
-          "name": "Otawara, Soaring City"
-        },
-        {
-          "count": 4,
-          "name": "Port of Karfell"
-        },
-        {
-          "count": 2,
-          "name": "Forest"
-        },
-        {
-          "count": 4,
-          "name": "Spelunking"
-        },
-        {
-          "count": 4,
-          "name": "Warp Speed"
-        },
-        {
-          "count": 2,
-          "name": "Artificial Anomaly"
-        },
-        {
-          "count": 1,
-          "name": "Temporal Anomaly"
-        },
-        {
-          "count": 2,
-          "name": "Aftermath Analyst"
-        },
-        {
-          "count": 1,
-          "name": "Snow-Covered Forest"
+          "name": "Skewer the Critics"
         }
       ],
       "sideboard": [
         {
-          "count": 1,
-          "name": "Engineered Explosives"
-        },
-        {
-          "count": 2,
-          "name": "Ashiok, Dream Render"
-        },
-        {
-          "count": 1,
-          "name": "Mistrise Village"
+          "count": 4,
+          "name": "Scorching Shot"
         },
         {
           "count": 3,
-          "name": "Mystical Dispute"
+          "name": "Redcap Melee"
         },
         {
-          "count": 1,
-          "name": "Boseiju, Who Endures"
-        },
-        {
-          "count": 2,
-          "name": "Into the Flood Maw"
-        },
-        {
-          "count": 1,
-          "name": "Keen-Eyed Curator"
-        },
-        {
-          "count": 1,
-          "name": "Emrakul, the Promised End"
+          "count": 4,
+          "name": "Magebane Lizard"
         },
         {
           "count": 2,
-          "name": "Stock Up"
+          "name": "Soul-Guide Lantern"
         },
         {
-          "count": 1,
-          "name": "The Wandering Minstrel"
+          "count": 2,
+          "name": "The Legend of Roku"
         }
       ]
     },
