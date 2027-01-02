@@ -26233,11 +26233,6 @@ fn handle_resolution_cast_success(
             // `None` across every re-offer rather than decrementing toward an
             // artificial floor the instruction never stated.
             let casts_left = remaining_casts.map(|left| left.saturating_sub(1));
-            // CR 608.2c: exhaustion closes before projecting any candidate —
-            // the shared offer decision's first arm, even over a hidden batch.
-            if casts_left == Some(0) {
-                return None;
-            }
             // CR 202.3: shrink the shared budget by what was actually spent on
             // mana value (resulting MV after X, copies, etc.).
             let budget_left = remaining_mv_budget.map(|b| b.saturating_sub(resulting_mv));
@@ -26251,28 +26246,29 @@ fn handle_resolution_cast_success(
                 enters_with_modifications.clone(),
                 member_pool.clone(),
             );
-            let candidates = crate::game::effects::free_cast_from_zones::eligible_candidates(
+            // CR 608.2c + CR 406.3: the re-offer consumes the window's single
+            // offer decision, shared with the entry open and the resume
+            // re-offer. Exhaustion closes here before projecting any
+            // candidate, even over a hidden batch; otherwise, over a hidden
+            // batch the window re-opens with zero candidates, since closing
+            // it would disclose that no castable card remains — the
+            // chooser's decline closes it.
+            // CR 607.2a: the re-offer stays confined to THIS resolution's
+            // "exiled this way" batch (Plargg and Nassari) — see the
+            // window's `member_pool` docs; empty means no restriction.
+            let candidates = super::effects::free_cast_from_zones::free_cast_window_offer(
                 state,
-                &zones,
-                // CR 607.2a: the re-offer stays confined to THIS resolution's
-                // "exiled this way" batch (Plargg and Nassari) — see the
-                // window's `member_pool` docs; empty means no restriction.
-                &member_pool,
-                &request,
-            );
-            // CR 406.3: the re-offer honors the entry's private-offer rule — over
-            // a hidden batch the window re-opens with zero candidates, since
-            // closing it would disclose that no castable card remains; the
-            // chooser's decline closes it. Consumes the window's single offer
-            // decision, shared with the entry open and the resume re-offer.
-            if !super::effects::free_cast_from_zones::free_cast_window_should_offer(
-                state,
-                &candidates,
                 &member_pool,
                 casts_left,
-            ) {
-                return None;
-            }
+                || {
+                    crate::game::effects::free_cast_from_zones::eligible_candidates(
+                        state,
+                        &zones,
+                        &member_pool,
+                        &request,
+                    )
+                },
+            )?;
             Some(WaitingFor::CastOffer {
                 player: controller,
                 kind: crate::types::game_state::CastOfferKind::FreeCastWindow {

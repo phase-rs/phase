@@ -14409,27 +14409,22 @@ impl FreeCastWindowResume {
     /// the window re-opens with zero candidates — closing it would disclose
     /// that no castable card remains — and the chooser's decline closes it.
     /// Consumes the window's single offer decision, shared with the entry
-    /// open and the success re-offer; exhaustion closes here too.
+    /// open and the success re-offer; exhaustion closes here too, before
+    /// projecting any candidate.
     fn reoffer(self, state: &GameState) -> Option<WaitingFor> {
-        // CR 608.2c: exhaustion closes before projecting any candidate —
-        // the shared offer decision's first arm, even over a hidden batch.
-        if self.remaining_casts == Some(0) {
-            return None;
-        }
-        let candidates = effects::free_cast_from_zones::eligible_candidates(
+        let candidates = effects::free_cast_from_zones::free_cast_window_offer(
             state,
-            &self.zones,
-            &self.member_pool,
-            &self.resolution_request(),
-        );
-        if !effects::free_cast_from_zones::free_cast_window_should_offer(
-            state,
-            &candidates,
             &self.member_pool,
             self.remaining_casts,
-        ) {
-            return None;
-        }
+            || {
+                effects::free_cast_from_zones::eligible_candidates(
+                    state,
+                    &self.zones,
+                    &self.member_pool,
+                    &self.resolution_request(),
+                )
+            },
+        )?;
         Some(WaitingFor::CastOffer {
             player: self.controller,
             kind: CastOfferKind::FreeCastWindow {
