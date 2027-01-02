@@ -13326,9 +13326,9 @@ fn apply_ability_effects_in_dependency_order(
 ) {
     let mut pending = order_by_timestamp(effects);
     // CR 613.8a: `depends_on` reads what layer-6 effects write and what their
-    // filters test, which applying one of them doesn't change, so each such pair
-    // is compared once. Ability removals and referenced readers (with their
-    // grants) ask the current state and are compared again after every effect.
+    // filters test, which applying one of them doesn't change, so the selector
+    // compares each such pair once. Ability removals and referenced readers (with
+    // their grants) ask the current state and are compared again after every effect.
     let mut shape_edges: Vec<Vec<usize>> = pending
         .iter()
         .enumerate()

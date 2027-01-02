@@ -463,6 +463,7 @@ fn one_ability_applies_its_own_parts_in_written_order() {
     assert!(!runner.state().objects[&source].has_keyword(&Keyword::Flying));
 }
 
+const LEVITATION: &str = "Creatures you control have flying.";
 const STOP_COLD: &str = "Flash\nEnchant artifact or creature\nWhen this Aura enters, tap \
                          enchanted permanent.\nEnchanted permanent loses all abilities and \
                          doesn't untap during its controller's untap step.";
@@ -721,15 +722,15 @@ fn effects_after_the_removal_keep_timestamp_order() {
         chieftain(&mut scenario);
         let goblin = piker(&mut scenario);
         scenario.add_enchantment_from_oracle(P0, "Humility", HUMILITY);
-        let gain = "Creatures you control have haste.";
-        let lose = "Creatures you control lose haste.";
+        let gain = ("Fervor", "Creatures you control have haste.");
+        let lose = ("Synthetic enchantment", "Creatures you control lose haste.");
         let texts = if gain_is_newer {
             [lose, gain]
         } else {
             [gain, lose]
         };
-        for text in texts {
-            scenario.add_enchantment_from_oracle(P0, "Synthetic enchantment", text);
+        for (name, text) in texts {
+            scenario.add_enchantment_from_oracle(P0, name, text);
         }
         let mut runner = scenario.build();
 
@@ -814,11 +815,7 @@ fn an_unrelated_later_removal_costs_no_repeated_pair_comparisons() {
 fn older_effects_ahead_of_a_removal_cost_no_repeated_pair_comparisons() {
     let mut scenario = scenario();
     for _ in 0..WORK_COUNT_SOURCES {
-        scenario.add_enchantment_from_oracle(
-            P0,
-            "Synthetic enchantment",
-            "Creatures you control have flying.",
-        );
+        scenario.add_enchantment_from_oracle(P0, "Levitation", LEVITATION);
     }
     chieftain(&mut scenario);
     let goblin = piker(&mut scenario);
@@ -838,42 +835,41 @@ fn older_effects_ahead_of_a_removal_cost_no_repeated_pair_comparisons() {
 }
 
 /// CR 613.8c: the pairs compared once still order what is left after earlier
-/// effects have gone. The older haste grant waits for the newer flying it
-/// tests for, across a removal that applies between them.
+/// effects have gone. Kwende's older double strike waits for the first strike
+/// Knighthood grants, across a removal that applies between them.
 #[test]
 fn a_fixed_dependency_holds_after_earlier_effects_apply() {
     let mut scenario = scenario();
     let lord = chieftain(&mut scenario);
     let goblin = piker(&mut scenario);
-    let grounded = piker_of(&mut scenario, P1);
-    for text in [
-        "Creatures you control have trample.",
-        "Creatures without flying have haste.",
-    ] {
-        scenario.add_enchantment_from_oracle(P0, "Synthetic enchantment", text);
-    }
+    scenario.add_enchantment_from_oracle(P0, "Primal Rage", "Creatures you control have trample.");
+    scenario
+        .add_creature(P0, "Kwende, Pride of Femeref", 2, 2)
+        .from_oracle_text(
+            "Double strike\nCreatures you control with first strike have double strike.",
+        );
     let frog = turn_to_frog(&mut scenario);
-    let wings = scenario
+    let knighthood = scenario
         .add_spell_to_hand_from_oracle(
             P0,
-            "Synthetic enchantment",
+            "Knighthood",
             false,
-            "Creatures you control have flying.",
+            "Creatures you control have first strike.",
         )
         .as_enchantment()
         .id();
     let mut runner = scenario.build();
     runner.cast(frog).target_object(lord).resolve();
-    runner.cast(wings).resolve();
+    runner.cast(knighthood).resolve();
     mark_layers_full(runner.state_mut());
     reset_ability_dependency_selections();
 
     assert_eq!(read(&mut runner, goblin), (2, 1, false));
 
     let object = &runner.state().objects[&goblin];
-    assert!(object.has_keyword(&Keyword::Flying));
     assert!(object.has_keyword(&Keyword::Trample));
-    assert_eq!(read(&mut runner, grounded), (2, 1, true));
+    assert!(object.has_keyword(&Keyword::FirstStrike));
+    assert!(object.has_keyword(&Keyword::DoubleStrike));
     assert!(
         ability_dependency_selections() > 1,
         "the board takes the live selector"
