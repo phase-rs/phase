@@ -32,7 +32,7 @@ pub(crate) const LAND_LIMITS: LandAnalysisLimits = LandAnalysisLimits {
     max_spell_sources: 16,
 };
 
-pub(crate) use super::land_sequencing::{land_preference, mandatory_return_face};
+pub(crate) use super::land_sequencing::mandatory_return_face;
 
 /// Position of the node being scored within the current AI decision's search
 /// tree. `Root` is the node the AI will actually commit an action at
@@ -95,6 +95,8 @@ pub struct PolicySweep<'a> {
     pub(crate) state: &'a GameState,
     pub(crate) decision: &'a AiDecisionContext,
     pub(crate) stack: super::stack_awareness::StackForecast<'a>,
+    /// Covered spell backs at this root, independent of the ranked tie-break.
+    pub(crate) keep_spell: Vec<ObjectId>,
     pub(crate) land_preference: Option<LandPreference>,
     /// Filled by the first option of a sacrifice payment; one sweep is one
     /// decision, so the rest reuse it.
@@ -111,6 +113,7 @@ impl<'a> PolicySweep<'a> {
             state,
             decision,
             stack: super::stack_awareness::StackForecast::new(state),
+            keep_spell: Vec::new(),
             land_preference: None,
             sacrifice_payment: None,
             dealers: Default::default(),
@@ -118,12 +121,17 @@ impl<'a> PolicySweep<'a> {
         }
     }
 
-    /// Only searched roots, including parallel workers, use this tie-break
-    /// under the search continuation. Without an accepted rung the scorer
-    /// rebuilds the ordinary floor. Only the canonical chooser redirects land draws,
-    /// and only from one ranked land to another.
-    /// The score-only worker selector uses ordinary softmax and ranked_receipt.
-    /// Candidate traces build a fresh sweep and show the old card-local verdict.
+    /// Searched chooser and score_candidates roots (including workers) can
+    /// preserve spells even without a preference. A retry without an accepted
+    /// rung drops the ranking but keeps the veto. Only the canonical chooser
+    /// redirects ranked draws. Workers discard nonfinite rows before transport.
+    /// Fresh registry calls, traces, planner-local sweeps, VeryEasy/Easy and
+    /// earlier shortcuts (including sole-land selection) get neither decision.
+    ///
+    /// Requires no determinization, fewer than 128 battlefield objects, actor
+    /// priority and a live deadline. The engine checks active-player authority,
+    /// nonshared main phase, empty stack, complete owned hand domain, last drop
+    /// and at most 16 frozen sources. Unsupported entries cannot witness coverage.
     /// On the last drop, rank at least two forecastable plays among two to
     /// seven issued hand lands. Prefer more castable hand or commander sources.
     /// A pending trigger from the land itself gives that play zero casts, even
@@ -187,7 +195,19 @@ impl<'a> PolicySweep<'a> {
     }
 
     pub(crate) fn install_land_preference(&mut self, actor: PlayerId, analysis: &LandAnalysis) {
-        self.land_preference = super::land_sequencing::land_preference(self.state, actor, analysis);
+        (self.keep_spell, self.land_preference) = self.land_ranking(actor, analysis, |_| false);
+    }
+
+    pub(crate) fn land_ranking(
+        &self,
+        actor: PlayerId,
+        analysis: &LandAnalysis,
+        held: impl Fn(ObjectId) -> bool,
+    ) -> (Vec<ObjectId>, Option<LandPreference>) {
+        let keep = super::land_sequencing::keep_spell(self, analysis, held);
+        let preference =
+            super::land_sequencing::land_preference(self.state, actor, analysis, &keep);
+        (keep, preference)
     }
 
     /// CR 601.2h: whether `player` can pay `cost` for `spell`, the one spell being
