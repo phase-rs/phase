@@ -2761,9 +2761,10 @@ fn parse_attached_object_is_filter_condition(input: &str) -> OracleResult<'_, St
 }
 
 /// CR 201.5 + CR 611.3a: explicit self-subject vocabulary shared by
-/// [`parse_source_subject`], [`parse_self_source_subject`] and the did/didn't
-/// attacked-this-turn history pair. Excludes the attached-subject prefixes (an
-/// Aura/Equipment is never itself an attacker) and the bare pronoun, which is
+/// [`parse_source_subject`], [`parse_self_source_subject`],
+/// [`parse_source_tap_status`] and the did/didn't attacked-this-turn history
+/// pair. Excludes the attached-subject prefixes (an Aura/Equipment is never
+/// itself an attacker) and the bare pronoun, which is
 /// target-anaphoric in effect bodies (Berserk:
 /// `parse_target_attacked_this_turn_condition`) and recipient-bound in
 /// attached-subject statics; the SelfRef static path binds it via
@@ -2789,13 +2790,14 @@ fn parse_explicit_self_source_subject(input: &str) -> OracleResult<'_, &str> {
 /// "this enchantment", "equipped creature", "enchanted creature".
 ///
 /// DEFER: the "equipped creature " / "enchanted creature " prefixes collapse to
-/// `Source*` checks for the HOST creature across the tapped/monstrous/saddled/
+/// `Source*` checks for the HOST creature across the monstrous/saddled/
 /// equipped/attached-to-creature predicates that share this dispatcher too. For
 /// those the host creature (not the Equipment/Aura) is the real subject, so
 /// emitting a `Source*` condition is a suspected latent bug needing a dedicated
-/// audit + recipient-gating pass (CR 611.3a). Only the combat-state predicate is
-/// narrowed here — it uses `parse_self_source_subject` (below), which excludes
-/// the attached prefixes, because an Equipment/Aura is never an attacker.
+/// audit + recipient-gating pass (CR 611.3a). The tap-status predicate asks the
+/// host itself (`parse_attached_creature_tap_status`), and the combat-state
+/// predicate uses `parse_self_source_subject` (below), which excludes the
+/// attached prefixes, because an Equipment/Aura is never an attacker.
 fn parse_source_subject(input: &str) -> OracleResult<'_, &str> {
     alt((
         parse_explicit_self_source_subject,
@@ -2824,15 +2826,44 @@ fn parse_self_source_subject(input: &str) -> OracleResult<'_, &str> {
     .parse(input)
 }
 
-/// CR 611.2b: Compose subject × predicate for tapped/untapped.
+/// CR 110.5: "<subject> is tapped" / "<subject> is untapped".
 ///
-/// Predicate: "tapped" → SourceIsTapped, "untapped" → Not(SourceIsTapped).
-/// Only the affirmative `"is"` form is produced in Oracle text for tapped/untapped
-/// (both are themselves past participles — there is no `"isn't tapped"` idiom),
-/// so we only dispatch `tag("is ")` here. Negation patterns live in
-/// `parse_combat_state_predicate`.
+/// An enchanted or equipped creature is asked itself; every other subject is the source.
+/// Only the affirmative "is" is printed for this predicate (there is no "isn't tapped").
 fn parse_tapped_untapped(input: &str) -> OracleResult<'_, StaticCondition> {
-    let (rest, _) = parse_source_subject(input)?;
+    alt((parse_attached_creature_tap_status, parse_source_tap_status)).parse(input)
+}
+
+/// CR 301.5f + CR 303.4m: "equipped creature is tapped" asks the creature the source is
+/// attached to, never the Equipment or Aura. "Untapped" is its own property and no negation:
+/// an Equipment that is attached to nothing has neither a tapped nor an untapped creature.
+///
+/// Creatures only. "Enchanted land is untapped" (Earthlore) has its own restriction leaf, and
+/// "enchanted permanent is tapped, untap it" (Volition Reins) stays unread until its "it"
+/// names the permanent as well.
+fn parse_attached_creature_tap_status(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, subject) = verify(
+        parse_attached_condition_subject,
+        |subject: &AttachedConditionSubject| subject.type_filter == TypeFilter::Creature,
+    )
+    .parse(input)?;
+    let (rest, status) = preceded(
+        tag("is "),
+        alt((
+            value(FilterProp::Tapped, tag("tapped")),
+            value(FilterProp::Untapped, tag("untapped")),
+        )),
+    )
+    .parse(rest)?;
+    let mut host = attached_subject_typed_filter(&subject);
+    host.properties.push(status);
+    Ok((rest, attached_filter_condition(TargetFilter::Typed(host))))
+}
+
+/// CR 110.5: the tap status of the source itself: "tapped" → `SourceIsTapped`,
+/// "untapped" → `Not(SourceIsTapped)`.
+fn parse_source_tap_status(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, _) = parse_explicit_self_source_subject(input)?;
     let (rest, _) = tag("is ").parse(rest)?;
     alt((
         value(StaticCondition::SourceIsTapped, tag("tapped")),
@@ -3147,8 +3178,8 @@ fn parse_source_state_conditions(input: &str) -> OracleResult<'_, StaticConditio
         // ("he's equipped", "she's enchanted", "they're attacking"). Source-only
         // (never target-anaphoric for a gendered/plural pronoun in MTG templates).
         parse_contraction_source_state_condition,
-        // CR 611.2b: Tapped/untapped — composed as subject × predicate.
-        // Parse subject ("~ is", "this creature is", etc.) then branch on "tapped"/"untapped".
+        // CR 110.5: Tapped/untapped — composed as subject × predicate.
+        // The subject is the source ("~", "this creature", etc.) or its enchanted/equipped creature.
         parse_tapped_untapped,
         // CR 508.1k / CR 509.1g / CR 509.1h: Combat-state predicates —
         // "is attacking" / "is blocking" / "is blocked" / "is attacking or blocking"
@@ -21558,6 +21589,71 @@ mod tests {
         assert!(tf.properties.iter().any(
             |prop| matches!(prop, FilterProp::HasSupertype { value } if *value == Supertype::Basic)
         ));
+    }
+
+    /// CR 110.5 + CR 301.5f + CR 303.4m: the tap status asked for is the host's.
+    #[test]
+    fn attached_creature_tap_status_asks_the_host() {
+        for (phrase, attachment, status) in [
+            (
+                "enchanted creature is tapped",
+                FilterProp::EnchantedBy,
+                FilterProp::Tapped,
+            ),
+            (
+                "enchanted creature is untapped",
+                FilterProp::EnchantedBy,
+                FilterProp::Untapped,
+            ),
+            (
+                "equipped creature is tapped",
+                FilterProp::EquippedBy,
+                FilterProp::Tapped,
+            ),
+            (
+                "equipped creature is untapped",
+                FilterProp::EquippedBy,
+                FilterProp::Untapped,
+            ),
+        ] {
+            assert_eq!(
+                parse_inner_condition(phrase),
+                Ok((
+                    "",
+                    StaticCondition::IsPresent {
+                        filter: Some(TargetFilter::Typed(
+                            TypedFilter::creature().properties(vec![attachment, status])
+                        )),
+                    }
+                )),
+                "{phrase}"
+            );
+        }
+    }
+
+    /// The source's own tap status stays the source's, and the phrases of the hosts that
+    /// are not creatures (Earthlore, Volition Reins) stay unread here.
+    #[test]
+    fn attached_creature_tap_status_leaves_other_subjects_alone() {
+        assert_eq!(
+            parse_inner_condition("~ is tapped"),
+            Ok(("", StaticCondition::SourceIsTapped))
+        );
+        assert_eq!(
+            parse_inner_condition("this permanent is untapped"),
+            Ok((
+                "",
+                StaticCondition::Not {
+                    condition: Box::new(StaticCondition::SourceIsTapped),
+                }
+            ))
+        );
+        for phrase in [
+            "enchanted land is untapped",
+            "enchanted permanent is tapped",
+        ] {
+            assert!(parse_inner_condition(phrase).is_err(), "{phrase}");
+        }
     }
 
     #[test]

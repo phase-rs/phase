@@ -1448,7 +1448,6 @@ per-player target announcement.
 - Kitsune Bonesetter
 - Knight of Grace
 - Kor Scythemaster
-- Krovikan Plague
 - Kroxa, Titan of Death's Hunger
 - Kusari-Gama
 - Laquatus's Champion

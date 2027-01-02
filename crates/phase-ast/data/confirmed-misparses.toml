@@ -1632,7 +1632,6 @@ face = [
   { key = "swooping pteranodon", class = "wrong_object", clauses = ["At the beginning of the next end step, target land deals 3 damage to that creature."] },
   { key = "sword of fire and ice and war and peace", class = "wrong_object", clauses = ["Then, it deals damage to defending player equal to the number of cards in their hand and you gain 1 life for each card in your hand."] },
   { key = "sword of hours", class = "condition_wrong", clauses = ["If the result is greater than the damage dealt or the result is 12, double the number of +1/+1 counters on that creature."] },
-  { key = "sword of the paruns", class = "condition_wrong", clauses = ["As long as equipped creature is tapped, tapped creatures you control get +2/+0.", "As long as equipped creature is untapped, untapped creatures you control get +0/+2."] },
   { key = "sylvan primordial", class = "target_wrong", clauses = ["When this creature enters, for each opponent, destroy target noncreature permanent that player controls."] },
   { key = "sylvan smite", class = "target_wrong", clauses = ["Then that creature deals damage equal to its power to target creature you don't control."] },
   { key = "syr vondam, sunstar exemplar", class = "condition_wrong", clauses = ["Whenever another creature you control dies or is put into exile, put a +1/+1 counter on Syr Vondam and you gain 1 life.", "When Syr Vondam dies or is put into exile while its power is 4 or greater, destroy up to one target nonland permanent."] },
@@ -1845,6 +1844,8 @@ face = [
   { key = "verdant rejuvenation", class = "wrong_zone", clauses = ["Put those cards onto the battlefield."] },
   { key = "vertigo spawn", class = "wrong_player", clauses = ["That creature doesn't untap during its controller's next untap step."] },
   { key = "vesuvan doppelganger", class = "dropped_qualifier", clauses = ["You may have this creature enter as a copy of any creature on the battlefield, except it doesn't copy that creature's color", "and it has \"At the beginning of your upkeep, you may have this creature become a copy of target creature, except it doesn't copy that creature's color and it has this ability.\""] },
+  # Manual: "other than the creature tapped this way" is dropped, so the creature tapped for the cost can be the target.
+  { key = "veteran's voice", class = "dropped_qualifier", clauses = ["Target creature other than the creature tapped this way gets +2/+1 until end of turn."] },
   { key = "vhati il-dal", class = "extra_effect", clauses = ["{T}: Until end of turn, target creature has base power 1 or base toughness 1."] },
   { key = "viewpoint synchronization", class = "wrong_zone", clauses = ["Put two of them onto the battlefield tapped and the other into your hand, then shuffle."] },
   { key = "vincent valentine", class = "wrong_object", clauses = ["Whenever a creature an opponent controls dies, put a number of +1/+1 counters on Vincent Valentine equal to that creature's power."] },
