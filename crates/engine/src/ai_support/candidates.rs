@@ -1686,8 +1686,14 @@ pub fn candidate_actions_broad_with_probe(
             // flows through the engine's submission guard regardless of what this
             // list contains.
             const ENGINE_CANDIDATE_CAP: usize = 12;
+            // An exact count above the cap keeps a beam it can fill, which is one combination.
+            let width = if sizes == [*count] {
+                ENGINE_CANDIDATE_CAP.max(*count)
+            } else {
+                ENGINE_CANDIDATE_CAP
+            };
             let beam_cards = if sizes.iter().copied().max().unwrap_or(0) >= 2 {
-                cap_search_choice_pool(state, cards, constraint, ENGINE_CANDIDATE_CAP)
+                cap_search_choice_pool(state, cards, constraint, width)
             } else {
                 cards.clone()
             };
@@ -13925,5 +13931,54 @@ mod tests {
             resolution_cast_projection_measurements().prospective_spell_face_mv_reads,
             2
         );
+    }
+
+    /// CR 701.23b: Boundless Realms ("Search your library for up to X basic land
+    /// cards, where X is the number of lands you control, put them onto the battlefield tapped,
+    /// then shuffle.") with more lands than the search beam: its up-to search keeps the beam, so
+    /// no candidate names more cards than the beam holds.
+    #[test]
+    fn an_up_to_search_over_the_beam_keeps_the_beam() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::phase::Phase;
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for (zone, count) in [(Zone::Library, 14), (Zone::Battlefield, 13)] {
+            for _ in 0..count {
+                scenario.add_real_card(P0, "Forest", zone, db);
+            }
+        }
+        let spell = scenario.add_real_card(P0, "Boundless Realms", Zone::Hand, db);
+        scenario.with_mana_pool(
+            P0,
+            (0..7)
+                .map(|_| ManaUnit::new(ManaType::Green, spell, false, vec![]))
+                .collect(),
+        );
+        let mut runner = scenario.build();
+        let outcome = runner.cast(spell).resolve();
+        let state = outcome.state();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::SearchChoice {
+                    count: 13,
+                    up_to: true,
+                    ..
+                }
+            ),
+            "reach guard: {:?}",
+            state.waiting_for
+        );
+        let widest = crate::ai_support::legal_actions(state)
+            .into_iter()
+            .filter_map(|action| match action {
+                GameAction::SelectCards { cards } => Some(cards.len()),
+                _ => None,
+            })
+            .max();
+        assert_eq!(widest, Some(12));
     }
 }

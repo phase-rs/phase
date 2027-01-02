@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use rand::SeedableRng;
+use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -153,6 +153,37 @@ pub struct GameRng {
     high_water: u128,
     /// Outcome draws made through this generator; not part of the game's identity.
     outcome_draws: u64,
+    /// What gives the outcomes in the generator's place, in a play-out.
+    fixed: Option<FixedOutcomes>,
+}
+
+/// Outcomes that are each the first of the possible ones, or the last, in turns of eight, so an
+/// effect repeated until it gives another ends.
+#[derive(Clone, Debug)]
+struct FixedOutcomes {
+    word: u64,
+    /// The generator's outcome draws when they were fixed.
+    from: u64,
+    drawn: u64,
+}
+
+impl RngCore for FixedOutcomes {
+    fn next_u32(&mut self) -> u32 {
+        self.next_u64() as u32
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.drawn += 1;
+        if self.drawn % 16 < 8 {
+            self.word
+        } else {
+            !self.word
+        }
+    }
+
+    fn fill_bytes(&mut self, bytes: &mut [u8]) {
+        bytes.fill(self.next_u64() as u8);
+    }
 }
 
 impl GameRng {
@@ -161,6 +192,7 @@ impl GameRng {
             generator: ChaCha20Rng::seed_from_u64(seed),
             high_water: 0,
             outcome_draws: 0,
+            fixed: None,
         }
     }
 
@@ -168,11 +200,25 @@ impl GameRng {
         self.high_water
     }
 
-    pub fn draw(&mut self, kind: RandomDraw) -> &mut ChaCha20Rng {
+    pub fn draw(&mut self, kind: RandomDraw) -> &mut (impl RngCore + ?Sized) {
+        let mut source: &mut dyn RngCore = &mut self.generator;
         if kind == RandomDraw::Outcome {
             self.outcome_draws += 1;
+            if let Some(fixed) = &mut self.fixed {
+                // A recorded draw's receipt spans at least one word.
+                source.next_u32();
+                fixed.drawn = self.outcome_draws - fixed.from;
+                source = fixed;
+            }
         }
-        &mut self.generator
+        source
+    }
+
+    /// The outcomes drawn from here on are their first, where `word` is all zeros, or their last,
+    /// where it is all ones.
+    pub(crate) fn fix_outcomes(&mut self, word: u64) {
+        let (from, drawn) = (self.outcome_draws, 0);
+        self.fixed = Some(FixedOutcomes { word, from, drawn });
     }
 
     pub fn outcome_draws(&self) -> u64 {
@@ -10191,6 +10237,141 @@ deserialize_validating_search_map!(
     ActiveSearchDecisionControl,
     |value: &ActiveSearchDecisionControl| value.searcher
 );
+
+/// CR 701.23a + CR 401.2: what each player saw of their own library in their last search of all of
+/// it, and which cards they found there. It counts what its player saw; nothing reads it as the
+/// library.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LibrarySearchMemory {
+    records: BTreeMap<PlayerId, SearchRecord>,
+    /// Set only in a view: the live objects behind its viewers' current records.
+    pub(crate) originals: Option<BTreeMap<ObjectId, GameObject>>,
+    /// The viewer whose search window a view holds open.
+    pub(crate) open: Option<PlayerId>,
+    /// The searchers whose own library a view searched with no window open; a replay takes its
+    /// holder's at its next beat.
+    pub(crate) unwindowed: BTreeSet<PlayerId>,
+    /// CR 701.24a: the players whose library a live take holds unrandomized until it ends.
+    pub(crate) held: BTreeSet<PlayerId>,
+}
+
+/// CR 701.23h + CR 733.2a: an accepted shortcut whose searches are answered by one dialogue
+/// before it is taken, and that dialogue's prompt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ParkedTake {
+    pub(crate) proposal: crate::analysis::loop_check::ShortcutProposal,
+    pub(crate) prompt: WaitingFor,
+}
+
+/// One player's last whole-library search: the cards it looked at and, once its decision ends,
+/// the cards it found.
+#[derive(Clone, Debug)]
+pub(crate) struct SearchRecord {
+    cards: BTreeSet<ObjectId>,
+    found: Option<BTreeSet<ObjectId>>,
+}
+
+/// What installing a search does to its searcher's record.
+#[derive(Clone, Debug)]
+pub(crate) enum SearchMemoryWrite {
+    /// The library cards a whole-library search of the searcher's own looked at.
+    Record(BTreeSet<ObjectId>),
+    Clear,
+}
+
+impl LibrarySearchMemory {
+    /// CR 701.23a + CR 701.24a: `holder`'s record, while their library holds exactly the cards it
+    /// looked at less the ones they found; a shuffle changes only the order, so it keeps it.
+    /// Keyed by `ObjectId`, which the new objects a reorder makes of looked-at cards keep
+    /// (CR 701.20d + CR 701.20e).
+    pub(crate) fn current(state: &GameState, holder: PlayerId) -> Option<&SearchRecord> {
+        let record = state
+            .library_search_memory
+            .as_deref()?
+            .records
+            .get(&holder)?;
+        let found = record.found.as_ref()?;
+        let library = state.library_of(holder);
+        let remaining = record.cards.difference(found).count();
+        (library.len() == remaining
+            && library
+                .iter()
+                .all(|id| record.cards.contains(id) && !found.contains(id)))
+        .then_some(record)
+    }
+
+    /// CR 401.2: the memory a view over `viewers` holds: each viewer's current record, with the
+    /// live objects behind the cards it shows.
+    pub(crate) fn view_of(state: &GameState, viewers: &[PlayerId]) -> Self {
+        let source = state.library_search_memory.as_deref();
+        let mut records = BTreeMap::new();
+        let mut originals = BTreeMap::new();
+        for &viewer in viewers {
+            let Some(record) = Self::current(state, viewer) else {
+                continue;
+            };
+            records.insert(viewer, record.clone());
+            for id in state.library_of(viewer) {
+                let live = source
+                    .and_then(|memory| memory.originals.as_ref()?.get(id))
+                    .or_else(|| state.objects.get(id));
+                if let Some(object) = live {
+                    originals.insert(*id, object.clone());
+                }
+            }
+        }
+        Self {
+            records,
+            originals: Some(originals),
+            ..Self::default()
+        }
+    }
+}
+
+impl GameState {
+    /// CR 701.23a: installs a search's look and writes or clears its searcher's record. In a view
+    /// only a search inside its window records, since any other reads cards the view blanked.
+    pub(crate) fn install_library_search(
+        &mut self,
+        search: ActiveLibrarySearch,
+        write: SearchMemoryWrite,
+    ) {
+        let searcher = search.searcher();
+        let own_library = search.effective_library_owner() == Some(searcher);
+        self.active_library_searches.insert(search);
+        let memory = self.library_search_memory.get_or_insert_with(Box::default);
+        let write = if memory.originals.is_some() && memory.open != Some(searcher) {
+            if own_library {
+                memory.unwindowed.insert(searcher);
+            }
+            SearchMemoryWrite::Clear
+        } else {
+            write
+        };
+        match write {
+            SearchMemoryWrite::Record(cards) => {
+                memory
+                    .records
+                    .insert(searcher, SearchRecord { cards, found: None });
+            }
+            SearchMemoryWrite::Clear => {
+                memory.records.remove(&searcher);
+            }
+        }
+    }
+
+    /// CR 701.23a: `searcher`'s search found `found`, which ends its record's decision.
+    pub(crate) fn note_library_search_found(&mut self, searcher: PlayerId, found: &[ObjectId]) {
+        let Some(record) = (self.library_search_memory.as_deref_mut())
+            .and_then(|memory| memory.records.get_mut(&searcher))
+        else {
+            return;
+        };
+        if record.found.is_none() {
+            record.found = Some(found.iter().copied().collect());
+        }
+    }
+}
 
 /// CR 701.23e: Whether cards surviving a SearchFound replacement batch are
 /// publicly revealed by the containing search instruction. The enum remains
@@ -40942,6 +41123,10 @@ declare_game_state! {
     /// steps. Live-only: never persisted, compared, or shown to a viewer.
     #[serde(skip, default)]
     pub(crate) play_trace: Option<Box<crate::game::play_trace::PlayTrace>>,
+    /// CR 701.23a: each player's record of their last whole-library search. Live-only: never
+    /// persisted, compared, or shown to a viewer.
+    #[serde(skip, default)]
+    pub(crate) library_search_memory: Option<Box<LibrarySearchMemory>>,
     /// CR 603.3b: which triggered entries went onto the stack together. Live-only: never
     /// persisted, compared, or shown.
     #[serde(skip, default)]
@@ -43397,9 +43582,8 @@ declare_game_state! {
     /// Plasma / Smog / Vapor — "you may copy this spell") can no longer find
     /// itself on the stack. This holds the popped entry; `copy_spell::resolve`
     /// falls back to it for `SelfRef`. Set by `resolve_top` before
-    /// `execute_effect` and cleared at the START of the next `resolve_top` —
-    /// it must survive a `WaitingFor::OptionalEffectChoice` round-trip (the
-    /// Chain cycle defers the copy past a player decision). For that same
+    /// `execute_effect` — it must survive a `WaitingFor::OptionalEffectChoice`
+    /// round-trip (the Chain cycle defers the copy past a player decision). For that same
     /// reason it must be serialized: a server game persisted while a
     /// Chain-cycle optional-copy prompt is pending and later reloaded would
     /// otherwise lose the entry and silently drop the accepted copy. Mirrors
@@ -43676,6 +43860,11 @@ declare_game_state! {
     /// resume the same cost-payment action after the player answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_cost_move_resume: Option<PendingCostMoveResume>,
+
+    /// CR 701.23h + CR 733.2a: an accepted search shortcut waiting on its holder's one search
+    /// dialogue; serialized with that prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) parked_take: Option<Box<ParkedTake>>,
 
     /// CR 118.3b + CR 119.4 + CR 616.1: Typed owner for a surrounding cost
     /// action whose life payment committed before an interactive replacement
@@ -55026,6 +55215,7 @@ impl GameState {
             static_mode_presence: crate::types::statics::StaticModePresence::all_present(),
             loop_decision_tally: LoopDecisionTally::default(),
             play_trace: None,
+            library_search_memory: None,
             trigger_placements: Default::default(),
             precast_shortcut_runtime: PrecastShortcutRuntime::default(),
             life_safety_probe: Box::default(),
@@ -55345,6 +55535,7 @@ impl GameState {
             pending_taps_for_mana_overrides: std::collections::HashMap::new(),
             current_triggered_mana_override: None,
             pending_cost_move_resume: None,
+            parked_take: None,
             pending_deferred_life_cost_resume: None,
             pending_triggered_mana_resume: None,
             pending_trigger_construction_priority_recipient: None,
@@ -59899,6 +60090,7 @@ impl GameState {
             pending_scoped_library_search: _,
             pending_player_scope_reveal: _,
             pending_library_search_delivery: _,
+            parked_take: _,
             // Pin-bearing damage/discard pauses drain before Priority is restored;
             // see their existing classification in `_gamestate_partition_is_total`.
             pending_damage_post_loss: _,
@@ -59997,6 +60189,7 @@ impl GameState {
             static_mode_presence: _,
             loop_decision_tally: _,
             play_trace: _,
+            library_search_memory: _,
             trigger_placements: _,
             precast_shortcut_runtime: _,
             // Un-card (no CR entry): engine-minted u64 identity and host-stamped
@@ -61513,6 +61706,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         // A monotone counter: comparing it would split every recurring position.
         loop_decision_tally: _,
         play_trace: _,
+        library_search_memory: _,
         // Analysis bookkeeping keyed by stack entry id, outside the position.
         trigger_placements: _,
         precast_shortcut_runtime: _,
@@ -61855,6 +62049,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         pending_taps_for_mana_overrides: _,
         current_triggered_mana_override: _,
         pending_cost_move_resume: _,
+        parked_take: _,
         pending_deferred_life_cost_resume: _,
         pending_triggered_mana_resume: _,
         pending_trigger_construction_priority_recipient: _,
@@ -62523,6 +62718,7 @@ impl PartialEq for GameState {
             && self.pending_search_found_batch == other.pending_search_found_batch
             && self.pending_die_roll_instruction == other.pending_die_roll_instruction
             && self.pending_cost_move_resume == other.pending_cost_move_resume
+            && self.parked_take == other.parked_take
             && self.pending_triggered_mana_resume == other.pending_triggered_mana_resume
             && self.pending_trigger_construction_priority_recipient
                 == other.pending_trigger_construction_priority_recipient

@@ -2,6 +2,7 @@
 
 use engine::analysis::decision_template::{
     ChoicePoint, DecisionPointKind, IterationCount, PinnedDecision, ReplayMode,
+    ShortcutDecisionSchema,
 };
 use engine::analysis::loop_check::{LoopCertificate, ShortcutResponse, WinKind};
 use engine::analysis::loop_states_equal_modulo_resources;
@@ -26,7 +27,7 @@ use engine::game::mana_sources::activatable_mana_source_selections;
 use engine::game::object_reads::Reader;
 use engine::game::perf_counters::{self, play_trace_counters};
 use engine::game::period_confirm::{
-    confirm_for_tests, performed_for_tests, OfferRefusal, PeriodPerformance,
+    confirm_for_tests, performed_for_tests, OfferRefusal, OutcomeSource, PeriodPerformance,
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -43,9 +44,9 @@ use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, LossReason};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    AutoMayChoice, CastPaymentMode, GameEnd, GameEndCause, GameState, LoopDetectionMode,
-    ManaChoice, MayTriggerAutoChoiceScope, MayTriggerAutoChoiceSelector, PersistedGameState,
-    StackEntryKind, WaitingFor, YieldTarget,
+    AutoMayChoice, CastPaymentMode, ExileLink, ExileLinkKind, GameEnd, GameEndCause, GameState,
+    LoopDetectionMode, ManaChoice, ManaChoiceContext, MayTriggerAutoChoiceScope,
+    MayTriggerAutoChoiceSelector, PersistedGameState, StackEntryKind, WaitingFor, YieldTarget,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
@@ -270,14 +271,6 @@ fn kiki_copy_cycle(
     performed
 }
 
-fn grown_not_inert(verdict: &Result<Vec<String>, OfferRefusal>) -> bool {
-    matches!(
-        verdict,
-        Err(OfferRefusal::Cover(ObjectGrowthVerdict::FodderGrowth(pairs)))
-            if pairs.iter().all(|refusals| refusals.contains(&FodderCoverRefusal::GrownNotInert))
-    )
-}
-
 /// The seat `state` hands priority to, when it waits on priority and publishes that seat.
 fn handed_to(state: &GameState) -> Option<PlayerId> {
     match state.waiting_for {
@@ -462,6 +455,109 @@ fn kiki_jiki_confirms_with_deceiver_exarch_and_with_pestermite() {
             copy.keywords
         );
     }
+}
+
+/// CR 733.2a: Pestermite's "you may tap or untap target permanent" is asked by a new copy each
+/// repetition, copied by Kiki-Jiki or under Splinter Twin; a take still applies all but the
+/// repetitions it measures and reaches what performing them reaches.
+#[test]
+fn a_tap_or_untap_prompt_does_not_make_a_take_perform() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut kiki, copier, pestermite) = kiki_copy_board("Pestermite").expect("the board");
+    while !is_offer(kiki.state()) {
+        kiki_activates(&mut kiki, copier, &kiki_score(copier, pestermite));
+    }
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let enchanted = scenario.add_real_card(P0, "Pestermite", Zone::Battlefield, db);
+    let mut twin = scenario.build();
+    twin.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let aura = place(twin.state_mut(), P0, "Splinter Twin", db);
+    attach_to(twin.state_mut(), aura, enchanted);
+    engine::game::public_state::finalize_public_state(twin.state_mut());
+    while !is_offer(twin.state()) {
+        kiki_activates(&mut twin, enchanted, &kiki_score(enchanted, enchanted));
+    }
+
+    for (label, runner) in [("Kiki-Jiki", kiki), ("Splinter Twin", twin)] {
+        let offer = runner.state();
+        assert!(is_offer(offer), "{label}: {:?}", offer.waiting_for);
+        let (taken, counted) = take_both_ways(offer, 12);
+        assert!(counted.applied >= 8, "{label}: {counted:?}");
+        assert_eq!(
+            tokens(&taken, P0).len(),
+            tokens(offer, P0).len() + 12,
+            "{label}"
+        );
+    }
+}
+
+/// CR 601.2h + CR 733.2a: Gravecrawler ("You may cast this card from your graveyard as long as you
+/// control a Zombie."), Pitiless Plunderer ("Whenever another creature you control dies, create a
+/// Treasure token.") and Carrion Feeder ("Sacrifice a creature: Put a +1/+1 counter on this
+/// creature."), {B} paid by six Swamps and then by the Treasures they left. Mishra's Bauble, used
+/// once in between, sets two of those as far apart as two repetitions' are, and a take still finds
+/// each by its place among P0's sources.
+#[test]
+fn treasures_a_repetition_apart_by_chance_do_not_make_a_take_perform() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Pitiless Plunderer", Zone::Battlefield, db);
+    let feeder = scenario.add_real_card(P0, "Carrion Feeder", Zone::Battlefield, db);
+    let crawler = scenario.add_real_card(P0, "Gravecrawler", Zone::Battlefield, db);
+    let bauble = scenario.add_real_card(P0, "Mishra's Bauble", Zone::Battlefield, db);
+    for _ in 0..6 {
+        scenario.add_real_card(P0, "Swamp", Zone::Battlefield, db);
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let sacrifices = ability(runner.state(), feeder, false);
+    let looks = ability(runner.state(), bauble, false);
+    let recast = [crawler];
+    let score = names(&recast);
+    for _ in 0..60 {
+        let state = runner.state();
+        if is_offer(state) {
+            break;
+        }
+        if state.objects[&bauble].zone == Zone::Battlefield && tokens(state, P0).len() == 3 {
+            activate(&mut runner, bauble, looks);
+        } else if state.objects[&crawler].zone == Zone::Battlefield {
+            activate(&mut runner, feeder, sacrifices);
+        } else {
+            cast(&mut runner, crawler, Vec::new(), CastPaymentMode::Auto);
+        }
+        settle(&mut runner, &score);
+    }
+    let offer = runner.state();
+    assert!(is_offer(offer), "reach: {:?}", offer.waiting_for);
+    assert_eq!(
+        offer.objects[&bauble].zone,
+        Zone::Graveyard,
+        "reach: the Bauble was used"
+    );
+    let (taken, counted) = take_both_ways(offer, 24);
+    let stride = (taken.next_object_id - offer.next_object_id) / 24;
+    let left = tokens(&taken, P0);
+    let spent: Vec<u64> = (tokens(offer, P0).iter())
+        .filter(|treasure| !left.contains(treasure))
+        .map(|treasure| treasure.0)
+        .collect();
+    assert!(
+        spent.iter().any(|id| spent.contains(&(id + stride)))
+            && spent.iter().any(|id| {
+                spent
+                    .iter()
+                    .filter(|next| *next > id)
+                    .min()
+                    .is_some_and(|next| *next != id + stride)
+            }),
+        "reach: {spent:?} are not all {stride} apart"
+    );
+    assert!(counted.performed <= 4, "{counted:?}");
+    assert_eq!(counted.performed + counted.applied, 24, "{counted:?}");
 }
 
 /// CR 602.2 + CR 733.2a: Phyrexian Altar recurring Gravecrawler beside Samwise Gamgee ("Whenever
@@ -661,7 +757,12 @@ fn a_period_that_flips_a_coin_is_refused_as_random() {
     }
     let verdict = latest_verdict(board.runner.state());
     assert!(
-        matches!(verdict, Err(OfferRefusal::Randomness)),
+        matches!(
+            verdict,
+            Err(OfferRefusal::UnpredictableOutcome {
+                source: OutcomeSource::Random
+            })
+        ),
         "{verdict:?}"
     );
 }
@@ -754,7 +855,9 @@ fn a_replaced_sacrifice_arriving_where_recorded_is_admitted() {
                 | OfferRefusal::IllegalReplayedPlay
                 | OfferRefusal::UnanswerablePrompt
                 | OfferRefusal::NoRecurrence
-                | OfferRefusal::Randomness
+                | OfferRefusal::UnpredictableOutcome {
+                    source: OutcomeSource::Random
+                }
                 | OfferRefusal::Fragmented { .. })
         ),
         "{verdict:?}"
@@ -821,9 +924,12 @@ fn a_period_paying_a_random_discard_cost_is_refused_as_random() {
     );
     let verdicts = confirm_for_tests(state);
     assert!(
-        verdicts
-            .iter()
-            .any(|(_, verdict)| matches!(verdict, Err(OfferRefusal::Randomness))),
+        verdicts.iter().any(|(_, verdict)| matches!(
+            verdict,
+            Err(OfferRefusal::UnpredictableOutcome {
+                source: OutcomeSource::Random
+            })
+        )),
         "{verdicts:?}"
     );
     assert!(!is_offer(state), "no offer");
@@ -2591,6 +2697,9 @@ fn four_seat_altar_offer(
     runner
 }
 
+/// Each opponent at 10 life.
+const AT_TEN: [(PlayerId, i32); 3] = [(P1, 10), (P2, 10), (P3, 10)];
+
 /// CR 603.3d + CR 601.2c + CR 800.4a + CR 104.2a: on four seats, P0 sacrifices Gravecrawler to
 /// Phyrexian Altar and recasts it beside a death trigger aimed at one seat: Blood Artist ("Whenever
 /// this creature or another creature dies, target player loses 1 life and you gain 1 life."),
@@ -2602,30 +2711,20 @@ fn four_seat_altar_offer(
 /// anywhere, sacrifice this enchantment.") or Fiendish Duo ("First strike (This creature deals
 /// combat damage before creatures without first strike.)" / "If a source would deal damage to an
 /// opponent, it deals double that damage to that player instead."). Each trigger's target is
-/// chosen as it goes on the stack, so the period re-aims at each seat left, and P0 wins. With every
-/// slot taking life, P1 leaves at repetition 19, P2 at 39 and P3 at 59, or at 9, 19 and 29 when
-/// Blood Artist and Spiteful Prankster both take 1; aimed at P2 or P3 instead, both taking 1 still
-/// win at 29. A slot that
+/// chosen as it goes on the stack, so the period re-aims at each seat left, and P0 wins. Each
+/// opponent starts at 10, and the record's own repetition is taken. With every slot taking life, P1
+/// leaves at repetition 9, P2 at 19 and P3 at 29, or at 4, 9 and 14 when Blood Artist and Spiteful
+/// Prankster both take 1; aimed at P2 or P3 instead, both taking 1 still win at 14. A slot that
 /// took nothing at P1 (Extractor Demon's mill, or Prankster's damage under Energy Field, CR 615.6)
-/// keeps P1, so P2 leaves at 21, P3 at 41 and P1 at 59. Prankster measured taking nothing at Energy
+/// keeps P1, so P2 leaves at 11, P3 at 21 and P1 at 29. Prankster measured taking nothing at Energy
 /// Field's controller stays there while Blood Artist drains the others, so with the record aimed at
-/// P2 and the Field under P1, or aimed at P1 and the Field under P3, P0 wins at 57. Under P1's
-/// Fiendish Duo, P1 is not its own opponent and takes 2 a repetition: 29; under P2's, P1 takes 3 a
-/// repetition until it leaves in repetition 6, and P2 leaves with the Duo (CR 800.4a) in 16: 26.
-/// Under P1's Duo with the record aimed at P2 at 17, Prankster takes 1 at P2 once P1 has left with
-/// the Duo, so P1 leaves at 11, P2 at 18 and P3 at 28: 28.
-/// Palisade Giant ("All damage that would be dealt to you and other permanents you control is
-/// dealt to this creature instead.") takes Prankster's damage in its controller's place until a
-/// seventh destroys it (CR 614.1a + CR 704.5g), so Prankster leaves the Giant's seat after the hits
-/// it survives while Blood Artist drains that seat first: 32 under P3 with the record aimed at P1,
-/// and 32 under P1 or P2 aimed there, the Giant already marked once. Beside P1's Fiendish Duo, the
-/// route reaches P3 after P1 has left, and the Duo leaves with P1 (CR 800.4a), so Prankster's damage
-/// at P3 meets the Giant alone and no replacement order is named: 32. With P1 at 12 and the Giant
-/// under P3, P1 leaves at 15, before the Giant's seat, and Prankster moves on when P1 leaves: 28.
-/// The record aims at one seat alone, so its own declaration reaches that seat's departure: 19, 9
-/// when both slots take 1, or 6 when P1 or P2 takes 3. When the Giant shares that seat, its death
-/// (CR 704.5g) triggers Blood Artist and Prankster once more in a repetition, and the declaration
-/// answers them with their sources' pins, so it reaches 32 and no suggestion is published.
+/// P2 and the Field under P1, or aimed at P1 and the Field under P3, P0 wins at 27. Under P1's
+/// Fiendish Duo, P1 is not its own opponent and takes 2 a repetition: 14; under P2's, P1 takes 3 a
+/// repetition until the 2 from Prankster take its last in repetition 3, and P2 leaves with the Duo (CR 800.4a) in 8: 13.
+/// Under P1's Duo with the record aimed at P2 at 7, Prankster takes 1 at P2 once P1 has left with
+/// the Duo, so P1 leaves at 6, P2 at 8 and P3 at 13: 13.
+/// The record aims at one seat alone, so its own declaration reaches that seat's departure: 9, 4
+/// when both slots take 1, or 3 when P1 or P2 takes 3.
 #[test]
 fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
     let Some(db) = shared_card_db() else { return };
@@ -2635,43 +2734,25 @@ fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
             &["Blood Artist"][..],
             &[][..],
             P1,
-            [21, 19, 20, 20],
-            59,
-            19,
-            [80, 0, 0, 0],
+            [21, 9, 10, 10],
+            29,
+            9,
+            [50, 0, 0, 0],
         ),
         (
             &["Spiteful Prankster"][..],
             &[][..],
             P1,
-            [20, 19, 20, 20],
-            59,
-            19,
+            [20, 9, 10, 10],
+            29,
+            9,
             [20, 0, 0, 0],
         ),
         (
             &["Blood Artist", "Extractor Demon"][..],
             &[][..],
             P1,
-            [21, 19, 20, 20],
-            59,
-            19,
-            [80, 0, 0, 0],
-        ),
-        (
-            prankster_artist,
-            &[(P1, "Energy Field")][..],
-            P1,
-            [21, 19, 20, 20],
-            59,
-            19,
-            [80, 0, 0, 0],
-        ),
-        (
-            prankster_artist,
-            &[][..],
-            P1,
-            [21, 18, 20, 20],
+            [21, 9, 10, 10],
             29,
             9,
             [50, 0, 0, 0],
@@ -2679,70 +2760,88 @@ fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
         (
             prankster_artist,
             &[(P1, "Energy Field")][..],
-            P2,
-            [21, 20, 18, 20],
-            57,
+            P1,
+            [21, 9, 10, 10],
+            29,
             9,
-            [78, 0, 0, 0],
+            [50, 0, 0, 0],
+        ),
+        (
+            prankster_artist,
+            &[][..],
+            P1,
+            [21, 8, 10, 10],
+            14,
+            4,
+            [35, 0, 0, 0],
+        ),
+        (
+            prankster_artist,
+            &[(P1, "Energy Field")][..],
+            P2,
+            [21, 10, 8, 10],
+            27,
+            4,
+            [48, 0, 0, 0],
         ),
         (
             prankster_artist,
             &[(P3, "Energy Field")][..],
             P1,
-            [21, 18, 20, 20],
-            57,
-            9,
-            [78, 0, 0, 0],
+            [21, 8, 10, 10],
+            27,
+            4,
+            [48, 0, 0, 0],
         ),
         (
             prankster_artist,
             &[][..],
             P2,
-            [21, 20, 18, 20],
-            29,
-            9,
-            [50, 0, 0, 0],
+            [21, 10, 8, 10],
+            14,
+            4,
+            [35, 0, 0, 0],
         ),
         (
             prankster_artist,
             &[][..],
             P3,
-            [21, 20, 20, 18],
-            29,
-            9,
-            [50, 0, 0, 0],
+            [21, 10, 10, 8],
+            14,
+            4,
+            [35, 0, 0, 0],
         ),
         (
             prankster_artist,
             &[(P1, "Fiendish Duo")][..],
             P1,
-            [21, 18, 20, 20],
-            29,
-            9,
-            [50, 0, 0, 0],
+            [21, 8, 10, 10],
+            14,
+            4,
+            [35, 0, 0, 0],
         ),
         (
             prankster_artist,
             &[(P2, "Fiendish Duo")][..],
             P1,
-            [21, 17, 20, 20],
-            26,
-            6,
-            [46, 0, 0, 0],
+            [21, 7, 10, 10],
+            13,
+            3,
+            [33, -1, 0, 0],
         ),
         (
             prankster_artist,
             &[(P1, "Fiendish Duo")][..],
             P2,
-            [21, 20, 17, 20],
-            28,
-            6,
-            [49, 0, 0, 0],
+            [21, 10, 7, 10],
+            13,
+            3,
+            [34, 0, 0, 0],
         ),
     ] {
         let label = format!("{payoffs:?} {placements:?} {aim:?}");
         let walks = perf_counters::defender_walk_runs();
-        let mut runner = four_seat_altar_offer(db, payoffs, placements, None, &[], aim);
+        let mut runner = four_seat_altar_offer(db, payoffs, placements, None, &AT_TEN, aim);
         assert_eq!(
             perf_counters::defender_walk_runs() - walks,
             0,
@@ -2759,56 +2858,75 @@ fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
             end,
         );
     }
+}
+
+/// CR 614.1a + CR 704.5g + CR 800.4a: on the four seats of
+/// [`a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left`], beside Blood Artist and
+/// Spiteful Prankster, Palisade Giant ("All damage that would be dealt to you and other permanents
+/// you control is dealt to this creature instead.") takes Prankster's damage in its controller's
+/// place until a seventh destroys it, so Prankster leaves the Giant's seat after the hits it
+/// survives while Blood Artist drains that seat first: 17 under P3 with the record aimed at P1, and
+/// 17 under P1 or P2 aimed there, the Giant already marked once. Beside P1's Fiendish Duo, the
+/// route reaches P3 after P1 has left, and the Duo leaves with P1 (CR 800.4a), so Prankster's damage
+/// at P3 meets the Giant alone and no replacement order is named: 17. With P1 at 6 and the Giant
+/// under P3, P1 leaves at 7, before the Giant's seat, and Prankster moves on when P1 leaves: 15.
+/// The record's own declaration reaches P1's departure. When the Giant shares that seat, its death
+/// triggers Blood Artist and Prankster once more in a repetition, and the declaration answers them
+/// with their sources' pins, so it reaches 17 and no suggestion is published.
+#[test]
+fn a_death_trigger_leaves_a_seat_whose_damage_a_creature_takes() {
+    let db = shared_card_db().expect("the checked-in fixture holds the board");
+    let prankster_artist = &["Blood Artist", "Spiteful Prankster"][..];
     // `walked`: the kept run stops at a departed seat with no win (CR 800.4a), so the walk runs.
     for (placements, starting, aim, frame, count, own, end, walked) in [
         (
             &[(P3, "Palisade Giant")][..],
-            &[][..],
+            AT_TEN,
             P1,
-            [21, 18, 20, 20],
-            32,
-            9,
-            [53, 0, 0, 0],
+            [21, 8, 10, 10],
+            17,
+            4,
+            [38, 0, 0, 0],
             false,
         ),
         (
             &[(P1, "Palisade Giant")][..],
-            &[][..],
+            AT_TEN,
             P1,
-            [21, 19, 20, 20],
-            32,
-            32,
-            [53, 0, 0, 0],
+            [21, 9, 10, 10],
+            17,
+            17,
+            [38, 0, 0, 0],
             true,
         ),
         (
             &[(P2, "Palisade Giant")][..],
-            &[][..],
+            AT_TEN,
             P2,
-            [21, 20, 19, 20],
-            32,
-            32,
-            [53, 0, 0, 0],
+            [21, 10, 9, 10],
+            17,
+            17,
+            [38, 0, 0, 0],
             true,
         ),
         (
             &[(P3, "Palisade Giant"), (P1, "Fiendish Duo")][..],
-            &[][..],
+            AT_TEN,
             P1,
-            [21, 18, 20, 20],
-            32,
-            9,
-            [53, 0, 0, 0],
+            [21, 8, 10, 10],
+            17,
+            4,
+            [38, 0, 0, 0],
             false,
         ),
         (
             &[(P3, "Palisade Giant")][..],
-            &[(P1, 12)][..],
+            [(P1, 6), (P2, 10), (P3, 10)],
             P1,
-            [21, 10, 20, 20],
-            28,
-            5,
-            [49, 0, 0, 0],
+            [21, 4, 10, 10],
+            15,
+            2,
+            [36, 0, 0, 0],
             false,
         ),
     ] {
@@ -2819,7 +2937,7 @@ fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
             perf_counters::declared_performances(),
         );
         let mut runner =
-            four_seat_altar_offer(db, prankster_artist, placements, None, starting, aim);
+            four_seat_altar_offer(db, prankster_artist, placements, None, &starting, aim);
         let walks = perf_counters::defender_walk_runs() - walks;
         assert_eq!(walks > 0, walked, "{label}: {walks} defender runs");
         if walked {
@@ -4031,6 +4149,7 @@ fn an_altar_zulaport_period_on_four_seats_drops_each_seat_at_its_crossing() {
                 == GameEvent::ShortcutRepetition {
                     controller: P0,
                     repetition: 6,
+                    stop: None,
                 }
         })
         .expect("marker 6");
@@ -6674,6 +6793,42 @@ fn an_archaeomancer_time_warp_period_with_carpet_of_flowers_is_offered_and_taken
     }
 }
 
+/// CR 402.2 + CR 514.1 + CR 733.2a: with Reliquary Tower ("You have no maximum hand size.") the
+/// Time Warp period keeps every card it draws; without it, each cleanup discards down to seven.
+/// Both are offered to the caster's library, and a take past seven cards is that many turns played
+/// by hand.
+#[test]
+fn an_archaeomancer_time_warp_period_whose_hand_passes_seven_cards_is_offered_and_taken() {
+    let db = shared_card_db().expect("card db");
+    for (others, kept) in [(&["Reliquary Tower"][..], true), (&[], false)] {
+        let mut runner = warp_board(25, others, LoopDetectionMode::Interactive, db);
+        let turn = runner.state().turn_number;
+        warp_until(&mut runner, |state| {
+            is_offer(state) || state.turn_number > turn + 3
+        });
+        let offered = runner.state().clone();
+        let n = fixed(&offer_of(&offered).1);
+        assert_eq!((n, library_term(&offered)), (24, 24), "{others:?}");
+
+        let mut by_hand = warp_board(25, others, LoopDetectionMode::Off, db);
+        warp_until(&mut by_hand, |state| {
+            state.turn_number == offered.turn_number + n
+                && state.phase == Phase::PreCombatMain
+                && state.stack.len() == offered.stack.len()
+                && matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0)
+        });
+
+        take(&mut runner, n);
+        let after = runner.state();
+        assert_eq!(after.players[0].hand.len() > 8, kept, "{others:?}");
+        assert_eq!(
+            turn_position(after),
+            turn_position(by_hand.state()),
+            "{others:?}"
+        );
+    }
+}
+
 /// CR 504.1 + CR 704.5b: when the library binds, the offer stops at the caster's last card, because
 /// a further repetition would lose the game by drawing from an empty library.
 #[test]
@@ -8005,6 +8160,134 @@ fn an_aggravated_assault_period_paid_by_neheb_and_lands_is_offered_and_taken() {
         assert_eq!(count, ((life + power - 1) / power) as u32, "{case}");
         let differs = assault_take_differs(state, drive, 2);
         assert!(differs.is_empty(), "{case}: {differs:?}");
+    }
+}
+
+/// CR 733.2a: no repetition makes ready a Mountain played or a Treasure made this turn before the
+/// period's first play, so a take spends the {R} Neheb, the Eternal added before it taps either.
+#[test]
+fn a_take_leaves_the_land_and_treasure_that_came_before_its_loop() {
+    let db = shared_card_db().expect("card db");
+    let board = AssaultBoard {
+        others: &[],
+        attacker: "Neheb, the Eternal",
+        aura: None,
+        mountains: 5,
+        treasures: 1,
+    };
+    let mode = LoopDetectionMode::Interactive;
+    let (mut runner, mut drive) =
+        assault_board(board, Phase::PreCombatMain, AssaultPay::Engine, mode, db);
+    place_idle(runner.state_mut(), Idle("Mountain", Zone::Hand, false), db);
+    let land = runner.state().players[0].hand[0];
+    let card_id = runner.state().objects[&land].card_id;
+    act(
+        &mut runner,
+        GameAction::PlayLand {
+            object_id: land,
+            card_id,
+        },
+    );
+    // The precombat main passes without an activation.
+    drive.activated_at = Some(0);
+    assault_until(&mut runner, &mut drive, |state| {
+        is_offer(state) || state.active_player != P0 || combats_begun(state) > 6
+    });
+    let offer = runner.state();
+    assert!(is_offer(offer), "reach: {:?}", offer.waiting_for);
+    let stock: Vec<ObjectId> = tokens(offer, P0).into_iter().chain([land]).collect();
+    let ready = |state: &GameState| {
+        (stock.iter()).all(|id| {
+            (state.objects.get(id))
+                .is_some_and(|object| object.zone == Zone::Battlefield && !object.tapped)
+        })
+    };
+    assert_eq!(stock.len(), 2, "reach: the Treasure and the Mountain");
+    assert!(ready(offer), "reach: neither paid before the offer");
+    for id in &stock {
+        assert_eq!(
+            offer.objects[id].entered_battlefield_turn,
+            Some(offer.turn_number),
+            "reach: they came this turn"
+        );
+    }
+    assert!(ready(&taken(offer, 2)));
+    let differs = assault_take_differs(offer, drive, 2);
+    assert!(differs.is_empty(), "{differs:?}");
+}
+
+/// CR 733.2a: four Islands tapped for mana and untapped again before the loop, as Turnabout ("…
+/// or untap all tapped permanents of that type that player controls.") leaves them. The offered
+/// payment taps one, which nothing in the loop untaps, so a take leaves as many lands and as much
+/// mana as the same cycles by hand.
+#[test]
+fn a_take_taps_no_land_its_loop_does_not_untap() {
+    let db = shared_card_db().expect("card db");
+    let board = AssaultBoard {
+        others: &["Island"; 4],
+        attacker: "Neheb, the Eternal",
+        aura: None,
+        mountains: 5,
+        treasures: 0,
+    };
+    let mode = LoopDetectionMode::Interactive;
+    let (mut runner, mut drive) =
+        assault_board(board, Phase::PreCombatMain, AssaultPay::Engine, mode, db);
+    let lands = |state: &GameState, name: &str| -> Vec<ObjectId> {
+        (state.battlefield.iter().copied())
+            .filter(|id| state.objects[id].name == name && !state.objects[id].tapped)
+            .collect()
+    };
+    let islands = lands(runner.state(), "Island");
+    for island in &islands {
+        act(
+            &mut runner,
+            GameAction::ActivateAbility {
+                source_id: *island,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            },
+        );
+    }
+    let state = runner.state_mut();
+    assert_eq!(state.object_tap_count_this_turn.len(), 4, "reach: tapped");
+    for island in &islands {
+        state.objects.get_mut(island).expect("placed").tapped = false;
+    }
+    // The precombat main passes without an activation.
+    drive.activated_at = Some(0);
+    assault_until(&mut runner, &mut drive, |state| {
+        is_offer(state) || state.active_player != P0 || combats_begun(state) > 6
+    });
+    let offer = runner.state().clone();
+    assert!(is_offer(&offer), "reach: {:?}", offer.waiting_for);
+    assert_eq!(
+        lands(&offer, "Island").len(),
+        3,
+        "reach: the payment shown tapped an Island"
+    );
+    let left = |state: &GameState| {
+        let red = (state.players[0].mana_pool).count_color(ManaType::Red);
+        let untapped = ["Island", "Mountain"].map(|name| lands(state, name).len());
+        (red, state.players[0].mana_pool.total(), untapped)
+    };
+    for cycles in [1, 2, 3, 9] {
+        let mut by_hand = GameRunner::from_state(offer.clone());
+        act(&mut by_hand, GameAction::DeclineShortcut);
+        by_hand.state_mut().loop_detection = LoopDetectionMode::Off;
+        let mut hand = AssaultDrive {
+            activated_at: None,
+            ..drive
+        };
+        let combats = combats_begun(&offer) + cycles;
+        assault_until(&mut by_hand, &mut hand, |state| {
+            combats_begun(state) == combats && assault_window(state)
+        });
+        assert_eq!(
+            left(&taken(&offer, cycles)),
+            left(by_hand.state()),
+            "{cycles}"
+        );
     }
 }
 
@@ -10406,28 +10689,50 @@ fn dockside_offered_with(extra: &[(&str, bool)], db: &CardDatabase) -> (GameRunn
             .expect("an extra")
             .tapped = *tapped;
     }
-    let score = |action: &GameAction| {
+    for _ in 0..8 {
+        dockside_play(&mut runner, sabertooth, dockside);
+        if is_offer(runner.state()) {
+            break;
+        }
+    }
+    (runner, extras)
+}
+
+/// Dockside Extortionist cast from hand, or returned there by Temur Sabertooth.
+fn dockside_play(runner: &mut GameRunner, sabertooth: ObjectId, dockside: ObjectId) {
+    if runner.state().objects[&dockside].zone == Zone::Hand {
+        cast(runner, dockside, vec![], CastPaymentMode::Auto);
+    } else {
+        let index = ability(runner.state(), sabertooth, false);
+        activate(runner, sabertooth, index);
+    }
+    settle(runner, &|action| {
         2 * names(&[dockside])(action)
             + i32::from(matches!(
                 action,
                 GameAction::DecideOptionalEffect { accept: true }
             ))
-    };
-    'cycles: for _ in 0..4 {
-        for recast in [false, true] {
-            if recast {
-                cast(&mut runner, dockside, vec![], CastPaymentMode::Auto);
-            } else {
-                let index = ability(runner.state(), sabertooth, false);
-                activate(&mut runner, sabertooth, index);
-            }
-            settle(&mut runner, &score);
-            if is_offer(runner.state()) {
-                break 'cycles;
-            }
+    });
+}
+
+/// The starts of `count` Dockside cycles played by hand after `runner`'s offer is declined, each
+/// payment made from its own board, and the last one's end.
+fn dockside_cycles(runner: &mut GameRunner, count: usize) -> Vec<GameState> {
+    let sabertooth = battlefield_id(runner.state(), "Temur Sabertooth");
+    let (dockside, _) = (runner.state().objects.iter())
+        .find(|(_, object)| object.name == "Dockside Extortionist")
+        .expect("Dockside Extortionist");
+    let dockside = *dockside;
+    act(runner, GameAction::DeclineShortcut);
+    runner.state_mut().loop_detection = LoopDetectionMode::Off;
+    let mut frames = vec![runner.state().clone()];
+    for _ in 0..count {
+        for _ in 0..2 {
+            dockside_play(runner, sabertooth, dockside);
         }
+        frames.push(runner.state().clone());
     }
-    (runner, extras)
+    frames
 }
 
 /// Magda, Brazen Outlaw ("Other Dwarves you control get +1/+0. / Whenever a Dwarf you control
@@ -10503,10 +10808,11 @@ fn a_magda_period_growing_unused_treasures_is_offered() {
     assert_eq!(treasures_at, [1, 2], "reach: one Treasure a cycle");
 }
 
-/// CR 602.2: tapping a Treasure the period made to pay Clock of Omens uses it, so the grown
-/// Treasures are not inert.
+/// CR 733.2a + CR 107.5 + CR 111.10a: each activation of Clock of Omens taps the Treasure the last
+/// one made and Magda makes another; a tapped Treasure's "{T}, Sacrifice this token" cannot be
+/// activated, so no later repetition does anything different and the period is offered.
 #[test]
-fn a_magda_period_tapping_its_treasures_is_refused_at_the_cover() {
+fn a_magda_period_tapping_its_treasures_is_offered() {
     let Some(db) = shared_card_db() else { return };
     let (mut runner, automaton, clock, battered) = magda_board(AutoMayChoice::Accept, db);
     magda_cycle(&mut runner, (automaton, clock), battered);
@@ -10516,21 +10822,29 @@ fn a_magda_period_tapping_its_treasures_is_refused_at_the_cover() {
     );
     act(&mut runner, GameAction::DeclineShortcut);
     settle(&mut runner, &|_| 0);
-    for cycle in 0..3 {
-        let state = runner.state();
-        let untapped = tokens(state, P0)
-            .into_iter()
-            .find(|id| !state.objects[id].tapped)
-            .expect("an untapped Treasure");
-        magda_cycle(&mut runner, (automaton, clock), untapped);
-        assert!(
-            runner.state().objects[&untapped].tapped,
-            "reach: cycle {cycle} tapped a Treasure"
-        );
-        assert!(!is_offer(runner.state()), "cycle {cycle}");
-    }
-    let verdict = latest_verdict(runner.state());
-    assert!(grown_not_inert(&verdict), "{verdict:?}");
+    let state = runner.state();
+    let untapped = tokens(state, P0)
+        .into_iter()
+        .find(|id| !state.objects[id].tapped)
+        .expect("an untapped Treasure");
+    magda_cycle(&mut runner, (automaton, clock), untapped);
+    assert!(
+        runner.state().objects[&untapped].tapped,
+        "reach: the cycle tapped a Treasure"
+    );
+    assert!(
+        is_offer(runner.state()),
+        "{:?}",
+        latest_verdict(runner.state())
+    );
+    let tapped = |state: &GameState| {
+        (tokens(state, P0).into_iter())
+            .filter(|id| state.objects[id].tapped)
+            .count()
+    };
+    assert_eq!((treasures(runner.state()), tapped(runner.state())), (2, 1));
+    take(&mut runner, 5);
+    assert_eq!((treasures(runner.state()), tapped(runner.state())), (7, 6));
 }
 
 /// CR 603.5 + CR 118.3: with Battered Golem's "may" declined it stays tapped, so the next
@@ -11022,9 +11336,7 @@ fn ballista_take_preserves_gollums_combat_recipient() {
 /// CR 118.3 + CR 122.1 + CR 733.2a: the counting replay counts what its repetitions performed one
 /// by one count. Walking Ballista ("Remove a +1/+1 counter from this creature: It deals 1 damage to
 /// any target.") with eight counters is offered the seven pings its counters still pay for, its
-/// certified stretch applied up to the repetition that cannot pay. The Angel's Grace period's
-/// offers, one counted from its slid window, and the count its take delivers are the same either
-/// way.
+/// certified stretch applied up to the repetition that cannot pay.
 #[test]
 fn a_counted_period_counts_what_its_repetitions_reach() {
     let ballista = in_step_hand("Walking Ballista", 8, &[], (20, 20), ping_ability);
@@ -11036,7 +11348,11 @@ fn a_counted_period_counts_what_its_repetitions_reach() {
     assert_eq!((batched, performed), (7, 7));
     assert!(batch.applied > 0, "{batch:?}");
     assert_eq!(every.applied, 0, "{every:?}");
+}
 
+/// [`floor_offers`] makes the same offers, one counted from its slid window, and its takes deliver
+/// the same, whether its repetitions are applied or performed; returns what the takes delivered.
+fn floor_counts_what_it_performs(take_first: bool) -> Vec<(u32, u32, usize)> {
     let db = shared_card_db().expect("card db");
     let delivered = |takes: &[engine::game::perf_counters::TakeCostRecord]| {
         takes
@@ -11050,32 +11366,28 @@ fn a_counted_period_counts_what_its_repetitions_reach() {
             })
             .collect::<Vec<_>>()
     };
-    for take_first in [false, true] {
-        let before = engine::game::perf_counters::period_batch_counters();
-        let (offers, takes) = floor_offers(db, take_first);
-        let batch = engine::game::perf_counters::period_batch_counters().since(before);
-        let (performed_offers, performed_takes) = {
-            let _every = engine::game::period_batch::PerformEveryRepetition::enter();
-            floor_offers(db, take_first)
-        };
-        assert_eq!(offers[0], (4, Some(1000), IterationCount::Fixed(1000)));
-        assert_eq!(offers, performed_offers, "take first: {take_first}");
-        // CR 733.1b: the counting replay closes its certified stretch; only a take applies one.
-        assert_eq!(
-            batch.applied > 0,
-            take_first,
-            "take first: {take_first}: {batch:?}"
-        );
-        assert_eq!(delivered(&takes), delivered(&performed_takes));
-        assert_eq!(
-            delivered(&takes),
-            if take_first {
-                vec![(1000, 1000, 1000)]
-            } else {
-                vec![]
-            }
-        );
-    }
+    let before = engine::game::perf_counters::period_batch_counters();
+    let (offers, takes) = floor_offers(db, take_first);
+    let batch = engine::game::perf_counters::period_batch_counters().since(before);
+    let (performed_offers, performed_takes) = {
+        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+        floor_offers(db, take_first)
+    };
+    assert_eq!(offers[0], (4, Some(1000), IterationCount::Fixed(1000)));
+    assert_eq!(offers, performed_offers);
+    assert!(batch.applied > 0 && batch.performed < 30, "{batch:?}");
+    assert_eq!(delivered(&takes), delivered(&performed_takes));
+    delivered(&takes)
+}
+
+#[test]
+fn a_period_held_by_a_life_floor_is_offered_the_same_applied_or_performed() {
+    assert_eq!(floor_counts_what_it_performs(false), []);
+}
+
+#[test]
+fn a_take_held_by_a_life_floor_delivers_the_same_applied_or_performed() {
+    assert_eq!(floor_counts_what_it_performs(true), [(1000, 1000, 1000)]);
 }
 
 /// CR 613.1: Spike Feeder ("Remove a +1/+1 counter from this creature: You gain 2 life.") beside
@@ -12141,7 +12453,9 @@ fn a_repetition_that_wins_on_a_flip_is_refused_as_random() {
     );
     assert_eq!(
         latest_verdict(runner.state()),
-        Err(OfferRefusal::Randomness)
+        Err(OfferRefusal::UnpredictableOutcome {
+            source: OutcomeSource::Random
+        })
     );
     activate(&mut runner, goblin, tap);
     settle(&mut runner, &at_p1);
@@ -13833,7 +14147,7 @@ fn ghostly_flicker_offer() -> GameState {
 /// Untap enchanted creature."). Ludevic's Abomination's 13 toughness is both reads' greatest, so a
 /// repetition gains 13 life and floats 13 - 3 - 1 = 9 mana. "Those cards" is the tracked set each
 /// Flicker publishes, journaled with the repetition, so the period certifies with nothing left
-/// differing; every repetition reads an extremum, so a take of 8 performs each one.
+/// differing.
 #[test]
 fn a_ghostly_flicker_period_journals_its_tracked_set_and_certifies() {
     use engine::analysis::repetition_delta::{
@@ -13880,7 +14194,7 @@ fn a_ghostly_flicker_period_journals_its_tracked_set_and_certifies() {
     }
 
     let (taken, counted) = take_both_ways(&offer, 8);
-    assert_eq!(counted.applied, 0);
+    assert_eq!(counted.applied, 5);
     assert_eq!(taken.players[0].life, offer.players[0].life + 104);
     assert_eq!(
         taken.players[0].mana_pool.total(),
@@ -15160,7 +15474,7 @@ fn an_isochron_repetition_predicts_its_pool_spend() {
 fn a_payment_position_the_frame_lacks_refuses() {
     let db = shared_card_db().expect("card db");
     let mut runner = dockside_offered(db);
-    let frames = captured_frames(&mut runner, 5);
+    let frames = dockside_cycles(&mut runner, 3);
     let window = &frames[1..4];
     assert!(predicts(window, &window[2]), "reach: the start predicts");
     let mut start = window[2].clone();
@@ -15183,7 +15497,7 @@ fn a_payment_source_with_another_card_refuses() {
         "{:?}",
         latest_verdict(runner.state())
     );
-    let frames = captured_frames(&mut runner, 5);
+    let frames = dockside_cycles(&mut runner, 3);
     let window = &frames[1..4];
     assert!(predicts(window, &window[2]), "reach: the start predicts");
     let mut start = window[2].clone();
@@ -15208,7 +15522,7 @@ fn a_payment_source_before_the_positions_differs_refuses() {
         "{:?}",
         latest_verdict(runner.state())
     );
-    let frames = captured_frames(&mut runner, 5);
+    let frames = dockside_cycles(&mut runner, 3);
     let window = &frames[1..4];
     assert!(
         window.iter().all(|frame| !frame.objects[&extra[0]].tapped),
@@ -16639,6 +16953,14 @@ fn kiki_counted_row(board: KikiBoard, after: usize, count: u32) -> GameRunner {
     kiki_counted_offer(board, after, count).1
 }
 
+/// [`kiki_counted_row`], taking `taken` of the offered repetitions.
+fn kiki_partly_taken_row(board: KikiBoard, after: usize, count: u32, taken: u32) {
+    let mut run = kiki_offered(board, after);
+    assert_eq!(offered_fixed(run.runner.state()), count, "{board:?}");
+    let delivered = delivered_take(&mut run.runner, taken).0;
+    assert_eq!(delivered, taken, "{board:?}");
+}
+
 /// [`kiki_counted_row`], with the offer's [`announced_points`].
 fn kiki_counted_offer(
     board: KikiBoard,
@@ -16891,17 +17213,14 @@ const SUPPORT_AXES: &[ResourceAxis] = &[
 /// Saproling creature token.") beside Support Mission ("Whenever a creature you control enters, put
 /// a quest counter on this enchantment. Put a +1/+1 counter on that creature. If this enchantment
 /// has five or more quest counters on it, instead put two +1/+1 counters on that creature.") stays
-/// linear past its crossing, so the counting replay counts the budget without performing it and
-/// the offer keeps its unbounded axes; the take of 1000 makes 1000 Saprolings.
+/// linear past its crossing, so the counting replay performs few repetitions of the budget it
+/// counts and the offer keeps its unbounded axes; the take of 1000 makes 1000 Saprolings.
 fn sporemound_support_take_row(untapper: Untapper) {
     let board = KikiBoard::new(untapper, 1, false, SPOREMOUND_SUPPORT);
     let before = engine::game::perf_counters::period_batch_counters();
     let mut run = kiki_unbounded_row(board, SUPPORT_AXES);
     let offer = engine::game::perf_counters::period_batch_counters().since(before);
-    assert_eq!(
-        offer.applied, 0,
-        "reach: the counting replay closed: {offer:?}"
-    );
+    assert!(offer.performed <= 5, "{offer:?}");
     let saprolings = named_on_battlefield(run.runner.state(), "Saproling");
     take(&mut run.runner, 1000);
     assert_eq!(
@@ -16987,10 +17306,11 @@ fn a_take_whose_transient_effects_grow_finishes() {
 /// The boards beside B11's rows: each Scute Swarm count ends at the counting replay's budget.
 #[test]
 fn beside_b11_scute_and_toggo_retreat_one_forest() {
-    kiki_counted_row(
+    kiki_partly_taken_row(
         KikiBoard::new(Untapper::Retreat, 1, true, &["Toggo, Goblin Weaponsmith"]),
         2,
         10,
+        5,
     );
 }
 
@@ -17005,10 +17325,11 @@ fn beside_b11_scute_and_toggo_retreat_three_forests() {
 
 #[test]
 fn beside_b11_scute_and_cathars_crusade_retreat_one_forest() {
-    kiki_counted_row(
+    kiki_partly_taken_row(
         KikiBoard::new(Untapper::Retreat, 1, true, &["Cathars' Crusade"]),
         2,
         9,
+        5,
     );
 }
 
@@ -17059,28 +17380,31 @@ fn beside_b11_scute_and_support_mission_alarm_one_forest() {
 
 #[test]
 fn beside_b11_scute_and_jetmir_alarm_two_forests() {
-    kiki_counted_row(
+    kiki_partly_taken_row(
         KikiBoard::new(Untapper::Alarm, 2, true, &["Jetmir, Nexus of Revels"]),
         1,
         8,
+        5,
     );
 }
 
 #[test]
 fn beside_b11_scute_and_jetmir_retreat_one_forest() {
-    kiki_counted_row(
+    kiki_partly_taken_row(
         KikiBoard::new(Untapper::Retreat, 1, true, &["Jetmir, Nexus of Revels"]),
         1,
         10,
+        5,
     );
 }
 
 #[test]
 fn beside_b11_scute_and_jetmir_retreat_three_forests() {
-    kiki_counted_row(
+    kiki_partly_taken_row(
         KikiBoard::new(Untapper::Retreat, 3, true, &["Jetmir, Nexus of Revels"]),
         1,
         8,
+        5,
     );
 }
 
@@ -17109,10 +17433,11 @@ fn beside_b11_scute_soul_warden_and_angel_of_vitality_alarm_two_forests() {
 
 #[test]
 fn beside_b11_scute_and_chatterfang_alarm_two_forests() {
-    kiki_counted_row(
+    kiki_partly_taken_row(
         KikiBoard::new(Untapper::Alarm, 2, true, &["Chatterfang, Squirrel General"]),
         1,
         8,
+        5,
     );
 }
 
@@ -21767,4 +22092,3938 @@ fn a_growth_not_shown_constant_keeps_its_grown_object_refusal() {
         first.contains(&FodderCoverRefusal::GrownNotInert),
         "{first:?}"
     );
+}
+
+/// The offer at `state`, made after a token dealt damage, counts the opponents' life totals
+/// together, and its take wins.
+fn assert_marked_loop_wins_at_its_count(state: &GameState) {
+    let left = lives(state)[1..].iter().sum::<i32>() as u32;
+    assert_marked_loop_wins_at_its_repetitions(state, left);
+}
+
+/// The offer at `state`, made after a token dealt damage, is of `count` repetitions and wins.
+fn assert_marked_loop_wins_at_its_repetitions(state: &GameState, count: u32) {
+    assert!(
+        tokens(state, P0)
+            .iter()
+            .any(|id| !state.objects[id].dealt_damage_kinds.is_empty()),
+        "reach: a token dealt damage"
+    );
+    bounded_recorded_offer(state, count);
+    assert!(matches!(
+        taken(state, count).waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    ));
+}
+
+/// Answers that aim at P1 where it may be aimed at, else at `creature`, and accept each "may".
+fn aims_at_p1(creature: ObjectId) -> impl Fn(&GameAction) -> i32 {
+    move |action| match action {
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        } => 2,
+        GameAction::DecideOptionalEffect { accept: true } => 1,
+        _ => names(&[creature])(action),
+    }
+}
+
+/// Four players at 20: P0 casts Scurry Oak ("Whenever one or more +1/+1 counters are put on this
+/// creature, you may create a 1/1 green Squirrel creature token.") beside Ivy Lane Denizen
+/// ("Whenever another green creature you control enters, put a +1/+1 counter on target creature.")
+/// and `beside`, and plays on to an offer.
+fn scurry_oak_offer(beside: &[&str], db: &CardDatabase) -> GameState {
+    let mut scenario = GameScenario::new_n_player(4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let oak = scenario.add_real_card(P0, "Scurry Oak", Zone::Hand, db);
+    for name in ["Ivy Lane Denizen", "Forest", "Forest", "Forest"] {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    for name in beside {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    cast(&mut runner, oak, vec![], CastPaymentMode::Auto);
+    let score = aims_at_p1(oak);
+    // The loop is one resolution chain, so a board that is not offered would never settle.
+    for _ in 0..60 {
+        match &runner.state().waiting_for {
+            WaitingFor::LoopShortcut { .. } => break,
+            WaitingFor::Priority { .. } => act(&mut runner, GameAction::PassPriority),
+            _ => answer(&mut runner, &score),
+        }
+    }
+    runner.state().clone()
+}
+
+/// CR 120.2b + CR 733.2a: Warstorm Surge ("Whenever a creature you control enters, it deals damage
+/// equal to its power to any target.") has each Squirrel deal 1, so the loop is offered at the life
+/// the three opponents have left and its take wins; without Surge nothing runs out.
+#[test]
+fn a_loop_whose_new_token_deals_damage_is_offered_at_the_opponents_life() {
+    let Some(db) = shared_card_db() else { return };
+    let offer = scurry_oak_offer(&["Warstorm Surge"], db);
+    assert!(offer.players[1].life < 20, "reach: P1 was damaged");
+    assert_marked_loop_wins_at_its_count(&offer);
+
+    let plain = scurry_oak_offer(&[], db);
+    assert_eq!(offer_of(&plain).1, IterationCount::Fixed(1000));
+}
+
+/// CR 120.2b + CR 707.2 + CR 733.2a: Kiki-Jiki, Mirror Breaker copies Goblin Chainwhirler ("When
+/// this creature enters, it deals 1 damage to each opponent and each creature and planeswalker
+/// they control.") and Intruder Alarm ("Whenever a creature enters, untap all creatures.") untaps
+/// him: each copy deals P1 1, so the loop is offered at P1's life and the take wins.
+#[test]
+fn a_loop_whose_token_copy_deals_its_own_damage_is_offered_at_the_opponents_life() {
+    let Some((mut runner, kiki, goblin)) = kiki_copy_board("Goblin Chainwhirler") else {
+        return;
+    };
+    let db = shared_card_db().expect("loaded above");
+    place(runner.state_mut(), P0, "Intruder Alarm", db);
+    let score = kiki_score(kiki, goblin);
+    for _ in 0..4 {
+        kiki_activates(&mut runner, kiki, &score);
+        if is_offer(runner.state()) {
+            break;
+        }
+    }
+    assert_marked_loop_wins_at_its_count(runner.state());
+}
+
+/// Presence of Gond ("Enchanted creature has "{T}: Create a 1/1 green Elf Warrior creature
+/// token."") on Midnight Guard ("Whenever another creature enters, untap this creature.") beside
+/// Warstorm Surge and `beside`, and the Guard.
+fn gond_surge_board(
+    beside: Option<&str>,
+    mode: LoopDetectionMode,
+    db: &CardDatabase,
+) -> (GameRunner, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let guard = scenario.add_real_card(P0, "Midnight Guard", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Warstorm Surge", Zone::Battlefield, db);
+    if let Some(name) = beside {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = mode;
+    let gond = place(runner.state_mut(), P0, "Presence of Gond", db);
+    attach_to(runner.state_mut(), gond, guard);
+    (runner, guard)
+}
+
+/// One Elf Warrior made, its damage aimed at P1.
+fn gond_surge_cycle(runner: &mut GameRunner, guard: ObjectId) {
+    let make = ability(runner.state(), guard, false);
+    activate(runner, guard, make);
+    settle(runner, &aims_at_p1(guard));
+}
+
+/// CR 120.2b + CR 733.2a: each Elf Warrior deals P1 1 through Warstorm Surge, so the loop is
+/// offered at P1's life, beside Karakyk Guardian ("This creature has hexproof as long as it hasn't
+/// dealt damage yet.") too: every Elf is marked alike.
+#[test]
+fn a_gond_loop_whose_elves_deal_damage_is_offered_at_the_opponents_life() {
+    let Some(db) = shared_card_db() else { return };
+    for beside in [None, Some("Karakyk Guardian")] {
+        let (mut runner, guard) = gond_surge_board(beside, LoopDetectionMode::Interactive, db);
+        for _ in 0..4 {
+            gond_surge_cycle(&mut runner, guard);
+            if is_offer(runner.state()) {
+                break;
+            }
+        }
+        assert_marked_loop_wins_at_its_count(runner.state());
+    }
+}
+
+/// CR 120.2b + CR 733.2a: a Midnight Guard that comes to have dealt damage between two repetitions
+/// is compared as a changed board only beside Karakyk Guardian, which reads such a mark.
+#[test]
+fn a_damage_mark_on_a_lasting_creature_refuses_the_loop_only_beside_its_reader() {
+    let Some(db) = shared_card_db() else { return };
+    let certify = |frames: &[GameState; 3]| {
+        certify_object_growth_frames_for_tests([&frames[0], &frames[1], &frames[2]], &[], P0)
+    };
+    for (beside, first) in [
+        (None, vec![]),
+        (
+            Some("Karakyk Guardian"),
+            vec![FodderCoverRefusal::BoardCover],
+        ),
+    ] {
+        let (mut runner, guard) = gond_surge_board(beside, LoopDetectionMode::Off, db);
+        let mut frames = [(); 3].map(|_| {
+            gond_surge_cycle(&mut runner, guard);
+            runner.state().clone()
+        });
+        assert_eq!(
+            certify(&frames),
+            ObjectGrowthVerdict::FodderGrowth([vec![], vec![]]),
+            "reach: {beside:?} unmarked"
+        );
+        let mark = frames[0].objects[&tokens(&frames[0], P0)[0]].dealt_damage_kinds;
+        assert!(!mark.is_empty(), "reach: the Elf dealt damage");
+        for frame in &mut frames[1..] {
+            let guard = frame.objects.get_mut(&guard).expect("Midnight Guard");
+            guard.dealt_damage_kinds = mark;
+        }
+        assert_eq!(
+            certify(&frames),
+            ObjectGrowthVerdict::FodderGrowth([first, vec![]]),
+            "{beside:?}"
+        );
+    }
+}
+
+/// CR 120.2b + CR 733.2a: with Omniscience ("You may cast spells from your hand without paying
+/// their mana costs.") and Cloudstone Curio ("Whenever a nonartifact permanent you control enters,
+/// you may return another permanent you control that shares a permanent type with it to its owner's
+/// hand."), each repetition casts a creature of power 6 and Goblin Instigator ("When this creature
+/// enters, create a 1/1 red Goblin creature token."), each returning the other. Warstorm Surge
+/// deals P1 6 + 1 + 1, so the loop is offered 24 times at 192 life. Karakyk Guardian reads
+/// damage marks, but as a card cast each repetition it is on no compared board, so the count is
+/// Craw Wurm's.
+#[test]
+fn a_damage_reader_the_loop_casts_each_time_is_offered_as_another_creature_is() {
+    let Some(db) = shared_card_db() else { return };
+    for big in ["Karakyk Guardian", "Craw Wurm"] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_life(P1, 200);
+        let goblin = scenario.add_real_card(P0, "Goblin Instigator", Zone::Battlefield, db);
+        let big = scenario.add_real_card(P0, big, Zone::Hand, db);
+        for name in ["Omniscience", "Cloudstone Curio", "Warstorm Surge"] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        for (spell, back) in [(big, goblin), (goblin, big)] {
+            cast(&mut runner, spell, vec![], CastPaymentMode::Auto);
+            curio_settle(&mut runner, back);
+            assert_eq!(runner.state().objects[&back].zone, Zone::Hand, "reach");
+        }
+        assert_eq!(lives(runner.state()), [20, 192]);
+        assert_marked_loop_wins_at_its_repetitions(runner.state(), 24);
+    }
+}
+
+/// Plays on to an empty stack or an offer, aiming damage at P1 and returning only `back` to hand.
+fn curio_settle(runner: &mut GameRunner, back: ObjectId) {
+    for _ in 0..80 {
+        let returned = runner.state().objects[&back].zone == Zone::Hand;
+        let score = |action: &GameAction| match action {
+            GameAction::DecideOptionalEffect { accept } => i32::from(*accept != returned),
+            _ => aims_at_p1(back)(action),
+        };
+        match &runner.state().waiting_for {
+            WaitingFor::LoopShortcut { .. } => return,
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return,
+            WaitingFor::Priority { .. } => act(runner, GameAction::PassPriority),
+            _ => answer(runner, &score),
+        }
+    }
+    panic!("the drive did not settle");
+}
+
+/// P0 sacrifices its newest Boromir, Warden of the Tower, and plays on to an empty stack or an
+/// offer, choosing the newest creature as its Ring-bearer (CR 701.54a).
+fn sacrifice_newest_boromir(runner: &mut GameRunner) {
+    let state = runner.state();
+    let boromir = state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| state.objects[id].name == "Boromir, Warden of the Tower")
+        .max()
+        .expect("P0 has a Boromir");
+    let index = ability(state, boromir, false);
+    activate(runner, boromir, index);
+    settle(runner, &|action| match action {
+        GameAction::ChooseRingBearer { target } => target.0 as i32,
+        _ => 0,
+    });
+}
+
+/// CR 701.54c: Ratadrabik of Urborg, Boromir and Nazgûl loop on the Ring tempting P0, and beside
+/// Frodo, Sauron's Bane's "that player loses the game if the Ring has tempted you four or more
+/// times this game" the loop is refused, an engine limit and not a rules outcome: a count a live
+/// ability reads is compared exactly, even past the last value that changes its answer.
+#[test]
+fn a_ring_temptation_count_a_live_ability_reads_is_not_set_aside() {
+    let Some(db) = shared_card_db() else { return };
+    for frodo in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]); 5],
+        );
+        for name in [
+            "Ratadrabik of Urborg",
+            "Boromir, Warden of the Tower",
+            "Nazgûl",
+        ] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let frodo = frodo
+            .then(|| scenario.add_real_card(P0, "Frodo, Sauron's Bane", Zone::Battlefield, db));
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+        runner.state_mut().loop_detection = LoopDetectionMode::Off;
+        if let Some(frodo) = frodo {
+            for text in ["is a Citizen", "is a Scout"] {
+                let index = described(runner.state(), frodo, text).expect("Frodo's ability");
+                activate(&mut runner, frodo, index);
+                settle(&mut runner, &|_| 0);
+            }
+            // CR 205.1a: the new creature types replace the old ones.
+            assert_eq!(
+                runner.state().objects[&frodo].card_types.subtypes,
+                ["Halfling", "Rogue"],
+                "reach"
+            );
+        }
+        for _ in 0..4 {
+            sacrifice_newest_boromir(&mut runner);
+        }
+        assert_eq!(runner.state().ring_tempt_count.get(&P0), Some(&4), "reach");
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        for _ in 0..4 {
+            if !is_offer(runner.state()) {
+                sacrifice_newest_boromir(&mut runner);
+            }
+        }
+        assert_eq!(is_offer(runner.state()), frodo.is_none());
+        if frodo.is_some() {
+            let verdicts = confirm_for_tests(runner.state());
+            assert!(!verdicts.is_empty(), "reach: the trace names a span");
+            for (span, verdict) in verdicts {
+                assert!(
+                    matches!(verdict, Err(OfferRefusal::Cover(_))),
+                    "{span:?}: {verdict:?}"
+                );
+            }
+        }
+    }
+}
+
+/// CR 121.4 + CR 704.5b + CR 733.2a: Sensei's Divining Top ("{T}: Draw a card, then put this
+/// artifact on top of its owner's library.") cast off the library under Bolas's Citadel gains more
+/// from Aetherflux Reservoir each time and takes one card, so the loop is offered once for each
+/// card left, and its take leaves P0 alive with none.
+#[test]
+fn a_draw_loop_that_gains_more_life_each_time_is_offered_as_often_as_its_library_allows() {
+    let Some(db) = shared_card_db() else { return };
+    let offered = [12, 30].map(|cards| {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..cards {
+            scenario.add_real_card(P0, "Island", Zone::Library, db);
+        }
+        let top = scenario.add_real_card(P0, "Sensei's Divining Top", Zone::Battlefield, db);
+        for name in ["Aetherflux Reservoir", "Bolas's Citadel"] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        while !is_offer(runner.state()) {
+            let draw = described(runner.state(), top, "Draw a card").expect("the Top draws");
+            activate(&mut runner, top, draw);
+            settle(&mut runner, &|_| 0);
+            cast(&mut runner, top, vec![], CastPaymentMode::Auto);
+            settle(&mut runner, &|_| 0);
+        }
+        let state = runner.state();
+        let library = state.players[0].library.len();
+        assert_eq!(state.objects[&top].zone, Zone::Battlefield, "reach");
+        assert_eq!(fixed(&offer_of(state).1), library as u32);
+
+        take(&mut runner, library as u32);
+        let state = runner.state();
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        assert_eq!(state.players[0].library.len(), 0);
+        library
+    });
+    assert_ne!(offered[0], offered[1], "reach: two library sizes");
+}
+
+/// CR 508.1c + CR 613.4c + CR 733.2a: Hellkite Charger's kth attack is declared at power 6 + k
+/// beside Moraug, Fury of Akoum ("Each creature you control gets +1/+0 for each time it has
+/// attacked this turn."), and Ensnaring Bridge ("Creatures with power greater than the number of
+/// cards in your hand can't attack.") ends the loop where P1's life, kept by Platinum Emperion
+/// ("Your life total can't change."), does not, so at the second combat it is offered 8 fewer
+/// times than the cards in hand.
+#[test]
+fn a_growing_combat_loop_is_offered_until_ensnaring_bridge_stops_its_attacker() {
+    let Some(db) = shared_card_db() else { return };
+    for hand in [13, 15] {
+        let others = ["Moraug, Fury of Akoum", "Ensnaring Bridge"];
+        let (mut runner, charger) =
+            charger_board(7, true, &others, LoopDetectionMode::Interactive, db);
+        let state = runner.state_mut();
+        let emperion = place(state, P1, "Platinum Emperion", db);
+        state.objects.get_mut(&emperion).expect("placed").tapped = true;
+        for _ in 0..hand {
+            place_idle(state, Idle("Mountain", Zone::Hand, false), db);
+        }
+        let before = perf_counters::period_batch_counters();
+        charger_until(
+            &mut runner,
+            charger,
+            |_| true,
+            |state| is_offer(state) || combats_begun(state) > 2,
+        );
+        assert_eq!(combats_begun(runner.state()), 2);
+        assert_eq!(fixed(&offer_of(runner.state()).1), hand - 8);
+        let batch = perf_counters::period_batch_counters().since(before);
+        assert!(batch.performed > 0, "reach: {batch:?}");
+
+        take(&mut runner, hand - 8);
+        assert_eq!(combats_begun(runner.state()), hand - 6);
+        charger_until(
+            &mut runner,
+            charger,
+            |_| false,
+            |state| matches!(state.waiting_for, WaitingFor::DeclareAttackers { .. }),
+        );
+        let state = runner.state();
+        let WaitingFor::DeclareAttackers {
+            valid_attacker_ids, ..
+        } = &state.waiting_for
+        else {
+            unreachable!("charger_until stopped there");
+        };
+        assert_eq!(combats_begun(state), hand - 5, "reach: one more combat");
+        let able: Vec<&str> = valid_attacker_ids
+            .iter()
+            .map(|id| state.objects[id].name.as_str())
+            .collect();
+        assert_eq!(able, ["Moraug, Fury of Akoum"]);
+    }
+}
+
+/// CR 702.40a + CR 707.10c + CR 733.2a: each repetition sacrifices and recasts Lion's Eye Diamond
+/// and escapes Grapeshot ("Grapeshot deals 1 damage to any target." with storm) under Underworld
+/// Breach, and copies storm makes past the recorded ones keep P1 as their target, so the loop is
+/// offered once the next repetition wins.
+#[test]
+fn a_storm_loop_whose_new_copies_keep_their_target_is_offered_when_it_wins() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let diamond = scenario.add_real_card(P0, "Lion's Eye Diamond", Zone::Battlefield, db);
+    let shot = scenario.add_real_card(P0, "Grapeshot", Zone::Graveyard, db);
+    for _ in 0..60 {
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db);
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let mut shots = 0;
+    while !is_offer(runner.state()) {
+        let state = runner.state();
+        assert!(state.players[1].life > 0, "an offer before P1 dies");
+        if state.players[0].mana_pool.total() >= 2 {
+            shots += 1;
+            cast(&mut runner, shot, vec![], CastPaymentMode::Auto);
+        } else if state.objects[&diamond].zone == Zone::Battlefield {
+            let make = ability(state, diamond, true);
+            activate(&mut runner, diamond, make);
+        } else {
+            cast(&mut runner, diamond, vec![], CastPaymentMode::Auto);
+        }
+        storm_settle(&mut runner, &[diamond, shot]);
+    }
+    let left = runner.state().players[1].life;
+    assert!(20 - left > shots, "reach: storm made copies");
+    bounded_recorded_offer(runner.state(), 1);
+    take(&mut runner, 1);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    );
+}
+
+/// Plays on to an empty stack or an offer, making red mana, aiming at P1, leaving each copy's
+/// target, and exiling nothing in `keep`.
+fn storm_settle(runner: &mut GameRunner, keep: &[ObjectId]) {
+    let score = |action: &GameAction| match action {
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        } => 1,
+        _ => chooses_color(ManaType::Red)(action),
+    };
+    for _ in 0..200 {
+        match &runner.state().waiting_for {
+            WaitingFor::LoopShortcut { .. } | WaitingFor::GameOver { .. } => return,
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return,
+            WaitingFor::Priority { .. } => act(runner, GameAction::PassPriority),
+            WaitingFor::CopyRetarget { .. } => act(runner, GameAction::KeepAllCopyTargets),
+            WaitingFor::PayCost { choices, count, .. } => {
+                let exiled = choices.iter().copied().filter(|id| !keep.contains(id));
+                let cards = exiled.take(*count).collect();
+                act(runner, GameAction::SelectCards { cards });
+            }
+            _ => answer(runner, &score),
+        }
+    }
+    panic!("the drive did not settle");
+}
+
+/// CR 120.3a + CR 733.2a: Scourge of Valkas ("Whenever this creature or another Dragon you control
+/// enters, it deals X damage to any target, where X is the number of Dragons you control.") beside
+/// Maskwood Nexus ("Creatures you control are every creature type.") has the kth Elf Warrior of
+/// Presence of Gond on Midnight Guard deal 2 + k. P1 at 200 dies to the eighteenth, so after the
+/// first the loop is offered 17 times.
+#[test]
+fn a_loop_whose_tokens_deal_more_each_time_is_offered_at_the_one_that_wins() {
+    let Some(db) = shared_card_db() else { return };
+    let board = |mode| {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_life(P1, 200);
+        let guard = scenario.add_real_card(P0, "Midnight Guard", Zone::Battlefield, db);
+        for name in ["Scourge of Valkas", "Maskwood Nexus"] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+        runner.state_mut().loop_detection = mode;
+        let gond = place(runner.state_mut(), P0, "Presence of Gond", db);
+        attach_to(runner.state_mut(), gond, guard);
+        (runner, guard)
+    };
+    let (mut by_hand, guard) = board(LoopDetectionMode::Off);
+    let after = [(); 2].map(|_| {
+        gond_surge_cycle(&mut by_hand, guard);
+        by_hand.state().players[1].life
+    });
+    assert_eq!(after, [197, 193], "reach: 3, then 4");
+
+    let (mut runner, guard) = board(LoopDetectionMode::Interactive);
+    gond_surge_cycle(&mut runner, guard);
+    assert_marked_loop_wins_at_its_repetitions(runner.state(), 17);
+}
+
+/// CR 700.5 + CR 733.2a: Kiki-Jiki, Mirror Breaker copies Fanatic of Mogis ("When this creature
+/// enters, it deals damage to each opponent equal to your devotion to red.") and Intruder Alarm
+/// untaps him: each copy adds one {R}, so the copies deal 5, 6, 7 and so on. After the second, P1
+/// has 189 of 200 left, which copies dealing 7 through 20 take exactly, so the count is 14.
+#[test]
+fn a_loop_whose_copies_deal_more_each_time_is_offered_at_the_one_that_wins() {
+    let Some((mut runner, kiki, fanatic)) = kiki_copy_board("Fanatic of Mogis") else {
+        return;
+    };
+    let db = shared_card_db().expect("loaded above");
+    place(runner.state_mut(), P0, "Intruder Alarm", db);
+    runner.state_mut().players[1].life = 200;
+    let score = kiki_score(kiki, fanatic);
+    for left in [195, 189] {
+        kiki_activates(&mut runner, kiki, &score);
+        assert_eq!(runner.state().players[1].life, left, "reach");
+    }
+    assert_marked_loop_wins_at_its_repetitions(runner.state(), 14);
+}
+
+/// Ghostly Flicker's board at its offer beside `beside`: five Islands pay for each Flicker on
+/// Archaeomancer and Peregrine Drake ("When this creature enters, untap up to five lands."), so a
+/// repetition floats two more {U}.
+struct FlickerDrake {
+    runner: GameRunner,
+    islands: [ObjectId; 5],
+    flicker: ObjectId,
+    /// What a trigger put on the stack with a Flicker targets.
+    aimed_at: Option<ObjectId>,
+    /// The repetitions the drive to the offer performed.
+    performed: u64,
+}
+
+impl FlickerDrake {
+    fn offered(beside: &[&str]) -> Self {
+        Self::offered_after(None, beside)
+    }
+
+    /// [`Self::offered`], once `earlier` is cast this turn with the mana the permanents of `beside`
+    /// make.
+    fn offered_after(earlier: Option<&str>, beside: &[&str]) -> Self {
+        Self::offered_once(&|_| None, earlier, beside)
+    }
+
+    /// [`Self::offered_after`], from the board `prepare` leaves; what it returns is
+    /// [`Self::aimed_at`].
+    fn offered_once(
+        prepare: &dyn Fn(&mut GameState) -> Option<ObjectId>,
+        earlier: Option<&str>,
+        beside: &[&str],
+    ) -> Self {
+        let db = shared_card_db().expect("the checked-in fixture holds the board");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let islands = [(); 5].map(|_| scenario.add_real_card(P0, "Island", Zone::Battlefield, db));
+        for name in ["Archaeomancer", "Peregrine Drake"].iter().chain(beside) {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let flicker = scenario.add_real_card(P0, "Ghostly Flicker", Zone::Hand, db);
+        let earlier = earlier.map(|name| scenario.add_real_card(P0, name, Zone::Hand, db));
+        for _ in 0..90 {
+            scenario.add_real_card(P0, "Swamp", Zone::Library, db);
+        }
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        let aimed_at = prepare(runner.state_mut());
+        let mut board = Self {
+            runner,
+            islands,
+            flicker,
+            aimed_at,
+            performed: 0,
+        };
+        if let Some(spell) = earlier {
+            let state = board.runner.state();
+            let sources: Vec<ObjectId> = state
+                .battlefield
+                .iter()
+                .copied()
+                .filter(|id| beside.contains(&state.objects[id].name.as_str()))
+                .collect();
+            for source in sources {
+                let make = ability(board.runner.state(), source, true);
+                activate(&mut board.runner, source, make);
+            }
+            cast(&mut board.runner, spell, vec![], CastPaymentMode::Auto);
+            board.resolve_flicker();
+            assert_eq!(
+                board.runner.state().objects[&spell].zone,
+                Zone::Graveyard,
+                "reach: the earlier spell resolved"
+            );
+        }
+        let before = perf_counters::period_batch_counters();
+        for _ in 0..6 {
+            board.cycle();
+            if is_offer(board.runner.state()) {
+                board.performed = perf_counters::period_batch_counters()
+                    .since(before)
+                    .performed;
+                return board;
+            }
+        }
+        panic!("no offer: {:?}", latest_verdict(board.runner.state()));
+    }
+
+    fn cycle(&mut self) {
+        self.cast_flicker();
+        self.resolve_flicker();
+    }
+
+    fn creatures(&self) -> [ObjectId; 2] {
+        ["Archaeomancer", "Peregrine Drake"].map(|name| on_battlefield(self.runner.state(), name))
+    }
+
+    fn cast_flicker(&mut self) {
+        for island in self.islands {
+            let make = ability(self.runner.state(), island, true);
+            activate(&mut self.runner, island, make);
+        }
+        let targets = self.creatures().to_vec();
+        let flicker = self.flicker;
+        cast(&mut self.runner, flicker, targets, CastPaymentMode::Auto);
+        let score = self.score();
+        while !matches!(
+            self.runner.state().waiting_for,
+            WaitingFor::Priority { .. } | WaitingFor::LoopShortcut { .. }
+        ) {
+            match (&self.runner.state().waiting_for, self.aimed_at) {
+                (WaitingFor::TriggerTargetSelection { .. }, Some(aimed_at)) => {
+                    answer(&mut self.runner, &names(&[aimed_at]));
+                }
+                _ => answer(&mut self.runner, &score),
+            }
+        }
+    }
+
+    fn resolve_flicker(&mut self) {
+        let score = self.score();
+        settle(&mut self.runner, &score);
+    }
+
+    /// Flicker's targets, and Flicker for Archaeomancer's trigger, before Drake's Islands.
+    fn score(&self) -> impl Fn(&GameAction) -> i32 {
+        let ([arch, drake], islands) = (self.creatures(), self.islands);
+        let first = [arch, drake, self.flicker];
+        move |action| 2 * names(&first)(action) + names(&islands)(action)
+    }
+
+    fn count(&self) -> IterationCount {
+        offer_of(self.runner.state()).1
+    }
+
+    /// The board after `cycles` more cycles are played by hand once the offer is declined, each
+    /// ending where the offer stands: a Flicker just cast, or resolved.
+    fn by_hand(&self, cycles: u32) -> GameState {
+        let mut hand = Self {
+            runner: GameRunner::from_state(self.runner.state().clone()),
+            ..*self
+        };
+        act(&mut hand.runner, GameAction::DeclineShortcut);
+        hand.runner.state_mut().loop_detection = LoopDetectionMode::Off;
+        for _ in 0..cycles {
+            if hand.runner.state().objects[&hand.flicker].zone == Zone::Stack {
+                hand.resolve_flicker();
+                hand.cast_flicker();
+            } else {
+                hand.cycle();
+            }
+        }
+        hand.runner.state().clone()
+    }
+}
+
+/// CR 402.2 + CR 305.2 + CR 733.2a: Reliquary Tower ("You have no maximum hand size.") reads
+/// nothing a Ghostly Flicker loop grows, and Exploration ("You may play an additional land on each
+/// of your turns.") only the lands played, so the loop is offered as often beside each as without
+/// it, after as few checked repetitions.
+#[test]
+fn a_loop_beside_a_permanent_that_reads_nothing_it_grows_is_offered_as_without_it() {
+    let alone = FlickerDrake::offered(&[]);
+    assert!(alone.performed <= 5, "{}", alone.performed);
+    for beside in ["Reliquary Tower", "Exploration"] {
+        let board = FlickerDrake::offered(&[beside]);
+        assert_eq!(
+            (board.performed, board.count()),
+            (alone.performed, alone.count()),
+            "{beside}"
+        );
+    }
+}
+
+/// CR 611.2 + CR 305.2a + CR 733.2a: Explore ("You may play an additional land this turn.") cast
+/// earlier in the turn reads only the lands played, so the loop is offered as often as without it,
+/// after as few checked repetitions, and a take leaves what play by hand leaves.
+#[test]
+fn a_loop_after_an_additional_land_play_was_granted_is_offered_as_without_it() {
+    let elves = &["Llanowar Elves", "Llanowar Elves"];
+    let alone = FlickerDrake::offered(elves);
+    assert!(alone.performed <= 5, "{}", alone.performed);
+    let board = FlickerDrake::offered_after(Some("Explore"), elves);
+    assert!(
+        !board.runner.state().transient_continuous_effects.is_empty(),
+        "reach: the granted land play is live at the offer"
+    );
+    assert_eq!(
+        (board.performed, board.count()),
+        (alone.performed, alone.count())
+    );
+    assert_eq!(
+        crate::loop_period_remade_token_source::differing_fields(
+            &taken(board.runner.state(), 3),
+            &board.by_hand(3)
+        ),
+        std::collections::BTreeSet::new()
+    );
+}
+
+/// CR 603.2d + CR 733.2a: Panharmonicon ("If an artifact or creature entering causes a triggered
+/// ability of a permanent you control to trigger, that ability triggers an additional time.")
+/// makes Archaeomancer's and Peregrine Drake's abilities trigger twice. The second Archaeomancer
+/// trigger can target only the same Flicker and the second Drake trigger finds the Islands
+/// untapped, so a repetition still floats two more {U}: the count is the undoubled loop's, and a
+/// take leaves what its repetitions played by hand leave. Welcoming Vampire's "This ability
+/// triggers only once each turn." is spent before the offer, so no repetition draws a card. Elesh
+/// Norn, Mother of Machines doubles the same triggers ("If a permanent entering causes a triggered
+/// ability of a permanent you control to trigger, that ability triggers an additional time.").
+#[test]
+fn a_loop_beside_panharmonicon_is_offered_and_taken_as_its_doubled_triggers_leave_it() {
+    let alone = FlickerDrake::offered(&[]);
+    assert!(alone.performed <= 5, "{}", alone.performed);
+    for beside in [
+        &["Panharmonicon"][..],
+        &["Panharmonicon", "Welcoming Vampire"],
+        &["Elesh Norn, Mother of Machines"],
+    ] {
+        let board = FlickerDrake::offered(beside);
+        assert_eq!(
+            (board.performed, board.count()),
+            (alone.performed, alone.count()),
+            "{beside:?}"
+        );
+        let offered = &board.runner.state().players[0];
+        let taken = taken(board.runner.state(), 3);
+        assert_eq!(
+            (
+                taken.players[0].mana_pool.total(),
+                taken.players[0].library.len()
+            ),
+            (offered.mana_pool.total() + 6, offered.library.len()),
+            "{beside:?}"
+        );
+        assert_eq!(
+            crate::loop_period_remade_token_source::differing_fields(&taken, &board.by_hand(3)),
+            std::collections::BTreeSet::new(),
+            "{beside:?}"
+        );
+    }
+}
+
+/// CR 603.2d + CR 733.2a: `board`, whose loop has Delney, Streetwise Lookout ("If a triggered
+/// ability of a creature you control with power 2 or less triggers, that ability triggers an
+/// additional time.") double Murmuring Mystic's trigger for `count` repetitions more, is offered
+/// that many, and each take of them leaves what play by hand leaves.
+fn assert_offered_while_doubled(board: &FlickerDrake, count: u32) {
+    let doubled = |state: &GameState| {
+        let triggers = stack_sources(state);
+        (triggers.iter().filter(|name| **name == "Murmuring Mystic")).count() == 2
+    };
+    assert_eq!(board.count(), IterationCount::Fixed(count));
+    assert!(doubled(board.runner.state()), "reach");
+    for n in 1..=count {
+        let by_hand = board.by_hand(n);
+        assert!(doubled(&by_hand), "reach: {n}");
+        let differs = differing_fields(&taken(board.runner.state(), n), &by_hand);
+        assert!(differs.is_empty(), "{n}: {differs:?}");
+    }
+    assert!(!doubled(&board.by_hand(count + 1)));
+}
+
+/// Beside Delney, Murmuring Mystic, a 1/5 ("Whenever you cast an instant or sorcery spell, create a
+/// 1/1 blue Bird Illusion creature token with flying."), and Graduation Day ("Whenever you cast an
+/// instant or sorcery spell that targets a creature, put a +1/+1 counter on target creature you
+/// control."), whose counters the Mystic gets.
+const LOOKOUT: &[&str] = &[
+    "Delney, Streetwise Lookout",
+    "Murmuring Mystic",
+    "Graduation Day",
+];
+
+/// CR 704.5q + CR 733.2a: with two -1/-1 counters on the Mystic the first repetition removes the
+/// last of them and no other does; its power is 3 in the third, so 2.
+#[test]
+fn a_loop_whose_first_repetition_differs_is_counted_to_what_ends_it() {
+    let weakened = |state: &mut GameState| {
+        let mystic = on_battlefield(state, "Murmuring Mystic");
+        let object = state.objects.get_mut(&mystic).expect("Murmuring Mystic");
+        (object.counters_mut(Reader::Outside)).insert(CounterType::Minus1Minus1, 2);
+        engine::game::layers::mark_layers_full(state);
+        engine::game::public_state::finalize_public_state(state);
+        Some(mystic)
+    };
+    assert_offered_while_doubled(&FlickerDrake::offered_once(&weakened, None, LOOKOUT), 2);
+}
+
+/// CR 613.4c + CR 733.2a: under Sensory Deprivation ("Enchanted creature gets -3/-0.") the Mystic's
+/// power is 3 in the fourth repetition, so 3.
+#[test]
+fn a_loop_whose_power_outgrows_what_doubles_its_trigger_is_counted_to_that() {
+    let deprived = |state: &mut GameState| {
+        let mystic = on_battlefield(state, "Murmuring Mystic");
+        let db = shared_card_db().expect("the checked-in fixture holds the board");
+        let aura = place(state, P0, "Sensory Deprivation", db);
+        attach_to(state, aura, mystic);
+        engine::game::layers::mark_layers_full(state);
+        engine::game::public_state::finalize_public_state(state);
+        Some(mystic)
+    };
+    assert_offered_while_doubled(&FlickerDrake::offered_once(&deprived, None, LOOKOUT), 3);
+}
+
+/// Whether both spells of the Blinkmoth Infusion loop are in P0's hand, every Gilded Lotus is
+/// untapped and nothing is on the stack.
+fn infusion_rests(state: &GameState) -> bool {
+    let hand = &state.players[0].hand;
+    matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && state.stack.is_empty()
+        && ["Blinkmoth Infusion", "Ghostly Flicker"]
+            .map(|name| in_zone(state, hand, name).is_some())
+            == [true; 2]
+        && (permanents(state, "Gilded Lotus").iter()).all(|id| !state.objects[id].tapped)
+}
+
+fn untapped_lotus(state: &GameState) -> Option<ObjectId> {
+    (permanents(state, "Gilded Lotus").into_iter()).find(|id| !state.objects[id].tapped)
+}
+
+/// Taps the Gilded Lotuses for Blinkmoth Infusion ("Untap all artifacts."), which untaps them, then
+/// casts Ghostly Flicker on Archaeomancer, which returns it, and on Mnemonic Wall, which returns
+/// Infusion, until the loop is offered or rests again.
+fn infusion_cycle(runner: &mut GameRunner) {
+    for _ in 0..200 {
+        let state = runner.state();
+        let hand = &state.players[0].hand;
+        let flicker = in_zone(state, hand, "Ghostly Flicker");
+        let creatures =
+            ["Archaeomancer", "Mnemonic Wall"].map(|name| in_zone(state, &state.battlefield, name));
+        match &state.waiting_for {
+            WaitingFor::Priority { .. } if state.stack.is_empty() => {
+                match (
+                    in_zone(state, hand, "Blinkmoth Infusion"),
+                    untapped_lotus(state),
+                ) {
+                    (Some(_), Some(lotus)) => {
+                        let make = ability(state, lotus, true);
+                        activate(runner, lotus, make);
+                    }
+                    (Some(infusion), None) => {
+                        cast(runner, infusion, vec![], CastPaymentMode::Auto);
+                    }
+                    (None, _) => {
+                        let targets = creatures.into_iter().flatten().collect();
+                        let flicker = flicker.expect("Ghostly Flicker in hand");
+                        cast(runner, flicker, targets, CastPaymentMode::Auto);
+                    }
+                }
+            }
+            WaitingFor::Priority { .. } => act(runner, GameAction::PassPriority),
+            WaitingFor::TriggerTargetSelection { source_id, .. } => {
+                let returned = match source_id.map(|id| state.objects[&id].name.as_str()) {
+                    Some("Archaeomancer") => "Ghostly Flicker",
+                    _ => "Blinkmoth Infusion",
+                };
+                let returned = in_zone(state, &state.players[0].graveyard, returned);
+                let returned: Vec<ObjectId> = returned.into_iter().collect();
+                answer(runner, &names(&returned));
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                act(runner, GameAction::DecideOptionalEffect { accept: true });
+            }
+            _ => {
+                let creatures: Vec<ObjectId> = creatures.into_iter().flatten().collect();
+                answer(runner, &|action| {
+                    2 * names(&creatures)(action) + chooses_color(ManaType::Blue)(action)
+                });
+            }
+        }
+        if is_offer(runner.state()) || infusion_rests(runner.state()) {
+            return;
+        }
+    }
+    panic!("the loop did not come round");
+}
+
+/// CR 601.2b + CR 733.2a: Omnipresence ("You may cast spells with mana value less than or equal to
+/// the number of creatures you control from your hand without paying their mana costs.") makes
+/// Blinkmoth Infusion, of mana value 14, free once Young Pyromancer's Elementals make P0's
+/// creatures 15. Three Gilded Lotus make 9 of the 8 it costs beside six artifacts, so P0 has one
+/// mana more each time until then: 5. A known limit: a take leaves the gain in {W}, and play by
+/// hand in {U}.
+#[test]
+fn a_loop_is_counted_to_the_repetition_whose_spell_becomes_free() {
+    let db = shared_card_db().expect("the checked-in fixture holds the board");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for (name, copies) in [
+        ("Gilded Lotus", 3),
+        ("Spellbook", 3),
+        ("Archaeomancer", 1),
+        ("Mnemonic Wall", 1),
+        ("Omnipresence", 1),
+        ("Young Pyromancer", 1),
+    ] {
+        for _ in 0..copies {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+    }
+    for name in ["Blinkmoth Infusion", "Ghostly Flicker"] {
+        scenario.add_real_card(P0, name, Zone::Hand, db);
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    for _ in 0..4 {
+        if !is_offer(runner.state()) {
+            infusion_cycle(&mut runner);
+        }
+    }
+    let offered = runner.state().clone();
+    assert_eq!(offer_of(&offered).1, IterationCount::Fixed(5));
+    act(&mut runner, GameAction::DeclineShortcut);
+    runner.state_mut().loop_detection = LoopDetectionMode::Off;
+    assert!(infusion_rests(runner.state()), "reach");
+    assert_eq!(colors(&offered), [0, 1, 0, 0, 0, 0]);
+    for n in 1..=5 {
+        infusion_cycle(&mut runner);
+        assert_eq!(colors(runner.state()), [0, 1 + n, 0, 0, 0, 0], "{n}");
+        let take = taken(&offered, n as u32);
+        assert_eq!(colors(&take), [n, 1, 0, 0, 0, 0], "{n}");
+        let differs = differing_fields(&take, runner.state());
+        assert!(!differs.contains("objects"), "{n}: {differs:?}");
+    }
+    infusion_cycle(&mut runner);
+    assert_eq!(colors(runner.state()), [0, 1 + 5 + 9, 0, 0, 0, 0]);
+}
+
+/// P0's mana of each type, in the order of `ManaType::ALL`.
+fn colors(state: &GameState) -> [usize; 6] {
+    ManaType::ALL.map(|color| state.players[0].mana_pool.count_color(color))
+}
+
+/// Taps the Islands, then uses Basalt Monolith's "{3}: Untap this artifact.", copied by Rings of
+/// Brighthearth ("…you may pay {2}. If you do, copy that ability…"), and taps the Monolith whenever
+/// it is untapped, until the loop is offered or the stack is empty again.
+fn rings_cycle(runner: &mut GameRunner) {
+    let mut begun = false;
+    for _ in 0..40 {
+        let state = runner.state();
+        let untapped =
+            |name: &str| (permanents(state, name).into_iter()).find(|id| !state.objects[id].tapped);
+        match &state.waiting_for {
+            WaitingFor::Priority { .. } => {
+                if begun && state.stack.is_empty() {
+                    return;
+                }
+                if let Some(source) = untapped("Island").or_else(|| untapped("Basalt Monolith")) {
+                    let make = ability(state, source, true);
+                    activate(runner, source, make);
+                } else if !state.stack.is_empty() {
+                    act(runner, GameAction::PassPriority);
+                } else {
+                    let monolith = on_battlefield(state, "Basalt Monolith");
+                    let untap = ability(state, monolith, false);
+                    activate(runner, monolith, untap);
+                    begun = true;
+                }
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                act(runner, GameAction::DecideOptionalEffect { accept: true });
+            }
+            _ => answer(runner, &|_| 0),
+        }
+        if is_offer(runner.state()) {
+            return;
+        }
+    }
+    panic!("the loop did not come round");
+}
+
+/// CR 733.2a: {U}{U} from two Islands pays for the first copy, and no repetition makes {U}. Each
+/// makes {C}{C}{C} twice and pays {3} and {2}, so it nets {C}.
+#[test]
+fn a_loop_first_paid_for_with_mana_it_does_not_make_keeps_what_it_makes() {
+    let db = shared_card_db().expect("the checked-in fixture holds the board");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for name in [
+        "Basalt Monolith",
+        "Rings of Brighthearth",
+        "Island",
+        "Island",
+    ] {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    for _ in 0..4 {
+        if !is_offer(runner.state()) {
+            rings_cycle(&mut runner);
+        }
+    }
+    let offered = runner.state().clone();
+    assert_eq!(offer_of(&offered).1, IterationCount::Fixed(1000));
+    assert_eq!(colors(&offered), [0, 0, 0, 0, 0, 3]);
+    act(&mut runner, GameAction::DeclineShortcut);
+    runner.state_mut().loop_detection = LoopDetectionMode::Off;
+    for n in 1..=30 {
+        rings_cycle(&mut runner);
+        assert_eq!(
+            colors(runner.state()),
+            [0, 0, 0, 0, 0, 3 + n],
+            "by hand: {n}"
+        );
+        if [1, 2, 3, 30].contains(&n) {
+            let took = taken(&offered, n as u32);
+            assert_eq!(colors(&took), colors(runner.state()), "{n}");
+        }
+    }
+    assert_eq!(colors(&taken(&offered, 1000)), [0, 0, 0, 0, 0, 1003]);
+}
+
+/// What an answer names.
+#[derive(Clone, Copy)]
+enum Aim {
+    Seat(PlayerId),
+    /// An object of this name.
+    At(&'static str),
+}
+
+impl Aim {
+    fn is_named_by(self, state: &GameState, action: &GameAction) -> bool {
+        match (self, action) {
+            (Self::Seat(seat), GameAction::ChooseTarget { target }) => {
+                *target == Some(TargetRef::Player(seat))
+            }
+            (Self::Seat(seat), GameAction::ChooseOption { choice }) => {
+                *choice == seat.0.to_string()
+            }
+            (Self::Seat(_), _) => false,
+            (Self::At(name), _) => action
+                .related_object_ids()
+                .iter()
+                .any(|id| state.objects.get(id).is_some_and(|o| o.name == name)),
+        }
+    }
+}
+
+/// How the players answer what they are asked; everybody passes every priority.
+#[derive(Clone, Copy)]
+struct Answers {
+    /// The sources whose triggers are ordered first, to resolve last.
+    beneath: &'static [&'static str],
+    /// What each player aims at: the first of theirs that a prompt offers.
+    aims: &'static [(PlayerId, Aim)],
+    /// The sources whose "may" is declined; every other is done.
+    declines: &'static [&'static str],
+    attacks: &'static [(&'static str, PlayerId)],
+    blocks: &'static [(&'static str, &'static str)],
+}
+
+const PASSES: Answers = Answers {
+    beneath: &[],
+    aims: &[],
+    declines: &[],
+    attacks: &[],
+    blocks: &[],
+};
+
+/// The permanents called `name`, the oldest first.
+fn permanents(state: &GameState, name: &str) -> Vec<ObjectId> {
+    let mut ids: Vec<ObjectId> = (state.battlefield.iter().copied())
+        .filter(|id| state.objects[id].name == name)
+        .collect();
+    ids.sort();
+    ids
+}
+
+impl Answers {
+    /// The attack this declares at `state`'s prompt, of the creatures that may attack.
+    fn attack(&self, state: &GameState) -> Vec<(ObjectId, AttackTarget)> {
+        let WaitingFor::DeclareAttackers {
+            valid_attacker_ids, ..
+        } = &state.waiting_for
+        else {
+            return Vec::new();
+        };
+        (self.attacks.iter())
+            .flat_map(|&(name, seat)| {
+                let able = permanents(state, name).into_iter();
+                able.filter(|id| valid_attacker_ids.contains(id))
+                    .map(move |id| (id, AttackTarget::Player(seat)))
+            })
+            .collect()
+    }
+
+    fn block(&self, state: &GameState) -> Vec<(ObjectId, ObjectId)> {
+        let mut used = BTreeSet::new();
+        let mut next =
+            |name: &str| (permanents(state, name).into_iter()).find(|&id| used.insert(id));
+        (self.blocks.iter())
+            .filter_map(|(blocker, attacker)| {
+                let attacker = next(attacker)?;
+                Some((next(blocker)?, attacker))
+            })
+            .collect()
+    }
+
+    fn to(&self, state: &GameState) -> GameAction {
+        let source_name = |id: &ObjectId| state.objects.get(id).map_or("", |o| o.name.as_str());
+        match &state.waiting_for {
+            WaitingFor::Priority { .. } | WaitingFor::ManaPayment { .. } => {
+                GameAction::PassPriority
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let mut order: Vec<usize> = (0..triggers.len()).collect();
+                order.sort_by_key(|&at| {
+                    let source = source_name(&triggers[at].source_id);
+                    let named = self.beneath.iter().position(|name| *name == source);
+                    named.unwrap_or(usize::MAX)
+                });
+                GameAction::OrderTriggers { order }
+            }
+            WaitingFor::OptionalEffectChoice { source_id, .. } => {
+                GameAction::DecideOptionalEffect {
+                    accept: !self.declines.contains(&source_name(source_id)),
+                }
+            }
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: self.attack(state),
+                bands: vec![],
+            },
+            WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                assignments: self.block(state),
+            },
+            waiting_for => {
+                let seat = waiting_for.acting_player();
+                let legal = engine::ai_support::legal_actions(state);
+                (self.aims.iter())
+                    .filter(|(who, _)| Some(*who) == seat)
+                    .find_map(|(_, aim)| legal.iter().find(|a| aim.is_named_by(state, a)))
+                    .or(legal.first())
+                    .unwrap_or_else(|| panic!("no answer to {waiting_for:?}"))
+                    .clone()
+            }
+        }
+    }
+}
+
+/// How a loop's player starts it and keeps it going.
+#[derive(Clone, Copy)]
+enum Start {
+    Cast(&'static str, Option<Aim>),
+    /// Each of these permanents, in this order, whenever it is untapped and nothing of it is on
+    /// the stack.
+    Activate(&'static [&'static str]),
+    Attack,
+}
+
+/// A loop of printed cards and what lies under it, played by hand to its offer.
+#[derive(Clone, Copy)]
+struct LoopBoard {
+    format: fn() -> FormatConfig,
+    lives: &'static [i32],
+    /// The Islands in each library; 40 where none is given.
+    libraries: &'static [usize],
+    loops: &'static [(PlayerId, &'static str, usize)],
+    beside: &'static [(PlayerId, &'static str, usize)],
+    /// Each Aura with its owner and its host.
+    attached: &'static [(PlayerId, &'static str, &'static str)],
+    tapped: &'static [&'static str],
+    hands: &'static [(PlayerId, &'static str, usize)],
+    graveyard: &'static [(PlayerId, &'static str)],
+    seed: u64,
+    /// The card Isochron Scepter exiled.
+    imprinted: Option<&'static str>,
+    floating: &'static [(ManaType, usize)],
+    turn: PlayerId,
+    step: Phase,
+    /// The spells P1 casts first, each with its target and its X.
+    under: &'static [(&'static str, Option<Aim>, u32)],
+    proposer: PlayerId,
+    start: Start,
+    during: Answers,
+}
+
+const NIV: &str = "Niv-Mizzet, Parun";
+const SHEOLDRED: &str = "Sheoldred, the Apocalypse";
+const REAVER: &str = "Drogskol Reaver";
+
+/// Niv-Mizzet, Parun ("Whenever you draw a card, Niv-Mizzet deals 1 damage to any target. /
+/// Whenever a player casts an instant or sorcery spell, you draw a card.") under Ophidian Eye
+/// ("Whenever enchanted creature deals damage to an opponent, you may draw a card."), started by
+/// casting Opt.
+const EYE: LoopBoard = LoopBoard {
+    format: FormatConfig::standard,
+    lives: &[20, 200],
+    libraries: &[],
+    loops: &[(P0, NIV, 1), (P0, "Island", 3)],
+    beside: &[],
+    attached: &[(P0, "Ophidian Eye", NIV)],
+    tapped: &[],
+    hands: &[],
+    graveyard: &[],
+    seed: 42,
+    imprinted: None,
+    floating: &[],
+    turn: P0,
+    step: Phase::PreCombatMain,
+    under: &[],
+    proposer: P0,
+    start: Start::Cast("Opt", None),
+    during: Answers {
+        aims: &[(P0, Aim::Seat(P1)), (P1, Aim::Seat(P0))],
+        ..PASSES
+    },
+};
+
+/// [`EYE`]'s loop under Helm of the Ghastlord ("As long as enchanted creature is blue, it gets
+/// +1/+1 and has "Whenever this creature deals damage to an opponent, draw a card.""), which nobody
+/// may decline.
+const HELM: LoopBoard = LoopBoard {
+    beside: &[(P1, SHEOLDRED, 1)],
+    attached: &[(P0, "Helm of the Ghastlord", NIV)],
+    ..EYE
+};
+
+/// The proposer's loop ends: no more cards for Niv-Mizzet's damage, which is aimed at Sheoldred.
+const STOPS: Answers = Answers {
+    aims: &[
+        (P0, Aim::At(SHEOLDRED)),
+        (P0, Aim::Seat(P1)),
+        (P1, Aim::Seat(P0)),
+    ],
+    declines: &["Ophidian Eye"],
+    ..PASSES
+};
+
+/// An offer a [`LoopBoard`] reached, and the action that made it with the state it was taken at.
+struct Offered {
+    state: GameState,
+    asked_at: GameState,
+    asked_by: GameAction,
+    /// What that action's ask performed and applied, and played out.
+    spent: perf_counters::PeriodBatchCounters,
+    play_outs: perf_counters::PlayOutCounters,
+}
+
+impl Offered {
+    fn schema(&self) -> &ShortcutDecisionSchema {
+        let WaitingFor::LoopShortcut { schema, .. } = &self.state.waiting_for else {
+            unreachable!("an offer stands");
+        };
+        schema
+    }
+
+    fn count(&self) -> u32 {
+        fixed(&self.schema().iteration_count)
+    }
+
+    fn win(&self) -> Option<(WinKind, PlayerId)> {
+        let WaitingFor::LoopShortcut {
+            certificate,
+            predicted_winner,
+            ..
+        } = &self.state.waiting_for
+        else {
+            unreachable!("an offer stands");
+        };
+        certificate.win_kind.zip(*predicted_winner)
+    }
+}
+
+impl LoopBoard {
+    fn scenario(&self, db: &'static CardDatabase) -> (GameRunner, ObjectId, Vec<ObjectId>) {
+        let seats = self.lives.len() as u8;
+        let mut scenario = GameScenario::new_with_format((self.format)(), seats, self.seed);
+        scenario.at_phase(match self.step {
+            Phase::BeginCombat => Phase::BeginCombat,
+            _ => Phase::PreCombatMain,
+        });
+        for (seat, &life) in (0..seats).map(PlayerId).zip(self.lives) {
+            scenario.with_life(seat, life);
+            let cards = self.libraries.get(usize::from(seat.0)).copied();
+            for _ in 0..cards.unwrap_or(40) {
+                scenario.add_real_card(seat, "Island", Zone::Library, db);
+            }
+        }
+        for &(seat, name, copies) in self.loops.iter().chain(self.beside) {
+            for _ in 0..copies {
+                scenario.add_real_card(seat, name, Zone::Battlefield, db);
+            }
+        }
+        for &(seat, name, copies) in self.hands {
+            for _ in 0..copies {
+                scenario.add_real_card(seat, name, Zone::Hand, db);
+            }
+        }
+        for &(seat, name) in self.graveyard {
+            scenario.add_real_card(seat, name, Zone::Graveyard, db);
+        }
+        let mana = |color, count| vec![ManaUnit::new(color, ObjectId(0), false, vec![]); count];
+        for &(color, count) in self.floating {
+            scenario.with_mana_pool(P0, mana(color, count));
+        }
+        let under: Vec<ObjectId> = (self.under.iter())
+            .map(|&(name, _, x)| {
+                for color in [
+                    ManaType::Red,
+                    ManaType::Blue,
+                    ManaType::White,
+                    ManaType::Black,
+                ] {
+                    scenario.with_mana_pool(P1, mana(color, 4));
+                }
+                scenario.with_mana_pool(P1, mana(ManaType::Red, 5 + x as usize));
+                scenario.add_real_card(P1, name, Zone::Hand, db)
+            })
+            .collect();
+        let started = match self.start {
+            Start::Cast(name, _) => scenario.add_real_card(self.proposer, name, Zone::Hand, db),
+            Start::Activate(_) | Start::Attack => ObjectId(0),
+        };
+        let imprinted =
+            (self.imprinted).map(|name| scenario.add_real_card(P0, name, Zone::Exile, db));
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        for &(seat, aura, host) in self.attached {
+            let host = permanents(state, host)[0];
+            let aura = place(state, seat, aura, db);
+            attach_to(state, aura, host);
+        }
+        if let Some(exiled_id) = imprinted {
+            state.exile_links.push(ExileLink {
+                exiled_id,
+                source_id: permanents(state, "Isochron Scepter")[0],
+                kind: ExileLinkKind::TrackedBySource,
+                supplier: None,
+            });
+        }
+        let before = state.turn_number.saturating_sub(1);
+        for id in state.battlefield.clone() {
+            let object = state.objects.get_mut(&id).expect("a permanent");
+            object.entered_battlefield_turn = Some(before);
+            object.summoning_sick = false;
+            object.tapped = self.tapped.contains(&object.name.as_str());
+        }
+        state.all_creature_types = db.creature_type_vocabulary().to_vec();
+        state.loop_detection = LoopDetectionMode::Interactive;
+        state.active_player = self.turn;
+        state.priority_player = self.turn;
+        state.waiting_for = WaitingFor::Priority { player: self.turn };
+        (runner, started, under)
+    }
+
+    /// Casts `spell` with `target` and `x`, and answers everything its cast asks.
+    fn announce(&self, runner: &mut GameRunner, spell: ObjectId, target: Option<Aim>, x: u32) {
+        cast(runner, spell, vec![], CastPaymentMode::Auto);
+        while !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            let state = runner.state();
+            let action = match &state.waiting_for {
+                WaitingFor::ChooseXValue { .. } => GameAction::ChooseX { value: x },
+                _ => {
+                    let legal = engine::ai_support::legal_actions(state);
+                    let aimed = target
+                        .and_then(|aim| legal.into_iter().find(|a| aim.is_named_by(state, a)));
+                    aimed.unwrap_or_else(|| self.during.to(state))
+                }
+            };
+            act(runner, action);
+        }
+    }
+
+    /// The activation [`Start::Activate`] makes next at `state`.
+    fn activation(&self, state: &GameState, names: &[&str]) -> Option<GameAction> {
+        let ready = |id: &ObjectId| {
+            !state.objects[id].tapped && !state.stack.iter().any(|entry| entry.source_id == *id)
+        };
+        let source = (names.iter())
+            .flat_map(|name| permanents(state, name))
+            .find(ready)?;
+        let selection = (activatable_mana_source_selections(state, self.proposer).into_iter())
+            .find(|selection| selection.source.object_id == source);
+        if let Some(selection) = selection {
+            let types = &state.objects[&source].card_types.core_types;
+            return Some(if types.contains(&CoreType::Land) {
+                GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: CastPaymentMode::Auto,
+                }
+            } else {
+                GameAction::ActivateManaSource { selection }
+            });
+        }
+        let action = GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: activated_index(state, source),
+            payment_mode: CastPaymentMode::Auto,
+        };
+        let mut tried = GameRunner::from_state(state.clone());
+        tried.act(action.clone()).is_ok().then_some(action)
+    }
+
+    fn driven(&self) -> Result<Offered, Box<GameState>> {
+        self.driven_past(&mut |_| false)
+    }
+
+    /// The loop's offer to `proposer`, or the board its turn or the game ends on without one, or
+    /// `stop` stops it at; `stop` is shown every board on the way.
+    fn driven_past(
+        &self,
+        stop: &mut dyn FnMut(&GameState) -> bool,
+    ) -> Result<Offered, Box<GameState>> {
+        let db = shared_card_db().expect("card db");
+        let (mut runner, started, under) = self.scenario(db);
+        for (&(_, target, x), spell) in self.under.iter().zip(under) {
+            while runner.state().waiting_for != (WaitingFor::Priority { player: P1 }) {
+                act(&mut runner, GameAction::PassPriority);
+            }
+            self.announce(&mut runner, spell, target, x);
+        }
+        let mut cast = false;
+        for _ in 0..500 {
+            let state = runner.state();
+            if stop(state) {
+                return Err(Box::new(state.clone()));
+            }
+            let action = match &state.waiting_for {
+                WaitingFor::LoopShortcut { .. } => GameAction::DeclineShortcut,
+                WaitingFor::GameOver { .. } => return Err(Box::new(state.clone())),
+                _ if state.active_player != self.turn => return Err(Box::new(state.clone())),
+                WaitingFor::Priority { player }
+                    if *player == self.proposer && state.phase == self.step =>
+                {
+                    match self.start {
+                        Start::Cast(_, target) if !cast => {
+                            cast = true;
+                            self.announce(&mut runner, started, target, 0);
+                            continue;
+                        }
+                        Start::Activate(names) => {
+                            (self.activation(state, names)).unwrap_or(GameAction::PassPriority)
+                        }
+                        Start::Cast(..) | Start::Attack => GameAction::PassPriority,
+                    }
+                }
+                _ => self.during.to(state),
+            };
+            let asked_at = state.clone();
+            let spent = perf_counters::period_batch_counters();
+            let play_outs = perf_counters::play_out_counters();
+            act(&mut runner, action.clone());
+            if matches!(runner.state().waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == self.proposer)
+            {
+                return Ok(Offered {
+                    state: runner.state().clone(),
+                    asked_at,
+                    asked_by: action,
+                    spent: perf_counters::period_batch_counters().since(spent),
+                    play_outs: perf_counters::play_out_counters().since(play_outs),
+                });
+            }
+        }
+        Err(Box::new(runner.state().clone()))
+    }
+
+    fn offered(&self) -> Offered {
+        self.driven().unwrap_or_else(|state| {
+            panic!(
+                "no offer at {:?} in {:?}: {:?}",
+                state.waiting_for,
+                state.phase,
+                lives(&state)
+            )
+        })
+    }
+
+    fn assert_not_offered(&self, case: &str) {
+        if let Ok(offered) = self.driven() {
+            panic!("{case}: offered {}", offered.count());
+        }
+    }
+}
+
+/// `state` played on with `answers` and no new play until the stack is empty outside combat, an
+/// attack may be declared empty, or the game is over.
+fn played_out(state: &GameState, answers: &Answers) -> GameState {
+    let mut runner = GameRunner::from_state(state.clone());
+    runner.state_mut().loop_detection = LoopDetectionMode::Off;
+    for _ in 0..20_000 {
+        let state = runner.state();
+        let done = match &state.waiting_for {
+            WaitingFor::GameOver { .. } => true,
+            WaitingFor::Priority { .. } => state.stack.is_empty() && !state.phase.is_combat(),
+            WaitingFor::DeclareAttackers { .. } => answers.attack(state).is_empty(),
+            _ => false,
+        };
+        if done {
+            return state.clone();
+        }
+        let action = answers.to(state);
+        act(&mut runner, action);
+    }
+    panic!("the board did not settle");
+}
+
+/// Whether `seat` is in the game at `state`, or won it.
+fn is_in(state: &GameState, seat: PlayerId) -> bool {
+    match state.waiting_for {
+        WaitingFor::GameOver { winner } => winner == Some(seat),
+        _ => !state.players[usize::from(seat.0)].is_eliminated,
+    }
+}
+
+/// CR 733.2a: `board`'s offer suggests `count` and names no win; its proposer is in the game after
+/// a take of it and each of `survives` played out, and out of it after one more and each of `dies`.
+fn assert_outlives(
+    case: &str,
+    board: &LoopBoard,
+    count: u32,
+    survives: &[Answers],
+    dies: &[Answers],
+) -> Offered {
+    let offered = board.offered();
+    assert_eq!((offered.count(), offered.win()), (count, None), "{case}");
+    for (n, leaves, stays) in [(count, survives, true), (count + 1, dies, false)] {
+        let took = taken(&offered.state, n);
+        for (line, answers) in leaves.iter().enumerate() {
+            let end = played_out(&took, answers);
+            assert_eq!(
+                is_in(&end, board.proposer),
+                stays,
+                "{case}: {n} taken, line {line}: {:?}",
+                lives(&end)
+            );
+        }
+    }
+    offered
+}
+
+/// CR 104.2a + CR 733.2a: `board`'s offer suggests `count`, names its proposer the winner, and its
+/// take ends the game so.
+fn assert_wins(case: &str, board: &LoopBoard, count: u32) -> Offered {
+    let offered = board.offered();
+    let win = Some((WinKind::LethalDamage, board.proposer));
+    assert_eq!((offered.count(), offered.win()), (count, win), "{case}");
+    let end = taken(&offered.state, count);
+    assert!(
+        matches!(end.waiting_for, WaitingFor::GameOver { winner: Some(seat) } if seat == board.proposer),
+        "{case}: {:?}",
+        lives(&end)
+    );
+    offered
+}
+
+/// CR 733.2a: `board` makes no offer until a priority of its proposer's at which its loop is
+/// refused for `why`.
+fn assert_loop_refused(board: &LoopBoard, why: &OfferRefusal) {
+    let mut refused = false;
+    let driven = board.driven_past(&mut |state| {
+        refused = matches!(state.waiting_for, WaitingFor::Priority { player } if player == board.proposer)
+            && (confirm_for_tests(state).iter())
+                .any(|(_, verdict)| verdict.as_ref().err() == Some(why));
+        refused
+    });
+    assert!(driven.is_err(), "offered");
+    assert!(refused, "never refused for {why:?}");
+}
+
+const CHARGER: LoopBoard = LoopBoard {
+    libraries: &[30, 30, 30, 30],
+    loops: &[
+        (P0, "Hellkite Charger", 1),
+        (P0, "Emberwilde Caliph", 1),
+        (P0, "Mountain", 7),
+    ],
+    attached: &[(P0, "Bear Umbra", "Hellkite Charger")],
+    start: Start::Attack,
+    during: Answers {
+        beneath: &["Hellkite Charger"],
+        attacks: &[("Hellkite Charger", P1), ("Emberwilde Caliph", P1)],
+        ..PASSES
+    },
+    ..EYE
+};
+
+/// The Charger's {5}{R}{R} is not paid again.
+const NO_MORE_COMBATS: Answers = Answers {
+    declines: &["Hellkite Charger"],
+    ..PASSES
+};
+
+/// CR 510.2 + CR 733.2a: Hellkite Charger under Bear Umbra beside Emberwilde Caliph ("Whenever this
+/// creature deals damage, you lose that much life."), which costs P0 4 a combat: a take of n ends
+/// with combat n + 2 still to deal its damage, and P0 dies in the fifth. At 55 P1 dies in it first.
+#[test]
+fn a_suggested_count_stops_before_the_combat_that_kills_its_proposer() {
+    let at = |lives| LoopBoard { lives, ..CHARGER };
+    for theirs in [&[20, 200], &[20, 56]] {
+        let offered = assert_outlives(
+            "Emberwilde Caliph",
+            &at(theirs),
+            2,
+            &[NO_MORE_COMBATS],
+            &[NO_MORE_COMBATS],
+        );
+        assert!(lives(&offered.state)[0] < 20, "reach: P0 has lost life");
+        let end = played_out(&taken(&offered.state, 2), &NO_MORE_COMBATS);
+        assert_eq!(lives(&end)[0], 4);
+    }
+    assert_wins("P1 at 55", &at(&[20, 55]), 4);
+}
+
+/// CR 510.2 + CR 733.2a: combats whose cost to P0 grows, across from Platinum Emperion or 2000
+/// life. With two Luminous Wake combat k gains 8 and costs 4 + k; Backfire costs 7, then 12; under
+/// three Sensory Deprivation Caliph costs k - 5; Flesh Reaver under five Sphere of Grace, k - 6.
+/// Moraug alone costs nothing and wins.
+#[test]
+fn a_growing_loss_is_suggested_at_the_last_combat_its_proposer_outlives() {
+    const MORAUG: &str = "Moraug, Fury of Akoum";
+    let emperion: &[(PlayerId, &str, usize)] = &[(P1, "Platinum Emperion", 1)];
+    let caliph: &[(PlayerId, &str, usize)] = &[
+        (P0, "Hellkite Charger", 1),
+        (P0, MORAUG, 1),
+        (P0, "Emberwilde Caliph", 1),
+        (P0, "Mountain", 7),
+    ];
+    let charger_alone = Answers {
+        attacks: &[("Hellkite Charger", P1)],
+        ..CHARGER.during
+    };
+    let boards = [
+        (
+            "two Luminous Wake",
+            8,
+            LoopBoard {
+                loops: caliph,
+                beside: emperion,
+                attached: &[
+                    (P0, "Bear Umbra", "Hellkite Charger"),
+                    (P0, "Luminous Wake", "Hellkite Charger"),
+                    (P0, "Luminous Wake", "Hellkite Charger"),
+                ],
+                ..CHARGER
+            },
+        ),
+        (
+            "Backfire",
+            10,
+            LoopBoard {
+                loops: &[
+                    (P0, "Hellkite Charger", 1),
+                    (P0, "Beastmaster Ascension", 1),
+                    (P0, "Mountain", 7),
+                ],
+                beside: emperion,
+                attached: &[
+                    (P0, "Bear Umbra", "Hellkite Charger"),
+                    (P0, "Luminous Wake", "Hellkite Charger"),
+                    (P0, "Luminous Wake", "Hellkite Charger"),
+                    (P1, "Backfire", "Hellkite Charger"),
+                ],
+                during: charger_alone,
+                ..CHARGER
+            },
+        ),
+        (
+            "three Sensory Deprivation",
+            8,
+            LoopBoard {
+                loops: caliph,
+                beside: emperion,
+                attached: &[
+                    (P0, "Bear Umbra", "Hellkite Charger"),
+                    (P0, "Sensory Deprivation", "Emberwilde Caliph"),
+                    (P0, "Sensory Deprivation", "Emberwilde Caliph"),
+                    (P0, "Sensory Deprivation", "Emberwilde Caliph"),
+                ],
+                ..CHARGER
+            },
+        ),
+        (
+            "Flesh Reaver",
+            9,
+            LoopBoard {
+                lives: &[20, 2000],
+                loops: &[
+                    (P0, "Hellkite Charger", 1),
+                    (P0, MORAUG, 1),
+                    (P0, "Flesh Reaver", 1),
+                    (P0, "Sphere of Grace", 5),
+                    (P0, "Mountain", 7),
+                ],
+                during: Answers {
+                    attacks: &[("Hellkite Charger", P1), ("Flesh Reaver", P1)],
+                    ..CHARGER.during
+                },
+                ..CHARGER
+            },
+        ),
+    ];
+    for (case, count, board) in boards {
+        assert_outlives(case, &board, count, &[NO_MORE_COMBATS], &[NO_MORE_COMBATS]);
+    }
+    let alone = LoopBoard {
+        loops: &[
+            (P0, "Hellkite Charger", 1),
+            (P0, MORAUG, 1),
+            (P0, "Mountain", 7),
+        ],
+        during: charger_alone,
+        ..CHARGER
+    };
+    assert_wins("Moraug alone", &alone, 13);
+    for (hands, count) in [(&[(P0, "Island", 10)], 2), (&[(P0, "Island", 13)], 5)] {
+        let bridge = LoopBoard {
+            loops: &[
+                (P0, "Hellkite Charger", 1),
+                (P0, MORAUG, 1),
+                (P0, "Ensnaring Bridge", 1),
+                (P0, "Mountain", 7),
+            ],
+            beside: emperion,
+            hands,
+            ..alone
+        };
+        let offered = bridge.offered();
+        assert_eq!((offered.count(), offered.win()), (count, None));
+        let end = played_out(&taken(&offered.state, count), &NO_MORE_COMBATS);
+        assert_eq!(lives(&end), lives(&offered.state));
+    }
+}
+
+/// CR 508.1d + CR 733.2a: Emberwilde Caliph ("This creature attacks each combat if able.") must
+/// attack another player once P1 has left, and its trigger costs P0 4 more, so that combat counts.
+/// So does the one Boiling Blood ("Target creature attacks this turn if able.") makes Colossal
+/// Dreadmaw attack in, past two Hissing Miasma ("Whenever a creature attacks you, its controller
+/// loses 1 life."): 20 - 2(4 + n) - 2 > 0, so 4, and 5 in the main phase, where P0 has priority
+/// again before that combat.
+#[test]
+fn an_attack_that_must_be_made_after_the_take_counts() {
+    for lives in [&[40, 95, 95][..], &[40, 95, 95, 95]] {
+        let board = LoopBoard { lives, ..CHARGER };
+        let forced = Answers {
+            attacks: &[("Emberwilde Caliph", P2)],
+            ..NO_MORE_COMBATS
+        };
+        assert_outlives("Caliph", &board, 7, &[forced], &[forced]);
+    }
+    let boiled = |step| LoopBoard {
+        beside: &[
+            (P1, SHEOLDRED, 1),
+            (P1, "Hissing Miasma", 2),
+            (P0, "Colossal Dreadmaw", 1),
+        ],
+        under: &[("Boiling Blood", Some(Aim::At("Colossal Dreadmaw")), 0)],
+        step,
+        ..EYE
+    };
+    let attacks = Answers {
+        attacks: &[("Colossal Dreadmaw", P1)],
+        ..STOPS
+    };
+    let before = boiled(Phase::BeginCombat);
+    assert_outlives("before the attack", &before, 4, &[attacks], &[attacks]);
+    let main = boiled(Phase::PreCombatMain);
+    assert_outlives("in the main phase", &main, 5, &[STOPS], &[STOPS]);
+}
+
+/// CR 733.2a: Sanguine Bond ("Whenever you gain life, target opponent loses that much life.") asks
+/// P0 for a target in every repetition, but beside Exquisite Blood the loop comes round whichever
+/// opponent they name, so one round shows that nobody can stop it.
+#[test]
+fn a_loop_that_comes_round_whatever_its_proposer_answers_is_played_one_round() {
+    let bond = LoopBoard {
+        lives: &[20, 20_000, 20_000, 20_000],
+        loops: &[
+            (P0, "Sanguine Bond", 1),
+            (P0, "Exquisite Blood", 1),
+            (P0, "Plains", 2),
+        ],
+        attached: &[],
+        start: Start::Cast("Soothing Balm", Some(Aim::Seat(P0))),
+        ..EYE
+    };
+    let offered = bond.offered();
+    assert_eq!((offered.count(), offered.win()), (1000, None));
+    let spent = offered.play_outs;
+    assert!(
+        spent.lines > 0 && spent.actions < 16 * spent.lines,
+        "{spent:?}"
+    );
+}
+
+/// CR 733.2a: a repetition of [`HELM`]'s loop costs P0 2, and what a count leaves draws twice more,
+/// so 16 - 2n > 4 is safe: 5. After 6 no target P0 chooses saves them. From 11 life 1 is safe and
+/// from 10 none is, so the loop is not offered. With P1 at 9 it wins at 8 all the same.
+#[test]
+fn a_loop_is_suggested_only_as_often_as_its_proposer_can_stop_it_alive() {
+    let aimed = |aims| Answers { aims, ..STOPS };
+    let offered = assert_outlives(
+        "Helm at 20",
+        &HELM,
+        5,
+        &[STOPS],
+        &[
+            STOPS,
+            aimed(&[(P0, Aim::Seat(P1))]),
+            aimed(&[(P0, Aim::Seat(P0))]),
+        ],
+    );
+    let took = taken(&offered.state, 5);
+    assert_eq!(stack_sources(&took), ["Opt", NIV]);
+    assert_eq!(lives(&played_out(&took, &STOPS))[0], 2);
+
+    let at = |lives| LoopBoard { lives, ..HELM };
+    assert_outlives("Helm at 11", &at(&[11, 200]), 1, &[STOPS], &[STOPS]);
+    assert_wins("P1 at 9", &at(&[20, 9]), 8);
+
+    let ten = at(&[10, 200]);
+    ten.assert_not_offered("Helm at 10");
+    assert_loop_refused(&ten, &OfferRefusal::NoRecurrence);
+}
+
+/// CR 608.1 + CR 733.2a: under Ophidian Eye P0 may stop drawing, so 6 is safe; cast over P1's
+/// Lightning Bolt, which deals 3 and draws once more, 4.
+#[test]
+fn a_draw_its_proposer_may_decline_is_declined_and_what_lies_under_the_loop_counts() {
+    let eye = LoopBoard {
+        attached: EYE.attached,
+        ..HELM
+    };
+    let accepts = Answers {
+        declines: &[],
+        ..STOPS
+    };
+    assert_outlives("Ophidian Eye", &eye, 6, &[STOPS], &[STOPS, accepts]);
+    let took = taken(&eye.offered().state, 6);
+    assert!(!is_in(&played_out(&took, &accepts), P0));
+    let bolt = LoopBoard {
+        under: &[("Lightning Bolt", Some(Aim::Seat(P0)), 0)],
+        ..eye
+    };
+    assert_outlives("over Lightning Bolt", &bolt, 4, &[STOPS], &[STOPS]);
+}
+
+/// P1's turn: P1 attacks with Sheoldred ("Whenever an opponent draws a card, they lose 2 life."),
+/// whose triggers lie beneath Niv-Mizzet's, and P0 casts Opt in the declare blockers step.
+const ATTACKED: LoopBoard = LoopBoard {
+    lives: &[20, 200],
+    beside: &[(P1, SHEOLDRED, 1)],
+    turn: P1,
+    step: Phase::DeclareBlockers,
+    during: Answers {
+        attacks: &[(SHEOLDRED, P0)],
+        ..EYE.during
+    },
+    ..EYE
+};
+
+/// CR 510.2 + CR 603.3b + CR 733.2a: the combat a loop runs inside is played out. Unblocked,
+/// Sheoldred deals 4: 20 - 2(3 + n) - 4 > 0, so 4, or 3 under Helm of the Ghastlord. In the declare
+/// attackers step Niv-Mizzet can still block: 6 and 5. The most P0 may name is the whole library.
+#[test]
+fn the_combat_a_loop_runs_inside_of_counts() {
+    let blocks = Answers {
+        blocks: &[(NIV, SHEOLDRED)],
+        ..STOPS
+    };
+    for (attached, step, count, leaves) in [
+        (EYE.attached, Phase::DeclareBlockers, 4, STOPS),
+        (EYE.attached, Phase::DeclareAttackers, 6, blocks),
+        (HELM.attached, Phase::DeclareBlockers, 3, STOPS),
+        (HELM.attached, Phase::DeclareAttackers, 5, blocks),
+    ] {
+        let board = LoopBoard {
+            attached,
+            step,
+            ..ATTACKED
+        };
+        let case = format!("{} in {step:?}", attached[0].1);
+        let offered = assert_outlives(&case, &board, count, &[leaves], &[leaves]);
+        assert_eq!(offered.schema().deliverable_capacity, 38, "{case}");
+    }
+}
+
+/// CR 603.3b + CR 733.2a: Boros Reckoner ("Whenever this creature is dealt damage, it deals that
+/// much damage to any target.") aimed at itself loops with Rite of Passage and Repercussion while
+/// P1's Repercussion piles up beneath: n leaves 18 - n life and costs n + 4, so 6 is safe if P0
+/// then aims elsewhere, and no target saves them after 7.
+#[test]
+fn a_loop_its_proposers_own_target_keeps_going_is_not_taken_to_go_on_by_itself() {
+    let board = LoopBoard {
+        loops: &[
+            (P0, "Boros Reckoner", 1),
+            (P0, "Rite of Passage", 1),
+            (P0, "Repercussion", 1),
+            (P0, "Mountain", 2),
+        ],
+        beside: &[(P1, "Repercussion", 1)],
+        attached: &[],
+        turn: P1,
+        start: Start::Cast("Geistflame", Some(Aim::At("Boros Reckoner"))),
+        during: Answers {
+            beneath: &["Boros Reckoner", "Rite of Passage", "Repercussion"],
+            aims: &[(P0, Aim::At("Boros Reckoner"))],
+            ..PASSES
+        },
+        ..EYE
+    };
+    let aimed = |aims| Answers {
+        aims,
+        ..board.during
+    };
+    let elsewhere = aimed(&[(P0, Aim::Seat(P1))]);
+    assert_outlives(
+        "Boros Reckoner",
+        &board,
+        6,
+        &[elsewhere],
+        &[elsewhere, aimed(&[(P0, Aim::Seat(P0))])],
+    );
+}
+
+/// CR 733.2a: P1's Infectious Host ("When this creature dies, target player loses 2 life.") dies
+/// after the take, and P1 may aim it at P0: 5. With Savannah Lions in its place, 6.
+#[test]
+fn an_opponents_target_after_the_take_may_be_the_proposer() {
+    let blocked = |beside, attacks, blocks| LoopBoard {
+        loops: &[(P0, NIV, 1), (P0, "Island", 3), (P0, "Grizzly Bears", 1)],
+        beside,
+        during: Answers {
+            attacks,
+            blocks,
+            ..EYE.during
+        },
+        ..ATTACKED
+    };
+    let host = blocked(
+        &[(P1, SHEOLDRED, 1), (P1, "Infectious Host", 1)],
+        &[("Infectious Host", P0)],
+        &[("Grizzly Bears", "Infectious Host")],
+    );
+    assert_outlives("Infectious Host", &host, 5, &[STOPS], &[STOPS]);
+    let lions = blocked(
+        &[(P1, SHEOLDRED, 1), (P1, "Savannah Lions", 1)],
+        &[("Savannah Lions", P0)],
+        &[("Grizzly Bears", "Savannah Lions")],
+    );
+    assert_outlives("Savannah Lions", &lions, 6, &[STOPS], &[STOPS]);
+}
+
+/// Kederekt Parasite ("Whenever an opponent draws a card, if you control a red permanent, you may
+/// have this creature deal 1 damage to that player.") beside a red creature, on P1's turn.
+const PARASITE: LoopBoard = LoopBoard {
+    beside: &[(P1, "Kederekt Parasite", 1), (P1, "Hill Giant", 1)],
+    turn: P1,
+    ..EYE
+};
+
+/// CR 608.2d + CR 733.2a: P1 may take every one of the Parasite's 3 + n damage, so 16 is safe.
+#[test]
+fn an_opponents_may_is_outlived_done_and_declined() {
+    let declined = Answers {
+        declines: &["Ophidian Eye", "Kederekt Parasite"],
+        ..STOPS
+    };
+    assert_outlives(
+        "Kederekt Parasite",
+        &PARASITE,
+        16,
+        &[STOPS, declined],
+        &[STOPS],
+    );
+}
+
+/// CR 104.2a + CR 733.2a: beside Consecrated Sphinx ("Whenever an opponent draws a card, you may
+/// draw two cards.") across from Underworld Dreams, P1 dies first if they do all they may, but they
+/// may take the Parasite's damage and no card: 16, no win.
+#[test]
+fn a_win_an_opponents_answers_can_avoid_is_not_counted() {
+    let dreams = LoopBoard {
+        lives: &[20, 60],
+        beside: &[
+            (P0, "Underworld Dreams", 1),
+            (P1, "Kederekt Parasite", 1),
+            (P1, "Hill Giant", 1),
+            (P1, "Consecrated Sphinx", 1),
+        ],
+        ..PARASITE
+    };
+    let no_card = Answers {
+        declines: &["Ophidian Eye", "Consecrated Sphinx"],
+        ..STOPS
+    };
+    let offered = assert_outlives("Underworld Dreams", &dreams, 16, &[no_card], &[no_card]);
+    let far = played_out(&taken(&offered.state, 37), &no_card);
+    assert!(!is_in(&far, P0));
+}
+
+/// [`EYE`]'s loop with P1 at 60 life, over what P1 cast.
+const OVER: LoopBoard = LoopBoard {
+    lives: &[20, 60],
+    turn: P1,
+    ..EYE
+};
+
+/// CR 701.9b + CR 705.1 + CR 733.2a: a random result beneath the loop is played out. Niv-Mizzet's
+/// draw for the spell and Opt's own are to come, so 36 of 38 cards are safe; Burning Inquiry ("Each
+/// player draws three cards, then discards three cards at random.") draws three more: 33. Winter Sky
+/// ("If you win the flip, Winter Sky deals 1 damage to each creature and each player. If you lose
+/// the flip, each player draws a card.") may draw one more, however its coin lands: 35. Over
+/// Lightning Bolt and Hanabi Blast ("deals 2 damage to any target. Return Hanabi Blast to its
+/// owner's hand, then discard a card at random."), against Sheoldred, 16 - 2n > 11: 2.
+#[test]
+fn a_random_result_beneath_the_loop_is_played_out() {
+    let theirs: &[(PlayerId, &str, usize)] = &[(P1, "Island", 1), (P1, "Forest", 1)];
+    for (hands, spell, target, count) in [
+        (theirs, "Gamble", None, 36),
+        (
+            &[(P0, "Island", 2)],
+            "Hymn to Tourach",
+            Some(Aim::Seat(P0)),
+            36,
+        ),
+        (theirs, "Burning Inquiry", None, 33),
+        (theirs, "Goblin Lore", None, 36),
+        (&[], "Mana Clash", Some(Aim::Seat(P0)), 36),
+    ] {
+        let under = [(spell, target, 0)];
+        let board = LoopBoard {
+            hands,
+            under: Box::leak(Box::new(under)),
+            ..OVER
+        };
+        assert_outlives(spell, &board, count, &[STOPS], &[STOPS]);
+    }
+    let (mut stayed, mut decked) = (0, 0);
+    for seed in 0..4 {
+        let board = LoopBoard {
+            under: &[("Winter Sky", None, 0)],
+            seed,
+            ..OVER
+        };
+        let offered = board.offered();
+        assert_eq!((offered.count(), offered.win()), (35, None), "seed {seed}");
+        assert!(is_in(&played_out(&taken(&offered.state, 35), &STOPS), P0));
+        match is_in(&played_out(&taken(&offered.state, 36), &STOPS), P0) {
+            true => stayed += 1,
+            false => decked += 1,
+        }
+    }
+    assert!(stayed > 0 && decked > 0, "reach: {stayed} {decked}");
+
+    let hanabi = LoopBoard {
+        attached: EYE.attached,
+        hands: &[(P1, "Island", 2)],
+        under: &[
+            ("Lightning Bolt", Some(Aim::Seat(P0)), 0),
+            ("Hanabi Blast", Some(Aim::Seat(P0)), 0),
+        ],
+        ..HELM
+    };
+    assert_outlives("Hanabi Blast", &hanabi, 2, &[STOPS], &[STOPS]);
+
+    let oak = LoopBoard {
+        lives: &[20, 60],
+        beside: &[(P1, "Rampaging Ferocidon", 1)],
+        hands: &[(P0, "Island", 3)],
+        turn: P1,
+        start: Start::Cast("Sprout", None),
+        loops: &[
+            (P0, "Scurry Oak", 1),
+            (P0, "Ivy Lane Denizen", 1),
+            (P0, "Forest", 3),
+        ],
+        under: &[("Hymn to Tourach", Some(Aim::Seat(P0)), 0)],
+        ..OAK
+    };
+    assert_outlives(
+        "Hymn, Ferocidon",
+        &oak,
+        17,
+        &[NO_MORE_SQUIRRELS],
+        &[NO_MORE_SQUIRRELS],
+    );
+}
+
+/// CR 104.3c + CR 733.2a: Worldspine Wurm, 15/15 with trample, is lethal after an early count and
+/// not after a late one, since each draw gains P0 2 life; Opt's own draw is to come, so 37, and 36
+/// for Quick Study's two.
+#[test]
+fn the_last_counts_are_asked_about_where_the_first_ones_lose() {
+    for (spell, count) in [("Opt", 37), ("Quick Study", 36)] {
+        let board = LoopBoard {
+            lives: &[3, 200],
+            loops: &[(P0, NIV, 1), (P0, "Island", 3), (P0, SHEOLDRED, 1)],
+            beside: &[(P1, "Worldspine Wurm", 1)],
+            start: Start::Cast(spell, None),
+            during: Answers {
+                attacks: &[("Worldspine Wurm", P0)],
+                ..EYE.during
+            },
+            ..ATTACKED
+        };
+        let leaves = Answers {
+            aims: EYE.during.aims,
+            ..STOPS
+        };
+        let offered = assert_outlives(spell, &board, count, &[leaves], &[leaves]);
+        let one = played_out(&taken(&offered.state, 1), &leaves);
+        assert!(!is_in(&one, P0), "reach: a take of 1 loses to the Wurm");
+    }
+}
+
+/// CR 122.1 + CR 733.2a: counters growing on creatures beneath two entries of a loop nobody can
+/// stop, Kavu Predator's and Ajani's Pridemate's, leave its count what it is without them: 17, after
+/// which P1's Lightning Bolt still saves them.
+#[test]
+fn a_growth_beneath_more_than_one_entry_leaves_a_loop_nobody_can_stop_its_count() {
+    let drain = LoopBoard {
+        lives: &[20, 20],
+        loops: &[
+            (P0, "Marauding Blight-Priest", 1),
+            (P0, "Exquisite Blood", 1),
+            (P1, "Plains", 2),
+            (P1, "Mountain", 2),
+        ],
+        attached: &[],
+        hands: &[(P1, "Lightning Bolt", 1)],
+        turn: P1,
+        proposer: P1,
+        start: Start::Cast("Soothing Balm", Some(Aim::Seat(P0))),
+        during: Answers {
+            beneath: &["Marauding Blight-Priest", "Ajani's Pridemate"],
+            ..PASSES
+        },
+        ..EYE
+    };
+    let grown = LoopBoard {
+        beside: &[(P0, "Ajani's Pridemate", 1), (P1, "Kavu Predator", 1)],
+        ..drain
+    };
+    assert_eq!(drain.offered().count(), 17);
+    let offered = grown.offered();
+    assert_eq!((offered.count(), offered.win()), (17, None));
+    let mut runner = GameRunner::from_state(taken(&offered.state, 17));
+    let bolt = (runner.state().players[1].hand.iter().copied())
+        .find(|id| runner.state().objects[id].name == "Lightning Bolt")
+        .expect("P1 holds the Bolt");
+    let priest = Some(Aim::At("Marauding Blight-Priest"));
+    grown.announce(&mut runner, bolt, priest, 0);
+    let end = played_out(runner.state(), &PASSES);
+    assert!(is_in(&end, P1), "{:?}", lives(&end));
+    for name in ["Kavu Predator", "Ajani's Pridemate"] {
+        assert!(counters_on(&end, name) > 17, "reach: {name}");
+    }
+}
+
+/// CR 810.8a + CR 733.2a: in Two-Headed Giant the loop wins for its proposer's team, whichever of
+/// the two proposes it.
+#[test]
+fn a_teams_win_is_its_proposers() {
+    let board = LoopBoard {
+        format: FormatConfig::two_headed_giant,
+        lives: &[20, 20, 5, 4],
+        beside: &[(P2, SHEOLDRED, 1)],
+        during: Answers {
+            aims: &[(P0, Aim::Seat(P2)), (P1, Aim::Seat(P2))],
+            ..PASSES
+        },
+        ..HELM
+    };
+    let partner = LoopBoard {
+        loops: &[(P1, NIV, 1), (P1, "Island", 3)],
+        attached: &[(P1, "Helm of the Ghastlord", NIV)],
+        proposer: P1,
+        ..board
+    };
+    for (case, board) in [("P0", board), ("P1", partner)] {
+        let offered = board.offered();
+        assert_eq!(offered.count(), 8, "{case}");
+        assert_eq!(
+            offered.win().map(|win| win.0),
+            Some(WinKind::LethalDamage),
+            "{case}"
+        );
+        let end = taken(&offered.state, 8);
+        let WaitingFor::GameOver { winner } = end.waiting_for else {
+            panic!("{case}: {:?}", end.waiting_for);
+        };
+        assert!(matches!(winner, Some(P0 | P1)), "{case}: {winner:?}");
+        assert_eq!(eliminated(&end), [P2, P3], "{case}");
+    }
+}
+
+/// CR 733.2a: P1 aims Orcish Bowmasters' pings at P2 while the loop runs, and may aim the one Opt's
+/// draw leaves at P0: from 19 life 15 - 2n > 3, so 5; from 20, 6.
+#[test]
+fn a_target_the_shortcut_recorded_for_an_opponent_is_free_after_it() {
+    let at = |lives| LoopBoard {
+        lives,
+        beside: &[(P1, SHEOLDRED, 1), (P1, "Orcish Bowmasters", 1)],
+        during: Answers {
+            aims: &[(P0, Aim::Seat(P1)), (P1, Aim::Seat(P2))],
+            ..PASSES
+        },
+        ..EYE
+    };
+    assert_outlives("from 19", &at(&[19, 200, 200]), 5, &[STOPS], &[STOPS]);
+    assert_outlives("from 20", &at(&[20, 200, 200]), 6, &[STOPS], &[STOPS]);
+}
+
+/// The prompts `state` meets when it is played out with `answers`.
+fn prompts_met(state: &GameState, answers: &Answers) -> BTreeSet<&'static str> {
+    let mut met = BTreeSet::new();
+    let mut runner = GameRunner::from_state(state.clone());
+    runner.state_mut().loop_detection = LoopDetectionMode::Off;
+    for _ in 0..400 {
+        let state = runner.state();
+        if state.stack.is_empty() && !state.phase.is_combat() {
+            break;
+        }
+        met.insert(state.waiting_for.variant_name());
+        let action = answers.to(state);
+        act(&mut runner, action);
+    }
+    met
+}
+
+/// CR 509.1a + CR 701.22a + CR 733.2a: a scry or a block an opponent answers after the take costs
+/// no offer. P1's Opt beneath P0's draws P0 one more, so 36 of 38 cards; facing an untapped Serra
+/// Angel, 37, on two seats and on more. A win is not lowered: Impact Tremors at three seats is
+/// offered the life each opponent has left.
+#[test]
+fn an_opponents_ordinary_choice_after_the_take_does_not_cost_the_offer() {
+    let scries = LoopBoard {
+        under: &[("Opt", None, 0)],
+        ..OVER
+    };
+    let blocks = LoopBoard {
+        lives: &[20, 200],
+        beside: &[(P0, "Colossal Dreadmaw", 1), (P1, "Serra Angel", 1)],
+        step: Phase::DeclareAttackers,
+        during: Answers {
+            attacks: &[("Colossal Dreadmaw", P1)],
+            ..EYE.during
+        },
+        ..EYE
+    };
+    let four = LoopBoard {
+        lives: &[20, 60, 60, 60],
+        ..scries
+    };
+    let three = LoopBoard {
+        lives: &[20, 60, 60],
+        beside: &[
+            (P0, "Colossal Dreadmaw", 1),
+            (P1, "Serra Angel", 1),
+            (P2, "Serra Angel", 1),
+        ],
+        ..blocks
+    };
+    for (case, board, count, prompt) in [
+        ("Opt", scries, 36, "ScryChoice"),
+        ("Serra Angel", blocks, 37, "DeclareBlockers"),
+        ("Opt, four seats", four, 36, "ScryChoice"),
+        ("Serra Angel, three seats", three, 37, "DeclareBlockers"),
+    ] {
+        let offered = assert_outlives(case, &board, count, &[STOPS], &[STOPS]);
+        let met = prompts_met(&taken(&offered.state, count), &STOPS);
+        assert!(met.contains(prompt), "reach: {case}: {met:?}");
+    }
+    let tremors = LoopBoard {
+        lives: &[20, 20, 20],
+        loops: &[
+            (P0, "Scurry Oak", 1),
+            (P0, "Ivy Lane Denizen", 1),
+            (P0, "Forest", 4),
+            (P0, "Impact Tremors", 1),
+        ],
+        attached: &[],
+        start: Start::Cast("Sprout", None),
+        during: Answers {
+            aims: &[(P0, Aim::At("Scurry Oak"))],
+            ..blocks.during
+        },
+        ..three
+    };
+    let offered = assert_wins("Impact Tremors", &tremors, 18);
+    assert_eq!(lives(&offered.state)[1..], [18, 18]);
+}
+
+/// CR 733.2a: Polyraptor ("Enrage — Whenever this creature is dealt damage, create a token that's a
+/// copy of this creature."), Marauding Raptor and Rampaging Ferocidon loop whatever P0 answers, for
+/// 1 life each time: 17. Ivy Lane Denizen has each new Polyraptor ask P0 for a target, and the
+/// tokens alike are one target, so the loop is still found to come round.
+#[test]
+fn a_loop_nobody_can_stop_that_makes_new_targets_each_time_is_offered() {
+    let raptors = LoopBoard {
+        loops: &[
+            (P0, "Polyraptor", 1),
+            (P0, "Marauding Raptor", 1),
+            (P0, "Rampaging Ferocidon", 1),
+            (P0, "Mountain", 2),
+        ],
+        attached: &[],
+        start: Start::Cast("Geistflame", Some(Aim::At("Polyraptor"))),
+        during: Answers {
+            beneath: &[
+                "Marauding Raptor",
+                "Ivy Lane Denizen",
+                "Rampaging Ferocidon",
+            ],
+            aims: &[(P0, Aim::At("Ivy Lane Denizen"))],
+            ..PASSES
+        },
+        ..EYE
+    };
+    let denizen = LoopBoard {
+        beside: &[(P0, "Ivy Lane Denizen", 1)],
+        ..raptors
+    };
+    for (case, board, count) in [("alone", raptors, 17), ("Denizen", denizen, 11)] {
+        let offered = board.offered();
+        assert_eq!((offered.count(), offered.win()), (count, None), "{case}");
+        let took = taken(&offered.state, count);
+        assert!(lives(&took)[0] > 1, "{case}: {:?}", lives(&took));
+    }
+}
+
+/// CR 704.5b + CR 733.2a: no player has to do what they may until it empties their library, so
+/// Consecrated Sphinx alone leaves Opt's draw the last of P0's 38 cards: 37, with 7 cards in P1's
+/// library too. Beside Kederekt Parasite its damage bounds the count: 16.
+#[test]
+fn an_opponent_is_not_taken_to_draw_themselves_out_of_the_game() {
+    let sphinx = LoopBoard {
+        beside: &[(P1, "Consecrated Sphinx", 1)],
+        turn: P1,
+        ..EYE
+    };
+    let no_card = Answers {
+        declines: &["Ophidian Eye", "Consecrated Sphinx"],
+        ..STOPS
+    };
+    for (libraries, count) in [(&[40, 40], 37), (&[40, 7], 37)] {
+        let board = LoopBoard {
+            libraries,
+            ..sphinx
+        };
+        let offered = assert_outlives("Sphinx", &board, count, &[no_card], &[no_card]);
+        let took = taken(&offered.state, count);
+        assert_eq!(took.players[0].library.len(), 1);
+    }
+    let parasite = LoopBoard {
+        libraries: &[30, 30],
+        beside: &[
+            (P1, "Kederekt Parasite", 1),
+            (P1, "Hill Giant", 1),
+            (P1, "Consecrated Sphinx", 1),
+        ],
+        ..sphinx
+    };
+    assert_outlives("Parasite", &parasite, 16, &[no_card], &[no_card]);
+}
+
+/// CR 704.5g + CR 733.2a: under Lifelink each ping draws through Drogskol Reaver ("Whenever you
+/// gain life, draw a card."), wherever it is aimed, and five at the 3/5 Reaver end the loop. That
+/// takes seven more draws: 31 of 38 cards, 3 where 10 are left at the offer. Across from Sheoldred,
+/// five at her come first.
+#[test]
+fn a_target_that_ends_the_loop_after_several_hits_is_found() {
+    let reaver = LoopBoard {
+        beside: &[(P0, REAVER, 1)],
+        attached: &[(P0, "Lifelink", NIV)],
+        ..EYE
+    };
+    let dictates = LoopBoard {
+        libraries: &[15, 40],
+        beside: &[(P0, REAVER, 1), (P0, "Dictate of Heliod", 2)],
+        ..reaver
+    };
+    let sheoldred = LoopBoard {
+        libraries: &[26, 40],
+        beside: &[(P0, REAVER, 1), (P1, SHEOLDRED, 1)],
+        turn: P1,
+        ..reaver
+    };
+    let few = LoopBoard {
+        libraries: &[12, 40],
+        ..reaver
+    };
+    let at_reaver = Answers {
+        aims: &[
+            (P0, Aim::At(SHEOLDRED)),
+            (P0, Aim::At(REAVER)),
+            (P0, Aim::Seat(P1)),
+        ],
+        ..STOPS
+    };
+    for (case, board, count) in [
+        ("40 cards", reaver, 31),
+        ("12 cards", few, 3),
+        ("two Dictate of Heliod", dictates, 2),
+        ("Sheoldred", sheoldred, 12),
+    ] {
+        assert_outlives(case, &board, count, &[at_reaver], &[at_reaver, STOPS]);
+    }
+    let took = taken(&reaver.offered().state, 31);
+    assert_eq!(took.players[0].library.len(), 7);
+}
+
+/// CR 510.1c + CR 733.2a: P1 may aim Orcish Bowmasters' last ping at Snapcaster Mage, the only
+/// creature that can block their attacker: 12 against Argentum Masticore ("First strike, protection
+/// from multicolored"), 7 against Gigantosaurus with Niv-Mizzet tapped.
+#[test]
+fn an_opponent_may_aim_at_the_blocker_the_proposer_needs() {
+    let masticore = LoopBoard {
+        loops: &[(P0, NIV, 1), (P0, "Island", 3), (P0, "Snapcaster Mage", 1)],
+        beside: &[(P1, "Orcish Bowmasters", 1), (P1, "Argentum Masticore", 1)],
+        step: Phase::DeclareAttackers,
+        during: Answers {
+            attacks: &[("Argentum Masticore", P0)],
+            ..EYE.during
+        },
+        ..ATTACKED
+    };
+    let gigantosaurus = LoopBoard {
+        beside: &[(P1, "Orcish Bowmasters", 1), (P1, "Gigantosaurus", 1)],
+        tapped: &[NIV],
+        during: Answers {
+            attacks: &[("Gigantosaurus", P0)],
+            ..EYE.during
+        },
+        ..masticore
+    };
+    let few = LoopBoard {
+        lives: &[9, 200],
+        libraries: &[10, 40],
+        ..masticore
+    };
+    for (case, board, count) in [
+        ("Argentum Masticore", masticore, 12),
+        ("from 9 life", few, 1),
+        ("Gigantosaurus", gigantosaurus, 7),
+    ] {
+        let blocks: &[(&str, &str)] = &[
+            ("Snapcaster Mage", "Argentum Masticore"),
+            ("Snapcaster Mage", "Gigantosaurus"),
+        ];
+        let aimed = |aims| Answers {
+            aims,
+            blocks,
+            ..STOPS
+        };
+        let at_face = aimed(&[(P0, Aim::Seat(P1)), (P1, Aim::Seat(P0))]);
+        let at_blocker = aimed(&[(P0, Aim::Seat(P1)), (P1, Aim::At("Snapcaster Mage"))]);
+        assert_outlives(case, &board, count, &[at_face, at_blocker], &[at_blocker]);
+    }
+    let all_three = LoopBoard {
+        lives: &[12, 200],
+        libraries: &[9, 40],
+        beside: &[
+            (P1, "Kederekt Parasite", 1),
+            (P1, "Hill Giant", 1),
+            (P1, "Orcish Bowmasters", 1),
+        ],
+        ..PARASITE
+    };
+    assert_eq!(all_three.offered().count(), 2);
+}
+
+/// CR 509.1a + CR 104.2a + CR 733.2a: P1 loses the combat whether their Serra Angel blocks or not,
+/// so its block does not make P0's win doubtful, and only Opt's draw is to come.
+#[test]
+fn a_block_does_not_cost_the_winner_their_offer() {
+    let six = LoopBoard {
+        lives: &[20, 60],
+        beside: &[(P0, "Gigantosaurus", 6), (P1, "Serra Angel", 1)],
+        step: Phase::DeclareAttackers,
+        during: Answers {
+            attacks: &[("Gigantosaurus", P1)],
+            ..EYE.during
+        },
+        ..EYE
+    };
+    let one = LoopBoard {
+        lives: &[20, 12],
+        libraries: &[8, 40],
+        beside: &[(P0, "Gigantosaurus", 1), (P1, "Serra Angel", 1)],
+        ..six
+    };
+    let leaves = |blocks| Answers {
+        aims: EYE.during.aims,
+        blocks,
+        ..STOPS
+    };
+    let either = [leaves(&[]), leaves(&[("Serra Angel", "Gigantosaurus")])];
+    assert_outlives("six Gigantosaurus", &six, 37, &either, &either);
+    assert_outlives("one Gigantosaurus", &one, 5, &either, &either);
+}
+
+/// CR 704.5b + CR 733.2a: P1 draws from an empty library whichever cards Faithless Looting has them
+/// discard, and the loop's count is what it is with a full one: 36.
+#[test]
+fn a_player_who_loses_whatever_they_answer_still_answers() {
+    let looting = LoopBoard {
+        lives: &[20, 60, 60],
+        libraries: &[40, 1, 40],
+        hands: &[(P1, "Island", 3)],
+        under: &[("Faithless Looting", None, 0)],
+        ..OVER
+    };
+    let offered = assert_outlives("Faithless Looting", &looting, 36, &[STOPS], &[STOPS]);
+    let end = played_out(&taken(&offered.state, 36), &STOPS);
+    assert_eq!(eliminated(&end), [P1]);
+}
+
+/// P1 attacks P0 with Hill Giants, and P0 casts Opt before blocks.
+const GIANTS: LoopBoard = LoopBoard {
+    lives: &[6, 60],
+    beside: &[(P0, "Grizzly Bears", 2), (P1, "Hill Giant", 3)],
+    step: Phase::DeclareAttackers,
+    during: Answers {
+        attacks: &[("Hill Giant", P0), ("Serra Angel", P0)],
+        ..EYE.during
+    },
+    ..ATTACKED
+};
+
+/// CR 509.1a + CR 733.2a: P0 blocks with every creature that helps. Two Grizzly Bears let one of
+/// three Hill Giants through, so only Opt's draw bounds the count: 37.
+#[test]
+fn a_proposer_who_needs_two_blocks_makes_them() {
+    let both = Answers {
+        blocks: &[("Grizzly Bears", "Hill Giant"); 2],
+        ..STOPS
+    };
+    let offered = assert_outlives("two Bears", &GIANTS, 37, &[both], &[both]);
+    let end = played_out(&taken(&offered.state, 37), &both);
+    assert_eq!(lives(&end)[0], 3);
+}
+
+/// CR 509.1a + CR 733.2a: three Walls of Omens let one of four Hill Giants through, so P0's 15
+/// cards bound the loop: 12. A Wall cannot block a flier, so one of two Serra Angels deals P0's
+/// last 4: no offer.
+#[test]
+fn a_proposer_who_needs_three_blocks_makes_them_where_they_can() {
+    let walls = LoopBoard {
+        lives: &[9, 60],
+        libraries: &[15],
+        beside: &[(P0, "Wall of Omens", 3), (P1, "Hill Giant", 4)],
+        ..GIANTS
+    };
+    let three = Answers {
+        blocks: &[("Wall of Omens", "Hill Giant"); 3],
+        ..STOPS
+    };
+    assert_outlives("three Walls", &walls, 12, &[three], &[three]);
+    let angels = LoopBoard {
+        lives: &[4, 60],
+        libraries: &[15],
+        beside: &[(P0, "Wall of Omens", 2), (P1, "Serra Angel", 2)],
+        ..GIANTS
+    };
+    angels.assert_not_offered("two Serra Angels");
+}
+
+/// CR 509.1a: a limit, not a rule: a play-out blocks an attacker with the oldest creature that may.
+/// Against Vorinclex, Monstrous Raider, 6/6 with trample, an older Archaeomancer's block costs P0
+/// the game where Niv-Mizzet's would not, so the loop is not offered; with Niv-Mizzet the older it
+/// is. A better block may lift this.
+#[test]
+fn a_limit_one_guessed_block_that_loses_to_an_attack_costs_the_offer() {
+    const VORINCLEX: &str = "Vorinclex, Monstrous Raider";
+    let raided = |loops| LoopBoard {
+        lives: &[4, 60],
+        libraries: &[15],
+        loops,
+        beside: &[(P1, VORINCLEX, 1)],
+        step: Phase::DeclareAttackers,
+        during: Answers {
+            attacks: &[(VORINCLEX, P0)],
+            ..EYE.during
+        },
+        ..ATTACKED
+    };
+    let older_niv = raided(&[(P0, NIV, 1), (P0, "Island", 3), (P0, "Archaeomancer", 1)]);
+    let blocks = Answers {
+        blocks: &[(NIV, VORINCLEX)],
+        ..STOPS
+    };
+    assert_outlives("Niv-Mizzet the older", &older_niv, 12, &[blocks], &[blocks]);
+    raided(&[(P0, "Archaeomancer", 1), (P0, NIV, 1), (P0, "Island", 3)])
+        .assert_not_offered("Archaeomancer the older");
+}
+
+/// CR 733.2a: P1's Animate Dead on Worldgorger Dragon loops beneath P0's shortcut and never ends;
+/// the board is asked about in a bounded number of steps, and the count is kept.
+#[test]
+fn another_players_endless_loop_costs_a_play_out_its_steps_and_no_more() {
+    let dragon = LoopBoard {
+        beside: &[(P1, "Swamp", 3)],
+        graveyard: &[(P1, "Worldgorger Dragon")],
+        under: &[("Animate Dead", Some(Aim::At("Worldgorger Dragon")), 0)],
+        ..OVER
+    };
+    let offered = dragon.offered();
+    assert_eq!((offered.count(), offered.win()), (37, None));
+    let spent = offered.play_outs;
+    assert!((1..1_000).contains(&spent.actions), "{spent:?}");
+}
+
+/// CR 608.2d + CR 733.2a: a repetition leaves one trigger of Soul's Attendant ("Whenever another
+/// creature enters, you may gain 1 life."), so every board asked about at 64 repetitions or more
+/// holds 64 of them, and a play-out takes fewer steps than that.
+#[test]
+fn a_pile_of_triggers_their_player_declines_is_not_resolved_one_by_one() {
+    let watched = LoopBoard {
+        lives: &[20, 60],
+        loops: &[(P0, "Ivy Lane Denizen", 1), (P0, "Forest", 3)],
+        beside: &[(P0, "Soul's Attendant", 1)],
+        attached: &[],
+        start: Start::Cast("Scurry Oak", None),
+        during: Answers {
+            beneath: &["Soul's Attendant"],
+            aims: &[(P0, Aim::At("Scurry Oak"))],
+            ..PASSES
+        },
+        ..EYE
+    };
+    let offered = watched.offered();
+    assert_eq!((offered.count(), offered.win()), (1000, None));
+    let left = taken(&offered.state, 64);
+    let waiting = (stack_sources(&left).iter())
+        .filter(|name| **name == "Soul's Attendant")
+        .count();
+    assert!(waiting >= 64, "reach: {waiting} triggers wait");
+    let spent = offered.play_outs;
+    assert!(
+        spent.lines > 0 && spent.actions < 64 * spent.lines,
+        "{spent:?}"
+    );
+}
+
+/// CR 733.2a: on four seats a loop performs several declarations and plays out the boards of the
+/// furthest alone.
+#[test]
+fn four_seats_ask_how_the_furthest_declaration_turns_out_and_no_other() {
+    let board = LoopBoard {
+        lives: &[40, 40, 40, 40],
+        libraries: &[88, 88, 88, 88],
+        beside: &[(P1, "Forest", 1), (P2, "Consecrated Sphinx", 1)],
+        turn: P1,
+        ..EYE
+    };
+    let runs = perf_counters::defender_walk_runs();
+    let spent = board.offered().play_outs;
+    let runs = perf_counters::defender_walk_runs() - runs;
+    assert!(runs > 1, "reach: {runs} declarations were performed");
+    assert!((1..=4).contains(&spent.lines), "{spent:?}");
+}
+
+/// CR 733.2a: a take that stops one repetition short of its count performs it once to find that
+/// and once to stop there.
+#[test]
+fn a_take_that_stops_short_is_performed_twice() {
+    let sphinx = LoopBoard {
+        lives: &[40, 40, 40, 40],
+        libraries: &[88, 88, 88, 88],
+        beside: &[(P1, "Consecrated Sphinx", 1)],
+        turn: P1,
+        ..EYE
+    };
+    let offered = sphinx.offered();
+    assert_eq!((offered.count(), offered.win()), (86, None));
+    let before = perf_counters::period_batch_counters();
+    let (_, performed, stops) = logged_take(&offered.state, 86);
+    let spent = perf_counters::period_batch_counters().since(before);
+    assert_eq!((performed, stops), (85, true));
+    assert_eq!(spent.performed + spent.applied, 86 + 85, "{spent:?}");
+}
+
+/// CR 733.2a: the most a player may name is what the performance reaches with them in the game,
+/// whatever it leaves under way: under Windfall at four seats two declarations are offered as often,
+/// and the one that lets P0 name 58 is published.
+#[test]
+fn the_most_a_player_may_name_is_not_held_to_what_they_outlive() {
+    let windfall = LoopBoard {
+        lives: &[40, 40, 40, 40],
+        libraries: &[60, 60, 60, 60],
+        hands: &[(P1, "Island", 1), (P1, "Forest", 1)],
+        under: &[("Windfall", None, 0)],
+        ..OVER
+    };
+    let offered = windfall.offered();
+    let named = offered.schema().deliverable_capacity;
+    assert_eq!((offered.count(), named), (56, 58));
+}
+
+/// CR 733.2a: Carnival of Souls ("Whenever a creature enters, you lose 1 life and add {B}.") beside
+/// a Scurry Oak whose own loop was taken once: a repetition costs 1 life and a take leaves one
+/// trigger more, so 17 from 20 life and 2 from 5.
+#[test]
+fn what_a_second_loop_leaves_on_the_stack_counts() {
+    let db = shared_card_db().expect("card db");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for seat in [P0, P1] {
+        scenario.with_library_top(seat, &["Island"; 40]);
+    }
+    for (name, copies) in [("Ivy Lane Denizen", 1), ("Forest", 8), ("Swamp", 9)] {
+        for _ in 0..copies {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+    }
+    let [first, second, carnival, elves] = [
+        "Scurry Oak",
+        "Scurry Oak",
+        "Carnival of Souls",
+        "Llanowar Elves",
+    ]
+    .map(|name| scenario.add_real_card(P0, name, Zone::Hand, db));
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    // The Squirrels are made or declined; Denizen's trigger resolves after Carnival's.
+    let answers = |declines| Answers {
+        beneath: &["Ivy Lane Denizen"],
+        aims: &[(P0, Aim::At("Scurry Oak"))],
+        declines,
+        ..PASSES
+    };
+    let settle = |runner: &mut GameRunner, declines| {
+        for _ in 0..200 {
+            let state = runner.state();
+            let idle =
+                state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. });
+            if idle || is_offer(state) {
+                return;
+            }
+            let action = answers(declines).to(state);
+            act(runner, action);
+        }
+        panic!("the drive did not settle");
+    };
+    let play = |runner: &mut GameRunner, card, declines| {
+        cast(runner, card, vec![], CastPaymentMode::Auto);
+        settle(runner, declines);
+    };
+    play(&mut runner, first, &["Scurry Oak"]);
+    play(&mut runner, second, &[]);
+    assert!(is_offer(runner.state()), "reach: the Oak's own loop");
+    take(&mut runner, 1);
+    settle(&mut runner, &["Scurry Oak"]);
+    play(&mut runner, carnival, &[]);
+    let start = runner.state().clone();
+    for (life, count) in [(20, 17), (5, 2)] {
+        let mut runner = GameRunner::from_state(start.clone());
+        runner.state_mut().players[0].life = life;
+        play(&mut runner, elves, &[]);
+        let state = runner.state();
+        assert_eq!(fixed(&offer_of(state).1), count, "from {life}");
+        assert_eq!(lives(state)[0], life - 1);
+        assert_eq!(
+            stack_sources(state),
+            ["Ivy Lane Denizen", "Carnival of Souls"]
+        );
+        for (n, lives_on) in [(count, true), (count + 1, false)] {
+            let end = played_out(&taken(state, n), &answers(&["Scurry Oak"]));
+            assert_eq!(is_in(&end, P0), lives_on, "from {life}, {n} taken");
+        }
+    }
+}
+
+/// Scurry Oak ("Whenever one or more +1/+1 counters are put on this creature, you may create a 1/1
+/// green Squirrel creature token.") cast beside Ivy Lane Denizen ("Whenever another green creature
+/// you control enters, put a +1/+1 counter on target creature."); a watcher beside them has its
+/// trigger beneath Denizen's, so each repetition leaves it on the stack.
+const OAK: LoopBoard = LoopBoard {
+    lives: &[20, 20],
+    libraries: &[30, 30, 30, 30],
+    loops: &[(P0, "Ivy Lane Denizen", 1), (P0, "Forest", 3)],
+    attached: &[],
+    start: Start::Cast("Scurry Oak", None),
+    during: Answers {
+        beneath: &[
+            "Poisonbelly Ogre",
+            "Rampaging Ferocidon",
+            "Wretched Anurid",
+            "Soul Warden",
+            "Essence Warden",
+            "Soul's Attendant",
+            "Suture Priest",
+            "Ivy Lane Denizen",
+        ],
+        aims: &[(P0, Aim::Seat(P1)), (P0, Aim::At("Scurry Oak"))],
+        ..PASSES
+    },
+    ..EYE
+};
+
+/// No more Squirrels are made.
+const NO_MORE_SQUIRRELS: Answers = Answers {
+    declines: &["Scurry Oak"],
+    ..OAK.during
+};
+
+const FEROCIDON: LoopBoard = LoopBoard {
+    beside: &[(P0, "Rampaging Ferocidon", 1)],
+    ..OAK
+};
+
+/// Whether the ask reached the count the standing offer suggests, read through the period's
+/// serialized shape.
+fn count_was_reached(state: &GameState) -> bool {
+    let WaitingFor::LoopShortcut { period, .. } = &state.waiting_for else {
+        panic!("no offer: {:?}", state.waiting_for);
+    };
+    let period = serde_json::to_value(period).expect("the period serializes");
+    !period.to_string().contains("Unreached")
+}
+
+/// The board after a take of `count` from `offered`, its last performed repetition, and whether
+/// its log says one more could cost the proposer the game.
+fn logged_take(offered: &GameState, count: u32) -> (GameState, u32, bool) {
+    let mut runner = GameRunner::from_state(offered.clone());
+    let events = take(&mut runner, count);
+    let last = (events.iter().rev()).find_map(|event| match event {
+        GameEvent::ShortcutRepetition { repetition, .. } => Some(*repetition),
+        _ => None,
+    });
+    let last = last.expect("the take logs its last repetition");
+    let log = resolve_log_entries(&events, offered, runner.state());
+    let says_so = log.iter().any(|entry| {
+        (entry.segments.iter()).any(|segment| {
+            matches!(segment, LogSegment::Text(text) if text.contains("one more could cost them the game"))
+        })
+    });
+    (runner.state().clone(), last, says_so)
+}
+
+/// CR 704.5a + CR 733.2a: each repetition leaves one more trigger of the player's own beneath the
+/// loop, and the Oak and its first Squirrel leave two: Rampaging Ferocidon's and Poisonbelly
+/// Ogre's 1 damage or life each make it 17 from 20 life, on two seats and on four, two Wretched
+/// Anurid's 7, and Ferocidon's 27 from 30. Helm of the Ghastlord's 36 - 2n > 4 makes it 15. Soul
+/// Warden's trigger costs nothing.
+#[test]
+fn a_count_found_by_arithmetic_is_lowered_to_what_its_proposer_outlives() {
+    let anurid = LoopBoard {
+        beside: &[(P0, "Wretched Anurid", 2)],
+        ..OAK
+    };
+    let ogre = LoopBoard {
+        beside: &[(P0, "Poisonbelly Ogre", 1)],
+        ..OAK
+    };
+    let [thirty, four_seats] = [
+        LoopBoard {
+            lives: &[30, 30],
+            ..FEROCIDON
+        },
+        LoopBoard {
+            lives: &[20, 20, 20, 20],
+            ..ogre
+        },
+    ];
+    for (case, board, count) in [
+        ("Ferocidon", FEROCIDON, 17),
+        ("two Anurid", anurid, 7),
+        ("Ferocidon from 30", thirty, 27),
+        ("Ogre, four seats", four_seats, 17),
+    ] {
+        let leaves = [NO_MORE_SQUIRRELS];
+        let offered = assert_outlives(case, &board, count, &leaves, &leaves);
+        assert!(offered.spent.applied > 0, "reach: {case}");
+        assert!(count_was_reached(&offered.state), "{case}");
+    }
+    for lives in [&[40, 900][..], &[40, 900, 900, 900]] {
+        let helm = LoopBoard {
+            lives,
+            libraries: &[100, 100, 100, 100],
+            ..HELM
+        };
+        let offered = assert_outlives("Helm", &helm, 15, &[STOPS], &[STOPS]);
+        assert!(count_was_reached(&offered.state));
+    }
+    let warden = LoopBoard {
+        beside: &[(P0, "Soul Warden", 1)],
+        ..OAK
+    };
+    assert_eq!(warden.offered().count(), 1000);
+}
+
+/// Midnight Guard ("Whenever another creature enters, untap this creature.") under Presence of Gond
+/// ("Enchanted creature has "{T}: Create a 1/1 green Elf Warrior creature token.""), over a spell
+/// P1 aims at P0.
+const GUARD: LoopBoard = LoopBoard {
+    lives: &[20, 20],
+    libraries: &[20, 20],
+    loops: &[(P0, "Midnight Guard", 1)],
+    attached: &[(P0, "Presence of Gond", "Midnight Guard")],
+    start: Start::Activate(&["Midnight Guard"]),
+    during: Answers {
+        beneath: &["Ajani's Welcome", "Midnight Guard"],
+        aims: &[(P0, Aim::Seat(P1))],
+        ..PASSES
+    },
+    ..EYE
+};
+
+/// CR 119.3 + CR 733.2a: Ajani's Welcome ("Whenever a creature you control enters, you gain 1
+/// life.") over Searing Wind ("Searing Wind deals 10 damage to any target."): the first counts
+/// leave P0 dead and every later one alive, so 1000 is offered from 1 and 3 life.
+#[test]
+fn a_loop_that_saves_its_proposer_is_offered() {
+    for lives in [&[1, 20], &[3, 20]] {
+        let board = LoopBoard {
+            lives,
+            beside: &[(P0, "Ajani's Welcome", 1)],
+            under: &[("Searing Wind", Some(Aim::Seat(P0)), 0)],
+            ..GUARD
+        };
+        let offered = board.offered();
+        assert_eq!((offered.count(), offered.win()), (1000, None), "{lives:?}");
+        let end = |n| played_out(&taken(&offered.state, n), &PASSES);
+        assert!(!is_in(&end(1), P0), "reach: one repetition is too few");
+        assert!(is_in(&end(1000), P0), "{lives:?}");
+    }
+}
+
+/// P1's four each of Sphere of Duty, Urza's Armor and Protection of the Hekma prevent 16 of each
+/// Dragon Tempest trigger ("Whenever a Dragon you control enters, it deals X damage to any target,
+/// where X is the number of Dragons you control."); every creature of P0's is a Dragon under
+/// Maskwood Nexus.
+const DRAGONS: LoopBoard = LoopBoard {
+    lives: &[40, 40],
+    beside: &[
+        (P0, "Poisonbelly Ogre", 1),
+        (P0, "Maskwood Nexus", 1),
+        (P0, "Dragon Tempest", 1),
+        (P1, "Sphere of Duty", 4),
+        (P1, "Urza's Armor", 4),
+        (P1, "Protection of the Hekma", 4),
+    ],
+    ..OAK
+};
+
+/// CR 104.2a + CR 733.2a: a win that nothing states until X passes 16 is found, past counts that
+/// lose too: 21 with Poisonbelly Ogre's triggers beneath, from 3 and 10 life alike, and 23 over
+/// Searing Wind, which kills P0 after any smaller count. On a board of sixty more Forests each,
+/// Ajani's Welcome, Impact Tremors and Warstorm Surge beside it, 22.
+#[test]
+fn a_win_hidden_in_an_unstated_condition_is_found_past_counts_that_lose() {
+    for lives in [&[3, 40], &[10, 40]] {
+        let board = LoopBoard { lives, ..DRAGONS };
+        let offered = assert_wins("Poisonbelly Ogre", &board, 21);
+        if lives[0] == 3 {
+            let one = played_out(&taken(&offered.state, 1), &NO_MORE_SQUIRRELS);
+            assert!(!is_in(&one, P0), "reach: one repetition loses");
+        }
+    }
+    let wind = LoopBoard {
+        lives: &[10, 40],
+        beside: &[
+            (P0, "Maskwood Nexus", 1),
+            (P0, "Dragon Tempest", 1),
+            (P1, "Sphere of Duty", 4),
+            (P1, "Urza's Armor", 4),
+            (P1, "Protection of the Hekma", 4),
+        ],
+        under: &[("Searing Wind", Some(Aim::Seat(P0)), 0)],
+        ..GUARD
+    };
+    assert_wins("Searing Wind", &wind, 23);
+    let forests = LoopBoard {
+        beside: &[
+            (P0, "Maskwood Nexus", 1),
+            (P0, "Dragon Tempest", 1),
+            (P0, "Forest", 57),
+            (P0, "Impact Tremors", 4),
+            (P0, "Ajani's Welcome", 4),
+            (P0, "Warstorm Surge", 4),
+            (P1, "Sphere of Duty", 4),
+            (P1, "Urza's Armor", 4),
+            (P1, "Protection of the Hekma", 4),
+            (P1, "Forest", 60),
+        ],
+        ..DRAGONS
+    };
+    let offered = assert_wins("sixty Forests each", &forests, 22);
+    assert!(offered.spent.applied > 0, "reach: the ask applied");
+}
+
+/// CR 608.2d + CR 733.2a: watchers that ask, Soul's Attendant ("Whenever another creature enters,
+/// you may gain 1 life.") and Suture Priest among them, leave more prompts on the stack than one
+/// repetition has beats. That is no loss, so each board is offered 1000 and a take performs its
+/// count with no stop.
+#[test]
+fn an_engine_limit_met_while_a_board_is_played_out_is_not_a_loss() {
+    let attendant: &[(PlayerId, &str, usize)] = &[(P0, "Soul's Attendant", 1)];
+    let four: &[(PlayerId, &str, usize)] = &[
+        (P0, "Soul Warden", 1),
+        (P0, "Essence Warden", 1),
+        (P0, "Soul's Attendant", 1),
+        (P0, "Suture Priest", 1),
+        (P0, "Forest", 5),
+    ];
+    let eight: &[(PlayerId, &str, usize)] = &[
+        (P0, "Soul's Attendant", 4),
+        (P0, "Suture Priest", 4),
+        (P0, "Forest", 5),
+    ];
+    for (case, lives, beside, takes) in [
+        ("one Attendant", &[20, 20][..], attendant, Some(600)),
+        ("four watchers", &[20, 20], four, Some(300)),
+        ("four watchers, four seats", &[40, 40, 40, 40], four, None),
+        ("eight watchers", &[20, 20], eight, None),
+    ] {
+        let board = LoopBoard {
+            lives,
+            beside,
+            ..OAK
+        };
+        let offered = board.offered();
+        assert_eq!((offered.count(), offered.win()), (1000, None), "{case}");
+        if let Some(count) = takes {
+            let (_, performed, stops) = logged_take(&offered.state, count);
+            assert_eq!((performed, stops), (count, false), "{case}");
+        }
+    }
+}
+
+/// CR 119.3 + CR 733.2a: under Ajani's Welcome 1000 repetitions leave P0 at 1022 before Volcanic
+/// Geyser ("deals X damage to any target") resolves. The ask's work ends among counts that lose, and
+/// takes no offer away; at X = 2000 no count saves P0 and none costs them more, so it stands too.
+#[test]
+fn work_that_runs_out_among_counts_that_lose_takes_no_offer_away() {
+    for (x, left) in [(600, Some(422)), (2000, None)] {
+        let board = LoopBoard {
+            beside: &[(P0, "Ajani's Welcome", 1)],
+            under: Box::leak(Box::new([("Volcanic Geyser", Some(Aim::Seat(P0)), x)])),
+            ..GUARD
+        };
+        let offered = board.offered();
+        assert_eq!((offered.count(), offered.win()), (1000, None), "X = {x}");
+        assert!(!count_was_reached(&offered.state), "reach: X = {x}");
+        let (took, performed, stops) = logged_take(&offered.state, 1000);
+        assert_eq!((performed, stops), (1000, false), "X = {x}");
+        let end = played_out(&took, &PASSES);
+        assert_eq!(is_in(&end, P0).then(|| lives(&end)[0]), left, "X = {x}");
+    }
+}
+
+/// CR 733.2a: `board`, asked about over 64 repetitions, is offered `count`; a take of it stops
+/// after `stop`, says so, and P0 outlives `leaves`.
+fn assert_take_stops(board: &LoopBoard, count: u32, stop: u32, leaves: &Answers) {
+    let _work = engine::game::period_batch::hold_work_for_tests(1);
+    let offered = board.offered();
+    assert_eq!((offered.count(), offered.win()), (count, None));
+    assert!(!count_was_reached(&offered.state), "reach");
+    let (took, performed, stops) = logged_take(&offered.state, count);
+    assert_eq!((performed, stops), (stop, true));
+    assert_eq!(took.waiting_for, WaitingFor::Priority { player: P0 });
+    assert!(is_in(&played_out(&took, leaves), P0));
+}
+
+/// CR 733.2a: from 80 life the ask ends before it finds where P0 must stop, and the take finds it:
+/// Rampaging Ferocidon's 77 of 1000.
+#[test]
+fn a_take_stops_where_its_ask_did_not_reach() {
+    assert_take_stops(&FEROCIDON_FROM_80, 1000, 77, &NO_MORE_SQUIRRELS);
+}
+
+/// CR 733.2a: a repetition of [`HELM`]'s loop costs P0 2, so from 150 life its own cost allows 72,
+/// 146 - 2n > 0, but what a count leaves draws twice more: 146 - 2n > 4 stops its take at 70.
+#[test]
+fn a_take_stops_short_of_what_its_loop_alone_allows() {
+    let helm = LoopBoard {
+        lives: &[150, 300],
+        libraries: &[100, 100],
+        ..HELM
+    };
+    assert_take_stops(&helm, 72, 70, &STOPS);
+}
+
+/// CR 733.2a: whatever work `board`'s ask is given, it offers `own`, the board's own count, or
+/// `short`, the loop's stated end or, where nothing ends it, 1000; below 64 repetitions always the
+/// board's own.
+fn assert_no_product_of_its_work(board: &LoopBoard, short: u32, own: u32) {
+    let offered = board.offered();
+    let within = |work| {
+        let _work = engine::game::period_batch::hold_work_for_tests(work);
+        let mut runner = GameRunner::from_state(offered.asked_at.clone());
+        act(&mut runner, offered.asked_by.clone());
+        fixed(&offer_of(runner.state()).1)
+    };
+    assert_eq!(within(1), short);
+    assert_eq!(within(1_000_000_000), own);
+    for work in [1_000_000, 3_000_000, 10_000_000] {
+        let count = within(work);
+        assert!(count == short || count == own, "at {work}: {count}");
+    }
+    if own < 64 {
+        assert!([1000, own].contains(&within(0)));
+    }
+}
+
+const FEROCIDON_FROM_80: LoopBoard = LoopBoard {
+    lives: &[80, 80],
+    ..FEROCIDON
+};
+
+/// Rampaging Ferocidon's 17 from 20 life and 66 from 69: an ask whose work ends between the 64
+/// repetitions it always checks and that end must not offer the last one it checked.
+#[test]
+fn no_count_an_ask_offers_is_a_product_of_its_work() {
+    assert_no_product_of_its_work(&FEROCIDON, 17, 17);
+    let from_69 = LoopBoard {
+        lives: &[69, 69],
+        ..FEROCIDON
+    };
+    assert_no_product_of_its_work(&from_69, 1000, 66);
+}
+
+/// CR 733.2a: Rampaging Ferocidon's trigger resolving at once states the loop's end, 77 from 80
+/// life.
+#[test]
+fn a_stated_end_is_offered_whatever_work_an_ask_is_given() {
+    let first = LoopBoard {
+        during: Answers {
+            beneath: &["Ivy Lane Denizen"],
+            ..OAK.during
+        },
+        ..FEROCIDON_FROM_80
+    };
+    assert_no_product_of_its_work(&first, 77, 77);
+}
+
+/// Isochron Scepter ("{2}, {T}: You may copy the exiled card. If you do, you may cast the copy
+/// without paying its mana cost.") with Dramatic Reversal exiled, and what untaps with it.
+const SCEPTER: LoopBoard = LoopBoard {
+    lives: &[20, 20],
+    libraries: &[25, 25, 25],
+    loops: &[(P0, "Isochron Scepter", 1), (P0, "Thran Dynamo", 3)],
+    attached: &[],
+    imprinted: Some("Dramatic Reversal"),
+    start: Start::Activate(&["Thran Dynamo", "Isochron Scepter"]),
+    during: Answers {
+        aims: &[(P0, Aim::Seat(P1))],
+        ..PASSES
+    },
+    ..EYE
+};
+
+/// CR 615.1 + CR 733.2a: five Sphere of Law prevent 10 of what Magebane Lizard deals P0, the
+/// noncreature spells they have cast this turn, so the two measured casts and those after them
+/// deal nothing until the eleventh: 14. The take reaches what performing each repetition does.
+#[test]
+fn a_difference_the_measured_repetitions_hide_ends_the_count() {
+    let lizard = LoopBoard {
+        beside: &[(P0, "Sphere of Law", 5), (P1, "Magebane Lizard", 1)],
+        ..SCEPTER
+    };
+    let offered = lizard.offered();
+    assert_eq!((offered.count(), offered.win()), (14, None));
+    let (took, _) = take_both_ways(&offered.state, 14);
+    assert!(is_in(&played_out(&took, &PASSES), P0));
+    let plain = SCEPTER.offered();
+    assert_eq!(plain.count(), 1000);
+    let [beside, alone] = [&offered, &plain].map(|offered| offered.spent.performed);
+    assert!(beside > alone, "reach: {beside} against {alone}");
+}
+
+/// CR 122.1 + CR 733.2a: Scurry Oak's evolve compares power and toughness, which no command states;
+/// the take still applies repetitions and reaches what performing each of them does.
+#[test]
+fn a_loop_beside_an_unstated_condition_is_applied() {
+    let offered = OAK.offered();
+    assert_eq!(offered.count(), 1000);
+    let (_, counted) = take_both_ways(&offered.state, 20);
+    assert!(counted.applied > 0, "{counted:?}");
+}
+
+/// Corpse Dance ("Buyback {2} / Return the top creature card of your graveyard to the battlefield.
+/// That creature gains haste until end of turn. Exile it at the beginning of the next end step.")
+/// returns Priest of Gix ("When this creature enters, add {B}{B}{B}."), whom Ashnod's Altar
+/// sacrifices, beside `beside`.
+struct Dance {
+    runner: GameRunner,
+    dance: ObjectId,
+    altar: ObjectId,
+    priest: ObjectId,
+}
+
+impl Dance {
+    fn new(life: i32, beside: &[(PlayerId, &str, usize)]) -> Self {
+        let db = shared_card_db().expect("card db");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_life(P0, life);
+        for seat in [P0, P1] {
+            scenario.with_library_top(seat, &["Island"; 25]);
+        }
+        let dance = scenario.add_real_card(P0, "Corpse Dance", Zone::Hand, db);
+        let altar = scenario.add_real_card(P0, "Ashnod's Altar", Zone::Battlefield, db);
+        let priest = scenario.add_real_card(P0, "Priest of Gix", Zone::Graveyard, db);
+        for &(seat, name, copies) in beside {
+            for _ in 0..copies {
+                scenario.add_real_card(seat, name, Zone::Battlefield, db);
+            }
+        }
+        for (color, count) in [(ManaType::Black, 3), (ManaType::Colorless, 2)] {
+            let unit = ManaUnit::new(color, ObjectId(0), false, vec![]);
+            scenario.with_mana_pool(P0, vec![unit; count]);
+        }
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        Self {
+            runner,
+            dance,
+            altar,
+            priest,
+        }
+    }
+
+    fn action(&self) -> GameAction {
+        let state = self.runner.state();
+        match &state.waiting_for {
+            WaitingFor::Priority { player: P0 } if state.stack.is_empty() => {
+                if state.objects[&self.priest].zone == Zone::Battlefield {
+                    GameAction::ActivateAbility {
+                        source_id: self.altar,
+                        ability_index: 0,
+                        payment_mode: CastPaymentMode::Auto,
+                    }
+                } else {
+                    GameAction::CastSpell {
+                        object_id: self.dance,
+                        card_id: state.objects[&self.dance].card_id,
+                        targets: vec![],
+                        payment_mode: CastPaymentMode::Auto,
+                    }
+                }
+            }
+            WaitingFor::OptionalCostChoice { .. } => GameAction::DecideOptionalCost { index: 0 },
+            WaitingFor::PayCost { .. } => GameAction::SelectCards {
+                cards: vec![self.priest],
+            },
+            _ => PASSES.to(state),
+        }
+    }
+
+    fn offered(life: i32, beside: &[(PlayerId, &str, usize)]) -> Self {
+        let mut board = Self::new(life, beside);
+        for _ in 0..200 {
+            if is_offer(board.runner.state()) {
+                return board;
+            }
+            let action = board.action();
+            act(&mut board.runner, action);
+        }
+        panic!("no offer: {:?}", latest_verdict(board.runner.state()));
+    }
+
+    fn count(&self) -> u32 {
+        fixed(&offer_of(self.runner.state()).1)
+    }
+
+    /// Whether P0 can pay for Corpse Dance and its buyback once more from `state`.
+    fn pays_again(&self, state: GameState) -> bool {
+        let mut runner = GameRunner::from_state(state);
+        runner.state_mut().loop_detection = LoopDetectionMode::Off;
+        let mut board = Self { runner, ..*self };
+        for _ in 0..60 {
+            let action = board.action();
+            let casts = matches!(action, GameAction::CastSpell { .. });
+            let Ok(_) = board.runner.act(action) else {
+                return false;
+            };
+            if casts {
+                while !matches!(
+                    board.runner.state().waiting_for,
+                    WaitingFor::Priority { .. }
+                ) {
+                    let action = board.action();
+                    if board.runner.act(action).is_err() {
+                        return false;
+                    }
+                }
+                return board.runner.state().objects[&self.dance].zone == Zone::Stack;
+            }
+        }
+        panic!("Corpse Dance was not cast");
+    }
+}
+
+/// CR 601.2f + CR 733.2a: P1's Damping Sphere ("Each spell a player casts costs {1} more to cast for
+/// each other spell that player has cast this turn.") counts P0's spells for P0's, so each
+/// repetition costs {1} more and P0 pays for as many as are offered and not one more: 14 with eight
+/// Goblin Electromancer, 11 with six Carnival of Souls and six Soul Warden, 9 with Isochron Scepter
+/// and three Thran Dynamo. Without the Sphere, 1000.
+#[test]
+fn a_rising_price_is_paid_by_who_casts_and_ends_the_count() {
+    let electromancers: &[(PlayerId, &str, usize)] =
+        &[(P0, "Goblin Electromancer", 8), (P1, "Damping Sphere", 1)];
+    let carnivals: &[(PlayerId, &str, usize)] = &[
+        (P0, "Carnival of Souls", 6),
+        (P0, "Soul Warden", 6),
+        (P1, "Damping Sphere", 1),
+    ];
+    for (beside, count) in [(electromancers, 14), (carnivals, 11)] {
+        let board = Dance::offered(20, beside);
+        assert_eq!(board.count(), count, "{beside:?}");
+        for (n, pays) in [(count - 1, true), (count, false)] {
+            let took = taken(board.runner.state(), n);
+            assert!(is_in(&took, P0));
+            assert_eq!(board.pays_again(took), pays, "{beside:?}: {n} taken");
+        }
+    }
+    let scepter = LoopBoard {
+        beside: &[(P1, "Damping Sphere", 1)],
+        ..SCEPTER
+    };
+    let offered = scepter.offered();
+    assert_eq!((offered.count(), offered.win()), (9, None));
+    assert!(is_in(&taken(&offered.state, 9), P0));
+    assert_eq!(
+        Dance::offered(20, &[(P0, "Goblin Electromancer", 8)]).count(),
+        1000
+    );
+}
+
+/// CR 733.2a: a loop that performs every repetition is asked about over its first 64 and counted
+/// past them: Hellkite Charger beside Moraug across from Platinum Emperion.
+#[test]
+fn a_loop_that_performs_every_repetition_is_offered_after_performing_a_few() {
+    let board = LoopBoard {
+        loops: &[
+            (P0, "Hellkite Charger", 1),
+            (P0, "Moraug, Fury of Akoum", 1),
+            (P0, "Mountain", 7),
+        ],
+        beside: &[(P1, "Platinum Emperion", 1)],
+        during: Answers {
+            attacks: &[("Hellkite Charger", P1)],
+            ..CHARGER.during
+        },
+        ..CHARGER
+    };
+    let offered = board.offered();
+    assert_eq!((offered.count(), offered.win()), (1000, None));
+    let spent = offered.spent;
+    assert_eq!(spent.applied, 0, "{spent:?}");
+    assert!((50..100).contains(&spent.performed), "{spent:?}");
+}
+
+/// The Scepter loop whose rocks make {C} for the {2} it costs, so it spends one floating {C} each
+/// time.
+const PAID: LoopBoard = LoopBoard {
+    lives: &[20, 20],
+    loops: &[(P0, "Isochron Scepter", 1), (P0, "Mind Stone", 1)],
+    beside: &[(P0, "Guttersnipe", 1)],
+    floating: &[(ManaType::Colorless, 12)],
+    start: Start::Activate(&["Mind Stone", "Victory Chimes", "Isochron Scepter"]),
+    ..SCEPTER
+};
+
+fn floating(state: &GameState, seat: PlayerId) -> usize {
+    state.players[usize::from(seat.0)].mana_pool.total()
+}
+
+/// CR 118.3 + CR 106.4 + CR 733.2a: a loop paid for from floating mana is offered while the pool
+/// lasts if it brings an opponent nearer to losing. Guttersnipe ("Whenever you cast an instant or
+/// sorcery spell, this creature deals 2 damage to each opponent.") takes 9 from 18 life with 11 {C}
+/// floating and leaves 2, whatever Victory Chimes ("{T}: A player of your choice adds {C}.") gives
+/// P1, and on three seats too. With 6 {C} and P1 at 38 the pool ends it, and nobody wins.
+#[test]
+fn a_win_paid_for_from_floating_mana_is_offered() {
+    let chimes = LoopBoard {
+        beside: &[(P0, "Guttersnipe", 1), (P0, "Victory Chimes", 2)],
+        ..PAID
+    };
+    let three = LoopBoard {
+        lives: &[20, 20, 20],
+        ..PAID
+    };
+    for (case, board) in [
+        ("Mind Stone", PAID),
+        ("Chimes", chimes),
+        ("three seats", three),
+    ] {
+        let offered = assert_wins(case, &board, 9);
+        let state = &offered.state;
+        assert_eq!((floating(state, P0), lives(state)[1]), (11, 18), "{case}");
+        assert_eq!(floating(&taken(state, 9), P0), 2, "{case}");
+    }
+    let short = LoopBoard {
+        lives: &[20, 40],
+        floating: &[(ManaType::Colorless, 7)],
+        ..PAID
+    };
+    let offered = short.offered();
+    assert_eq!((offered.count(), offered.win()), (6, None));
+    let took = taken(&offered.state, 6);
+    assert_eq!((floating(&took, P0), lives(&took)[1]), (0, 26));
+}
+
+/// CR 733.2a: lands tapped first pay for a few repetitions, and then the rocks that Dramatic Reversal
+/// ("Untap all nonland permanents you control.") untaps do: a take of 1000 applies what follows,
+/// and one of 40 leaves what performing each repetition does.
+#[test]
+fn a_take_whose_first_repetitions_are_paid_by_lands_is_taken_by_arithmetic() {
+    let lands_first = LoopBoard {
+        loops: &[
+            (P0, "Isochron Scepter", 1),
+            (P0, "Chromatic Lantern", 1),
+            (P0, "Coalition Relic", 1),
+            (P0, "Sol Ring", 1),
+            (P0, "Plains", 6),
+        ],
+        start: Start::Activate(&[
+            "Plains",
+            "Isochron Scepter",
+            "Chromatic Lantern",
+            "Coalition Relic",
+            "Sol Ring",
+        ]),
+        ..SCEPTER
+    };
+    let offered = lands_first.offered();
+    assert_eq!(offered.count(), 1000);
+    let (performed, _) = performed_by_take(&offered.state, 1000);
+    assert!((5..=12).contains(&performed), "{performed}");
+    take_both_ways(&offered.state, 40);
+}
+
+/// Prodigal Sorcerer ("{T}: This creature deals 1 damage to any target.") untapped by [`PAID`]'s
+/// loop in Two-Headed Giant.
+const SORCERER: LoopBoard = LoopBoard {
+    format: FormatConfig::two_headed_giant,
+    lives: &[15, 15, 15, 15],
+    libraries: &[25, 25, 25, 25],
+    beside: &[(P0, "Prodigal Sorcerer", 1)],
+    start: Start::Activate(&["Mind Stone", "Isochron Scepter", "Prodigal Sorcerer"]),
+    ..PAID
+};
+
+/// CR 733.2a: spending floating mana for nothing is no loop to offer: Victory Chimes without
+/// Guttersnipe.
+#[test]
+fn spending_a_pool_with_no_opponent_nearer_to_losing_is_not_offered() {
+    let nothing = LoopBoard {
+        floating: &[(ManaType::Colorless, 6)],
+        beside: &[(P0, "Victory Chimes", 1)],
+        ..PAID
+    };
+    assert_loop_refused(&nothing, &OfferRefusal::NoAxis);
+}
+
+/// CR 102.3 + CR 733.2a: a teammate is no opponent, so costing P1 life is not offered.
+#[test]
+fn spending_a_pool_to_cost_a_teammate_life_is_not_offered() {
+    let teammate = LoopBoard {
+        floating: &[(ManaType::Colorless, 6)],
+        ..SORCERER
+    };
+    assert_loop_refused(&teammate, &OfferRefusal::NoAxis);
+}
+
+/// CR 102.3 + CR 733.2a: aimed at an opponent the same loop is offered as often as its mana pays.
+#[test]
+fn spending_a_pool_to_cost_an_opponent_life_is_offered() {
+    let opponent = LoopBoard {
+        during: Answers {
+            aims: &[(P0, Aim::Seat(P2))],
+            ..PASSES
+        },
+        ..SORCERER
+    };
+    let offered = opponent.offered();
+    assert_eq!((offered.count(), offered.win()), (11, None));
+    let life = lives(&offered.state)[2];
+    let took = taken(&offered.state, 11);
+    assert_eq!((lives(&took)[2], floating(&took, P0)), (life - 11, 0));
+}
+
+/// CR 733.2a: an ask made while a search tries actions out spends no work on its count, and the
+/// same ask made by the action really played does.
+#[test]
+fn a_searchs_ask_is_not_checked() {
+    let kiki = LoopBoard {
+        lives: &[20, 20],
+        loops: &[
+            (P0, "Kiki-Jiki, Mirror Breaker", 1),
+            (P0, "Zealous Conscripts", 1),
+        ],
+        attached: &[],
+        start: Start::Activate(&["Kiki-Jiki, Mirror Breaker"]),
+        during: Answers {
+            aims: &[
+                (P0, Aim::At("Kiki-Jiki, Mirror Breaker")),
+                (P0, Aim::At("Zealous Conscripts")),
+            ],
+            ..PASSES
+        },
+        ..EYE
+    };
+    for (case, board, played) in [("Kiki-Jiki", kiki, 1000), ("Ferocidon", FEROCIDON, 17)] {
+        let offered = board.offered();
+        assert_eq!(offered.count(), played, "{case}");
+        assert!(
+            offered.spent.applied + offered.play_outs.lines > 0,
+            "{case}"
+        );
+        let mut state = offered.asked_at;
+        let spent = perf_counters::period_batch_counters();
+        let play_outs = perf_counters::play_out_counters();
+        engine::game::engine::apply_as_current_for_simulation(&mut state, offered.asked_by)
+            .expect("the action is legal");
+        let spent = perf_counters::period_batch_counters().since(spent);
+        let play_outs = perf_counters::play_out_counters().since(play_outs);
+        assert_eq!(
+            (fixed(&offer_of(&state).1), spent.applied, play_outs.lines),
+            (1000, 0, 0),
+            "{case}"
+        );
+    }
+}
+
+/// Ratadrabik of Urborg brings back a sacrificed Boromir, Warden of the Tower as a token that can
+/// be sacrificed again, beside Nazgûl, Frodo, Sauron's Bane made a Rogue, and `beside`; each
+/// sacrifice tempts P0 and is played on to an empty stack or an offer.
+struct Ring {
+    runner: GameRunner,
+    /// Whether P0 does what they may.
+    pays: bool,
+}
+
+impl Ring {
+    fn new(lives: [i32; 2], beside: &[&str], pays: bool) -> Self {
+        let db = shared_card_db().expect("card db");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for (seat, life) in [P0, P1].into_iter().zip(lives) {
+            scenario.with_life(seat, life);
+            scenario.with_library_top(seat, &["Forest"; 30]);
+        }
+        let unit = ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]);
+        scenario.with_mana_pool(P0, vec![unit; 5]);
+        for name in [
+            "Ratadrabik of Urborg",
+            "Boromir, Warden of the Tower",
+            "Nazgûl",
+        ] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let frodo = scenario.add_real_card(P0, "Frodo, Sauron's Bane", Zone::Battlefield, db);
+        for name in beside {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        let mut board = Self { runner, pays };
+        for text in ["is a Citizen", "is a Scout"] {
+            let index = described(board.runner.state(), frodo, text).expect("Frodo's ability");
+            activate(&mut board.runner, frodo, index);
+            board.settle();
+        }
+        board
+    }
+
+    fn settle(&mut self) {
+        let pays = self.pays;
+        settle(&mut self.runner, &|action| match action {
+            GameAction::ChooseRingBearer { target } => target.0 as i32,
+            GameAction::DecideOptionalEffect { accept } => i32::from(*accept == pays),
+            GameAction::ChooseTarget { target } => {
+                i32::from(*target == Some(TargetRef::Player(P1)))
+            }
+            _ => 0,
+        });
+    }
+
+    /// The offer, with what its last ask performed and applied, or the board eight sacrifices leave.
+    fn driven(
+        lives: [i32; 2],
+        beside: &[&str],
+        pays: bool,
+    ) -> Result<(GameState, perf_counters::PeriodBatchCounters), Box<GameState>> {
+        let mut board = Self::new(lives, beside, pays);
+        for _ in 0..8 {
+            let state = board.runner.state();
+            let boromirs = permanents(state, "Boromir, Warden of the Tower");
+            let newest = *boromirs.last().expect("P0 has a Boromir");
+            let index = ability(state, newest, false);
+            activate(&mut board.runner, newest, index);
+            let before = perf_counters::period_batch_counters();
+            board.settle();
+            if is_offer(board.runner.state()) {
+                let spent = perf_counters::period_batch_counters().since(before);
+                return Ok((board.runner.state().clone(), spent));
+            }
+        }
+        Err(Box::new(board.runner.state().clone()))
+    }
+
+    fn offered(
+        lives: [i32; 2],
+        beside: &[&str],
+        pays: bool,
+    ) -> (GameState, perf_counters::PeriodBatchCounters) {
+        Self::driven(lives, beside, pays)
+            .unwrap_or_else(|state| panic!("no offer: {:?}", latest_verdict(&state)))
+    }
+}
+
+fn counters_on(state: &GameState, name: &str) -> u32 {
+    let object = &state.objects[&permanents(state, name)[0]];
+    (object
+        .counters(Reader::Outside)
+        .get(&CounterType::Plus1Plus1))
+    .copied()
+    .unwrap_or(0)
+}
+
+/// How many repetitions a take of `count` from `offer` performs, and the board it leaves.
+fn performed_by_take(offer: &GameState, count: u32) -> (u64, GameState) {
+    let before = perf_counters::period_batch_counters();
+    let state = taken(offer, count);
+    let spent = perf_counters::period_batch_counters().since(before);
+    (spent.performed, state)
+}
+
+/// CR 701.54a + CR 701.54c + CR 733.2a: a loop on the Ring tempting P0 is offered 1000 after a few
+/// repetitions performed, and its take performs as few of 200 as of 20. The Ring's tier stops at
+/// four; Nazgûl ("Whenever the Ring tempts you, put a +1/+1 counter on each Wraith you control.")
+/// gains one each time and P0 keeps one Boromir. Applied and performed, a take reaches one state.
+#[test]
+fn a_loop_the_ring_tempts_a_player_in_is_offered_and_taken_by_arithmetic() {
+    let (offer, asked) = Ring::offered([20, 20], &[], true);
+    assert_eq!(fixed(&offer_of(&offer).1), 1000);
+    assert!(asked.performed <= 5, "{asked:?}");
+    let [(few, _), (many, end)] = [20, 200].map(|count| performed_by_take(&offer, count));
+    assert_eq!(many, few);
+    assert_eq!(permanents(&end, "Boromir, Warden of the Tower").len(), 1);
+    assert_eq!(
+        counters_on(&end, "Nazgûl"),
+        counters_on(&offer, "Nazgûl") + 200
+    );
+    let [before, after] = [&offer, &end].map(|state| state.ring_tempt_count[&P0]);
+    assert_eq!(after, before + 200);
+    let (_, counted) = take_both_ways(&offer, 12);
+    assert!(counted.applied > 0, "{counted:?}");
+}
+
+/// CR 701.54c + CR 733.2a: beside Faramir, Field Commander ("Whenever the Ring tempts you, if you
+/// chose a creature other than Faramir as your Ring-bearer, create a 1/1 white Human Soldier
+/// creature token.") a take would perform every repetition, so the loop is refused, an engine
+/// limit, though the condition of Frodo's "if the Ring has tempted you four or more times this
+/// game" changes between two of them.
+#[test]
+fn a_ring_loop_whose_take_is_performed_is_refused_where_a_condition_changes() {
+    let Err(refused) = Ring::driven([20, 20], &["Faramir, Field Commander"], true) else {
+        panic!("offered");
+    };
+    let verdict = latest_verdict(&refused);
+    assert!(
+        matches!(verdict, Err(OfferRefusal::Cover(_))),
+        "{verdict:?}"
+    );
+    assert_eq!(refused.ring_tempt_count[&P0], 8, "reach");
+    assert!(permanents(&refused, "Human Soldier").len() >= 7, "reach");
+}
+
+/// CR 704.5a + CR 733.2a: a condition that changes partway through a Ring loop's count ends it.
+/// Blood Artist ("Whenever this creature or another creature dies, target player loses 1 life and
+/// you gain 1 life.") wins at P1's life. Call of the Ring ("Whenever you choose a creature as your
+/// Ring-bearer, you may pay 2 life. If you do, draw a card.") paid each time leaves 18 - 2n ≥ 1: 8;
+/// declined, 1000.
+#[test]
+fn a_ring_loop_ends_where_a_life_total_does() {
+    let (offer, asked) = Ring::offered([20, 20], &["Blood Artist"], true);
+    let theirs = lives(&offer)[1] as u32;
+    bounded_recorded_offer(&offer, theirs);
+    assert!(asked.performed < u64::from(theirs), "{asked:?}");
+    assert!(matches!(
+        taken(&offer, theirs).waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    ));
+
+    let (offer, asked) = Ring::offered([20, 20], &["Call of the Ring"], true);
+    assert_eq!((fixed(&offer_of(&offer).1), lives(&offer)[0]), (8, 18));
+    assert!(asked.performed < 8, "{asked:?}");
+    assert_eq!(lives(&taken(&offer, 8))[0], 2);
+
+    let (declined, asked) = Ring::offered([20, 20], &["Call of the Ring"], false);
+    assert_eq!(fixed(&offer_of(&declined).1), 1000);
+    assert!(asked.performed <= 5, "{asked:?}");
+}
+
+/// CR 733.2a: no window of this loop certifies, so its repetitions are performed, no further than
+/// the ask's work goes. Chatterfang, Squirrel General and two Pitiless Plunderers ("Whenever another
+/// creature you control dies, create a Treasure token.") make two Squirrels for the one sacrificed
+/// to Phyrexian Altar, and its {R} pays for Goro-Goro, Disciple of Ryusei's "{R}: Creatures you
+/// control gain haste until end of turn.", one effect more each time.
+#[test]
+fn a_loop_that_is_never_certified_is_asked_about_no_further_than_its_work_goes() {
+    let db = shared_card_db().expect("card db");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let [altar, goro, _, _, _, bears] = [
+        "Phyrexian Altar",
+        "Goro-Goro, Disciple of Ryusei",
+        "Chatterfang, Squirrel General",
+        "Pitiless Plunderer",
+        "Pitiless Plunderer",
+        "Grizzly Bears",
+    ]
+    .map(|name| scenario.add_real_card(P0, name, Zone::Battlefield, db));
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let mut asked = None;
+    let _work = engine::game::period_batch::hold_work_for_tests(1);
+    for _ in 0..8 {
+        let state = runner.state();
+        let fodder = *permanents(state, "Squirrel").first().unwrap_or(&bears);
+        let steps = [
+            (altar, ability(state, altar, true)),
+            (goro, ability(state, goro, false)),
+        ];
+        for (source, index) in steps {
+            let before = perf_counters::period_batch_counters();
+            activate(&mut runner, source, index);
+            settle(&mut runner, &|action| {
+                2 * names(&[fodder])(action) + chooses_color(ManaType::Red)(action)
+            });
+            if is_offer(runner.state()) {
+                asked = Some(perf_counters::period_batch_counters().since(before));
+                break;
+            }
+        }
+        if asked.is_some() {
+            break;
+        }
+    }
+    let asked = asked.expect("the loop is offered");
+    assert_eq!(fixed(&offer_of(runner.state()).1), 1000);
+    assert_eq!(asked.applied, 0, "reach: no repetition is certified");
+    assert!(asked.performed <= 99, "{asked:?}");
+}
+
+/// CR 106.4 + CR 733.2a: mana a trigger adds is applied as any other write: a Corpse Dance loop
+/// beside Soul Warden is offered 1000 and its take performs as few of 200 as of 20. Beside Serra
+/// Ascendant ("As long as you have 30 or more life, this creature gets +5/+5 and has flying.") the
+/// take crosses 30 life, applying repetitions on both sides of it.
+#[test]
+fn a_loop_whose_trigger_adds_mana_is_taken_by_arithmetic() {
+    let warden: &[(PlayerId, &str, usize)] = &[(P0, "Soul Warden", 1)];
+    let board = Dance::offered(20, warden);
+    assert_eq!(board.count(), 1000);
+    let offer = board.runner.state();
+    let [(few, _), (many, _)] = [20, 200].map(|count| performed_by_take(offer, count));
+    assert_eq!(many, few);
+    let (_, counted) = take_both_ways(offer, 12);
+    assert!(counted.applied > 0, "{counted:?}");
+
+    let ascendant = Dance::offered(20, &[(P0, "Soul Warden", 1), (P0, "Serra Ascendant", 1)]);
+    assert_eq!(ascendant.count(), 1000);
+    let offer = ascendant.runner.state();
+    let to_thirty = (30 - lives(offer)[0]) as u32;
+    let (short, near) = take_both_ways(offer, to_thirty - 1);
+    let (past, far) = take_both_ways(offer, to_thirty + 12);
+    assert!(lives(&short)[0] < 30 && lives(&past)[0] > 30, "reach");
+    assert!(
+        near.applied > 0 && far.applied > near.applied,
+        "{near:?} {far:?}"
+    );
+}
+
+/// Taps one untapped permanent called one of `names`, if there is any.
+fn taps_one(runner: &mut GameRunner, names: &[&str]) -> bool {
+    let state = runner.state();
+    let mut sources = names.iter().flat_map(|name| permanents(state, name));
+    let Some(source) = sources.find(|id| !state.objects[id].tapped) else {
+        return false;
+    };
+    let make = ability(state, source, true);
+    activate(runner, source, make);
+    true
+}
+
+fn accepts_may(action: &GameAction) -> i32 {
+    i32::from(matches!(
+        action,
+        GameAction::DecideOptionalEffect { accept: true }
+    ))
+}
+
+/// Taps any untapped land, uses Isochron Scepter, and taps every rock in response.
+fn scepter_cycle(runner: &mut GameRunner) {
+    let mut begun = false;
+    for _ in 0..80 {
+        let state = runner.state();
+        let scepter = on_battlefield(state, "Isochron Scepter");
+        match &state.waiting_for {
+            WaitingFor::LoopShortcut { .. } => return,
+            WaitingFor::Priority { .. } if state.stack.is_empty() => {
+                if begun {
+                    return;
+                }
+                if !taps_one(runner, &["Island", "Mountain"]) {
+                    let copy = ability(runner.state(), scepter, false);
+                    activate(runner, scepter, copy);
+                    begun = true;
+                }
+            }
+            WaitingFor::Priority { .. } => {
+                let rocks = ["Chromatic Lantern", "Coalition Relic", "Sol Ring"];
+                if !(state.objects[&scepter].tapped && taps_one(runner, &rocks)) {
+                    act(runner, GameAction::PassPriority);
+                }
+            }
+            WaitingFor::ChooseManaColor {
+                context: ManaChoiceContext::ManaAbility(pending),
+                ..
+            } => {
+                let second =
+                    permanents(state, "Chromatic Lantern").get(1) == Some(&pending.source_id);
+                let color = if second {
+                    ManaType::Red
+                } else {
+                    ManaType::Blue
+                };
+                answer(runner, &chooses_color(color));
+            }
+            _ => answer(runner, &accepts_may),
+        }
+    }
+    panic!("the loop did not come round");
+}
+
+/// Isochron Scepter, holding Dramatic Reversal, offered once two lands have paid for its first use.
+fn scepter_offered(others: &[&str]) -> GameState {
+    let db = shared_card_db().expect("the checked-in fixture holds the board");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let scepter = scenario.add_real_card(P0, "Isochron Scepter", Zone::Hand, db);
+    let reversal = scenario.add_real_card(P0, "Dramatic Reversal", Zone::Hand, db);
+    for name in others {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let unit = ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P0, vec![unit; 2]);
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    cast(&mut runner, scepter, vec![], CastPaymentMode::Auto);
+    settle(&mut runner, &|action| {
+        2 * names(&[reversal])(action) + accepts_may(action)
+    });
+    assert_eq!(runner.state().objects[&reversal].zone, Zone::Exile, "reach");
+    for _ in 0..4 {
+        if !is_offer(runner.state()) {
+            scepter_cycle(&mut runner);
+        }
+    }
+    assert!(is_offer(runner.state()), "reach: the loop is offered");
+    runner.state().clone()
+}
+
+/// CR 733.2a: no land makes mana again, so each repetition pays with Sol Ring's {C}{C}.
+#[test]
+fn a_take_pays_with_no_mana_another_source_made_in_place_of_the_shown() {
+    for (others, offered, gain) in [
+        (
+            [
+                "Chromatic Lantern",
+                "Coalition Relic",
+                "Sol Ring",
+                "Island",
+                "Island",
+            ],
+            [0, 2, 0, 0, 0, 2],
+            [0, 2, 0, 0, 0, 0],
+        ),
+        (
+            [
+                "Chromatic Lantern",
+                "Chromatic Lantern",
+                "Sol Ring",
+                "Island",
+                "Mountain",
+            ],
+            [0, 1, 0, 1, 0, 2],
+            [0, 1, 0, 1, 0, 0],
+        ),
+    ] {
+        let offer = scepter_offered(&others);
+        assert_eq!(colors(&offer), offered, "reach: {others:?}");
+        let mut hand = GameRunner::from_state(offer.clone());
+        act(&mut hand, GameAction::DeclineShortcut);
+        hand.state_mut().loop_detection = LoopDetectionMode::Off;
+        for n in 1..=3 {
+            scepter_cycle(&mut hand);
+            let due: [usize; 6] = std::array::from_fn(|color| offered[color] + n * gain[color]);
+            assert_eq!(colors(hand.state()), due, "reach: {others:?} by hand, {n}");
+            let take = taken(&offer, n as u32);
+            assert_eq!(colors(&take), due, "{others:?} taken, {n}");
+        }
+    }
 }

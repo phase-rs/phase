@@ -17,21 +17,22 @@ use std::sync::LazyLock;
 
 use crate::analysis::resource::{
     BoardDelta, ObjectGrowthVerdict, ResidualPermanent, ResourceAxis, ResourceVector,
+    SignatureScope,
 };
 #[cfg(test)]
 use crate::analysis::{detect_loop, LoopProbe};
 use crate::analysis::{IterationCount, LoopCertificate, WinKind};
 use crate::database::CardDatabase;
 use crate::game::object_reads::Reader;
-use crate::game::period_confirm::OfferRefusal;
+use crate::game::period_confirm::{OfferRefusal, OutcomeSource};
 use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
 use crate::game::scenario_db::GameScenarioDbExt;
 use crate::types::ability::{AbilityDefinition, AbilityKind, TargetRef};
 use crate::types::actions::{GameAction, PrecastCopyShortcutResponse};
 use crate::types::counter::CounterType;
 use crate::types::game_state::{
-    CastPaymentMode, GameEnd, GameEndCause, GameState, LoopDetectionMode, ManaChoice,
-    ManaChoicePrompt, WaitingFor,
+    AutoMayChoice, CastPaymentMode, GameEnd, GameEndCause, GameState, LoopDetectionMode,
+    ManaChoice, ManaChoicePrompt, PriorityPassingMode, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::{ManaColor, ManaType};
@@ -102,6 +103,9 @@ pub enum Expect {
     /// recorded falling life (CR 704.5a), or `None`, a draw for a loop of mandatory actions
     /// (CR 104.4b).
     DetectorDeclaredEnd { winner: Option<PlayerId> },
+    /// CR 733.2a: the refusal the rules require, derived from the cards: a final reading, not a
+    /// deferral.
+    RulesRefusal(OfferRefusal),
     /// What the driver reads in place of that offer.
     Deferred(Deferral),
 }
@@ -211,6 +215,13 @@ fn refused(refusal: OfferRefusal, driver: fn(&CardDatabase) -> Option<Driven>) -
     deferred(Deferral::Refused(refusal), driver)
 }
 
+fn rules_refusal(refusal: OfferRefusal, driver: fn(&CardDatabase) -> Option<Driven>) -> RowSpec {
+    RowSpec::Driven {
+        expect: Expect::RulesRefusal(refusal),
+        driver,
+    }
+}
+
 fn declared_end(winner: Option<PlayerId>, driver: fn(&CardDatabase) -> Option<Driven>) -> RowSpec {
     RowSpec::Driven {
         expect: Expect::DetectorDeclaredEnd { winner },
@@ -224,7 +235,10 @@ const UNBOUNDED: u32 = crate::game::engine::MAX_SHORTCUT_CYCLES;
 /// The full acceptance corpus.
 pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
     use ObjectGrowthVerdict::ResourceRecurrence;
-    use OfferRefusal::{Cover, NoRecurrence, UnanswerablePrompt};
+    use OfferRefusal::{Cover, UnanswerablePrompt};
+    const HIDDEN_CARD: OfferRefusal = OfferRefusal::UnpredictableOutcome {
+        source: OutcomeSource::HiddenCard,
+    };
     vec![
         ComboRow {
             name: "Heliod, Sun-Crowned + Walking Ballista",
@@ -443,7 +457,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Ratadrabik of Urborg", "Boromir, Warden of the Tower"],
             family: ResourceFamily::Tokens,
             win_kind: WinKind::Advantage,
-            spec: refused(Cover(ResourceRecurrence(None)), drive_ratadrabik_boromir),
+            spec: rules_refusal(OfferRefusal::NoAxis, drive_ratadrabik_boromir),
         },
         ComboRow {
             name: "Niv-Mizzet, Parun + Ophidian Eye",
@@ -457,7 +471,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Narset's Reversal", "Twinning Staff", "Archmage Emeritus"],
             family: ResourceFamily::Draw,
             win_kind: WinKind::Advantage,
-            spec: offer(13, drive_reversal_staff_emeritus),
+            spec: offer(9, drive_reversal_staff_emeritus),
         },
         ComboRow {
             name: "Aggravated Assault + Sword of Feast and Famine",
@@ -508,7 +522,91 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             ],
             family: ResourceFamily::Landfall,
             win_kind: WinKind::Advantage,
-            spec: refused(NoRecurrence, drive_scute_coralhelm),
+            spec: offer(18, drive_scute_coralhelm),
+        },
+        ComboRow {
+            name: "Scute Swarm + Retreat to Coralhelm + Wight of the Reliquary, a library of Forests, Islands and Grizzly Bears",
+            cards: &[
+                "Scute Swarm",
+                "Retreat to Coralhelm",
+                "Wight of the Reliquary",
+            ],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: offer(5, drive_scute_coralhelm_mixed_library),
+        },
+        ComboRow {
+            name: "Scute Swarm + Retreat to Coralhelm + Wight of the Reliquary, stopped at three lands",
+            cards: &[
+                "Scute Swarm",
+                "Retreat to Coralhelm",
+                "Wight of the Reliquary",
+            ],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: refused(
+                Cover(ResourceRecurrence(None)),
+                drive_scute_coralhelm_three_lands,
+            ),
+        },
+        ComboRow {
+            name: "Scute Swarm + Retreat to Coralhelm + Wight of the Reliquary, from two lands",
+            cards: &[
+                "Scute Swarm",
+                "Retreat to Coralhelm",
+                "Wight of the Reliquary",
+            ],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: offer(18, drive_scute_coralhelm_two_lands),
+        },
+        ComboRow {
+            name: "Scute Swarm + Retreat to Coralhelm + Wight of the Reliquary, the top revealed by Courser of Kruphix",
+            cards: &[
+                "Scute Swarm",
+                "Retreat to Coralhelm",
+                "Wight of the Reliquary",
+                "Courser of Kruphix",
+            ],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: rules_refusal(HIDDEN_CARD, drive_scute_coralhelm_courser),
+        },
+        ComboRow {
+            name: "Scute Swarm + Retreat to Coralhelm + Wight of the Reliquary, searched under an opponent's Aven Mindcensor",
+            cards: &[
+                "Scute Swarm",
+                "Retreat to Coralhelm",
+                "Wight of the Reliquary",
+                "Aven Mindcensor",
+            ],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: rules_refusal(HIDDEN_CARD, drive_scute_coralhelm_mindcensor),
+        },
+        ComboRow {
+            name: "Scute Swarm + Retreat to Coralhelm + Wight of the Reliquary, the searched library milled by Icetill Explorer",
+            cards: &[
+                "Scute Swarm",
+                "Retreat to Coralhelm",
+                "Wight of the Reliquary",
+                "Icetill Explorer",
+            ],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: rules_refusal(HIDDEN_CARD, drive_scute_coralhelm_icetill),
+        },
+        ComboRow {
+            name: "Scute Swarm + Retreat to Coralhelm + Wight of the Reliquary, the searched library milled by its own Hedron Crab",
+            cards: &[
+                "Scute Swarm",
+                "Retreat to Coralhelm",
+                "Wight of the Reliquary",
+                "Hedron Crab",
+            ],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: rules_refusal(HIDDEN_CARD, drive_scute_coralhelm_crab),
         },
         ComboRow {
             name: "Worldgorger Dragon + Animate Dead",
@@ -538,9 +636,9 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
                 "Bolas's Citadel",
                 "Sensei's Divining Top",
             ],
-            family: ResourceFamily::Damage,
-            win_kind: WinKind::LethalDamage,
-            spec: refused(Cover(ResourceRecurrence(None)), drive_aetherflux_citadel),
+            family: ResourceFamily::Draw,
+            win_kind: WinKind::Advantage,
+            spec: offer(29, drive_aetherflux_citadel),
         },
         ComboRow {
             name: "Abdel Adrian + Restoration Angel + Ephemerate",
@@ -822,7 +920,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Shrieking Drake", "Earthcraft", "Chulane, Teller of Tales"],
             family: ResourceFamily::Landfall,
             win_kind: WinKind::Advantage,
-            spec: refused(UnanswerablePrompt, drive_drake_earthcraft_chulane),
+            spec: rules_refusal(HIDDEN_CARD, drive_drake_earthcraft_chulane),
         },
         ComboRow {
             name: "Worldgorger Dragon + Animate Dead, no mana taken",
@@ -844,6 +942,82 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             family: ResourceFamily::Draw,
             win_kind: WinKind::Advantage,
             spec: offer(29, drive_drake_earthcraft_chulane_declined),
+        },
+        ComboRow {
+            name: "Shrieking Drake + Earthcraft + Chulane, Teller of Tales, the drawn Island put over a held Forest",
+            cards: &["Shrieking Drake", "Earthcraft", "Chulane, Teller of Tales"],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: rules_refusal(HIDDEN_CARD, drive_drake_earthcraft_chulane_over_forest),
+        },
+        ComboRow {
+            name: "Shrieking Drake + Earthcraft + Chulane, Teller of Tales, the held Island put",
+            cards: &["Shrieking Drake", "Earthcraft", "Chulane, Teller of Tales"],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: refused(UnanswerablePrompt, drive_drake_earthcraft_chulane_held_island),
+        },
+        ComboRow {
+            name: "Chulane, Teller of Tales + Selvala, Heart of the Wilds + Village Bell-Ringer, the land drop accepted",
+            cards: &[
+                "Chulane, Teller of Tales",
+                "Selvala, Heart of the Wilds",
+                "Village Bell-Ringer",
+            ],
+            family: ResourceFamily::Mana,
+            win_kind: WinKind::Advantage,
+            spec: rules_refusal(HIDDEN_CARD, drive_chulane_selvala_bell_ringer_accepted),
+        },
+        ComboRow {
+            name: "Shrieking Drake + Earthcraft + Chulane, Teller of Tales, the drawn Island put over two held Forests",
+            cards: &["Shrieking Drake", "Earthcraft", "Chulane, Teller of Tales"],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: rules_refusal(HIDDEN_CARD, drive_drake_earthcraft_chulane_over_two_forests),
+        },
+        ComboRow {
+            name: "Shrieking Drake + Earthcraft + Chulane, Teller of Tales, the land drop remembered as accepted",
+            cards: &["Shrieking Drake", "Earthcraft", "Chulane, Teller of Tales"],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: rules_refusal(HIDDEN_CARD, drive_drake_earthcraft_chulane_remembered_accept),
+        },
+        ComboRow {
+            name: "Shrieking Drake + Earthcraft + Chulane, Teller of Tales, the land drop remembered as declined",
+            cards: &["Shrieking Drake", "Earthcraft", "Chulane, Teller of Tales"],
+            family: ResourceFamily::Draw,
+            win_kind: WinKind::Advantage,
+            spec: offer(28, drive_drake_earthcraft_chulane_remembered_decline),
+        },
+        ComboRow {
+            name: "Aggravated Assault + Sword of Feast and Famine + Braulios of Pheres Band, the land drop accepted",
+            cards: &[
+                "Aggravated Assault",
+                "Sword of Feast and Famine",
+                "Braulios of Pheres Band",
+            ],
+            family: ResourceFamily::Combat,
+            win_kind: WinKind::LethalDamage,
+            spec: rules_refusal(HIDDEN_CARD, drive_assault_sword_braulios),
+        },
+        ComboRow {
+            name: "Hellkite Charger + Bear Umbra + Braulios of Pheres Band, the land drop accepted",
+            cards: &["Hellkite Charger", "Bear Umbra", "Braulios of Pheres Band"],
+            family: ResourceFamily::Drain,
+            win_kind: WinKind::LethalDamage,
+            spec: rules_refusal(HIDDEN_CARD, drive_charger_umbra_braulios),
+        },
+        ComboRow {
+            name: "Hellkite Charger + Bear Umbra + Braulios of Pheres Band + Sword of Feast and Famine, the land drop accepted on a standing auto-pass",
+            cards: &[
+                "Hellkite Charger",
+                "Bear Umbra",
+                "Braulios of Pheres Band",
+                "Sword of Feast and Famine",
+            ],
+            family: ResourceFamily::Drain,
+            win_kind: WinKind::LethalDamage,
+            spec: rules_refusal(HIDDEN_CARD, drive_charger_sword_braulios_standing),
         },
     ]
 });
@@ -981,11 +1155,13 @@ pub(crate) fn family_matches_axis(
             | A::Poison(_)
             | A::Energy(_) => false,
         },
+        // CR 701.23a: a landfall loop that searches for its lands searches its controller's
+        // library, so the proposer's falling library is the landfall family's axis too.
         F::Landfall => match axis {
             A::Mana(..) | A::LandfallTriggers | A::EtbTriggers => true,
+            A::LibraryDelta(seat) => *seat == proposer,
             A::Life(_)
             | A::DamageDealt(_)
-            | A::LibraryDelta(_)
             | A::Counter(_, _)
             | A::Trigger(_)
             | A::TokensCreated
@@ -1133,6 +1309,8 @@ pub enum Confirmation {
     /// CR 104.1: the loop detector declared the game's end: `Some` the winner, from the opponent's
     /// recorded falling life (CR 704.5a), or `None`, a draw (CR 104.4b).
     DetectorDeclaredEnd { winner: Option<PlayerId> },
+    /// CR 733.2a: the engine refused the shortcut as the rules require.
+    RulesRefusal,
 }
 
 /// The derived, read-only report the CLI consumes for one corpus row.
@@ -1163,6 +1341,16 @@ pub fn row(idx: usize) -> &'static ComboRow {
 /// any `Some(cert)`), or treating `None` as confirmed, flips a Failed to Confirmed.
 /// A certificate naming no win kind wins nothing, so it is compared as `Advantage`.
 pub(crate) fn classify_status(row: &ComboRow, outcome: Option<LoopCertificate>) -> RowStatus {
+    // CR 733.2a: an offer of one repetition states no unbounded axis, so its row is judged by the
+    // axes that repetition moves.
+    let outcome = outcome.map(|mut cert| {
+        if let Some(cycle) = cert.per_cycle.as_ref().filter(|cycle| {
+            cert.unbounded.is_empty() && cycle.scope == SignatureScope::OneRepetition
+        }) {
+            cert.unbounded = cycle.period.delta.unbounded_axes_for(P0);
+        }
+        cert
+    });
     match outcome {
         Some(cert)
             if cert.win_kind.unwrap_or(WinKind::Advantage) == row.win_kind
@@ -1235,13 +1423,23 @@ pub(crate) fn judge(row: &ComboRow, expect: &Expect, driven: Option<Driven>) -> 
             win_kind: row.win_kind,
             by: Confirmation::DetectorDeclaredEnd { winner: None },
         },
+        (Expect::RulesRefusal(expected), Driven::Refused(read)) if read == *expected => {
+            RowStatus::Confirmed {
+                unbounded: vec![],
+                win_kind: row.win_kind,
+                by: Confirmation::RulesRefusal,
+            }
+        }
         (Expect::Deferred(deferral), driven) if deferral.measured_by(&driven) => {
             RowStatus::Deferred {
                 deferral: deferral.clone(),
             }
         }
         (
-            expect @ (Expect::Offer(_) | Expect::DetectorDeclaredEnd { .. } | Expect::Deferred(_)),
+            expect @ (Expect::Offer(_)
+            | Expect::DetectorDeclaredEnd { .. }
+            | Expect::RulesRefusal(_)
+            | Expect::Deferred(_)),
             driven @ (Driven::Offered { .. }
             | Driven::Refused(_)
             | Driven::NoSpanNamed
@@ -2834,10 +3032,16 @@ fn offer_frame(
     })
 }
 
-/// Each offering driven row's name and the offer frame of its reading.
-pub fn driven_offers(db: &CardDatabase) -> Vec<(&'static str, GameState)> {
+/// Every `parts`-th offering driven row's name and the offer frame of its reading, from row `part`.
+pub fn driven_offers(
+    db: &CardDatabase,
+    part: usize,
+    parts: usize,
+) -> Vec<(&'static str, GameState)> {
     CORPUS
         .iter()
+        .skip(part)
+        .step_by(parts)
         .filter_map(|row| match &row.spec {
             RowSpec::Driven { driver, .. } => {
                 offer_frame(db, MAIN, *driver).map(|frame| (row.name, frame))
@@ -4095,7 +4299,7 @@ fn drive_basalt_rings_offer(db: &CardDatabase) -> Option<Driven> {
     let mut sc = scenario(db, 30)?;
     put(&mut sc, db, P0, "Basalt Monolith", Zone::Battlefield)?;
     put(&mut sc, db, P0, "Rings of Brighthearth", Zone::Battlefield)?;
-    put_n(&mut sc, db, P0, "Wastes", Zone::Battlefield, 2)?;
+    put_n(&mut sc, db, P0, "Island", Zone::Battlefield, 2)?;
     played(
         finish(sc),
         OFFER_STOP,
@@ -4110,8 +4314,8 @@ fn drive_basalt_rings_offer(db: &CardDatabase) -> Option<Driven> {
                 return None;
             }
             if pool(s) < 5 {
-                if let Some(wastes) = tap_for_mana(s, "Wastes") {
-                    return Some(wastes);
+                if let Some(island) = tap_for_mana(s, "Island") {
+                    return Some(island);
                 }
             }
             (pool(s) >= 3)
@@ -4357,19 +4561,23 @@ fn drive_dockside_sabertooth(db: &CardDatabase) -> Option<Driven> {
 /// creatures you control" (Ancient Brontodon, 9) against Staff of Domination's "{3}, {T}: Untap
 /// target creature" and "{1}: Untap this artifact": nine against five, +4.
 fn drive_selvala_staff(db: &CardDatabase) -> Option<Driven> {
+    selvala_staff_board(db, &["Ancient Brontodon"])?.played()
+}
+
+/// [`drive_selvala_staff`]'s board with `creatures` beside Selvala.
+fn selvala_staff_board(db: &CardDatabase, creatures: &[&str]) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
-    for card in [
-        "Selvala, Heart of the Wilds",
-        "Staff of Domination",
-        "Ancient Brontodon",
-        "Forest",
-    ] {
+    for card in ["Selvala, Heart of the Wilds", "Staff of Domination"]
+        .iter()
+        .chain(creatures)
+        .chain(&["Forest"])
+    {
         put(&mut sc, db, P0, card, Zone::Battlefield)?;
     }
-    played(
-        finish(sc),
-        OFFER_STOP,
-        |s| {
+    Some(Board {
+        runner: finish(sc),
+        stop: OFFER_STOP,
+        play: |s| {
             if let WaitingFor::ChooseManaColor {
                 choice: ManaChoicePrompt::AnyCombination { count, .. },
                 ..
@@ -4400,8 +4608,10 @@ fn drive_selvala_staff(db: &CardDatabase) -> Option<Driven> {
             }
             None
         },
-        |s, a| names_card(s, a, "Selvala, Heart of the Wilds") + chooses_color(a, ManaType::Green),
-    )
+        score: |s, a| {
+            names_card(s, a, "Selvala, Heart of the Wilds") + chooses_color(a, ManaType::Green)
+        },
+    })
 }
 
 /// Faeburrow Elder "{T}: For each color among permanents you control, add one mana of that color"
@@ -4601,21 +4811,30 @@ fn drive_onyx_smog(db: &CardDatabase) -> Option<Driven> {
 /// Chain of Smog's copies aimed at P0's empty hand, each firing Witherbloom Apprentice's
 /// "Magecraft — Whenever you cast or copy an instant or sorcery spell, each opponent loses 1 life",
 /// declining every precast copy offer.
-fn drive_witherbloom_smog(db: &CardDatabase) -> Option<Driven> {
+pub(crate) fn witherbloom_smog_board(db: &CardDatabase) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     put(&mut sc, db, P0, "Witherbloom Apprentice", Zone::Battlefield)?;
     put(&mut sc, db, P0, "Chain of Smog", Zone::Hand)?;
     put_n(&mut sc, db, P0, "Swamp", Zone::Battlefield, 2)?;
-    played(finish(sc), 40, cast_chain_of_smog, |s, a| {
-        chain_of_smog_score(s, a)
-            + 9 * i32::from(matches!(
-                a,
-                GameAction::PrecastCopyShortcut {
-                    response: PrecastCopyShortcutResponse::Decline,
-                    ..
-                }
-            ))
+    Some(Board {
+        runner: finish(sc),
+        stop: 40,
+        play: cast_chain_of_smog,
+        score: |s, a| {
+            chain_of_smog_score(s, a)
+                + 9 * i32::from(matches!(
+                    a,
+                    GameAction::PrecastCopyShortcut {
+                        response: PrecastCopyShortcutResponse::Decline,
+                        ..
+                    }
+                ))
+        },
     })
+}
+
+fn drive_witherbloom_smog(db: &CardDatabase) -> Option<Driven> {
+    witherbloom_smog_board(db)?.played()
 }
 
 fn cast_chain_of_smog(state: &GameState) -> Option<GameAction> {
@@ -4730,16 +4949,16 @@ fn drive_oak_denizen(db: &CardDatabase) -> Option<Driven> {
 
 /// Twinflame on Grizzly Bears held on the stack while Dualcaster Mage's "When this creature enters,
 /// copy target instant or sorcery spell" copies it onto each new Dualcaster.
-fn drive_dualcaster_twinflame(db: &CardDatabase) -> Option<Driven> {
+pub(crate) fn dualcaster_twinflame_board(db: &CardDatabase) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     put(&mut sc, db, P0, "Grizzly Bears", Zone::Battlefield)?;
     put(&mut sc, db, P0, "Twinflame", Zone::Hand)?;
     put(&mut sc, db, P0, "Dualcaster Mage", Zone::Hand)?;
     put_n(&mut sc, db, P0, "Mountain", Zone::Battlefield, 5)?;
-    played(
-        finish(sc),
-        40,
-        |s| {
+    Some(Board {
+        runner: finish(sc),
+        stop: 40,
+        play: |s| {
             if !holds_priority(s) {
                 return None;
             }
@@ -4751,13 +4970,17 @@ fn drive_dualcaster_twinflame(db: &CardDatabase) -> Option<Driven> {
                 None
             }
         },
-        |s, a| {
+        score: |s, a| {
             names_id(a, newest(s, "Dualcaster Mage")) * 4
                 + names_card(s, a, "Twinflame") * 2
                 + names_card(s, a, "Grizzly Bears")
                 + accepts(a)
         },
-    )
+    })
+}
+
+fn drive_dualcaster_twinflame(db: &CardDatabase) -> Option<Driven> {
+    dualcaster_twinflame_board(db)?.played()
 }
 
 /// Saheeli Rai's "[−2]: Create a token that's a copy of target artifact or creature you control"
@@ -4809,8 +5032,12 @@ fn drive_broodscale_rosie(db: &CardDatabase) -> Option<Driven> {
 }
 
 /// Boromir's "Sacrifice Boromir" under Ratadrabik's "Whenever another legendary creature you
-/// control dies, create a token that's a copy of that creature, except it's not legendary".
-fn drive_ratadrabik_boromir(db: &CardDatabase) -> Option<Driven> {
+/// control dies, create a token that's a copy of that creature, except it's not legendary":
+/// chosen as the Ring-bearer, the token is legendary (CR 701.54c). P0 also has `payoffs`.
+pub(crate) fn ratadrabik_boromir_board(
+    db: &CardDatabase,
+    payoffs: &[&'static str],
+) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     put(&mut sc, db, P0, "Ratadrabik of Urborg", Zone::Battlefield)?;
     put(
@@ -4820,17 +5047,27 @@ fn drive_ratadrabik_boromir(db: &CardDatabase) -> Option<Driven> {
         "Boromir, Warden of the Tower",
         Zone::Battlefield,
     )?;
-    played(
-        finish(sc),
-        11,
-        |s| {
+    for card in payoffs {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
+    Some(Board {
+        runner: finish(sc),
+        stop: 60,
+        play: |s| {
             let boromir = newest(s, "Boromir, Warden of the Tower")?;
             idle(s)
                 .then(|| ab_id(s, boromir, has("Sacrifice")))
                 .flatten()
         },
-        |s, a| names_id(a, newest(s, "Boromir, Warden of the Tower")),
-    )
+        score: |s, a| {
+            names_id(a, newest(s, "Boromir, Warden of the Tower")) + targets_player(a, P1)
+        },
+    })
+}
+
+/// Without a payoff each repetition only replaces one token with the next, so nothing accrues.
+fn drive_ratadrabik_boromir(db: &CardDatabase) -> Option<Driven> {
+    ratadrabik_boromir_board(db, &[])?.played()
 }
 
 /// Opt's draw fires Niv-Mizzet, Parun's "Whenever you draw a card, Niv-Mizzet deals 1 damage to
@@ -4855,6 +5092,9 @@ fn drive_parun_ophidian(db: &CardDatabase) -> Option<Driven> {
 /// on Opt, doubled by Twinning Staff's "instead copy it that many times plus an additional time",
 /// with Archmage Emeritus' "Magecraft — Whenever you cast or copy an instant or sorcery spell, draw
 /// a card".
+/// CR 704.5b: of 26 cards each repetition draws two, and what a count leaves on the stack draws
+/// eight more (its two triggers, the magecraft of the two Reversals' four copies and the two Opts
+/// among them), so nine leave enough and a tenth does not.
 pub(crate) fn reversal_staff_emeritus_board(
     db: &CardDatabase,
     armed: Option<&Response>,
@@ -4921,17 +5161,125 @@ fn drive_reversal_staff_emeritus(db: &CardDatabase) -> Option<Driven> {
 /// Aggravated Assault's "{3}{R}{R}: Untap all creatures you control. After this main phase, there
 /// is an additional combat phase": 4 a combat, P1 at 12, ⌈12/4⌉ = 3.
 fn drive_assault_sword(db: &CardDatabase) -> Option<Driven> {
+    assault_sword(db, "Grizzly Bears", 40, OFFER_STOP, |_, _| 0)
+}
+
+/// [`drive_assault_sword`] on Braulios of Pheres Band, whose "Whenever Braulios attacks, draw a
+/// card, then you may put a land card from your hand onto the battlefield" is accepted each extra
+/// combat (CR 500.8), so each repetition puts the card its draw showed (CR 401.2). Read at the
+/// sixth postcombat main phase, since Braulios grows with each land it puts and wins before the
+/// offer stop.
+fn drive_assault_sword_braulios(db: &CardDatabase) -> Option<Driven> {
+    assault_sword(db, "Braulios of Pheres Band", 200, 109, |_, a| accepts(a))
+}
+
+/// [`drive_charger_umbra_offer`] beside Braulios of Pheres Band, whose land drop resolves between
+/// Umbra's untap and Charger's payment, so the action answering it names Charger's carried period
+/// (CR 500.8, CR 401.2); read at that action's priority.
+fn drive_charger_umbra_braulios(db: &CardDatabase) -> Option<Driven> {
     let mut sc = scenario(db, 30)?;
-    let bears = put(&mut sc, db, P0, "Grizzly Bears", Zone::Battlefield)?;
+    let charger = put(&mut sc, db, P0, "Hellkite Charger", Zone::Battlefield)?;
+    put(
+        &mut sc,
+        db,
+        P0,
+        "Braulios of Pheres Band",
+        Zone::Battlefield,
+    )?;
+    put_n(&mut sc, db, P0, "Mountain", Zone::Battlefield, 7)?;
+    sc.with_life(P1, 1000);
+    let mut runner = finish(sc);
+    install(&mut runner, db, "Bear Umbra", Some(charger))?;
+    played(
+        runner,
+        30,
+        |s| match &s.waiting_for {
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                let has = |at: usize, word: &str| triggers[at].description.contains(word);
+                let mut order: Vec<usize> = (0..triggers.len()).collect();
+                order.sort_by_key(|&at| (!has(at, "pay"), !has(at, "draw")));
+                Some(GameAction::OrderTriggers { order })
+            }
+            _ => widest_attack(s),
+        },
+        |_, a| accepts(a),
+    )
+}
+
+/// Both seats on a standing auto-pass (CR 117.3d) beside Hellkite Charger, Bear Umbra and Braulios
+/// of Pheres Band wearing Sword of Feast and Famine, so the action answering Braulios's land drop
+/// passes on to Sword's trigger in the damage step, whose change of step rebuilds Charger's carried
+/// period (CR 500.8, CR 401.2); read once Charger's next trigger tops the stack.
+fn drive_charger_sword_braulios_standing(db: &CardDatabase) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    let charger = put(&mut sc, db, P0, "Hellkite Charger", Zone::Battlefield)?;
+    let braulios = put(
+        &mut sc,
+        db,
+        P0,
+        "Braulios of Pheres Band",
+        Zone::Battlefield,
+    )?;
+    put_n(&mut sc, db, P0, "Mountain", Zone::Battlefield, 7)?;
+    sc.with_life(P1, 1000);
+    let mut runner = finish(sc);
+    install(&mut runner, db, "Bear Umbra", Some(charger))?;
+    install(&mut runner, db, "Sword of Feast and Famine", Some(braulios))?;
+    for seat in [P0, P1] {
+        crate::game::engine::select_priority_passing_mode(
+            runner.state_mut(),
+            seat,
+            PriorityPassingMode::AutoPass,
+        )
+        .ok()?;
+    }
+    played(runner, 8, charger_sword_standing_play, |_, a| accepts(a))
+}
+
+/// Braulios's trigger below Charger's, and P0 back on Standard at the first attack after an Island
+/// is down.
+fn charger_sword_standing_play(s: &GameState) -> Option<GameAction> {
+    match &s.waiting_for {
+        WaitingFor::DeclareAttackers { .. }
+            if s.priority_passing_mode(P0) == PriorityPassingMode::AutoPass
+                && !on_bf(s, "Island").is_empty() =>
+        {
+            Some(GameAction::SetPriorityPassingMode {
+                mode: PriorityPassingMode::Standard,
+                boundary: None,
+            })
+        }
+        WaitingFor::OrderTriggers { triggers, .. } => {
+            let has = |at: usize, word: &str| triggers[at].description.contains(word);
+            let mut order: Vec<usize> = (0..triggers.len()).collect();
+            order.sort_by_key(|&at| (!has(at, "draw"), !has(at, "pay")));
+            Some(GameAction::OrderTriggers { order })
+        }
+        _ => widest_attack(s),
+    }
+}
+
+/// Aggravated Assault and five Mountains beside `creature` wearing Sword of Feast and Famine, P1 at
+/// `life` holding seven Islands; P0 attacks with everything and activates Assault each main phase,
+/// read at `stop`.
+fn assault_sword(
+    db: &CardDatabase,
+    creature: &str,
+    life: i32,
+    stop: usize,
+    score: Score,
+) -> Option<Driven> {
+    let mut sc = scenario(db, 30)?;
+    let wearer = put(&mut sc, db, P0, creature, Zone::Battlefield)?;
     put(&mut sc, db, P0, "Aggravated Assault", Zone::Battlefield)?;
     put_n(&mut sc, db, P0, "Mountain", Zone::Battlefield, 5)?;
     put_n(&mut sc, db, P1, "Island", Zone::Hand, 7)?;
-    sc.with_life(P1, 40);
+    sc.with_life(P1, life);
     let mut runner = finish(sc);
-    install(&mut runner, db, "Sword of Feast and Famine", Some(bears))?;
+    install(&mut runner, db, "Sword of Feast and Famine", Some(wearer))?;
     played(
         runner,
-        OFFER_STOP,
+        stop,
         |s| {
             if let Some(attack) = widest_attack(s) {
                 return Some(attack);
@@ -4942,7 +5290,7 @@ fn drive_assault_sword(db: &CardDatabase) -> Option<Driven> {
                 .then(|| ab(s, "Aggravated Assault", nonmana))
                 .flatten()
         },
-        |_, _| 0,
+        score,
     )
 }
 
@@ -5034,7 +5382,7 @@ fn drive_sieve_assembly(db: &CardDatabase) -> Option<Driven> {
 /// enters, you may pay {1}{G} if this permanent is attached to a creature you control. If you do,
 /// create a token that's a copy of that creature" copies the Arbor, a land entering again, paid
 /// by Lotus Cobra's landfall mana and Tireless Provisioner's Treasure.
-fn drive_nantuko_arbor(db: &CardDatabase) -> Option<Driven> {
+pub(crate) fn nantuko_arbor_board(db: &CardDatabase) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     for card in [
         "Lotus Cobra",
@@ -5047,10 +5395,10 @@ fn drive_nantuko_arbor(db: &CardDatabase) -> Option<Driven> {
     }
     put(&mut sc, db, P0, "Springheart Nantuko", Zone::Hand)?;
     put(&mut sc, db, P0, "Forest", Zone::Hand)?;
-    played(
-        finish(sc),
-        30,
-        |s| {
+    Some(Board {
+        runner: finish(sc),
+        stop: 30,
+        play: |s| {
             if !idle(s) {
                 return None;
             }
@@ -5065,7 +5413,7 @@ fn drive_nantuko_arbor(db: &CardDatabase) -> Option<Driven> {
                 card_id: s.objects[&forest].card_id,
             })
         },
-        |s, a| {
+        score: |s, a| {
             // CR 603.3b: Nantuko's trigger goes on the stack first, so its {1}{G} is paid by
             // Cobra's mana and Provisioner's Treasure, which resolve before it.
             if let (
@@ -5091,7 +5439,11 @@ fn drive_nantuko_arbor(db: &CardDatabase) -> Option<Driven> {
                 + chooses_color(a, ManaType::Green)
                 + names_card(s, a, "Treasure") * 2
         },
-    )
+    })
+}
+
+fn drive_nantuko_arbor(db: &CardDatabase) -> Option<Driven> {
+    nantuko_arbor_board(db)?.played()
 }
 
 /// Quirion Ranger "Return a Forest you control to its owner's hand: Untap target creature" returns
@@ -5150,9 +5502,104 @@ fn drive_ashaya_ranger(db: &CardDatabase) -> Option<Driven> {
 /// put it onto the battlefield tapped" fires Scute Swarm's landfall and Retreat to Coralhelm's
 /// "Landfall — ... You may tap or untap target creature", untapping the Wight.
 fn drive_scute_coralhelm(db: &CardDatabase) -> Option<Driven> {
+    scute_coralhelm_board(db, &[])?.played()
+}
+
+/// [`drive_scute_coralhelm`] over a library of 7 Forests, 7 Islands and 6 Grizzly Bears: the
+/// Wight's "a land card" admits the Islands, but each repetition's recorded pick is a Forest.
+fn drive_scute_coralhelm_mixed_library(db: &CardDatabase) -> Option<Driven> {
+    scute_coralhelm_board_over(
+        db,
+        &[],
+        &[("Forest", 7), ("Island", 7), ("Grizzly Bears", 6)],
+        6,
+    )?
+    .played()
+}
+
+/// CR 733.2a: from one Forest, Scute Swarm's "If you control six or more lands, create a token
+/// that's a copy of this creature instead" counts each found Forest toward six, so the read of the
+/// found card stays live while the count rises.
+fn drive_scute_coralhelm_three_lands(db: &CardDatabase) -> Option<Driven> {
+    scute_coralhelm_three_lands_board(db)?.played()
+}
+
+/// [`scute_coralhelm_board_over`] from one Forest, stopped at P0's first priority with three
+/// lands.
+pub(crate) fn scute_coralhelm_three_lands_board(db: &CardDatabase) -> Option<Board> {
+    let mut board = scute_coralhelm_board_over(db, &[], &[("Forest", 20)], 1)?;
+    board.stop = 17;
+    Some(board)
+}
+
+/// CR 733.2a: from two Forests the switch to copies at six lands is a predictable result of the
+/// repetitions, not a conditional action.
+fn drive_scute_coralhelm_two_lands(db: &CardDatabase) -> Option<Driven> {
+    scute_coralhelm_board_over(db, &[], &[("Forest", 20)], 2)?.played()
+}
+
+/// [`drive_scute_coralhelm`] with Courser of Kruphix's "Play with the top card of your library
+/// revealed." on P0's side: the searched library's top is shown to every seat (CR 401.5).
+fn drive_scute_coralhelm_courser(db: &CardDatabase) -> Option<Driven> {
+    scute_coralhelm_board(db, &[("Courser of Kruphix", P0)])?.played()
+}
+
+/// [`drive_scute_coralhelm`] with P1's Aven Mindcensor: "If an opponent would search a library,
+/// that player searches the top four cards of that library instead." (CR 701.23f).
+fn drive_scute_coralhelm_mindcensor(db: &CardDatabase) -> Option<Driven> {
+    scute_coralhelm_board(db, &[("Aven Mindcensor", P1)])?.played()
+}
+
+/// [`drive_scute_coralhelm`] with P0's Icetill Explorer: "Landfall — Whenever a land you control
+/// enters, mill a card." (CR 701.17a).
+fn drive_scute_coralhelm_icetill(db: &CardDatabase) -> Option<Driven> {
+    scute_coralhelm_board(db, &[("Icetill Explorer", P0)])?.played()
+}
+
+fn drive_scute_coralhelm_crab(db: &CardDatabase) -> Option<Driven> {
+    scute_coralhelm_crab_board(db)?.played()
+}
+
+/// [`scute_coralhelm_board`] with P0's Hedron Crab, its "Landfall — Whenever a land you control
+/// enters, target player mills three cards." aimed at P0.
+pub(crate) fn scute_coralhelm_crab_board(db: &CardDatabase) -> Option<Board> {
+    let mut board = scute_coralhelm_board(db, &[("Hedron Crab", P0)])?;
+    board.score = |s, a| match a {
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(player)),
+        } => {
+            if *player == P0 {
+                1
+            } else {
+                -1
+            }
+        }
+        _ => scute_coralhelm_score(s, a),
+    };
+    Some(board)
+}
+
+/// [`drive_scute_coralhelm`]'s board with `extra` on the battlefield, each under its seat.
+pub(crate) fn scute_coralhelm_board(
+    db: &CardDatabase,
+    extra: &[(&str, PlayerId)],
+) -> Option<Board> {
+    scute_coralhelm_board_over(db, extra, &[("Forest", 20)], 6)
+}
+
+/// [`scute_coralhelm_board`] over P0's `library`, each card that many times, with `lands` Forests
+/// on P0's battlefield.
+pub(crate) fn scute_coralhelm_board_over(
+    db: &CardDatabase,
+    extra: &[(&str, PlayerId)],
+    library: &[(&str, usize)],
+    lands: usize,
+) -> Option<Board> {
     let mut sc = GameScenario::new();
     sc.at_phase(Phase::PreCombatMain);
-    put_n(&mut sc, db, P0, "Forest", Zone::Library, 20)?;
+    for (card, count) in library {
+        put_n(&mut sc, db, P0, card, Zone::Library, *count)?;
+    }
     put_n(&mut sc, db, P1, "Island", Zone::Library, 30)?;
     for card in [
         "Scute Swarm",
@@ -5162,41 +5609,48 @@ fn drive_scute_coralhelm(db: &CardDatabase) -> Option<Driven> {
     ] {
         put(&mut sc, db, P0, card, Zone::Battlefield)?;
     }
-    put_n(&mut sc, db, P0, "Forest", Zone::Battlefield, 6)?;
-    played(
-        finish(sc),
-        40,
-        |s| {
+    for (card, seat) in extra {
+        put(&mut sc, db, *seat, card, Zone::Battlefield)?;
+    }
+    put_n(&mut sc, db, P0, "Forest", Zone::Battlefield, lands)?;
+    Some(Board {
+        runner: finish(sc),
+        stop: 40,
+        play: |s| {
             (idle(s) && untapped(s, "Wight of the Reliquary") > 0)
                 .then(|| ab(s, "Wight of the Reliquary", nonmana))
                 .flatten()
         },
-        |s, a| match a {
-            GameAction::SelectModes { indices } => i32::from(indices.as_slice() == [0]),
-            GameAction::ChooseBranch { index } => i32::from(*index == 1),
-            GameAction::SelectCards { cards }
-                if matches!(s.waiting_for, WaitingFor::PayCost { .. }) =>
-            {
-                cards
-                    .iter()
-                    .map(|id| {
-                        if s.objects[id].is_token {
-                            3
-                        } else if s.objects[id].name == "Grizzly Bears" {
-                            2
-                        } else {
-                            -5
-                        }
-                    })
-                    .sum()
-            }
-            _ => {
-                names_card(s, a, "Wight of the Reliquary") * 3
-                    + names_card(s, a, "Forest")
-                    + accepts(a)
-            }
-        },
-    )
+        score: scute_coralhelm_score,
+    })
+}
+
+/// [`scute_coralhelm_board`]'s answers: Retreat to Coralhelm untaps the Wight, the Wight's cost
+/// sacrifices a token first, and its search finds a Forest.
+fn scute_coralhelm_score(s: &GameState, a: &GameAction) -> i32 {
+    match a {
+        GameAction::SelectModes { indices } => i32::from(indices.as_slice() == [0]),
+        GameAction::ChooseBranch { index } => i32::from(*index == 1),
+        GameAction::SelectCards { cards }
+            if matches!(s.waiting_for, WaitingFor::PayCost { .. }) =>
+        {
+            cards
+                .iter()
+                .map(|id| {
+                    if s.objects[id].is_token {
+                        3
+                    } else if s.objects[id].name == "Grizzly Bears" {
+                        2
+                    } else {
+                        -5
+                    }
+                })
+                .sum()
+        }
+        _ => {
+            names_card(s, a, "Wight of the Reliquary") * 3 + names_card(s, a, "Forest") + accepts(a)
+        }
+    }
 }
 
 /// Animate Dead returning Worldgorger Dragon, whose "When this creature enters, exile all other
@@ -5709,6 +6163,22 @@ fn drive_plunderer_pit_season(db: &CardDatabase) -> Option<Driven> {
 /// card a repetition, P0's 30-card library less the repetition before the offer, 29 (CR 121.4,
 /// CR 704.5b).
 fn drive_chulane_selvala_bell_ringer(db: &CardDatabase) -> Option<Driven> {
+    // Declines Chulane's land drop, which would grow the battlefield every repetition.
+    chulane_selvala_bell_ringer(db, |s, a| {
+        names_card(s, a, "Village Bell-Ringer") * 2 - accepts(a)
+    })
+}
+
+/// [`drive_chulane_selvala_bell_ringer`]'s board with Chulane's land drop accepted: the hand is
+/// empty, so the accept puts the drawn card only when it is a land (CR 121.1, CR 733.2a).
+fn drive_chulane_selvala_bell_ringer_accepted(db: &CardDatabase) -> Option<Driven> {
+    chulane_selvala_bell_ringer(db, |s, a| {
+        names_card(s, a, "Village Bell-Ringer") * 2 + accepts(a)
+    })
+}
+
+/// [`drive_chulane_selvala_bell_ringer`]'s board played under `score`.
+fn chulane_selvala_bell_ringer(db: &CardDatabase, score: Score) -> Option<Driven> {
     let mut sc = scenario(db, 30)?;
     for card in [
         "Chulane, Teller of Tales",
@@ -5758,8 +6228,7 @@ fn drive_chulane_selvala_bell_ringer(db: &CardDatabase) -> Option<Driven> {
                 .then(|| ab(s, "Chulane, Teller of Tales", nonmana))
                 .flatten()
         },
-        // Declines Chulane's land drop, which would grow the battlefield every repetition.
-        |s, a| names_card(s, a, "Village Bell-Ringer") * 2 - accepts(a),
+        score,
     )
 }
 
@@ -6189,12 +6658,90 @@ fn targets_tapped(state: &GameState, action: &GameAction, name: &str) -> i32 {
 /// the Drake's "When this creature enters, return a creature you control to its owner's hand"
 /// returns itself: +1 mana, card and land a repetition.
 fn drive_drake_earthcraft_chulane(db: &CardDatabase) -> Option<Driven> {
-    drive_drake_earthcraft(db, "Chulane, Teller of Tales", |s, a| {
-        names_card(s, a, "Shrieking Drake") * 2
-            + accepts(a)
-            + targets_tapped(s, a, "Island") * 3
-            + names_card(s, a, "Island")
-    })
+    drive_drake_earthcraft(
+        db,
+        "Chulane, Teller of Tales",
+        &[],
+        IslandPick::Drawn,
+        accepting_chulane,
+    )
+}
+
+/// The Drake, Earthcraft and Chulane loop's play with Chulane's land drop accepted.
+fn accepting_chulane(s: &GameState, a: &GameAction) -> i32 {
+    names_card(s, a, "Shrieking Drake") * 2
+        + accepts(a)
+        + targets_tapped(s, a, "Island") * 3
+        + names_card(s, a, "Island")
+}
+
+/// [`drive_drake_earthcraft_chulane`] with a Forest held: the accept is owed whatever is drawn,
+/// and the land choice puts the drawn Island over the Forest (CR 121.1, CR 733.2a).
+fn drive_drake_earthcraft_chulane_over_forest(db: &CardDatabase) -> Option<Driven> {
+    drive_drake_earthcraft(
+        db,
+        "Chulane, Teller of Tales",
+        &["Forest"],
+        IslandPick::Drawn,
+        accepting_chulane,
+    )
+}
+
+/// [`drive_drake_earthcraft_chulane`] with an Island held: the land choice puts the oldest Island
+/// in hand and keeps the one just drawn.
+fn drive_drake_earthcraft_chulane_held_island(db: &CardDatabase) -> Option<Driven> {
+    drive_drake_earthcraft(
+        db,
+        "Chulane, Teller of Tales",
+        &["Island"],
+        IslandPick::Held,
+        accepting_chulane,
+    )
+}
+
+/// [`drive_drake_earthcraft_chulane`] with two Forests held: Chulane's land choice offers the
+/// Forests and the drawn Island, and puts the Island (CR 121.1, CR 733.2a).
+fn drive_drake_earthcraft_chulane_over_two_forests(db: &CardDatabase) -> Option<Driven> {
+    drive_drake_earthcraft(
+        db,
+        "Chulane, Teller of Tales",
+        &["Forest", "Forest"],
+        IslandPick::Drawn,
+        accepting_chulane,
+    )
+}
+
+/// [`drive_drake_earthcraft_chulane`] with the land drop answered once by a stored accept, which
+/// answers it after that (CR 603.5).
+fn drive_drake_earthcraft_chulane_remembered_accept(db: &CardDatabase) -> Option<Driven> {
+    drive_drake_earthcraft(
+        db,
+        "Chulane, Teller of Tales",
+        &[],
+        IslandPick::Drawn,
+        |s, a| accepting_chulane(s, a) + remembers(a, AutoMayChoice::Accept) * 2,
+    )
+}
+
+/// [`drive_drake_earthcraft_chulane_declined`] with the land drop answered once by a stored
+/// decline (CR 603.5): offered after the second repetition, two draws gone from 30, so 28
+/// (CR 121.4, CR 704.5b).
+fn drive_drake_earthcraft_chulane_remembered_decline(db: &CardDatabase) -> Option<Driven> {
+    drive_drake_earthcraft(
+        db,
+        "Chulane, Teller of Tales",
+        &[],
+        IslandPick::Drawn,
+        |s, a| declining_chulane(s, a) + remembers(a, AutoMayChoice::Decline),
+    )
+}
+
+/// Scores a stored answer of `choice`, whose `ExactInstance` scope the tie-break takes.
+fn remembers(action: &GameAction, choice: AutoMayChoice) -> i32 {
+    i32::from(matches!(
+        action,
+        GameAction::DecideOptionalEffectAndRemember { choice: given, .. } if *given == choice
+    ))
 }
 
 /// Shrieking Drake cast for {U}: Torens's "Whenever you cast a creature spell, create a 1/1 green
@@ -6202,56 +6749,1693 @@ fn drive_drake_earthcraft_chulane(db: &CardDatabase) -> Option<Driven> {
 /// over the Drake's enters trigger, Earthcraft taps the Drake to untap the Island before the
 /// trigger returns the Drake: +1 token a repetition.
 fn drive_drake_earthcraft_torens(db: &CardDatabase) -> Option<Driven> {
-    drive_drake_earthcraft(db, "Torens, Fist of the Angels", |s, a| {
-        names_card(s, a, "Shrieking Drake") * 2
-            + targets_tapped(s, a, "Island") * 3
-            + names_card(s, a, "Island")
-    })
+    drive_drake_earthcraft(
+        db,
+        "Torens, Fist of the Angels",
+        &[],
+        IslandPick::Drawn,
+        |s, a| {
+            names_card(s, a, "Shrieking Drake") * 2
+                + targets_tapped(s, a, "Island") * 3
+                + names_card(s, a, "Island")
+        },
+    )
 }
 
 /// [`drive_drake_earthcraft_chulane`]'s board with Chulane's land drop declined: P0 draws and
 /// puts no land onto the battlefield, the same answer whatever card was drawn (CR 733.2a).
 fn drive_drake_earthcraft_chulane_declined(db: &CardDatabase) -> Option<Driven> {
-    drive_drake_earthcraft(db, "Chulane, Teller of Tales", |s, a| {
-        names_card(s, a, "Shrieking Drake") * 2 - accepts(a) + targets_tapped(s, a, "Island") * 3
-    })
+    drive_drake_earthcraft(
+        db,
+        "Chulane, Teller of Tales",
+        &[],
+        IslandPick::Drawn,
+        declining_chulane,
+    )
 }
 
-/// Earthcraft, `payoff` and an Island on P0's battlefield and Shrieking Drake in hand, played
-/// round the Drake's cast and return under `score`.
-fn drive_drake_earthcraft(db: &CardDatabase, payoff: &str, score: Score) -> Option<Driven> {
+/// The Drake, Earthcraft and Chulane loop's play with Chulane's land drop declined.
+fn declining_chulane(s: &GameState, a: &GameAction) -> i32 {
+    names_card(s, a, "Shrieking Drake") * 2 - accepts(a) + targets_tapped(s, a, "Island") * 3
+}
+
+/// Which Island in P0's hand a land choice puts.
+#[derive(Debug, Clone, Copy)]
+enum IslandPick {
+    /// The newest: the one just drawn.
+    Drawn,
+    /// The oldest.
+    Held,
+}
+
+/// Earthcraft, `payoff` and an Island on P0's battlefield and Shrieking Drake and `held` in hand,
+/// played round the Drake's cast and return under `score`, a land choice putting `pick`.
+fn drive_drake_earthcraft(
+    db: &CardDatabase,
+    payoff: &str,
+    held: &[&str],
+    pick: IslandPick,
+    score: Score,
+) -> Option<Driven> {
     let mut sc = scenario(db, 30)?;
     for card in ["Earthcraft", payoff, "Island"] {
         put(&mut sc, db, P0, card, Zone::Battlefield)?;
     }
-    put(&mut sc, db, P0, "Shrieking Drake", Zone::Hand)?;
-    played(
-        finish(sc),
-        OFFER_STOP,
-        |s| {
-            if let WaitingFor::EffectZoneChoice { cards, .. } = &s.waiting_for {
-                let drakes: Vec<ObjectId> = cards
-                    .iter()
-                    .copied()
-                    .filter(|id| s.objects[id].name == "Shrieking Drake")
-                    .collect();
-                return (!drakes.is_empty()).then_some(GameAction::SelectCards { cards: drakes });
+    for card in std::iter::once(&"Shrieking Drake").chain(held) {
+        put(&mut sc, db, P0, card, Zone::Hand)?;
+    }
+    let play: Play = match pick {
+        IslandPick::Drawn => |s| drake_earthcraft_play(s, IslandPick::Drawn),
+        IslandPick::Held => |s| drake_earthcraft_play(s, IslandPick::Held),
+    };
+    played(finish(sc), OFFER_STOP, play, score)
+}
+
+/// [`drive_drake_earthcraft`]'s play.
+fn drake_earthcraft_play(s: &GameState, pick: IslandPick) -> Option<GameAction> {
+    if let WaitingFor::EffectZoneChoice { cards, .. } = &s.waiting_for {
+        let drakes: Vec<ObjectId> = cards
+            .iter()
+            .copied()
+            .filter(|id| s.objects[id].name == "Shrieking Drake")
+            .collect();
+        if !drakes.is_empty() {
+            return Some(GameAction::SelectCards { cards: drakes });
+        }
+        let mut islands = s.players[0]
+            .hand
+            .iter()
+            .filter(|id| cards.contains(id) && s.objects[*id].name == "Island");
+        let island = match pick {
+            IslandPick::Drawn => islands.next_back(),
+            IslandPick::Held => islands.next(),
+        };
+        return island.map(|id| GameAction::SelectCards { cards: vec![*id] });
+    }
+    if !holds_priority(s) {
+        return None;
+    }
+    if !s.stack.is_empty() {
+        return (untapped(s, "Shrieking Drake") > 0
+            && on_bf(s, "Island").iter().any(|id| s.objects[id].tapped))
+        .then(|| ab(s, "Earthcraft", nonmana))
+        .flatten();
+    }
+    in_zone(s, Zone::Hand, "Shrieking Drake")?;
+    if pool(s) >= 1 {
+        return cast(s, Zone::Hand, "Shrieking Drake");
+    }
+    tap_for_mana(s, "Island")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analysis::loop_check::ShortcutResponse;
+    use crate::analysis::repetition_delta::repetition_state_diff;
+    use crate::game::perf_counters::{take_cost_records, TakeCostRecord};
+    use crate::game::period_batch::PerformEveryRepetition;
+    use crate::game::period_confirm::confirm_for_tests;
+    use crate::types::events::{GameEvent, PlayerActionKind};
+    use crate::types::game_state::{LibrarySearchMemory, ManaSpentSourceSnapshot};
+
+    /// CR 701.23a: the landfall family's falling library is the proposer's, not an opponent's.
+    #[test]
+    fn the_landfall_family_admits_the_proposers_library_only() {
+        let landfall = ResourceFamily::Landfall;
+        assert!(family_matches_axis(
+            landfall,
+            &ResourceAxis::LibraryDelta(P0),
+            P0
+        ));
+        assert!(!family_matches_axis(
+            landfall,
+            &ResourceAxis::LibraryDelta(P1),
+            P0
+        ));
+    }
+
+    /// CR 724.5 + CR 733.2a: once P1's Opposition Agent ("You control your opponents while
+    /// they're searching their libraries.") controls P0's searches, a replay of the Scute Swarm,
+    /// Retreat to Coralhelm and Wight of the Reliquary period reads a search P0 does not make
+    /// alone, and refuses on the hidden cards it would read.
+    #[test]
+    fn a_controlled_search_in_a_period_is_refused_on_the_hidden_card() {
+        let db = crate::test_support::shared_card_db();
+        let board =
+            scute_coralhelm_three_lands_board(db).expect("the corpus cards are in the fixture");
+        let (reading, mut state) = board.played_to();
+        assert!(
+            matches!(reading, Ok(Driven::Refused(OfferRefusal::Cover(_)))),
+            "reach guard: the period replays to its cover: {reading:?}"
+        );
+        let covered: Vec<_> = confirm_for_tests(&state)
+            .into_iter()
+            .filter(|(_, verdict)| matches!(verdict, Err(OfferRefusal::Cover(_))))
+            .map(|(span, _)| span)
+            .collect();
+        assert!(
+            !covered.is_empty(),
+            "reach guard: a span replays to its cover"
+        );
+        let face = db
+            .get_face_by_name("Opposition Agent")
+            .expect("in the fixture");
+        let agent = crate::game::deck_loading::create_object_from_card_face(&mut state, face, P1);
+        crate::game::zones::remove_from_zone(&mut state, agent, Zone::Library, P1);
+        crate::game::zones::add_to_zone(&mut state, agent, Zone::Battlefield, P1);
+        state.objects.get_mut(&agent).expect("placed").zone = Zone::Battlefield;
+        crate::game::layers::mark_layers_full(&mut state);
+        crate::game::public_state::finalize_public_state(&mut state);
+        let verdicts = confirm_for_tests(&state);
+        for span in &covered {
+            assert!(
+                verdicts.iter().any(|(named, verdict)| named == span
+                    && *verdict
+                        == Err(OfferRefusal::UnpredictableOutcome {
+                            source: OutcomeSource::HiddenCard,
+                        })),
+                "{verdicts:?}"
+            );
+        }
+    }
+
+    fn db() -> &'static CardDatabase {
+        crate::test_support::shared_card_db()
+    }
+
+    /// The board played to its offer of a fixed count, and that count.
+    fn offered_at(board: Board) -> (GameState, u32) {
+        let (reading, state) = board.played_to();
+        match reading {
+            Ok(Driven::Offered {
+                count: IterationCount::Fixed(n),
+                ..
+            }) => (state, n),
+            other => panic!("reach guard: the board is offered a count: {other:?}"),
+        }
+    }
+
+    /// `n` declared at `offer`, and every responder's `response` given.
+    fn responded(offer: &GameState, n: u32, response: ShortcutResponse) -> GameRunner {
+        let mut runner = GameRunner::from_state(offer.clone());
+        runner
+            .act(GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(n),
+                template: None,
+            })
+            .expect("the count is declared");
+        while matches!(
+            runner.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ) {
+            runner
+                .act(GameAction::RespondToShortcut { response })
+                .expect("the answer is given");
+        }
+        runner
+    }
+
+    /// The search dialogue's cards and count.
+    fn dialogue(state: &GameState) -> (Vec<ObjectId>, usize) {
+        match &state.waiting_for {
+            WaitingFor::SearchChoice { cards, count, .. } => (cards.clone(), *count),
+            other => panic!("the search dialogue is the prompt: {other:?}"),
+        }
+    }
+
+    fn select(cards: &[ObjectId]) -> GameAction {
+        GameAction::SelectCards {
+            cards: cards.to_vec(),
+        }
+    }
+
+    /// P0's `name` cards in `zone`.
+    fn owned(state: &GameState, zone: Zone, name: &str) -> usize {
+        (state.objects.values())
+            .filter(|object| object.owner == P0 && object.zone == zone && object.name == name)
+            .count()
+    }
+
+    fn library(state: &GameState) -> Vec<ObjectId> {
+        state.library_of(P0).iter().copied().collect()
+    }
+
+    fn held_empty(state: &GameState) -> bool {
+        (state.library_search_memory.as_deref()).is_none_or(|memory| memory.held.is_empty())
+    }
+
+    /// CR 701.24a: P0's library after the take is `at_dialogue`'s, kept to the cards still in it,
+    /// shuffled once, with the RNG advanced by that one shuffle.
+    fn assert_shuffled_once_from(at_dialogue: &GameState, after: &GameState) {
+        let left = library(after);
+        let mut expected = at_dialogue.clone();
+        expected.library_of_mut(P0).retain(|id| left.contains(id));
+        crate::game::library::resolve_and_apply_library_shuffle(&mut expected, P0, &mut Vec::new())
+            .expect("P0 is in the game");
+        assert_eq!(left, library(&expected), "P0's library order");
+        assert_eq!(
+            after.rng.get_word_pos(),
+            expected.rng.get_word_pos(),
+            "the RNG position"
+        );
+    }
+
+    /// P0's library Forests at `state`, by id.
+    fn library_forests(state: &GameState) -> Vec<ObjectId> {
+        let mut forests: Vec<ObjectId> = (state.library_of(P0).iter())
+            .copied()
+            .filter(|id| state.objects[id].name == "Forest")
+            .collect();
+        forests.sort();
+        forests
+    }
+
+    /// CR 701.23h + CR 733.2a: an accepted Scute Swarm, Retreat to Coralhelm and Wight of the
+    /// Reliquary take asks P0 once for every Forest its repetitions find, and finds exactly those.
+    #[test]
+    fn an_accepted_search_take_asks_for_its_picks_in_one_dialogue() {
+        let (offer, n) = offered_at(scute_coralhelm_board(db(), &[]).expect("fixture cards"));
+        let mut runner = responded(&offer, n, ShortcutResponse::Accept);
+        let forests = library_forests(&offer);
+        assert!(
+            matches!(
+                &runner.state().waiting_for,
+                WaitingFor::SearchChoice {
+                    player,
+                    library_owner: Some(owner),
+                    cards,
+                    count,
+                    up_to: false,
+                    allows_partial_find: false,
+                    ..
+                } if *player == P0 && *owner == P0 && *cards == forests && *count == n as usize
+            ),
+            "{:?}",
+            runner.state().waiting_for
+        );
+        assert!(runner.state().parked_take.is_some());
+        assert_eq!(library_forests(runner.state()), forests, "no Forest moved");
+        let (cards, count) = dialogue(runner.state());
+        let battlefield_forest = on_bf(runner.state(), "Forest")[0];
+        let short = &cards[..count - 1];
+        for rejected in [
+            short.to_vec(),
+            [short, &cards[..1]].concat(),
+            [short, &[battlefield_forest]].concat(),
+        ] {
+            let (waiting, parked) = (
+                runner.state().waiting_for.clone(),
+                runner.state().parked_take.clone(),
+            );
+            assert!(runner.act(select(&rejected)).is_err(), "{rejected:?}");
+            assert_eq!(runner.state().waiting_for, waiting);
+            assert_eq!(runner.state().parked_take, parked);
+        }
+        runner
+            .act(select(&cards))
+            .expect("the dialogue is answered");
+        let state = runner.state();
+        assert_eq!(owned(state, Zone::Library, "Forest"), 0);
+        for id in &cards {
+            let object = &state.objects[id];
+            assert!(
+                object.zone == Zone::Battlefield && object.controller == P0 && object.tapped,
+                "{id:?}"
+            );
+        }
+        assert!(state.parked_take.is_none());
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        assert!(held_empty(state));
+    }
+
+    /// CR 701.24a + CR 603.2: each search of a held take publishes its shuffle, and the release
+    /// at the take's end shuffles once more without an event.
+    #[test]
+    fn a_held_take_publishes_one_shuffle_per_search_and_none_at_release() {
+        let (offer, _) = offered_at(scute_coralhelm_board(db(), &[]).expect("fixture cards"));
+        for k in [2, 3] {
+            let mut runner = responded(&offer, k, ShortcutResponse::Accept);
+            let at_dialogue = runner.state().clone();
+            let (cards, count) = dialogue(&at_dialogue);
+            let events = runner
+                .act(select(&cards[..count]))
+                .expect("answered")
+                .events;
+            let mut recorded: Vec<(u32, usize)> = Vec::new();
+            for event in &events {
+                match event {
+                    GameEvent::ShortcutRepetition { repetition, .. } => {
+                        recorded.push((*repetition, 0));
+                    }
+                    GameEvent::PlayerPerformedAction {
+                        player_id,
+                        action: PlayerActionKind::ShuffledLibrary,
+                        ..
+                    } if *player_id == P0 => {
+                        recorded.last_mut().expect("after a repetition marker").1 += 1;
+                    }
+                    _ => {}
+                }
             }
-            if !holds_priority(s) {
+            assert_eq!(recorded.last().map(|(at, _)| *at), Some(k), "{recorded:?}");
+            assert!(
+                recorded.iter().all(|(_, shuffles)| *shuffles == 1),
+                "{recorded:?}"
+            );
+            assert_shuffled_once_from(&at_dialogue, runner.state());
+            assert_eq!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            );
+            assert!(held_empty(runner.state()));
+        }
+    }
+
+    /// CR 701.24a: the release randomizes every card the take left in P0's library, Islands and
+    /// Grizzly Bears included, and keeps P0's search record.
+    #[test]
+    fn the_release_shuffles_every_card_left_in_the_library() {
+        let board = scute_coralhelm_board_over(
+            db(),
+            &[],
+            &[("Forest", 7), ("Island", 7), ("Grizzly Bears", 6)],
+            6,
+        )
+        .expect("fixture cards");
+        let (offer, n) = offered_at(board);
+        let mut runner = responded(&offer, n, ShortcutResponse::Accept);
+        let at_dialogue = runner.state().clone();
+        let (cards, count) = dialogue(&at_dialogue);
+        assert!(!cards.is_empty(), "reach guard: the dialogue on this board");
+        runner.act(select(&cards[..count])).expect("answered");
+        let state = runner.state();
+        assert!(owned(state, Zone::Library, "Island") > 0);
+        assert_shuffled_once_from(&at_dialogue, state);
+        assert!(held_empty(state));
+        assert!(LibrarySearchMemory::current(state, P0).is_some());
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    }
+
+    /// CR 701.24a + CR 733.2a: a take that stops where Hedron Crab mills the Grizzly Bears buried
+    /// in P1's library into Syr Konrad, the Grim's trigger still releases P0's library.
+    #[test]
+    fn a_take_stopped_short_releases_the_held_library() {
+        let mut board = scute_coralhelm_board_over(
+            db(),
+            &[("Hedron Crab", P0), ("Syr Konrad, the Grim", P0)],
+            &[("Forest", 20)],
+            6,
+        )
+        .expect("fixture cards");
+        board.score = |s, a| match a {
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(player)),
+            } => {
+                if *player == P1 {
+                    1
+                } else {
+                    -1
+                }
+            }
+            _ => scute_coralhelm_score(s, a),
+        };
+        let face = db()
+            .get_face_by_name("Grizzly Bears")
+            .expect("fixture card");
+        let bears = crate::game::deck_loading::create_object_from_card_face(
+            board.runner.state_mut(),
+            face,
+            P1,
+        );
+        let (mut offer, n) = offered_at(board);
+        let at = offer
+            .library_of(P1)
+            .index_of(&bears)
+            .expect("in P1's library");
+        let p1_library = offer.library_of_mut(P1);
+        p1_library.remove(at);
+        p1_library.insert(4, bears);
+        let mut runner = responded(&offer, n, ShortcutResponse::Accept);
+        let at_dialogue = runner.state().clone();
+        let (cards, count) = dialogue(&at_dialogue);
+        runner.act(select(&cards[..count])).expect("answered");
+        let state = runner.state();
+        assert!(
+            owned(state, Zone::Battlefield, "Forest")
+                < owned(&offer, Zone::Battlefield, "Forest") + n as usize
+        );
+        for id in &cards[..count] {
+            assert!(
+                state.objects[id].zone == Zone::Battlefield || state.library_of(P0).contains(id),
+                "{id:?}"
+            );
+        }
+        assert_shuffled_once_from(&at_dialogue, state);
+        assert!(held_empty(state));
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0));
+    }
+
+    /// CR 733.2b + CR 733.2c: P1, holding Lightning Bolt ("Lightning Bolt deals 3 damage to any
+    /// target.") with a Mountain, shortens to the third repetition; the dialogue asks for three
+    /// Forests and the take finds the three P0 chose, then gives P1 priority.
+    #[test]
+    fn a_shortened_search_take_asks_for_the_shortened_count() {
+        let mut board = scute_coralhelm_board(db(), &[("Mountain", P1)]).expect("fixture cards");
+        {
+            let state = board.runner.state_mut();
+            let face = db()
+                .get_face_by_name("Lightning Bolt")
+                .expect("fixture card");
+            let bolt = crate::game::deck_loading::create_object_from_card_face(state, face, P1);
+            crate::game::zones::remove_from_zone(state, bolt, Zone::Library, P1);
+            crate::game::zones::add_to_zone(state, bolt, Zone::Hand, P1);
+            state.objects.get_mut(&bolt).expect("created").zone = Zone::Hand;
+            crate::game::layers::mark_layers_full(state);
+            crate::game::public_state::finalize_public_state(state);
+        }
+        let (offer, n) = offered_at(board);
+        let mut runner = responded(&offer, n, ShortcutResponse::Shorten { at_iteration: 3 });
+        let at_dialogue = runner.state().clone();
+        let (cards, count) = dialogue(&at_dialogue);
+        assert_eq!(count, 3);
+        let chosen = &cards[cards.len() - 3..];
+        runner.act(select(chosen)).expect("answered");
+        let state = runner.state();
+        for id in &cards {
+            assert_eq!(
+                state.objects[id].zone == Zone::Battlefield,
+                chosen.contains(id),
+                "{id:?}"
+            );
+        }
+        assert_shuffled_once_from(&at_dialogue, state);
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { player } if player == P1));
+    }
+
+    /// The AI holder answers a dialogue whose count exceeds its search beam with the one exact
+    /// selection; a dialogue for fewer cards keeps the beam's combinations.
+    #[test]
+    fn the_ai_answers_an_exact_dialogue_over_its_beam() {
+        let (offer, n) = offered_at(scute_coralhelm_board(db(), &[]).expect("fixture cards"));
+        let selections = |state: &GameState| -> Vec<Vec<ObjectId>> {
+            crate::ai_support::legal_actions(state)
+                .into_iter()
+                .filter_map(|action| match action {
+                    GameAction::SelectCards { mut cards } => {
+                        cards.sort();
+                        Some(cards)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let full = responded(&offer, n, ShortcutResponse::Accept);
+        let (cards, _) = dialogue(full.state());
+        assert_eq!(selections(full.state()), vec![cards]);
+        let eight = responded(&offer, 8, ShortcutResponse::Accept);
+        assert_eq!(dialogue(eight.state()).1, 8);
+        assert_eq!(selections(eight.state()).len(), 495);
+    }
+
+    /// No viewer's projection carries the parked take, which holds the offer's period.
+    #[test]
+    fn no_viewer_receives_the_parked_take() {
+        let (offer, n) = offered_at(scute_coralhelm_board(db(), &[]).expect("fixture cards"));
+        let runner = responded(&offer, n, ShortcutResponse::Accept);
+        let live = runner.state();
+        assert!(live.parked_take.is_some());
+        assert!(serde_json::to_string(live)
+            .expect("serializes")
+            .contains("\"parked_take\""));
+        for viewer in [P0, P1] {
+            let filtered = crate::game::visibility::filter_state_for_viewer(live, viewer);
+            assert!(filtered.parked_take.is_none());
+            assert!(!serde_json::to_string(&filtered)
+                .expect("serializes")
+                .contains("\"parked_take\""));
+            assert!(matches!(
+                filtered.waiting_for,
+                WaitingFor::SearchChoice { .. }
+            ));
+        }
+    }
+
+    /// CR 104.3a + CR 800.4a: the parked take leaves with its holder, and a later search is
+    /// answered by its own prompt.
+    #[test]
+    fn the_parked_take_retires_with_its_prompt() {
+        // Three seats: P0 concedes; P1's Evolving Wilds ("{T}, Sacrifice this land: Search your
+        // library for a basic land card, put it onto the battlefield tapped, then shuffle.") later
+        // searches by its own prompt.
+        let mut sc = GameScenario::new_n_player(3, 42);
+        sc.at_phase(Phase::PreCombatMain);
+        put_n(&mut sc, db(), P0, "Forest", Zone::Library, 20).expect("fixture card");
+        for seat in [P1, PlayerId(2)] {
+            put_n(&mut sc, db(), seat, "Island", Zone::Library, 30).expect("fixture card");
+        }
+        for card in [
+            "Scute Swarm",
+            "Retreat to Coralhelm",
+            "Wight of the Reliquary",
+            "Grizzly Bears",
+        ] {
+            put(&mut sc, db(), P0, card, Zone::Battlefield).expect("fixture card");
+        }
+        let wilds = put(&mut sc, db(), P1, "Evolving Wilds", Zone::Battlefield).expect("fixture");
+        put_n(&mut sc, db(), P0, "Forest", Zone::Battlefield, 6).expect("fixture card");
+        let mut board = scute_coralhelm_board(db(), &[]).expect("fixture cards");
+        board.runner = finish(sc);
+        let (offer, n) = offered_at(board);
+        let mut runner = responded(&offer, n, ShortcutResponse::Accept);
+        assert!(runner.state().parked_take.is_some());
+        crate::game::engine::apply(
+            runner.state_mut(),
+            P0,
+            GameAction::Concede { player_id: P0 },
+        )
+        .expect("a concession is legal");
+        assert!(runner.state().parked_take.is_none());
+        let activate =
+            ab_id(runner.state(), wilds, nonmana).expect("Evolving Wilds has its ability");
+        let mut activated = false;
+        for _ in 0..40 {
+            let state = runner.state();
+            match &state.waiting_for {
+                WaitingFor::SearchChoice { player, cards, .. } if *player == P1 => {
+                    let island = cards[0];
+                    runner
+                        .act(select(&[island]))
+                        .expect("P1 answers its search");
+                    let object = &runner.state().objects[&island];
+                    assert!(
+                        object.zone == Zone::Battlefield && object.tapped,
+                        "{object:?}"
+                    );
+                    return;
+                }
+                WaitingFor::Priority { player } if *player == P1 && !activated => {
+                    activated = true;
+                    runner
+                        .act(activate.clone())
+                        .expect("P1 activates Evolving Wilds");
+                }
+                _ => {
+                    let action = scored(|_| None, |_, _| 0)(state);
+                    runner.act(action).expect("the game proceeds");
+                }
+            }
+        }
+        panic!(
+            "P1's search was never asked: {:?}",
+            runner.state().waiting_for
+        );
+    }
+
+    /// CR 104.1: with two seats, P1's concession ends the game and the parked take with it; no
+    /// resolution is live at the dialogue.
+    #[test]
+    fn the_parked_take_ends_with_the_game() {
+        let (offer, n) = offered_at(scute_coralhelm_board(db(), &[]).expect("fixture cards"));
+        let mut runner = responded(&offer, n, ShortcutResponse::Accept);
+        let state = runner.state();
+        assert!(state.parked_take.is_some());
+        assert!(state.resolving_stack_entry.is_none() && state.resolution_stack.is_empty());
+        crate::game::engine::apply(
+            runner.state_mut(),
+            P1,
+            GameAction::Concede { player_id: P1 },
+        )
+        .expect("a concession is legal");
+        assert!(runner.state().game_end.is_some());
+        assert!(runner.state().parked_take.is_none());
+    }
+
+    /// A parked take answers only its own dialogue: P0's real Wight of the Reliquary search,
+    /// made from priority after a take, is resolved by its own prompt.
+    #[test]
+    fn the_parked_take_is_keyed_on_its_own_prompt() {
+        let (offer, n) = offered_at(scute_coralhelm_board(db(), &[]).expect("fixture cards"));
+        let parked = responded(&offer, n, ShortcutResponse::Accept)
+            .state()
+            .parked_take
+            .clone();
+        assert!(parked.is_some());
+        let mut runner = responded(&offer, 1, ShortcutResponse::Accept);
+        let (cards, count) = dialogue(runner.state());
+        runner
+            .act(select(&cards[..count]))
+            .expect("the take of one");
+        let answer = scored(|_| None, scute_coralhelm_score);
+        let mut activated = false;
+        for _ in 0..40 {
+            let state = runner.state();
+            let action = match &state.waiting_for {
+                WaitingFor::SearchChoice { .. } if activated => break,
+                _ if crate::ai_support::legal_actions(state)
+                    .contains(&GameAction::DeclineShortcut) =>
+                {
+                    GameAction::DeclineShortcut
+                }
+                _ if idle(state) && !activated => {
+                    activated = true;
+                    ab(state, "Wight of the Reliquary", nonmana).expect("the Wight's ability")
+                }
+                _ => answer(state),
+            };
+            runner.act(action).expect("the game proceeds");
+        }
+        let (cards, _) = dialogue(runner.state());
+        let forest = cards
+            .iter()
+            .copied()
+            .find(|id| runner.state().objects[id].name == "Forest")
+            .expect("a Forest is offered");
+        runner.state_mut().parked_take = parked.clone();
+        runner
+            .act(select(&[forest]))
+            .expect("the Wight's search is answered");
+        assert_eq!(runner.state().objects[&forest].zone, Zone::Battlefield);
+        assert_eq!(runner.state().parked_take, parked);
+    }
+
+    /// The parked take and the search record are not restored together: a restore before the
+    /// dialogue or during it withdraws the take and leaves P0's board unchanged.
+    #[test]
+    fn a_restored_take_is_withdrawn() {
+        let (offer, n) = offered_at(scute_coralhelm_board(db(), &[]).expect("fixture cards"));
+        let roundtrip = |state: &GameState| -> GameRunner {
+            let json = serde_json::to_string(state).expect("serializes");
+            GameRunner::from_state(serde_json::from_str(&json).expect("deserializes"))
+        };
+        let unchanged = |before: &GameState, after: &GameState| {
+            assert!(matches!(after.waiting_for, WaitingFor::Priority { player } if player == P0));
+            assert_eq!(library(after), library(before));
+            assert_eq!(on_bf(after, "Forest"), on_bf(before, "Forest"));
+            assert!(after.parked_take.is_none());
+        };
+        let mut declared = GameRunner::from_state(offer.clone());
+        declared
+            .act(GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(n),
+                template: None,
+            })
+            .expect("declared");
+        let mut restored = roundtrip(declared.state());
+        restored
+            .act(GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            })
+            .expect("accepted");
+        unchanged(declared.state(), restored.state());
+
+        let at_dialogue = responded(&offer, n, ShortcutResponse::Accept);
+        let mut restored = roundtrip(at_dialogue.state());
+        let parked = restored.state().parked_take.clone().expect("serialized");
+        assert_eq!(restored.state().waiting_for, parked.prompt);
+        let (cards, count) = dialogue(restored.state());
+        restored.act(select(&cards[..count])).expect("answered");
+        unchanged(at_dialogue.state(), restored.state());
+    }
+
+    /// CR 733.2a + CR 117.3d: on P1's turn, a take P0 proposed that is withdrawn — a seat leaves
+    /// during the dialogue, or a restore drops P0's search record — hands priority back to P0.
+    #[test]
+    fn a_take_withdrawn_on_another_players_turn_hands_priority_to_its_proposer() {
+        let mut sc = GameScenario::new_n_player(3, 42);
+        sc.at_phase(Phase::PreCombatMain);
+        put_n(&mut sc, db(), P0, "Forest", Zone::Library, 20).expect("fixture card");
+        for seat in [P1, PlayerId(2)] {
+            put_n(&mut sc, db(), seat, "Island", Zone::Library, 30).expect("fixture card");
+        }
+        for card in [
+            "Scute Swarm",
+            "Retreat to Coralhelm",
+            "Wight of the Reliquary",
+            "Grizzly Bears",
+        ] {
+            put(&mut sc, db(), P0, card, Zone::Battlefield).expect("fixture card");
+        }
+        put_n(&mut sc, db(), P0, "Forest", Zone::Battlefield, 6).expect("fixture card");
+        let mut board = scute_coralhelm_board(db(), &[]).expect("fixture cards");
+        board.runner = finish(sc);
+        let state = board.runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P0;
+        state.set_waiting_for(WaitingFor::Priority { player: P0 });
+        let (offer, n) = offered_at(board);
+        assert_eq!(offer.active_player, P1);
+        let handed_back = |state: &GameState| {
+            assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+            assert!(state.parked_take.is_none());
+        };
+        let roundtrip = |state: &GameState| -> GameRunner {
+            let json = serde_json::to_string(state).expect("serializes");
+            GameRunner::from_state(serde_json::from_str(&json).expect("deserializes"))
+        };
+
+        let mut conceded = responded(&offer, n, ShortcutResponse::Accept);
+        assert!(conceded.state().parked_take.is_some());
+        crate::game::engine::apply(
+            conceded.state_mut(),
+            PlayerId(2),
+            GameAction::Concede {
+                player_id: PlayerId(2),
+            },
+        )
+        .expect("a concession is legal");
+        let (cards, count) = dialogue(conceded.state());
+        conceded.act(select(&cards[..count])).expect("answered");
+        handed_back(conceded.state());
+
+        let mut restored = roundtrip(responded(&offer, n, ShortcutResponse::Accept).state());
+        let (cards, count) = dialogue(restored.state());
+        restored.act(select(&cards[..count])).expect("answered");
+        handed_back(restored.state());
+
+        let mut declared = GameRunner::from_state(offer.clone());
+        declared
+            .act(GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(n),
+                template: None,
+            })
+            .expect("declared");
+        let mut restored = roundtrip(declared.state());
+        assert!(matches!(
+            restored.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ));
+        while matches!(
+            restored.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ) {
+            restored
+                .act(GameAction::RespondToShortcut {
+                    response: ShortcutResponse::Accept,
+                })
+                .expect("accepted");
+        }
+        handed_back(restored.state());
+    }
+
+    /// `n` repetitions taken from `offer` and accepted, applied in closed form where that holds and
+    /// each performed when `every`.
+    fn taken(offer: &GameState, n: u32, every: bool) -> (GameState, TakeCostRecord) {
+        let _every = every.then(PerformEveryRepetition::enter);
+        let take = responded(offer, n, ShortcutResponse::Accept);
+        let record = take_cost_records().pop().expect("the take is recorded");
+        assert_eq!((record.count, record.delivered), (n, n), "every: {every}");
+        (take.state().clone(), record)
+    }
+
+    /// CR 733.2a + CR 733.2c: a take of `n` performs at most four repetitions, applies the rest,
+    /// and ends where performing each of them does; the state it ends in.
+    fn applied_as_performed(offer: &GameState, n: u32) -> GameState {
+        let (state, record) = taken(offer, n, false);
+        let performed = record.cycles.len();
+        assert!(
+            performed <= 4 && record.applied as usize == n as usize - performed,
+            "performed {performed}, applied {}",
+            record.applied
+        );
+        let (every, record) = taken(offer, n, true);
+        assert_eq!(record.applied, 0, "each repetition is performed");
+        assert_eq!(repetition_state_diff(&state, &every), vec![]);
+        state
+    }
+
+    /// The offer frame of the row named `name`.
+    fn row_offer(name: &str) -> GameState {
+        let row = (CORPUS.iter().find(|row| row.name == name)).expect("the row is in the corpus");
+        let RowSpec::Driven { driver, .. } = &row.spec else {
+            panic!("{name} is driven");
+        };
+        offer_frame(db(), MAIN, *driver).expect("the row is offered")
+    }
+
+    fn mana(state: &GameState, color: ManaType) -> usize {
+        state.players[0].mana_pool.count_color(color)
+    }
+
+    /// A take of 12 from the row's offer, [`applied_as_performed`]; `gain` is the mana the cards
+    /// make each repetition beyond what they spend.
+    fn a_row_applies(name: &str, gain: Option<(ManaType, usize)>) {
+        let offer = row_offer(name);
+        let state = applied_as_performed(&offer, 12);
+        if let Some((color, each)) = gain {
+            assert_eq!(mana(&state, color), mana(&offer, color) + 12 * each);
+        }
+    }
+
+    #[test]
+    fn appa_airbending_aang_applies() {
+        a_row_applies(
+            "Doc Aurlock, Grizzled Genius + Aang, Swift Savior + Appa, Steadfast Guardian",
+            None,
+        );
+    }
+
+    /// Seven Islands untapped for seven {U} against Deadeye Navigator's {1}{U}.
+    #[test]
+    fn palinchron_blinked_by_deadeye_navigator_applies() {
+        a_row_applies("Palinchron + Deadeye Navigator", Some((ManaType::Blue, 5)));
+    }
+
+    /// Nine {G} for a power of nine against {G}, {3} and {1}.
+    #[test]
+    fn selvala_untapped_by_staff_of_domination_applies() {
+        a_row_applies(
+            "Selvala, Heart of the Wilds + Staff of Domination",
+            Some((ManaType::Green, 4)),
+        );
+    }
+
+    #[test]
+    fn saheeli_copying_felidar_guardian_applies() {
+        a_row_applies("Felidar Guardian + Saheeli Rai", None);
+    }
+
+    /// Two Swamps return untapped each time.
+    #[test]
+    fn worldgorger_dragon_under_animate_dead_applies() {
+        a_row_applies(
+            "Worldgorger Dragon + Animate Dead",
+            Some((ManaType::Black, 2)),
+        );
+    }
+
+    /// Two {C} against Sol Ring's {1}.
+    #[test]
+    fn sol_ring_returned_by_tidespout_tyrant_applies() {
+        a_row_applies(
+            "Tidespout Tyrant + Sol Ring + Ornithopter",
+            Some((ManaType::Colorless, 1)),
+        );
+    }
+
+    #[test]
+    fn abdel_adrian_exiling_restoration_angel_applies() {
+        a_row_applies("Abdel Adrian + Restoration Angel + Ephemerate", None);
+    }
+
+    /// Five {R} against Seething Song's {2}{R}.
+    #[test]
+    fn blazing_firesinger_blinked_by_displacer_kitten_applies() {
+        a_row_applies(
+            "Displacer Kitten + Blazing Firesinger",
+            Some((ManaType::Red, 2)),
+        );
+    }
+
+    #[test]
+    fn spawn_sacrificed_to_spawning_pit_applies() {
+        a_row_applies("Pitiless Plunderer + Spawning Pit + Doubling Season", None);
+    }
+
+    #[test]
+    fn karmic_guide_exiled_by_abdel_adrian_applies() {
+        a_row_applies(
+            "Carrion Feeder + Karmic Guide + Abdel Adrian, Gorion's Ward",
+            None,
+        );
+    }
+
+    #[test]
+    fn shrieking_drake_beside_new_soldiers_applies() {
+        a_row_applies(
+            "Shrieking Drake + Earthcraft + Torens, Fist of the Angels",
+            None,
+        );
+    }
+
+    /// CR 601.2h: a Treasure sacrificed for its mana is found by its place among the payer's
+    /// sources, so a take spends the ones P0 had before it.
+    #[test]
+    fn a_treasure_from_before_the_take_is_spent_by_its_place() {
+        let offer = row_offer("Dockside Extortionist + Temur Sabertooth");
+        let state = applied_as_performed(&offer, 12);
+        let before = on_bf(&offer, "Treasure");
+        let left = on_bf(&state, "Treasure");
+        assert!(
+            before.iter().any(|treasure| !left.contains(treasure)),
+            "{before:?} {left:?}"
+        );
+    }
+
+    /// The Sol Ring P0 taps and Tidespout Tyrant returns: the older of the two.
+    fn looped_ring(state: &GameState) -> Option<ObjectId> {
+        (state.objects.values())
+            .filter(|object| object.name == "Sol Ring")
+            .map(|object| object.id)
+            .min()
+    }
+
+    /// CR 601.2h: a Sol Ring Tidespout Tyrant returns was tapped, not sacrificed, for its mana, so
+    /// each repetition names that same Ring beside an untapped one.
+    #[test]
+    fn a_returned_source_is_the_same_card_each_time() {
+        let mut sc = scenario(db(), 30).expect("the board");
+        for card in ["Tidespout Tyrant", "Sol Ring", "Sol Ring"] {
+            put(&mut sc, db(), P0, card, Zone::Battlefield).expect("in the fixture");
+        }
+        put(&mut sc, db(), P0, "Ornithopter", Zone::Hand).expect("in the fixture");
+        let (offer, _) = offered_at(Board {
+            runner: finish(sc),
+            stop: OFFER_STOP,
+            play: |s| {
+                if !idle(s) {
+                    return None;
+                }
+                let ring = looped_ring(s)?;
+                let object = &s.objects[&ring];
+                (object.zone == Zone::Battlefield && !object.tapped)
+                    .then(|| ab_id(s, ring, is_mana))
+                    .flatten()
+                    .or_else(|| cast(s, Zone::Hand, "Ornithopter"))
+                    .or_else(|| {
+                        (object.zone == Zone::Hand && pool(s) >= 1).then(|| cast_id(s, ring))
+                    })
+            },
+            score: |s, a| {
+                names_id(a, looped_ring(s)) * 2 + names_card(s, a, "Ornithopter")
+                    - names_card(s, a, "Tidespout Tyrant") * 5
+            },
+        });
+        let state = applied_as_performed(&offer, 12);
+        let rings = |state: &GameState| {
+            (state.objects.values())
+                .filter(|object| object.name == "Sol Ring")
+                .map(|object| (object.id, object.incarnation))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let (before, after) = (rings(&offer), rings(&state));
+        assert_eq!(after.len(), 2, "both Rings are still there");
+        let ring = looped_ring(&offer).expect("the looped Ring");
+        for (id, incarnation) in before {
+            assert_eq!(after[&id] == incarnation, id != ring, "{id:?}");
+        }
+        assert_eq!(pool(&state), pool(&offer) + 12);
+    }
+
+    /// CR 608.2h: Selvala's greatest power is read again each repetition: beside Impervious
+    /// Greatwurm (16/16) Wake Thrasher ("Whenever a permanent you control becomes untapped, this
+    /// creature gets +1/+1 until end of turn.") grows by two until its own power is the greatest,
+    /// and the loop is offered to there.
+    #[test]
+    fn a_growing_power_ends_the_offer_where_it_becomes_the_greatest() {
+        let board = |creatures: &[&str]| {
+            selvala_staff_board(db(), creatures).expect("the cards are in the fixture")
+        };
+        assert_eq!(offered_at(board(&["Ancient Brontodon"])).1, 1000);
+        let (offer, count) = offered_at(board(&["Impervious Greatwurm", "Wake Thrasher"]));
+        let thrasher = on_bf(&offer, "Wake Thrasher")[0];
+        let power = offer.objects[&thrasher]
+            .power(Reader::Outside)
+            .expect("a creature");
+        assert_eq!(
+            untapped(&offer, "Selvala, Heart of the Wilds"),
+            0,
+            "reach: a repetition untaps Selvala before she makes mana"
+        );
+        assert_eq!(count as i32, (17 - power) / 2, "from a power of {power}");
+        let (state, record) = taken(&offer, count, false);
+        assert!(record.applied > 0, "{record:?}");
+        assert_eq!(
+            state.objects[&thrasher].power(Reader::Outside),
+            Some(power + 2 * count as i32)
+        );
+        let (every, _) = taken(&offer, count, true);
+        assert_eq!(repetition_state_diff(&state, &every), vec![]);
+    }
+
+    /// A loop that untaps its own mana sources, and the two ways its player can tap them.
+    struct ManaLoop {
+        board: fn(&CardDatabase) -> Option<GameRunner>,
+        /// Taps one of the untapped sources.
+        tap: Play,
+        /// The next play of the repetition itself, made while the stack is empty.
+        next: Play,
+        /// Whether an idle board with every source tapped stands at the start of a repetition.
+        begins: fn(&GameState) -> bool,
+        /// What the player taps by hand in the loop whose payments tap for themselves.
+        by_hand: Play,
+        score: Score,
+        /// The mana a repetition makes beyond what it spends, by the cards.
+        gain: &'static [(ManaType, usize)],
+    }
+
+    const NOTHING: Play = |_| None;
+
+    /// P0's mana of each type, in the order of `ManaType::ALL`.
+    fn colors(state: &GameState) -> [usize; 6] {
+        ManaType::ALL.map(|color| mana(state, color))
+    }
+
+    /// CR 106.3: what the source of each of P0's mana was when it made it.
+    fn made_by(state: &GameState) -> Vec<Option<ManaSpentSourceSnapshot>> {
+        let pool = &state.players[0].mana_pool;
+        (pool.units())
+            .map(|unit| pool.source_when_made(&unit).cloned())
+            .collect()
+    }
+
+    /// Whether P0 taps a source whenever it is untapped, or leaves it to the payments.
+    #[derive(Clone, Copy, Debug)]
+    enum Taps {
+        First,
+        ByPayment,
+    }
+
+    impl ManaLoop {
+        fn play(&self, taps: Taps, state: &GameState) -> Option<GameAction> {
+            let tapped = match taps {
+                Taps::First => holds_priority(state).then(|| (self.tap)(state)).flatten(),
+                Taps::ByPayment => (self.by_hand)(state),
+            };
+            tapped.or_else(|| idle(state).then(|| (self.next)(state)).flatten())
+        }
+
+        fn answer(&self, taps: Taps, state: &GameState) -> GameAction {
+            self.play(taps, state)
+                .unwrap_or_else(|| scored(|_| None, self.score)(state))
+        }
+
+        /// The state the loop is offered in, for exactly the mana [`Self::gain`] names.
+        fn offered(&self, taps: Taps) -> GameState {
+            let mut runner = (self.board)(db()).expect("the cards are in the fixture");
+            let reading = answer_to_offer(&mut runner, 80, |state| self.answer(taps, state));
+            let Ok(Driven::Offered {
+                certificate,
+                count: IterationCount::Fixed(1000),
+            }) = &reading
+            else {
+                panic!("reach guard: offered, tapped {taps:?}: {reading:?}");
+            };
+            for color in ManaType::ALL {
+                let named = certificate
+                    .unbounded
+                    .contains(&ResourceAxis::Mana(P0, color));
+                let gained = self.gain.iter().any(|(gained, _)| *gained == color);
+                assert_eq!(named, gained, "{color:?} is offered, tapped {taps:?}");
+            }
+            runner.state().clone()
+        }
+
+        /// What `state` holds once it is played on by hand, any offer declined, to where `n` whole
+        /// repetitions have passed and the next begins.
+        fn made(&self, taps: Taps, state: &GameState, n: usize) -> [usize; 6] {
+            let mut runner = GameRunner::from_state(state.clone());
+            if matches!(offered_or_over(state), Some(Driven::Offered { .. })) {
+                runner.act(GameAction::DeclineShortcut).expect("declined");
+            }
+            runner.state_mut().loop_detection = LoopDetectionMode::Off;
+            let mut begun = 0;
+            loop {
+                let state = runner.state();
+                let begins = idle(state) && (self.tap)(state).is_none() && (self.begins)(state);
+                if begins && begun == n {
+                    return colors(state);
+                }
+                begun += usize::from(begins);
+                let action = self.answer(taps, state);
+                runner.act(action).expect("played");
+            }
+        }
+
+        /// CR 733.2a + CR 733.2c: `offer`, taken `n` times, leaves `n` times what a repetition
+        /// makes beside the mana it was offered with. Returns the states left.
+        fn adds_up(&self, offer: &GameState) -> [(usize, GameState); 4] {
+            [1, 2, 3, 12].map(|n| {
+                let mut due = colors(offer);
+                for (color, each) in self.gain {
+                    due[ManaType::ALL
+                        .iter()
+                        .position(|of| of == color)
+                        .expect("a type")] += n * each;
+                }
+                let take = responded(offer, n as u32, ShortcutResponse::Accept);
+                assert_eq!(colors(take.state()), due, "{:?} taken {n}", ManaType::ALL);
+                (n, take.state().clone())
+            })
+        }
+
+        /// The loop adds up whether P0 taps each source whenever it is untapped or leaves that to
+        /// the payments, and a short take leaves what the same count played by hand leaves. Returns
+        /// both offers.
+        fn leaves_what_it_makes_by_hand(&self) -> [GameState; 2] {
+            [Taps::First, Taps::ByPayment].map(|taps| {
+                let offer = self.offered(taps);
+                for (n, take) in self.adds_up(&offer).into_iter().take(3) {
+                    let by_hand = self.made(Taps::First, &offer, n);
+                    let played_on = self.made(Taps::First, &take, 0);
+                    assert_eq!(played_on, by_hand, "{n} by hand, {taps:?}");
+                }
+                offer
+            })
+        }
+
+        /// The loop adds up when its payments are made as its player showed them.
+        fn leaves_what_its_shown_payments_make(&self) {
+            self.adds_up(&self.offered(Taps::ByPayment));
+        }
+    }
+
+    /// The untap for {3} and its copy for {2} against two taps for {C}{C}{C}; the first copy is
+    /// paid for with {U}{U}. A take of a thousand from three {C} leaves 1,003.
+    #[test]
+    fn basalt_monolith_with_rings_of_brighthearth_leaves_what_it_makes_by_hand() {
+        let [offer, _] = ManaLoop {
+            board: |db| {
+                let mut sc = scenario(db, 30)?;
+                put(&mut sc, db, P0, "Basalt Monolith", Zone::Battlefield)?;
+                put(&mut sc, db, P0, "Rings of Brighthearth", Zone::Battlefield)?;
+                put_n(&mut sc, db, P0, "Island", Zone::Battlefield, 2)?;
+                Some(finish(sc))
+            },
+            tap: |s| tap_for_mana(s, "Island").or_else(|| tap_for_mana(s, "Basalt Monolith")),
+            next: |s| ab(s, "Basalt Monolith", nonmana),
+            begins: |_| true,
+            by_hand: |s| {
+                (holds_priority(s) && s.stack.len() == 1)
+                    .then(|| tap_for_mana(s, "Basalt Monolith"))
+                    .flatten()
+            },
+            score: |s, a| accepts(a) + names_card(s, a, "Basalt Monolith"),
+            gain: &[(ManaType::Colorless, 1)],
+        }
+        .leaves_what_it_makes_by_hand();
+        assert_eq!(colors(&offer), [0, 0, 0, 0, 0, 3]);
+        let take = responded(&offer, 1000, ShortcutResponse::Accept);
+        assert_eq!(colors(take.state()), [0, 0, 0, 0, 0, 1003]);
+    }
+
+    /// The untap for {4} less {2} against a tap for {C}{C}{C}.
+    #[test]
+    fn grim_monolith_with_power_artifact_leaves_what_it_makes_by_hand() {
+        ManaLoop {
+            board: |db| {
+                let mut sc = scenario(db, 30)?;
+                let grim = put(&mut sc, db, P0, "Grim Monolith", Zone::Battlefield)?;
+                let mut runner = finish(sc);
+                install(&mut runner, db, "Power Artifact", Some(grim))?;
+                Some(runner)
+            },
+            tap: |s| tap_for_mana(s, "Grim Monolith"),
+            next: |s| ab(s, "Grim Monolith", nonmana),
+            begins: |_| true,
+            by_hand: |_| None,
+            score: |s, a| names_card(s, a, "Grim Monolith"),
+            gain: &[(ManaType::Colorless, 1)],
+        }
+        .leaves_what_it_makes_by_hand();
+    }
+
+    /// `cards` and Isochron Scepter on the battlefield, Dramatic Reversal under it ("Untap all
+    /// nonland permanents you control.", cast as a copy for {2}), and the two lands that paid for
+    /// the Scepter tapped.
+    fn scepter(db: &CardDatabase, cards: &[&str]) -> Option<GameRunner> {
+        let mut sc = scenario(db, 30)?;
+        put(&mut sc, db, P0, "Isochron Scepter", Zone::Hand)?;
+        put(&mut sc, db, P0, "Dramatic Reversal", Zone::Hand)?;
+        put_n(&mut sc, db, P0, "Wastes", Zone::Battlefield, 2)?;
+        for card in cards {
+            put(&mut sc, db, P0, card, Zone::Battlefield)?;
+        }
+        let mut runner = finish(sc);
+        while let Some(land) = tap_for_mana(runner.state(), "Wastes") {
+            runner.act(land).ok()?;
+        }
+        let cast = cast(runner.state(), Zone::Hand, "Isochron Scepter")?;
+        runner.act(cast).ok()?;
+        while !(idle(runner.state()) && on_bf(runner.state(), "Isochron Scepter").len() == 1) {
+            let action = scored(NOTHING, reversal)(runner.state());
+            runner.act(action).ok()?;
+        }
+        Some(runner)
+    }
+
+    fn reversal(state: &GameState, action: &GameAction) -> i32 {
+        accepts(action) + names_card(state, action, "Dramatic Reversal")
+    }
+
+    fn use_scepter(state: &GameState) -> Option<GameAction> {
+        (untapped(state, "Isochron Scepter") > 0)
+            .then(|| ab(state, "Isochron Scepter", nonmana))
+            .flatten()
+    }
+
+    /// P0 taps one of `cards` with the Scepter's ability on the stack.
+    fn in_response(state: &GameState, cards: &[&str]) -> Option<GameAction> {
+        (holds_priority(state) && !state.stack.is_empty() && use_scepter(state).is_none())
+            .then(|| cards.iter().find_map(|card| tap_for_mana(state, card)))
+            .flatten()
+    }
+
+    /// The Scepter's loop over `board`, paid by tapping, every mana of a chosen color {U}.
+    fn scepter_loop(
+        board: fn(&CardDatabase) -> Option<GameRunner>,
+        by_hand: Play,
+        gain: &'static [(ManaType, usize)],
+    ) -> ManaLoop {
+        ManaLoop {
+            board,
+            tap: NOTHING,
+            next: use_scepter,
+            begins: |_| true,
+            by_hand,
+            score: |s, a| reversal(s, a) + chooses_color(a, ManaType::Blue),
+            gain,
+        }
+    }
+
+    /// Isochron Scepter's {2} for Dramatic Reversal against a tap for {C}{C}{C}.
+    #[test]
+    fn basalt_monolith_with_isochron_scepter_leaves_what_it_makes_by_hand() {
+        ManaLoop {
+            board: |db| scepter(db, &["Basalt Monolith"]),
+            tap: |s| tap_for_mana(s, "Basalt Monolith"),
+            next: use_scepter,
+            begins: |_| true,
+            by_hand: |_| None,
+            score: reversal,
+            gain: &[(ManaType::Colorless, 1)],
+        }
+        .leaves_what_it_makes_by_hand();
+    }
+
+    /// Marwyn's tap for {G} equal to her power of 7 against the untap for {3}: of the Sword's "As
+    /// long as equipped creature is tapped, tapped creatures you control get +2/+0." the engine asks
+    /// whether the Sword is tapped. While she is tapped she lacks its +0/+2, which an applied
+    /// repetition remembers of her as a performed one does (CR 106.3).
+    #[test]
+    fn marwyn_with_sword_of_the_paruns_leaves_what_it_makes_by_hand() {
+        let [offer, _] = ManaLoop {
+            board: |db| {
+                let mut sc = scenario(db, 30)?;
+                let marwyn = put(&mut sc, db, P0, "Marwyn, the Nurturer", Zone::Battlefield)?;
+                let mut runner = finish(sc);
+                set_plus_counters(&mut runner, marwyn, 6)?;
+                install(&mut runner, db, "Sword of the Paruns", Some(marwyn))?;
+                Some(runner)
+            },
+            tap: |s| tap_for_mana(s, "Marwyn, the Nurturer"),
+            next: |s| ab(s, "Sword of the Paruns", has("{3}")),
+            begins: |_| true,
+            by_hand: |_| None,
+            score: |s, a| {
+                names_card(s, a, "Marwyn, the Nurturer")
+                    + accepts(a)
+                    + match a {
+                        GameAction::ChooseBranch { index } => *index as i32,
+                        _ => 0,
+                    }
+            },
+            gain: &[(ManaType::Green, 4)],
+        }
+        .leaves_what_it_makes_by_hand();
+        let [applied, performed] = [false, true].map(|every| taken(&offer, 12, every));
+        assert!(applied.1.applied > 0, "{:?}", applied.1);
+        assert_eq!(made_by(&applied.0), made_by(&performed.0));
+    }
+
+    /// CR 400.7: Tidespout Tyrant returns each Monolith as the other is cast, for {3} and {2}
+    /// against two taps for {C}{C}{C}, so each is a new object every time.
+    #[test]
+    fn two_monoliths_returned_by_tidespout_tyrant_leave_what_they_make_by_hand() {
+        ManaLoop {
+            board: |db| {
+                let mut sc = scenario(db, 30)?;
+                put(&mut sc, db, P0, "Tidespout Tyrant", Zone::Battlefield)?;
+                put(&mut sc, db, P0, "Grim Monolith", Zone::Battlefield)?;
+                put(&mut sc, db, P0, "Basalt Monolith", Zone::Hand)?;
+                Some(finish(sc))
+            },
+            tap: |s| {
+                (idle(s))
+                    .then(|| {
+                        tap_for_mana(s, "Grim Monolith")
+                            .or_else(|| tap_for_mana(s, "Basalt Monolith"))
+                    })
+                    .flatten()
+            },
+            next: |s| {
+                cast(s, Zone::Hand, "Basalt Monolith")
+                    .or_else(|| cast(s, Zone::Hand, "Grim Monolith"))
+            },
+            begins: |s| in_zone(s, Zone::Hand, "Basalt Monolith").is_some(),
+            by_hand: |_| None,
+            score: |s, a| {
+                names_card(s, a, "Basalt Monolith") + names_card(s, a, "Grim Monolith")
+                    - names_card(s, a, "Tidespout Tyrant") * 5
+            },
+            gain: &[(ManaType::Colorless, 1)],
+        }
+        .leaves_what_it_makes_by_hand();
+    }
+
+    fn printed_monolith(state: &GameState) -> Option<ObjectId> {
+        (on_bf(state, "Basalt Monolith").into_iter()).find(|id| !state.objects[id].is_token)
+    }
+
+    /// CR 400.7: Tidespout Tyrant returns Basalt Monolith as Ornithopter is cast and Ornithopter as
+    /// the Monolith is; Mirrorworks ("Whenever another nontoken artifact you control enters, you
+    /// may pay {2}. If you do, create a token that's a copy of that artifact.") copies the
+    /// Monolith: {3} and {2} against a tap of the Monolith and one of a token never tapped before.
+    #[test]
+    fn basalt_monolith_copied_by_mirrorworks_leaves_what_it_makes_by_hand() {
+        ManaLoop {
+            board: |db| {
+                let mut sc = scenario(db, 30)?;
+                for card in ["Tidespout Tyrant", "Mirrorworks", "Basalt Monolith"] {
+                    put(&mut sc, db, P0, card, Zone::Battlefield)?;
+                }
+                put(&mut sc, db, P0, "Ornithopter", Zone::Hand)?;
+                Some(finish(sc))
+            },
+            tap: |s| tap_for_mana(s, "Basalt Monolith"),
+            next: |s| {
+                cast(s, Zone::Hand, "Basalt Monolith")
+                    .or_else(|| cast(s, Zone::Hand, "Ornithopter"))
+            },
+            begins: |s| printed_monolith(s).is_some(),
+            by_hand: |s| {
+                (idle(s) && on_bf(s, "Basalt Monolith").len() == 1)
+                    .then(|| tap_for_mana(s, "Basalt Monolith"))
+                    .flatten()
+            },
+            score: |s, a| {
+                let monolith = printed_monolith(s);
+                let copies = if monolith.is_some() { 1 } else { -1 };
+                accepts(a) * copies + names_id(a, monolith) + names_card(s, a, "Ornithopter")
+                    - names_card(s, a, "Tidespout Tyrant") * 5
+                    - names_card(s, a, "Mirrorworks") * 5
+            },
+            gain: &[(ManaType::Colorless, 1)],
+        }
+        .leaves_what_it_makes_by_hand();
+    }
+
+    const ANY_COLOR: [&str; 3] = ["Chromatic Lantern", "Coalition Relic", "Mox Opal"];
+
+    /// Mox Jet and Mox Ruby pay, and Chromatic Lantern is tapped in response for {U}.
+    #[test]
+    fn a_loop_whose_payments_keep_one_color_apart_is_offered_it() {
+        scepter_loop(
+            |db| scepter(db, &["Mox Jet", "Mox Ruby", "Chromatic Lantern"]),
+            |s| in_response(s, &["Chromatic Lantern"]),
+            &[(ManaType::Blue, 1)],
+        )
+        .leaves_what_its_shown_payments_make();
+    }
+
+    /// Sol Ring's {C}{C} pays and the {U} of Chromatic Lantern stays; `save` rewrites the offer
+    /// as a saved game holds it.
+    fn ring_and_lantern(save: impl Fn(&mut serde_json::Value)) {
+        let ring = scepter_loop(
+            |db| scepter(db, &["Sol Ring", "Chromatic Lantern"]),
+            |s| in_response(s, &["Chromatic Lantern"]),
+            &[(ManaType::Blue, 1)],
+        );
+        let offer = ring.offered(Taps::ByPayment);
+        let mut saved = serde_json::to_value(&offer).expect("saved");
+        save(&mut saved);
+        ring.adds_up(&serde_json::from_value(saved).expect("loaded"));
+    }
+
+    #[test]
+    fn a_ring_pays_and_the_lantern_beside_it_keeps_its_color() {
+        ring_and_lantern(|_| {});
+    }
+
+    /// How many `payments` fields `saved` held, each taken out.
+    fn without_payments(saved: &mut serde_json::Value) -> usize {
+        match saved {
+            serde_json::Value::Object(fields) => {
+                usize::from(fields.remove("payments").is_some())
+                    + fields.values_mut().map(without_payments).sum::<usize>()
+            }
+            serde_json::Value::Array(items) => items.iter_mut().map(without_payments).sum(),
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn an_offer_saved_without_its_payments_is_taken() {
+        ring_and_lantern(|saved| {
+            assert!(
+                without_payments(saved) > 0,
+                "reach guard: the offer held them"
+            );
+        });
+    }
+
+    /// Of {C}{C}, {U}, {U} and {U}, the Ring pays {2} and the rest is tapped in response.
+    #[test]
+    fn four_rocks_leave_every_color_their_payment_did_not_need() {
+        scepter_loop(
+            |db| {
+                scepter(
+                    db,
+                    &[
+                        "Sol Ring",
+                        "Chromatic Lantern",
+                        "Coalition Relic",
+                        "Mox Opal",
+                    ],
+                )
+            },
+            |s| in_response(s, &ANY_COLOR),
+            &[(ManaType::Blue, 3)],
+        )
+        .leaves_what_its_shown_payments_make();
+    }
+
+    /// CR 601.2g: the Lantern and the Relic tapped for {R}{R} as the cost is paid by hand, and what
+    /// else `board` holds tapped in response.
+    fn red_by_hand(
+        board: fn(&CardDatabase) -> Option<GameRunner>,
+        gain: &'static [(ManaType, usize)],
+    ) -> ManaLoop {
+        let by_hand = |s: &GameState| {
+            if !matches!(s.waiting_for, WaitingFor::ManaPayment { .. }) {
+                return in_response(s, &["Sol Ring", "Mox Opal"]);
+            }
+            (mana(s, ManaType::Red) < 2)
+                .then(|| {
+                    ["Chromatic Lantern", "Coalition Relic"]
+                        .iter()
+                        .find_map(|rock| tap_for_mana(s, rock))
+                })
+                .flatten()
+                .or(Some(GameAction::PassPriority))
+        };
+        let mut red = scepter_loop(board, by_hand, gain);
+        red.next = |s| {
+            let GameAction::ActivateAbility {
+                source_id,
+                ability_index,
+                ..
+            } = use_scepter(s)?
+            else {
                 return None;
-            }
-            if !s.stack.is_empty() {
-                return (untapped(s, "Shrieking Drake") > 0
-                    && on_bf(s, "Island").iter().any(|id| s.objects[id].tapped))
-                .then(|| ab(s, "Earthcraft", nonmana))
-                .flatten();
-            }
-            in_zone(s, Zone::Hand, "Shrieking Drake")?;
-            if pool(s) >= 1 {
-                return cast(s, Zone::Hand, "Shrieking Drake");
-            }
-            tap_for_mana(s, "Island")
-        },
-        score,
-    )
+            };
+            Some(GameAction::ActivateAbility {
+                source_id,
+                ability_index,
+                payment_mode: CastPaymentMode::Manual,
+            })
+        };
+        red.score = |s, a| {
+            let paid = !s.stack.is_empty() && untapped(s, "Isochron Scepter") == 0;
+            let color = if paid { ManaType::Blue } else { ManaType::Red };
+            reversal(s, a) + chooses_color(a, color)
+        };
+        red
+    }
+
+    #[test]
+    fn a_payment_made_by_hand_is_repeated_as_it_was_made() {
+        red_by_hand(
+            |db| scepter(db, &["Sol Ring", "Chromatic Lantern", "Coalition Relic"]),
+            &[(ManaType::Colorless, 2)],
+        )
+        .leaves_what_its_shown_payments_make();
+    }
+
+    #[test]
+    fn a_rock_that_did_not_pay_keeps_its_color_from_the_take() {
+        red_by_hand(|db| scepter(db, &ANY_COLOR), &[(ManaType::Blue, 1)])
+            .leaves_what_its_shown_payments_make();
+    }
+
+    /// CR 605.3a: Dimir Signet ("{1}, {T}: Add {U}{B}.") has its {1} paid by Sol Ring, whose other
+    /// {C} and the {U} pay {2}.
+    #[test]
+    fn a_mana_abilitys_own_cost_is_paid_as_it_was_shown() {
+        scepter_loop(
+            |db| scepter(db, &["Sol Ring", "Dimir Signet"]),
+            |s| idle(s).then(|| tap_for_mana(s, "Dimir Signet")).flatten(),
+            &[(ManaType::Black, 1)],
+        )
+        .leaves_what_its_shown_payments_make();
+    }
+
+    /// CR 702.51a + CR 702.27a: Birgi and four Bears convoke Sprout Swarm ("Create a 1/1 green
+    /// Saproling creature token.") with its buyback, {1}{G} and {3}. Intruder Alarm untaps them,
+    /// and Birgi adds {R}, which a payment from the pool would spend.
+    #[test]
+    fn a_convoked_spell_leaves_the_mana_it_was_shown_leaving() {
+        ManaLoop {
+            board: |db| {
+                let mut sc = scenario(db, 30)?;
+                put(&mut sc, db, P0, "Intruder Alarm", Zone::Battlefield)?;
+                put(
+                    &mut sc,
+                    db,
+                    P0,
+                    "Birgi, God of Storytelling",
+                    Zone::Battlefield,
+                )?;
+                put_n(&mut sc, db, P0, "Grizzly Bears", Zone::Battlefield, 4)?;
+                put(&mut sc, db, P0, "Sprout Swarm", Zone::Hand)?;
+                Some(finish(sc))
+            },
+            tap: NOTHING,
+            next: |s| cast(s, Zone::Hand, "Sprout Swarm"),
+            begins: |_| true,
+            by_hand: |s| {
+                if !matches!(s.waiting_for, WaitingFor::ManaPayment { .. }) {
+                    return None;
+                }
+                let pays = (s.players[0].mana_pool.units())
+                    .filter(|unit| unit.is_convoke_payment())
+                    .count();
+                let creature = (s.battlefield.iter().copied())
+                    .filter(|id| {
+                        let object = &s.objects[id];
+                        !object.tapped
+                            && object.is_convoke_eligible(P0)
+                            && (pays > 0 || object.name == "Grizzly Bears")
+                    })
+                    .min();
+                Some(match creature {
+                    Some(object_id) if pays < 5 => GameAction::TapForConvoke {
+                        object_id,
+                        mana_type: if pays == 0 {
+                            ManaType::Green
+                        } else {
+                            ManaType::Colorless
+                        },
+                    },
+                    _ => GameAction::PassPriority,
+                })
+            },
+            score: |_, a| {
+                accepts(a) + i32::from(matches!(a, GameAction::DecideOptionalCost { index: 0 }))
+            },
+            gain: &[(ManaType::Red, 1)],
+        }
+        .leaves_what_its_shown_payments_make();
+    }
+
+    /// CR 118.12: Gravecrawler is sacrificed to Phyrexian Altar for {U} and cast again, with two
+    /// Pitiless Plunderers' Treasures; Vigil for the Lost ("Whenever a creature you control dies,
+    /// you may pay {X}. If you do, you gain X life.") is paid {1} each time, in no object's name.
+    #[test]
+    fn an_amount_paid_by_choice_is_paid_as_it_was_shown() {
+        let vigil = ManaLoop {
+            board: |db| {
+                let mut sc = scenario(db, 30)?;
+                put_n(&mut sc, db, P0, "Pitiless Plunderer", Zone::Battlefield, 2)?;
+                for card in [
+                    "Phyrexian Altar",
+                    "Vigil for the Lost",
+                    "Diregraf Ghoul",
+                    "Gravecrawler",
+                ] {
+                    put(&mut sc, db, P0, card, Zone::Battlefield)?;
+                }
+                Some(finish(sc))
+            },
+            tap: NOTHING,
+            next: |s| match on_bf(s, "Gravecrawler").is_empty() {
+                true => cast(s, Zone::Graveyard, "Gravecrawler"),
+                false => ab(s, "Phyrexian Altar", is_mana),
+            },
+            begins: |s| !on_bf(s, "Gravecrawler").is_empty(),
+            by_hand: |s| {
+                (idle(s) && on_bf(s, "Gravecrawler").is_empty() && on_bf(s, "Treasure").len() >= 2)
+                    .then(|| ab(s, "Treasure", is_mana))
+                    .flatten()
+            },
+            score: |s, a| {
+                let sacrifice = matches!(s.waiting_for, WaitingFor::PayCost { .. });
+                accepts(a)
+                    + chooses_color(a, ManaType::Blue)
+                    + i32::from(sacrifice) * names_card(s, a, "Gravecrawler")
+                    + i32::from(matches!(a, GameAction::SubmitPayAmount { amount: 1 }))
+            },
+            gain: &[(ManaType::Blue, 1)],
+        };
+        let offer = vigil.offered(Taps::ByPayment);
+        let saved = serde_json::to_string(&offer).expect("saved");
+        assert!(
+            saved.contains(r#""place":{"source":null,"payer":0"#),
+            "the offer holds the payment of {{X}}"
+        );
+        vigil.adds_up(&offer);
+    }
+
+    /// Kinnan, Bonder Prodigy adds a fourth {C} to the Monolith's three. The first payment of {3}
+    /// taps a Wastes, which nothing untaps, so a take pays as the same plays by hand do.
+    #[test]
+    fn a_take_whose_payment_cannot_be_made_again_pays_as_play_by_hand_does() {
+        let kinnan = ManaLoop {
+            board: |db| {
+                let mut sc = scenario(db, 30)?;
+                put(&mut sc, db, P0, "Kinnan, Bonder Prodigy", Zone::Battlefield)?;
+                put(&mut sc, db, P0, "Basalt Monolith", Zone::Battlefield)?;
+                put_n(&mut sc, db, P0, "Wastes", Zone::Battlefield, 2)?;
+                Some(finish(sc))
+            },
+            tap: NOTHING,
+            next: |s| ab(s, "Basalt Monolith", nonmana),
+            begins: |_| true,
+            by_hand: NOTHING,
+            score: |s, a| {
+                names_card(s, a, "Basalt Monolith") + chooses_color(a, ManaType::Colorless)
+            },
+            gain: &[(ManaType::Colorless, 1)],
+        };
+        let offer = kinnan.offered(Taps::ByPayment);
+        for n in [1, 2, 3, 9, 30] {
+            let take = responded(&offer, n as u32, ShortcutResponse::Accept);
+            let by_hand = kinnan.made(Taps::ByPayment, &offer, n);
+            assert_eq!(colors(take.state()), by_hand, "{n} by hand");
+        }
+    }
+
+    /// A stated limit: the Lantern and the Relic are tapped for {R}{R} before the Scepter is used
+    /// and the Ring in response, and the offered period begins after the first of those taps. A
+    /// repetition is then shown one {R} too few, and gains {R} where the same plays by hand gain
+    /// {C}{C}.
+    #[test]
+    fn limit_a_source_tapped_before_the_offered_period_is_not_tapped_by_its_take() {
+        let mut ring = scepter_loop(
+            |db| scepter(db, &["Sol Ring", "Chromatic Lantern", "Coalition Relic"]),
+            |s| {
+                (idle(s) && use_scepter(s).is_some())
+                    .then(|| {
+                        ["Chromatic Lantern", "Coalition Relic"]
+                            .iter()
+                            .find_map(|rock| tap_for_mana(s, rock))
+                    })
+                    .flatten()
+                    .or_else(|| in_response(s, &["Sol Ring"]))
+            },
+            &[(ManaType::Red, 1)],
+        );
+        ring.score = |s, a| reversal(s, a) + chooses_color(a, ManaType::Red);
+        ring.leaves_what_its_shown_payments_make();
+    }
 }

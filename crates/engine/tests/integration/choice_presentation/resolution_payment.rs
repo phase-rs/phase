@@ -198,7 +198,7 @@ fn compare_replay(r: &GameRunner, saved: &GameRunner, start: usize) {
         };
         for entry in &mut entries {
             match &mut entry.kind {
-                EntryKind::Answer { asked_by, .. } | EntryKind::Remembered { asked_by } => {
+                EntryKind::Answer { asked_by, .. } | EntryKind::Remembered { asked_by, .. } => {
                     asked_by.iter_mut().for_each(&mut normalize);
                 }
                 EntryKind::Play { node, .. } | EntryKind::Resolution { node } => normalize(node),

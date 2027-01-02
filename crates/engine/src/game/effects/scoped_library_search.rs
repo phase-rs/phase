@@ -650,7 +650,9 @@ fn prepare_scoped_group(
                 .map(|(_, _, identity)| identity.object_id)
                 .collect::<Vec<_>>();
             state.remember_card_identities(search.learned_audience().iter().copied(), &looked_at);
-            state.active_library_searches.insert(search);
+            // CR 701.23i: the simultaneous protocol keeps no record, even when only one player searches.
+            state
+                .install_library_search(search, crate::types::game_state::SearchMemoryWrite::Clear);
         }
         if let Some(event) = prepared.hidden_event {
             events.push(event);

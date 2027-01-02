@@ -223,6 +223,16 @@ impl Drive {
         self.runner.state()
     }
 
+    /// A second drive standing on this one's board, for declarations and responses only.
+    fn beside(&self) -> Drive {
+        Drive {
+            runner: GameRunner::from_state(self.state().clone()),
+            minting: self.minting,
+            order: self.order,
+            policy: Box::new(|_| None),
+        }
+    }
+
     fn next_action(&mut self) -> GameAction {
         let state = self.runner.state();
         if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
@@ -1088,6 +1098,7 @@ fn public_recorded_period_replay_holds_life_at_the_cap() {
         ),
         "reach guard: the offer is a nonempty recorded period owned by P0"
     );
+    let hostiles = [control.beside(), control.beside()];
     let recorded = recorded_declaration(&control_offer, |_| false);
     // Soul's Attendant: each "may" the period recorded as taken gains 1 life per repetition.
     let takes = u32::try_from(
@@ -1127,9 +1138,7 @@ fn public_recorded_period_replay_holds_life_at_the_cap() {
             state.players[0].life_gained_this_turn = u32::MAX - takes;
         }),
     ];
-    for (row, seed) in rows {
-        let (mut hostile, _) = offered(Board::BAttendant)
-            .expect("the real Board B fixture must produce its recorded-period offer");
+    for ((row, seed), mut hostile) in rows.into_iter().zip(hostiles) {
         assert!(
             matches!(
                 &hostile.state().waiting_for,
@@ -1211,6 +1220,8 @@ fn public_recorded_period_replay_rejects_later_energy_overflow_atomically() {
     let (mut control, _) = offered(Board::BEnergyAttendant)
         .expect("the real Board B fixture must produce its recorded-period offer");
     let control_offer = control.state().clone();
+    let [mut exact, mut hostile_response, mut hostile_declaration, mut fits] =
+        std::array::from_fn(|_| control.beside());
     assert!(
         matches!(
             &control_offer.waiting_for,
@@ -1246,8 +1257,6 @@ fn public_recorded_period_replay_rejects_later_energy_overflow_atomically() {
         "the representable Replay committed each recorded attendant energy gain once in each cycle"
     );
 
-    let (mut exact, _) = offered(Board::BEnergyAttendant)
-        .expect("the real Board B fixture must produce its recorded-period offer");
     exact.runner.state_mut().players[0].energy = u32::MAX - takes * COUNT;
     let exact_recorded = recorded_declaration(exact.state(), |_| false);
     let before_exact = take_cost_snapshot();
@@ -1291,8 +1300,6 @@ fn public_recorded_period_replay_rejects_later_energy_overflow_atomically() {
         "a Replay whose last cycle lands exactly on the limit commits every gain"
     );
 
-    let (mut hostile_response, _) = offered(Board::BEnergyAttendant)
-        .expect("the real Board B fixture must produce its recorded-period offer");
     let hostile_response_recorded = recorded_declaration(hostile_response.state(), |_| false);
     hostile_response
         .runner
@@ -1346,8 +1353,6 @@ fn public_recorded_period_replay_rejects_later_energy_overflow_atomically() {
         "the later-cycle energy overflow must reject after an earlier cycle fit"
     );
 
-    let (mut hostile_declaration, _) = offered(Board::BEnergyAttendant)
-        .expect("the real Board B fixture must produce its recorded-period offer");
     hostile_declaration.runner.state_mut().players[0].energy = u32::MAX - takes;
     let hostile_declaration_recorded = recorded_declaration(hostile_declaration.state(), |_| false);
     let entry = hostile_declaration.state().clone();
@@ -1374,8 +1379,6 @@ fn public_recorded_period_replay_rejects_later_energy_overflow_atomically() {
     );
 
     // The count the energy reserve can take is still taken, and lands exactly on the limit.
-    let (mut fits, _) = offered(Board::BEnergyAttendant)
-        .expect("the real Board B fixture must produce its recorded-period offer");
     fits.runner.state_mut().players[0].energy = u32::MAX - takes;
     let fits_recorded = recorded_declaration(fits.state(), |_| false);
     fits.take_declared(IterationCount::Fixed(1), Some(fits_recorded));
@@ -2052,7 +2055,7 @@ fn altar_and_marvel_resolve_first(state: &GameState) -> Option<GameAction> {
 #[test]
 fn a_concession_that_lifts_a_counter_prohibition_withdraws_the_offer() {
     use engine::game::scenario::P1;
-    let offer = || -> Option<Drive> {
+    let offered = || -> Option<Drive> {
         let built = crate::abdel_adrian_animate_dead_altar_board::build_beside(&[
             (P0, "Aetherworks Marvel"),
             (P1, "Solemnity"),
@@ -2072,15 +2075,15 @@ fn a_concession_that_lifts_a_counter_prohibition_withdraws_the_offer() {
         assert!(!saved_order_owners(drive.state()).is_empty());
         Some(drive)
     };
-    for (concede, count, taken) in [
-        (true, 10, false),
-        (true, 6, false),
-        (true, 5, true),
-        (false, 10, true),
+    let Some(offer) = offered() else {
+        return;
+    };
+    for ((concede, count, taken), mut drive) in [
+        ((true, 10, false), offer.beside()),
+        ((true, 6, false), offer.beside()),
+        ((false, 10, true), offer.beside()),
+        ((true, 5, true), offer),
     ] {
-        let Some(mut drive) = offer() else {
-            return;
-        };
         let leg = format!("concede={concede} count={count}");
         let state = drive.runner.state_mut();
         if concede {

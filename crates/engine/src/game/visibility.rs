@@ -1509,6 +1509,11 @@ pub(crate) fn unseated_identity(state: &GameState, id: ObjectId) -> Option<Ident
 /// offered read [`shared_hidden_view`] over every seat, which keeps a card only every seat may look
 /// at, outside a hand, so a library card one player may look at is blank, and keeps every hand;
 /// the engine rules nothing on a reading that shows a card it blanked (CR 104.4b, CR 401.2).
+///
+/// One exception: a view keeps each viewer's record of their last search of their own library
+/// while it is current, so a replayed search of that library reads the cards the record shows,
+/// less those departed since, inside its window ([`open_search_window`]); every frame outside a
+/// window stays blank. The offer's count, where a take stops and a Shorten's verdict rest on it.
 pub(crate) fn proposer_hidden_view(state: &GameState, proposer: PlayerId) -> GameState {
     proposer_hidden_view_as_of(state, state, proposer)
 }
@@ -1586,6 +1591,13 @@ fn hidden_view(
         .flat_map(|map| map.keys().copied())
         .collect();
     let mut view = state.clone();
+    // CR 701.23a: a library's contents are known to its searcher alone.
+    view.library_search_memory = match known {
+        KnownTo::AnyViewer => Some(Box::new(
+            crate::types::game_state::LibrarySearchMemory::view_of(state, viewers),
+        )),
+        KnownTo::EveryViewer => None,
+    };
     let mut blanked = BTreeSet::new();
     let buried_cards_hidden = state.card_identity_rules == CardIdentityRules::Kept;
     for obj_id in ids {
@@ -2373,6 +2385,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // The replacement-resume cursor is server authority and can retain private
     // object IDs and last-known snapshots from a cost payment.
     filtered.pending_cost_move_resume = None;
+    // A parked take carries the offer's confirmed period; its prompt is the viewer's surface.
+    filtered.parked_take = None;
     // The EFFECT layer's twin of the cursor above, redacted for the same
     // reason: `PendingDiscardBatch` retains the object IDs of cards still in a
     // hand (a hidden zone, CR 400.2), the instruction's pre-pause event span,
@@ -7759,6 +7773,54 @@ fn redact_zone_change_record(record: &mut crate::types::game_state::ZoneChangeRe
     record.block_pairs.clear();
     record.co_departed.clear();
     record.co_entered.clear();
+}
+
+/// CR 701.23a + CR 401.2: in a view, opens `viewer`'s search of their own library on the cards
+/// their current record shows them, restoring the objects the view blanked.
+pub(crate) fn open_search_window(state: &mut GameState, viewer: PlayerId) {
+    if crate::types::game_state::LibrarySearchMemory::current(state, viewer).is_none() {
+        return;
+    }
+    let Some(originals) =
+        (state.library_search_memory.as_deref()).and_then(|memory| memory.originals.as_ref())
+    else {
+        return;
+    };
+    let restored: Vec<_> = (state.library_of(viewer).iter())
+        .filter_map(|id| originals.get(id).cloned())
+        .collect();
+    for mut object in restored {
+        if let Some(seen) = state.objects.get(&object.id) {
+            object.incarnation = seen.incarnation;
+        }
+        state.objects.insert(object.id, object);
+    }
+    if let Some(memory) = state.library_search_memory.as_deref_mut() {
+        memory.open = Some(viewer);
+    }
+}
+
+/// CR 701.24a + CR 401.2: closes `player`'s search window, blanking again the cards it restored
+/// that are still in the library.
+pub(crate) fn close_search_window(state: &mut GameState, player: PlayerId) {
+    let Some(memory) = state.library_search_memory.as_deref() else {
+        return;
+    };
+    if memory.open != Some(player) {
+        return;
+    }
+    let restored: Vec<ObjectId> = (state.library_of(player).iter())
+        .filter(|id| {
+            (memory.originals.as_ref()).is_some_and(|originals| originals.contains_key(id))
+        })
+        .copied()
+        .collect();
+    if let Some(memory) = state.library_search_memory.as_deref_mut() {
+        memory.open = None;
+    }
+    for id in restored {
+        hide_card(state, id);
+    }
 }
 
 fn hide_card(state: &mut GameState, obj_id: ObjectId) {

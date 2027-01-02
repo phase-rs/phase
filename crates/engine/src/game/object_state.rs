@@ -1,7 +1,7 @@
 //! Final authority for exact in-place object edits.
 
-use crate::game::game_object::GameObject;
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::game_object::{GameObject, PreparedState};
 use crate::game::object_reads::Reader;
 use crate::types::game_state::GameState;
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
@@ -131,6 +131,10 @@ pub fn apply_resolved_object_edit(
                 ResolvedObjectStatus::DealtDeathtouchDamage => {
                     validated_mut(state, object_id).dealt_deathtouch_damage = new;
                 }
+                // CR 723.3a: prepared is a designation, no characteristic a layer reads.
+                ResolvedObjectStatus::Prepared => {
+                    validated_mut(state, object_id).prepared = new.then_some(PreparedState);
+                }
             }
         }
         // CR 120.3e + CR 120.6: marked damage moves only from the captured amount.
@@ -161,5 +165,6 @@ fn status_value(state: &GameState, object: &GameObject, status: ResolvedObjectSt
         ResolvedObjectStatus::Tapped => object.tapped,
         ResolvedObjectStatus::Exerted => state.exerted_this_turn.contains(&object.id),
         ResolvedObjectStatus::DealtDeathtouchDamage => object.dealt_deathtouch_damage,
+        ResolvedObjectStatus::Prepared => object.prepared.is_some(),
     }
 }

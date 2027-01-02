@@ -9,8 +9,8 @@ use crate::types::ability::{AbilityTag, EffectKind, KeywordAction, TargetRef};
 use crate::types::card::TokenImageRef;
 use crate::types::contest::{ContestKind, ContestOutcome, ContestResult};
 use crate::types::events::{
-    ConjuredCardAudience, ConjuredCardName, GameEvent, LifeTotalReading, PlayerActionKind,
-    StackResolutionOutcome,
+    ConjuredCardAudience, ConjuredCardName, GameEvent, LifeTotalReading, LoopStop,
+    PlayerActionKind, StackResolutionOutcome,
 };
 use crate::types::game_state::{
     FaceState, GameState, StackEntryKind, StackObjectClass, StackReportDebt, ZoneChangeRecord,
@@ -2695,11 +2695,24 @@ fn format_segments_inner(
         GameEvent::ShortcutRepetition {
             controller,
             repetition,
-        } => vec![
-            player_seg(state, *controller),
-            text(" repeats the loop — repetition "),
-            num(crate::game::arithmetic::u32_to_i32_saturating(*repetition)),
-        ],
+            stop,
+        } => {
+            let (says, why) = match stop {
+                None => (" repeats the loop — repetition ", None),
+                Some(LoopStop::Loses) => (
+                    " stops the loop after repetition ",
+                    Some(": one more could cost them the game"),
+                ),
+            };
+            [
+                player_seg(state, *controller),
+                text(says),
+                num(crate::game::arithmetic::u32_to_i32_saturating(*repetition)),
+            ]
+            .into_iter()
+            .chain(why.map(text))
+            .collect()
+        }
 
         GameEvent::EmblemCreated { player_id, .. } => {
             vec![player_seg(state, *player_id), text(" gets an emblem")]
@@ -3184,6 +3197,36 @@ mod tests {
     use crate::types::identifiers::CardId;
     use crate::types::match_config::{MatchConfig, MatchPhase, MatchType};
     use crate::types::resolved_commands::RulesExecutionNodeRef;
+
+    /// CR 733.2a: a shortcut's last repetition says why the take stops only where one more could
+    /// lose its proposer the game.
+    #[test]
+    fn a_shortcut_repetition_names_its_reason_only_where_the_proposer_must_stop() {
+        use crate::types::events::LoopStop;
+        let state = GameState::new_two_player(42);
+        let words = |stop: Option<LoopStop>| -> String {
+            format_segments(
+                &GameEvent::ShortcutRepetition {
+                    controller: PlayerId(0),
+                    repetition: 17,
+                    stop,
+                },
+                &state,
+            )
+            .into_iter()
+            .map(|segment| match segment {
+                LogSegment::Text(text) => text,
+                LogSegment::Number(n) => n.to_string(),
+                _ => String::new(),
+            })
+            .collect()
+        };
+        assert_eq!(words(None), " repeats the loop — repetition 17");
+        assert_eq!(
+            words(Some(LoopStop::Loses)),
+            " stops the loop after repetition 17: one more could cost them the game"
+        );
+    }
 
     /// CR 107.14 + CR 122.1: an energy decrease is narrated as a loss, since the same event
     /// records both a payment of {E} and Final Act's "Each opponent loses all counters"; an

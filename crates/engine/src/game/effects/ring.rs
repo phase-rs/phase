@@ -31,10 +31,14 @@ pub fn resolve(
 
     // CR 701.54c: Increment ring level, capping at 4 (the ring has 4 tiers).
     // Level 0 = never tempted (no abilities). Levels 1–4 unlock progressive tiers.
-    let level = state.ring_level.entry(controller).or_insert(0);
-    if *level < RING_LEVEL_CAP {
-        *level += 1;
-    }
+    let edit = |state: &mut GameState, edit| {
+        crate::game::ledger::resolve_and_apply_ledger_edit(state, edit)
+            .expect("a live temptation applies")
+    };
+    edit(
+        state,
+        crate::types::resolved_commands::ResolvedLedgerEdit::RingTierGained { player: controller },
+    );
 
     // CR 701.54a + CR 701.54d: the temptation's actions INCLUDE choosing the
     // Ring-bearer, and the "whenever the Ring tempts you" event occurs only
@@ -95,12 +99,16 @@ pub(crate) fn complete_temptation(
     chosen_bearer: Option<ObjectId>,
     events: &mut Vec<GameEvent>,
 ) {
-    if let Some(bearer) = chosen_bearer {
-        state.ring_bearer.insert(player, Some(bearer));
-        crate::game::layers::mark_layers_full(state);
-    }
-    let count = state.ring_tempt_count.entry(player).or_default();
-    *count = count.saturating_add(1);
+    let expected_count = state.ring_tempt_count.get(&player).copied().unwrap_or(0);
+    crate::game::ledger::resolve_and_apply_ledger_edit(
+        state,
+        crate::types::resolved_commands::ResolvedLedgerEdit::RingTempted {
+            player,
+            bearer: chosen_bearer,
+            expected_count,
+        },
+    )
+    .expect("a live temptation applies");
     events.push(GameEvent::RingTemptsYou {
         player_id: player,
         chosen_bearer,

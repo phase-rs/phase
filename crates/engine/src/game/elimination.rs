@@ -4273,6 +4273,14 @@ fn do_eliminate(
         search.remove_from_audience(player);
         true
     });
+    // CR 104.3a + CR 800.4a: a departing holder's parked take leaves with its dialogue.
+    if state
+        .parked_take
+        .as_ref()
+        .is_some_and(|parked| parked.proposal.proposer == player)
+    {
+        state.parked_take = None;
+    }
     state
         .active_search_decision_controls
         .retain(|searcher, decision| {
@@ -5474,6 +5482,8 @@ pub(super) fn retire_finished_game_resolution(state: &mut GameState) {
 pub(super) fn retire_game_resolution(state: &mut GameState) {
     // CR 104.1: a private pile prompt has no remaining authority when the game ends.
     state.private_library_piles = None;
+    // CR 104.1: a parked take's search dialogue ends with the game.
+    state.parked_take = None;
     // CR 104.1: cleanup is turn-based work, not necessarily a resolving spell.
     // Retire its collection/settlement authority even without a resolution frame.
     // The admitted match-forfeit policy abandons that same work without delivery.

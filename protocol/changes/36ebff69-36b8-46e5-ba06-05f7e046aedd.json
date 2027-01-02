@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "PeriodItem gains searched_library, the owner of the library a recorded answer at a library search was given for, and hidden_read, and ConfirmedPeriod gains searched, the library its holder searches and the cards of each name one repetition finds there, inside WaitingFor::LoopShortcut and WaitingFor::RespondToShortcut; GameState gains parked_take"
+}

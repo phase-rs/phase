@@ -77,7 +77,7 @@ use super::match_flow;
 use super::morph;
 use super::mulligan;
 use super::payment_transaction;
-use super::period_confirm::{CycleEnd, OfferRefusal};
+use super::period_confirm::{CycleEnd, OfferRefusal, OutcomeSource};
 use super::planechase;
 use super::planeswalker;
 use super::priority;
@@ -1465,6 +1465,8 @@ pub(super) fn apply_action_boundary_with_stack_limit(
         }
     }
     let trace_snapshot = super::play_trace::begin_action(state, semantic_owner, &action);
+    let _payments = (trace_snapshot.as_ref())
+        .map(|_| super::period_confirm::RepetitionPayments::in_action(state));
     let answered = super::play_trace::answered_choice(&action, &state.waiting_for);
     let point = state.waiting_for.option_point();
     let result = apply_action_boundary_core(
@@ -1477,6 +1479,9 @@ pub(super) fn apply_action_boundary_with_stack_limit(
         AnswerJournal::Record,
     )
     .and_then(|raw| {
+        // CR 401.2 + CR 608.2d: the action's own move is complete, so what its answer moved is
+        // written before the auto-pass drive or the window's naming reads or copies the trace.
+        super::play_trace::settle(state);
         // CR 104.4b: recorded before this action's own auto-pass drive samples the loop.
         if let Some(answer) = answered.filter(|_| raw.result.disposition.is_applied()) {
             state.record_point_answer(answer, point);
@@ -6619,6 +6624,19 @@ fn build_shortcut_schema_within(
     }
 }
 
+/// CR 704.5a + CR 704.5b + CR 704.5c: whether `delta` moves an opponent of `player` toward losing
+/// the game: less life, a smaller library, or more poison counters.
+fn opponent_loses(
+    state: &GameState,
+    delta: &crate::analysis::resource::ResourceVector,
+    player: PlayerId,
+) -> bool {
+    let falls = |axis: &std::collections::BTreeMap<PlayerId, i64>, sign: i64| {
+        (axis.iter()).any(|(&seat, &n)| n * sign < 0 && players::is_opponent(state, player, seat))
+    };
+    falls(&delta.life, 1) || falls(&delta.library_delta, 1) || falls(&delta.poison, -1)
+}
+
 /// CR 733.4 + CR 104.4b: a net-progress mandatory loop draws ONLY if it drives NO player
 /// toward a loss — no life drain, no poison, no decking. Any loss axis means a determinate
 /// loser (Path A) or a staggered pod (fall through), never a draw. The live delta comes
@@ -7052,11 +7070,52 @@ fn apply_confirmed_shortcut(
     result: &mut ActionResult,
     proposal: &crate::analysis::loop_check::ShortcutProposal,
 ) -> Result<(), EngineError> {
+    if shortcut_withdrawn(state, proposal) {
+        withdraw_take(state, result, proposal.proposer);
+        return Ok(());
+    }
+    match proposal.count {
+        crate::analysis::decision_template::IterationCount::Fixed(n) => {
+            match (n >= 1)
+                .then_some(proposal.period.searched.as_ref())
+                .flatten()
+            {
+                Some(searched) => {
+                    park_or_withdraw(state, result, proposal, n, searched);
+                    result.waiting_for = state.waiting_for.clone();
+                    Ok(())
+                }
+                None => materialize_fixed_shortcut(state, result, proposal, n, &[]),
+            }
+        }
+        // CR 104.4b + CR 733.4: only a period whose in-loop actions are all mandatory is
+        // offered without end, and every player accepted it, so the game is a draw.
+        crate::analysis::decision_template::IterationCount::WithoutEnd => {
+            super::elimination::end_game(
+                state,
+                crate::types::game_state::GameEnd {
+                    winner: None,
+                    cause: crate::types::game_state::GameEndCause::MandatoryLoop,
+                },
+                &mut result.events,
+            );
+            result.waiting_for = state.waiting_for.clone();
+            Ok(())
+        }
+    }
+}
+
+/// The consumption guards of a confirmed shortcut: whether it is withdrawn on the board it would
+/// be taken on.
+fn shortcut_withdrawn(
+    state: &GameState,
+    proposal: &crate::analysis::loop_check::ShortcutProposal,
+) -> bool {
     // CR 104.3a / CR 104.2a / CR 800.4a: re-validate the proposer and any latched winner at
     // consumption. `GameAction::Concede` (and a board-mutating `Debug`) bypass the WaitingFor
     // dispatch, so either authority can leave during the APNAP window. A departed proposer
     // invalidates the sequence they suggested; a departed predicted winner cannot be crowned.
-    if !crate::game::players::is_alive(state, proposal.proposer)
+    !crate::game::players::is_alive(state, proposal.proposer)
         || proposal
             .predicted_winner
             .is_some_and(|winner| !crate::game::players::is_alive(state, winner))
@@ -7125,31 +7184,104 @@ fn apply_confirmed_shortcut(
                 )
                 .is_err()
             })
+}
+
+/// CR 701.23h + CR 733.2a: an accepted take of `n` repetitions whose holder searches their own
+/// library asks for all of its picks in one search, among the holder's library cards of the names
+/// its repetitions find while their record of that library is current; with fewer such cards than
+/// picks, or no current record, the take is withdrawn.
+fn park_or_withdraw(
+    state: &mut GameState,
+    result: &mut ActionResult,
+    proposal: &crate::analysis::loop_check::ShortcutProposal,
+    n: u32,
+    searched: &super::period_confirm::SearchedLibrary,
+) {
+    let holder = proposal.proposer;
+    let picks = n as usize
+        * (searched.per_repetition.values())
+            .map(|&count| count as usize)
+            .sum::<usize>();
+    let cards = crate::types::game_state::LibrarySearchMemory::current(state, holder).map(|_| {
+        let mut cards: Vec<ObjectId> = (state.library_of(holder).iter())
+            .copied()
+            .filter(|id| {
+                state
+                    .objects
+                    .get(id)
+                    .is_some_and(|object| searched.per_repetition.contains_key(&object.name))
+            })
+            .collect();
+        cards.sort();
+        cards
+    });
+    let Some(cards) = cards.filter(|cards| cards.len() >= picks) else {
+        withdraw_take(state, result, holder);
+        return;
+    };
+    let prompt = WaitingFor::SearchChoice {
+        player: holder,
+        library_owner: Some(holder),
+        cards,
+        count: picks,
+        reveal: false,
+        up_to: false,
+        allows_partial_find: false,
+        constraint: Default::default(),
+        ordering_hint: Default::default(),
+        split: None,
+    };
+    state.parked_take = Some(Box::new(crate::types::game_state::ParkedTake {
+        proposal: proposal.clone(),
+        prompt: prompt.clone(),
+    }));
+    state.set_waiting_for(prompt);
+}
+
+/// CR 701.23h + CR 733.2a: an exact selection of a parked take's offered cards takes it with those
+/// picks under a hold on the holder's library, unless it is withdrawn on the board it now meets.
+fn answer_parked_take(
+    state: &mut GameState,
+    holder: PlayerId,
+    offered: &[ObjectId],
+    count: usize,
+    cards: Vec<ObjectId>,
+    events: &mut Vec<GameEvent>,
+) -> Result<ActionResult, EngineError> {
+    if cards.len() != count
+        || !super::effects::search_library::selection_is_distinct_subset(&cards, offered)
     {
-        // CR 733.2a: the refused shortcut is declined, so the proposer's plays leave the trace.
-        super::play_trace::discard_seat(state, proposal.proposer);
-        hand_back_shortcut(state, result, proposal.proposer);
-        return Ok(());
+        return Err(EngineError::InvalidAction(format!(
+            "CR 701.23h: the search answers with exactly {count} distinct offered cards"
+        )));
     }
-    match proposal.count {
-        crate::analysis::decision_template::IterationCount::Fixed(n) => {
-            materialize_fixed_shortcut(state, result, proposal, n)
+    let proposal = state
+        .parked_take
+        .take()
+        .expect("the dialogue arm answers only a parked take")
+        .proposal;
+    let mut result = ActionResult::applied(std::mem::take(events), state.waiting_for.clone());
+    let n = match proposal.count {
+        crate::analysis::decision_template::IterationCount::Fixed(n)
+            if !shortcut_withdrawn(state, &proposal)
+                && crate::types::game_state::LibrarySearchMemory::current(state, holder)
+                    .is_some() =>
+        {
+            n
         }
-        // CR 104.4b + CR 733.4: only a period whose in-loop actions are all mandatory is
-        // offered without end, and every player accepted it, so the game is a draw.
-        crate::analysis::decision_template::IterationCount::WithoutEnd => {
-            super::elimination::end_game(
-                state,
-                crate::types::game_state::GameEnd {
-                    winner: None,
-                    cause: crate::types::game_state::GameEndCause::MandatoryLoop,
-                },
-                &mut result.events,
-            );
-            result.waiting_for = state.waiting_for.clone();
-            Ok(())
+        crate::analysis::decision_template::IterationCount::Fixed(_)
+        | crate::analysis::decision_template::IterationCount::WithoutEnd => {
+            withdraw_take(state, &mut result, proposal.proposer);
+            return Ok(result);
         }
-    }
+    };
+    state
+        .library_search_memory
+        .get_or_insert_with(Box::default)
+        .held
+        .insert(holder);
+    materialize_fixed_shortcut(state, &mut result, &proposal, n, &cards)?;
+    Ok(result)
 }
 
 /// The largest `measure` of the template's rotating target schedules; a `Constant` schedule, any
@@ -7446,6 +7578,7 @@ fn materialize_fixed_shortcut(
     result: &mut ActionResult,
     proposal: &crate::analysis::loop_check::ShortcutProposal,
     n: u32,
+    picks: &[ObjectId],
 ) -> Result<(), EngineError> {
     // CR 733.2c: "Once the last player has either accepted or shortened the shortcut proposal,
     // the shortcut is taken" — the accepted count is performed here.
@@ -7463,7 +7596,10 @@ fn materialize_fixed_shortcut(
     let mut relieved = std::collections::BTreeMap::new();
     let derivation = shortcut_consumption_bound(state, proposal, n);
     let mut end = TakeEnd::Boundary;
-    let shortened_run = proposal.shortened_by.and_then(|seat| {
+    let reached = proposal
+        .shortened_by
+        .filter(|_| proposal.period.suggested.is_reached());
+    let shortened_run = reached.and_then(|seat| {
         proposal
             .period
             .receipts
@@ -7491,6 +7627,7 @@ fn materialize_fixed_shortcut(
                 &mut result.events,
                 before.is_some().then_some(&mut relieved),
                 &mut end,
+                picks,
             )
         },
     )?;
@@ -7903,7 +8040,7 @@ pub(crate) fn certify_object_growth_frames(
         };
         let first = without(&cs_n, &cs_n1, &first_remade);
         let second = without(&cs_n1, &cs_n2, &second_remade);
-        let Some(mut classes) = derived_fodder_classes(&first.0, &first.1) else {
+        let Some(fodder_classes) = compared_fodder_classes(&first.0, &first.1, &first.1) else {
             let covers = |(prior, current): &(GameState, GameState), floors| {
                 crate::analysis::resource::resource_recurrence_covers(
                     prior, current, caster, floors, executed,
@@ -7914,10 +8051,6 @@ pub(crate) fn certify_object_growth_frames(
             return rises_held(verdict);
         };
         // CR 111.1: what the period minted beside its remade tokens is judged on the same frames.
-        for (fodder, _) in &mut classes {
-            crate::analysis::resource::project_object_for_loop(fodder);
-        }
-        let fodder_classes: Vec<_> = classes.into_iter().map(|(c, _)| c).collect();
         let refusals = |(prior, current): &(GameState, GameState)| {
             crate::analysis::resource::fodder_classes_growth_cover_refusals(
                 prior,
@@ -7939,12 +8072,8 @@ pub(crate) fn certify_object_growth_frames(
     //  - nothing minted: `resource_recurrence_covers` on each pair. A PARTIAL period never
     //    reaches here covered (the drive re-taps a tapped source and aborts first), so the
     //    drive+cover IS the period-boundary check.
-    match derived_fodder_classes(s_n, s_n1) {
-        Some(mut classes) => {
-            for (fodder, _) in &mut classes {
-                crate::analysis::resource::project_object_for_loop(fodder);
-            }
-            let fodder_classes: Vec<_> = classes.into_iter().map(|(c, _)| c).collect();
+    match compared_fodder_classes(s_n, s_n1, &cs_n1) {
+        Some(fodder_classes) => {
             let first = crate::analysis::resource::fodder_classes_growth_cover_refusals(
                 &cs_n,
                 &cs_n1,
@@ -7977,6 +8106,25 @@ pub(crate) fn certify_object_growth_frames(
             rises_held(PairCover::of_pairs(first, second))
         }
     }
+}
+
+/// CR 111.1 + CR 733.2a: the classes `after` minted since `before`, in the form the covers compare
+/// objects in. `compared` is `after` as the covers compare it; it decides whether a damage mark is
+/// read.
+fn compared_fodder_classes(
+    before: &GameState,
+    after: &GameState,
+    compared: &GameState,
+) -> Option<Vec<crate::game::game_object::GameObject>> {
+    let mut classes: Vec<_> = derived_fodder_classes(before, after)?
+        .into_iter()
+        .map(|(class, _)| class)
+        .collect();
+    for class in &mut classes {
+        crate::analysis::resource::project_object_for_loop(class);
+    }
+    crate::analysis::resource::forget_unread_damage_kinds(compared, &mut classes);
+    Some(classes)
 }
 
 /// CR 733.2a: the fodder verdict of two pairs, without the refusals of grown objects that are read
@@ -8337,8 +8485,19 @@ fn try_offer_object_growth_shortcut(
         }
         #[cfg(feature = "test-support")]
         crate::game::perf_counters::record_play_trace(|counters| counters.confirm_asks += 1);
-        let confirmation = super::period_confirm::confirm(state, span).ok()?;
-        Some((span, confirmation))
+        let confirmation = super::period_confirm::confirm(state, span);
+        #[cfg(feature = "test-support")]
+        if matches!(
+            confirmation,
+            Err(super::period_confirm::OfferRefusal::UnpredictableOutcome {
+                source: super::period_confirm::OutcomeSource::HiddenCard
+            })
+        ) {
+            crate::game::perf_counters::record_play_trace(|counters| {
+                counters.hidden_card_refusals += 1
+            });
+        }
+        Some((span, confirmation.ok()?))
     })?;
     // CR 733.2a: a period is offered at its stated count — the threshold authority's for a loss
     // period (CR 704.5a), the counting replay's for a spend.
@@ -8553,7 +8712,15 @@ pub(crate) fn period_sign_check(
     let (delta, sign_check_delta, certified_departure) =
         relieved_period_delta(s_n1, s_n2, delta, caster);
     if !delta.progress_for(caster) {
-        return Err(OfferRefusal::NoAxis);
+        // CR 118.3 + CR 106.4: a period paid for from the caster's pool lasts as long as the pool.
+        // One that brings no opponent nearer to losing makes no progress.
+        return if opponent_loses(s_n2, &sign_check_delta, caster)
+            && (delta.paid_from_pool_of(caster)).is_some_and(|paid| paid.progress_for(caster))
+        {
+            Ok(PeriodSign::Spend)
+        } else {
+            Err(OfferRefusal::NoAxis)
+        };
     }
     // CR 118.3 + CR 701.17b: a cost that mills can't be paid from an empty library, so the
     // period is performed only while the library lasts.
@@ -8643,7 +8810,7 @@ fn elide_middle_repetitions(events: &mut Vec<GameEvent>) {
     let markers: Vec<usize> = events
         .iter()
         .enumerate()
-        .filter(|(_, event)| matches!(event, GameEvent::ShortcutRepetition { .. }))
+        .filter(|(_, event)| matches!(event, GameEvent::ShortcutRepetition { stop: None, .. }))
         .map(|(index, _)| index)
         .collect();
     let [_, second, .., last] = markers[..] else {
@@ -8702,12 +8869,14 @@ pub(crate) fn drive_persistent_axis_collapse(
     events: &mut Vec<GameEvent>,
     relieved: Option<&mut std::collections::BTreeMap<ObjectId, i64>>,
     end: &mut TakeEnd,
+    picks: &[ObjectId],
 ) -> Result<u32, EngineError> {
     use super::period_confirm::Reveal;
     #[cfg(feature = "test-support")]
     let take_cost = crate::game::perf_counters::ActiveTake::begin(n);
     let _guard = SimulationProbeGuard::enter(); // held across the whole drive
     let _take = super::engine_casting::ConfirmedTakeGuard::enter();
+    let _work = super::period_batch::CheckedWork::enter(u64::MAX);
     // One rollback snapshot per take: the drive writes `state` in place, and a refused take
     // restores the snapshot and re-drives the delivered prefix, which is deterministic from it.
     let snapshot = state.clone();
@@ -8717,13 +8886,17 @@ pub(crate) fn drive_persistent_axis_collapse(
     let journal_start = snapshot.resolved_rules_journal.entries().len();
     reseed_take(state, controller);
     let alive = super::period_confirm::seats(state);
-    let run = super::period_confirm::TakeRun::of(state, period, controller, statement, declared);
-    let repetition = super::period_confirm::Repetition::of_period(
+    let run = super::period_confirm::TakeRun::of(state, period, controller, statement, declared)
+        .with_picks(picks.to_vec());
+    let mut repetition = super::period_confirm::Repetition::of_period(
         period,
         &run,
         declared,
         super::period_confirm::Frame::Live,
     );
+    if !period.suggested.is_reached() {
+        repetition.starts = super::period_batch::Starts::KeepLast;
+    }
     let performed = match relieved {
         None => super::period_batch::perform(
             state,
@@ -8770,6 +8943,7 @@ pub(crate) fn drive_persistent_axis_collapse(
     };
     let refused = |state: &mut GameState, events: &mut Vec<GameEvent>, player| {
         *state = snapshot.clone();
+        super::library::release_held_library(state, controller);
         events.truncate(committed_events);
         Err(EngineError::LifeChangeUnrepresentable { player })
     };
@@ -8777,7 +8951,7 @@ pub(crate) fn drive_persistent_axis_collapse(
         Ok(stopped_at) => stopped_at,
         Err(player) => return refused(state, events, player),
     };
-    let delivered = match stopped_at {
+    let mut delivered = match stopped_at {
         None => performed.repetitions,
         Some(stopped_at) => {
             let restart = |state: &mut GameState, events: &mut Vec<GameEvent>| {
@@ -8788,12 +8962,12 @@ pub(crate) fn drive_persistent_axis_collapse(
             };
             // Commit the successful prefix; the caller hands priority back.
             restart(state, events);
-            let counted = period.replayed_departures().is_some();
+            let counted = period.replayed_departures().is_some() && period.suggested.is_reached();
             // A refusal, unlike a departure, stops the take inside the repetition it refused.
             let refused_in = matches!(performed.last, CycleEnd::Refused(_))
                 && stopped_at == performed.repetitions + 1;
-            // CR 733.2a + CR 401.2: a counted period is taken at its count, or up to a card its
-            // stopped repetition shows its holder, or not at all.
+            // CR 733.2a + CR 401.2: a counted period whose count was reached is taken at it, or up
+            // to a card its stopped repetition shows its holder, or not at all.
             let prefix = if counted && !refused_in {
                 0
             } else {
@@ -8844,7 +9018,12 @@ pub(crate) fn drive_persistent_axis_collapse(
                         CycleEnd::Refused(OfferRefusal::RepetitionDiverged) => {
                             events.append(&mut partial);
                         }
-                        CycleEnd::Refused(OfferRefusal::UnanswerablePrompt) => {
+                        CycleEnd::Refused(
+                            OfferRefusal::UnanswerablePrompt
+                            | OfferRefusal::UnpredictableOutcome {
+                                source: OutcomeSource::HiddenCard,
+                            },
+                        ) => {
                             events.append(&mut partial);
                             *end = TakeEnd::Prompt;
                         }
@@ -8860,6 +9039,34 @@ pub(crate) fn drive_persistent_axis_collapse(
             }
         }
     };
+    // CR 733.2a: a count the ask did not reach ends where its proposer still outlives what it
+    // leaves under way.
+    if !period.suggested.is_reached() && state.game_end.is_none() {
+        let took = [&snapshot, &*state];
+        let last = performed.started.filter(|_| stopped_at.is_none());
+        if let Some(outlived) = super::period_confirm::take_stops_at(
+            took,
+            last.as_ref(),
+            period,
+            &run,
+            declared,
+            delivered,
+        ) {
+            *state = snapshot.clone();
+            events.truncate(committed_events);
+            reseed_take(state, controller);
+            let until = super::period_batch::Until::Count(outlived);
+            super::period_batch::perform(state, &repetition, 0, until, Some(&mut *events));
+            events.push(GameEvent::ShortcutRepetition {
+                controller,
+                repetition: outlived,
+                stop: Some(crate::types::events::LoopStop::Loses),
+            });
+            (delivered, *end) = (outlived, TakeEnd::Boundary);
+        }
+    }
+    // CR 701.24a: every end of a take randomizes the library it held.
+    super::library::release_held_library(state, controller);
     close_take(
         state,
         journal_start,
@@ -9012,6 +9219,13 @@ fn hand_back_shortcut(state: &mut GameState, result: &mut ActionResult, proposer
     };
     state.set_waiting_for(WaitingFor::Priority { player: seat });
     result.waiting_for = state.waiting_for.clone();
+}
+
+/// CR 733.2a + CR 117.3d: the proposer held priority when it suggested the shortcut and never
+/// passed, so a take not taken hands priority back to it.
+fn withdraw_take(state: &mut GameState, result: &mut ActionResult, proposer: PlayerId) {
+    super::play_trace::discard_seat(state, proposer);
+    hand_back_shortcut(state, result, proposer);
 }
 
 /// What a refusal of a loop-shortcut answer may read (CR 733.2a/b). `Measured` reads the offer's
@@ -9848,32 +10062,41 @@ fn extend_shorten_run(
     };
     // (the frame, its place, order memory and first re-answer, whether the place lies inside a
     // stretch, and the frame of a performance from the run's start)
-    let (mut work, from, (related, first_reanswer), inner, run_start) = match run.resume(place) {
-        Resume::Stopped => return,
-        Resume::Start => {
-            let mut work = state.clone();
-            proposal.period.standing.answer_frame(&mut work);
-            work.precast_shortcut_runtime.must_diverge = None;
-            reseed_take(&mut work, controller);
-            run.refused.insert(0, refused_here(&work, 0));
-            let run_start = work.clone();
-            (work, 0, (Vec::new(), None), false, Some(run_start))
-        }
-        Resume::Frontier(frontier) => (
-            frontier.state.clone(),
-            frontier.place,
-            (frontier.related.clone(), frontier.first_reanswer),
-            false,
-            None,
-        ),
-        Resume::Stretch(stretch) => (
-            stretch.start.state.clone(),
-            stretch.start.place,
-            (stretch.start.related.clone(), stretch.start.first_reanswer),
-            true,
-            None,
-        ),
-    };
+    let (mut work, from, (related, payments, first_reanswer), inner, run_start) =
+        match run.resume(place) {
+            Resume::Stopped => return,
+            Resume::Start => {
+                let mut work = state.clone();
+                proposal.period.standing.answer_frame(&mut work);
+                work.precast_shortcut_runtime.must_diverge = None;
+                reseed_take(&mut work, controller);
+                run.refused.insert(0, refused_here(&work, 0));
+                let run_start = work.clone();
+                (work, 0, (Vec::new(), None, None), false, Some(run_start))
+            }
+            Resume::Frontier(frontier) => (
+                frontier.state.clone(),
+                frontier.place,
+                (
+                    frontier.related.clone(),
+                    frontier.payments.clone(),
+                    frontier.first_reanswer,
+                ),
+                false,
+                None,
+            ),
+            Resume::Stretch(stretch) => (
+                stretch.start.state.clone(),
+                stretch.start.place,
+                (
+                    stretch.start.related.clone(),
+                    stretch.start.payments.clone(),
+                    stretch.start.first_reanswer,
+                ),
+                true,
+                None,
+            ),
+        };
     let derivation = shortcut_consumption_bound(state, proposal, place);
     let predicted = derivation.predicted();
     let take = super::period_confirm::TakeRun::resumed(
@@ -9883,6 +10106,7 @@ fn extend_shorten_run(
         proposal.per_cycle.as_ref(),
         proposal.template.as_ref(),
         related,
+        payments,
         first_reanswer,
     );
     let repetition = super::period_confirm::Repetition::of_period(
@@ -9915,6 +10139,7 @@ fn extend_shorten_run(
                         start: Arc::new(RunFrontier {
                             state: *start,
                             related: take.related_prefix(orders),
+                            payments: take.payments(),
                             first_reanswer: take.first_reanswer(),
                             place: from,
                             take: None,
@@ -9970,6 +10195,7 @@ fn extend_shorten_run(
         Arc::new(RunFrontier {
             state: work,
             first_reanswer: take.first_reanswer(),
+            payments: take.payments(),
             related: take.into_related(),
             place,
             take: adoptable,
@@ -10318,6 +10544,8 @@ pub fn apply_as_current_for_simulation(
     state: &mut GameState,
     action: GameAction,
 ) -> Result<ActionResult, EngineError> {
+    // An ask of a search is not shown to anyone, so it is given no work to check its count with.
+    let _work = super::period_batch::CheckedWork::enter(0);
     apply_as_current_with_mode(state, action, PublicFinalizeMode::RulesOnly)
 }
 
@@ -20446,6 +20674,22 @@ fn dispatch_remaining_action(
             if input_wait.is_turn_face_up_announcement() =>
         {
             WaitingFor::Priority { player: *player }
+        }
+        // CR 701.23h + CR 733.2a: the holder answers a parked take's search dialogue.
+        (
+            WaitingFor::SearchChoice {
+                player,
+                cards: offered,
+                count,
+                ..
+            },
+            GameAction::SelectCards { cards },
+        ) if state.parked_take.as_deref().is_some_and(|parked| {
+            parked.prompt == *input_wait && parked.proposal.proposer == *player
+        }) =>
+        {
+            return answer_parked_take(state, *player, offered, *count, cards, &mut events)
+                .map(ControlFlow::Break);
         }
         (waiting_for, action) if engine_resolution_choices::handles(waiting_for) => {
             let carrier = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
@@ -33148,7 +33392,7 @@ mod cost_move_drain_priority_boundary_tests {
 /// `after.battlefield − before.battlefield` difference alone cannot see.
 #[cfg(test)]
 mod minted_battlefield_set_tests {
-    use super::{derived_fodder_classes, minted_battlefield_ids};
+    use super::{compared_fodder_classes, derived_fodder_classes, minted_battlefield_ids};
     use crate::game::game_object::GameObject;
     use crate::types::game_state::GameState;
     use crate::types::identifiers::{CardId, ObjectId};
@@ -33480,6 +33724,40 @@ mod minted_battlefield_set_tests {
             matches!(classes.as_slice(), [(_, 2)]),
             "two MINTED members of one class report k = 2; got {classes:?}"
         );
+    }
+
+    /// CR 120.2b + CR 733.2a: the class of a token copy of Goblin Chainwhirler that has dealt damage
+    /// keeps the mark beside Karakyk Guardian ("This creature has hexproof as long as it hasn't
+    /// dealt damage yet.") and loses it where nothing reads it.
+    #[test]
+    fn a_compared_class_keeps_a_damage_mark_only_where_something_reads_it() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = crate::test_support::shared_card_db();
+        for reader in [None, Some("Karakyk Guardian")] {
+            let mut scenario = GameScenario::new();
+            if let Some(reader) = reader {
+                scenario.add_real_card(P0, reader, Zone::Battlefield, db);
+            }
+            let copy = scenario.add_real_card(P0, "Goblin Chainwhirler", Zone::Battlefield, db);
+            let mut after = scenario.build().state().clone();
+            let token = after.objects.get_mut(&copy).expect("the copy");
+            token.is_token = true;
+            assert!(token.dealt_damage_kinds.record(false), "reach: marked");
+            let mut before = after.clone();
+            before.objects.remove(&copy);
+            before.battlefield.retain(|id| *id != copy);
+
+            let classes = compared_fodder_classes(&before, &after, &after).expect("a minted class");
+            let [class] = classes.as_slice() else {
+                panic!("one minted class, got {classes:?}");
+            };
+            assert_eq!(
+                class.dealt_damage_kinds.is_empty(),
+                reader.is_none(),
+                "{reader:?}"
+            );
+        }
     }
 }
 

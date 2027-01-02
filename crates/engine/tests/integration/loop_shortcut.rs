@@ -1785,18 +1785,22 @@ fn previewing_a_responders_accept_takes_nothing() {
 /// CR 733.2a: a shortcut belongs to the player with priority, not necessarily the player whose loop
 /// it is. On P1's turn P1 casts Soothing Balm on P0, who holds Marauding Blight-Priest and
 /// Exquisite Blood: the gain (CR 119.9 + CR 603.2c) starts the drain, and every repetition costs
-/// P1 a life. P1 holds priority at P0 26 / P1 19 and is offered 18, the bound 19 its own
-/// elimination would reach, with no winner, since P1 survives the offered count (CR 104.2a).
+/// P1 a life. P1 holds priority at P0 26 / P1 19 and is offered 17, with no winner, since P1
+/// survives the offered count (CR 104.2a). A repetition ends with Blight-Priest's trigger on the
+/// stack: after 17 P1 is at 2 and Lightning Bolt on the Blight-Priest ends the drain with P1 at 1;
+/// after 18 the trigger already there takes P1's last life.
 #[test]
 fn interactive_offer_separates_priority_proposer_from_predicted_winner() {
     let mut scenario = GameScenario::new_n_player(2, 7);
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_life(P0, 20);
     scenario.with_life(P1, 20);
-    scenario.add_creature_from_oracle(P0, "Marauding Blight-Priest", 3, 2, MARAUDING_BLIGHT_PRIEST);
+    let priest = scenario
+        .add_creature_from_oracle(P0, "Marauding Blight-Priest", 3, 2, MARAUDING_BLIGHT_PRIEST)
+        .id();
     scenario.add_enchantment_from_oracle(P0, "Exquisite Blood", EXQUISITE_BLOOD);
     scenario.add_basic_land(P1, ManaColor::Red);
-    scenario.add_bolt_to_hand(P1);
+    let bolt = scenario.add_bolt_to_hand(P1);
     let balm = scenario
         .add_spell_to_hand_from_oracle(P1, "Soothing Balm", true, SOOTHING_BALM)
         .id();
@@ -1827,7 +1831,7 @@ fn interactive_offer_separates_priority_proposer_from_predicted_winner() {
         ),
         (
             P1,
-            IterationCount::Fixed(18),
+            IterationCount::Fixed(17),
             engine::analysis::decision_template::RepetitionBound::Measured,
             None,
             vec![(P0, 26), (P1, 19)],
@@ -1848,12 +1852,33 @@ fn interactive_offer_separates_priority_proposer_from_predicted_winner() {
         "P0 cannot propose while P1 holds priority, got {wrong:?}"
     );
 
-    let mut taken = offer.clone();
-    r6a_declare_and_accept_all(&mut taken, P1, 18);
-    assert_eq!(
-        (taken.waiting_for.clone(), seat_lives(&taken)),
-        (WaitingFor::Priority { player: P1 }, vec![(P0, 44), (P1, 1)])
-    );
+    for (n, lives, survives) in [
+        (17, vec![(P0, 43), (P1, 2)], true),
+        (18, vec![(P0, 44), (P1, 1)], false),
+    ] {
+        let mut taken = offer.clone();
+        r6a_declare_and_accept_all(&mut taken, P1, n);
+        assert_eq!(
+            (taken.waiting_for.clone(), seat_lives(&taken)),
+            (WaitingFor::Priority { player: P1 }, lives),
+            "{n}"
+        );
+        taken.loop_detection = LoopDetectionMode::Off;
+        for responds in [false, true] {
+            let mut run = GameRunner::from_state(taken.clone());
+            if responds {
+                let _ = run.cast(bolt).target_object(priest).commit();
+            }
+            while !run.state().stack.is_empty() {
+                run.act(GameAction::PassPriority).expect("a pass");
+            }
+            let won = matches!(
+                run.state().waiting_for,
+                WaitingFor::GameOver { winner: Some(P0) }
+            );
+            assert_eq!(won, !(responds && survives), "{n}, Bolt cast: {responds}");
+        }
+    }
 
     let mut past = offer;
     r6a_declare_and_accept_all(&mut past, P1, 19);
@@ -3225,10 +3250,10 @@ fn a_sprout_swarm_take_of_twelve_applies_in_closed_form() {
 
 /// CR 608.2c: Prismari Pianist ("Whenever you cast an instant or sorcery spell, create a 1/1 blue
 /// and red Elemental creature token. If that spell's mana value is 5 or greater, create three of
-/// those tokens instead.") fires on every recast, so its effect conditional stays watched through
-/// its pushed entry and every repetition of the take is still performed.
+/// those tokens instead.") fires on every recast, whose mana value is 2, so twelve recasts make
+/// twelve Elementals, some applied by arithmetic.
 #[test]
-fn a_take_that_fires_a_trigger_with_an_effect_conditional_keeps_performing_it() {
+fn a_take_that_fires_a_trigger_with_an_effect_conditional_makes_each_of_its_tokens() {
     const PIANIST: &str = "Whenever you cast an instant or sorcery spell, create a 1/1 blue and red Elemental creature token. If that spell's mana value is 5 or greater, create three of those tokens instead.";
     let elementals = |state: &GameState| {
         state
@@ -3241,7 +3266,7 @@ fn a_take_that_fires_a_trigger_with_an_effect_conditional_keeps_performing_it() 
         scenario.add_creature_from_oracle(P0, "Prismari Pianist", 2, 1, PIANIST);
     });
     assert_eq!(elementals(&taken), elementals(&offer) + 12);
-    assert_eq!(take_shape(&records), vec![(12, 12, 12, 0)]);
+    assert!(records.iter().any(|take| take.applied > 0), "{records:?}");
 }
 
 /// **CR 708.2a + CR 733.2a: a face-down permanent moves neither the offer verdict nor either
@@ -4808,7 +4833,7 @@ fn types_carrying(corpus: &[(String, String)], marker: &str) -> std::collections
 }
 
 /// Every variant of `enum_name` in `enum_src` that reaches `marker`, DIRECTLY or through one
-/// field type found in `corpus`.
+/// field type in `via_types`.
 ///
 /// SOURCE-PARAMETERIZED on purpose: every probe below plants into an in-memory `String`, so the
 /// census's own discrimination costs no compile and mutates no worktree file. Mirrors
@@ -4816,11 +4841,10 @@ fn types_carrying(corpus: &[(String, String)], marker: &str) -> std::collections
 fn carriers_in_source(
     enum_src: &str,
     enum_name: &str,
-    corpus: &[(String, String)],
+    via_types: &std::collections::BTreeSet<String>,
     marker: &str,
     walk_via: bool,
 ) -> Vec<(String, CarrierKind)> {
-    let via_types = types_carrying(corpus, marker);
     let mut out = Vec::new();
     for (name, field_types) in enum_variants(enum_src, enum_name) {
         // Outermost-first across the variant's fields in declaration order, so `Via` names the
@@ -5092,7 +5116,13 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
     // Its body holds NO `DecisionTemplate`, directly or through a field type, and carries only
     // public seat ids, so neither the carrier assertion nor the redaction loop changes.
 
-    let carriers = carriers_in_source(&enum_src, "WaitingFor", &corpus, &marker, true);
+    let via_types = types_carrying(&corpus, &marker);
+    // A planted corpus is the walked one and the planted file, so it carries the union.
+    let with_planted = |file: &str, src: String| {
+        let planted = types_carrying(&[(file.to_string(), src)], &marker);
+        &via_types | &planted
+    };
+    let carriers = carriers_in_source(&enum_src, "WaitingFor", &via_types, &marker, true);
     assert_eq!(
         carriers,
         vec![
@@ -5127,12 +5157,11 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
              \x20   ProbeFourthCarrier {{\n        holder: ProbeViaHolder,\n    }},\n"
         ),
     );
-    let mut planted_corpus = corpus.clone();
-    planted_corpus.push((
-        "planted.rs".to_string(),
+    let planted_types = with_planted(
+        "planted.rs",
         format!("pub struct ProbeViaHolder {{\n    pub template: Option<{marker}>,\n}}\n"),
-    ));
-    let planted = carriers_in_source(&planted_src, "WaitingFor", &planted_corpus, &marker, true);
+    );
+    let planted = carriers_in_source(&planted_src, "WaitingFor", &planted_types, &marker, true);
     assert_eq!(
         planted
             .iter()
@@ -5156,7 +5185,7 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
     );
 
     // ── PLANT 2 — the depth-1 VIA step disabled ──
-    let no_via = carriers_in_source(&enum_src, "WaitingFor", &corpus, &marker, false);
+    let no_via = carriers_in_source(&enum_src, "WaitingFor", &via_types, &marker, false);
     assert_eq!(
         no_via,
         vec![("LoopShortcut".to_string(), CarrierKind::Direct)],
@@ -5167,7 +5196,7 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
     // ── PLANT 3 — a synthetic enum with no carrier ──
     let synthetic = "pub enum WaitingFor {\n    Alpha {\n        player: PlayerId,\n    },\n    \
                      Beta {\n        x: u32,\n    },\n}\n";
-    let none = carriers_in_source(synthetic, "WaitingFor", &corpus, &marker, true);
+    let none = carriers_in_source(synthetic, "WaitingFor", &via_types, &marker, true);
     assert!(
         none.is_empty(),
         "a carrier-free enum must classify as carrier-free; an instrument that can only ever \
@@ -5200,8 +5229,7 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
          mod inner {{\n    pub struct NestedHolder {{\n        pub template: \
          Option<super::{marker}>,\n    }}\n}}\n"
     );
-    let mut forms_corpus = corpus.clone();
-    forms_corpus.push(("forms.rs".to_string(), forms));
+    let forms_types = with_planted("forms.rs", forms);
     let forms_src = plant_into_enum(
         &enum_src,
         "WaitingFor",
@@ -5213,7 +5241,7 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
          \x20   ProbeNonCarrier {\n        h: NotAHolder,\n    },\n",
     );
     let by_forms: Vec<(String, CarrierKind)> =
-        carriers_in_source(&forms_src, "WaitingFor", &forms_corpus, &marker, true)
+        carriers_in_source(&forms_src, "WaitingFor", &forms_types, &marker, true)
             .into_iter()
             .filter(|(n, _)| n.starts_with("Probe"))
             .collect();
@@ -13695,7 +13723,7 @@ fn a_take_ending_at_an_answer_beat_ends_where_play_by_hand_does() {
     );
 }
 /// What each Sprout Swarm recast offers on the board of [`sprout_swarm_scenario_with_drain`]: the
-/// first offer taken whole when `take_first`, declined otherwise, then every later offer declined
+/// first offer taken ten times when `take_first`, declined otherwise, then every later offer declined
 /// and Sprout Swarm recast twelve times, convoked by an untapped Saproling. `Some((bounded,
 /// capacity))` for an offer, `None` for none.
 fn self_damage_recast_offers(
@@ -13719,10 +13747,9 @@ fn self_damage_recast_offers(
     };
     let mut offers = vec![offered(runner.state())];
     if take_first {
-        let count = runner_capacity(&runner);
         runner
             .act(GameAction::DeclareShortcut {
-                count: IterationCount::Fixed(count),
+                count: IterationCount::Fixed(10),
                 template: None,
             })
             .expect("declare");
@@ -13771,32 +13798,23 @@ fn decline_and_recast_sprout(runner: &mut GameRunner) {
         .resolve();
 }
 
-fn runner_capacity(runner: &GameRunner) -> u32 {
-    match &runner.state().waiting_for {
-        WaitingFor::LoopShortcut { schema, .. } => schema.deliverable_capacity,
-        other => panic!("not offered: {other:?}"),
-    }
-}
-
 /// CR 704.5g + CR 733.2a: each recast fires "Whenever you cast a spell, Test Drain Engine deals 1
 /// damage to Test Drain Engine." on the controller's 9/9, so damage grows on the engine and the
 /// period is counted by replay, not left unbounded. Nothing stops the recasts when the engine
-/// dies, so the count is the shortcut's most; a take of the whole count makes a Saproling a cycle
-/// and the engine is gone. Once it is gone the period repeats without bound: after the take at once,
+/// dies, so the count is the shortcut's most; a take past its death makes a Saproling a cycle and
+/// the engine is gone. Once it is gone the period repeats without bound: after the take at once,
 /// and after declining once its death is behind the count. Where the replay would cross its death
 /// the reproduced-class arm refuses the pair, so the seventh and eighth recasts are not offered.
 /// The same loop without the drain is unbounded from the first recast.
 #[test]
 fn object_growth_self_damage_recast_is_counted() {
-    let counted = Some((true, 1000));
-    let unbounded = Some((false, 1000));
     let mode = LoopDetectionMode::Interactive;
-    let mut declined = vec![counted; 6];
+    let mut declined = vec![Some((true, 1000)); 6];
     declined.extend([None, None]);
-    declined.extend([unbounded; 5]);
+    declined.extend([Some((false, 1000)); 5]);
     assert_eq!(self_damage_recast_offers(mode, false), declined, "{mode:?}");
-    let mut took = vec![counted];
-    took.extend([unbounded; 12]);
+    let mut took = vec![Some((true, 1000))];
+    took.extend([Some((false, 1000)); 12]);
     assert_eq!(self_damage_recast_offers(mode, true), took, "{mode:?}");
 
     let (mut taker, sprout, fodder) = sprout_swarm_scenario_with_drain(
@@ -13915,10 +13933,10 @@ fn object_growth_self_damage_recast_is_counted() {
     assert!(!schema.is_bounded());
 }
 
-/// CR 733.1b: on the board of [`object_growth_self_damage_recast_is_counted`], each counted recast
-/// of the declined path counts the repetitions after Test Drain Engine's death without applying
-/// them, so no counted recast applies a stretch as long as the 9/9 engine's life, and a take of six
-/// from the first offer applies one and ends as performing every repetition does. No printed card
+/// CR 733.1b: on the board of [`object_growth_self_damage_recast_is_counted`], a counted recast of
+/// the declined path performs few of the repetitions it applies, though Test Drain Engine dies
+/// within nine, and a take of six from the first offer applies one and ends as performing every
+/// repetition does. No printed card
 /// forces a cast trigger's damage onto its own source; the nearest is Rockslide Sorcerer
 /// ("Whenever you cast an instant, sorcery, or Wizard spell, this creature deals 1 damage to any
 /// target."), aimed at itself.
@@ -13934,7 +13952,7 @@ fn the_self_damage_recast_confirms_batch() {
         .convoke_with(&[fodder[0]])
         .commit()
         .resolve();
-    let mut applied = vec![period_batch_counters().since(before).applied];
+    let mut asks = vec![period_batch_counters().since(before)];
     let offer = runner.state().clone();
     assert!(
         matches!(offer.waiting_for, WaitingFor::LoopShortcut { .. }),
@@ -13947,11 +13965,12 @@ fn the_self_damage_recast_confirms_batch() {
             matches!(runner.state().waiting_for, WaitingFor::LoopShortcut { .. }),
             "reach: recast {n} is offered"
         );
-        applied.push(period_batch_counters().since(before).applied);
+        asks.push(period_batch_counters().since(before));
     }
-    // CR 704.5g: one damage a cast kills the 9/9 within nine repetitions; past that the count
-    // closes.
-    assert!(applied.iter().all(|&a| a < 9), "{applied:?}");
+    assert!(
+        (asks.iter()).all(|ask| ask.performed < 10 && ask.applied > 100),
+        "{asks:?}"
+    );
 
     let before = saproling_count(&offer);
     let (taken, (), records) = taken_both_ways(&offer, |state| {

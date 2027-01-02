@@ -11,6 +11,7 @@ use crate::types::game_state::{
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
+use crate::types::resolved_commands::ObjectProvenanceEdit;
 use crate::types::zones::Zone;
 use crate::util::Deadline;
 use std::collections::HashMap;
@@ -900,11 +901,22 @@ pub(crate) fn push_exiled_with_source_this_turn(
 /// independent of who owns the card. A card that did not settle in exile (a
 /// replacement redirected it) gets no record.
 pub(crate) fn record_exiling_player(state: &mut GameState, exiled_id: ObjectId, player: PlayerId) {
-    if let Some(obj) = state.objects.get_mut(&exiled_id) {
-        if obj.zone == Zone::Exile {
-            obj.exiled_by = Some(player);
-        }
-    }
+    let Some(old) = state
+        .objects
+        .get(&exiled_id)
+        .filter(|obj| obj.zone == Zone::Exile)
+        .map(|obj| obj.exiled_by)
+    else {
+        return;
+    };
+    crate::game::zones::resolve_and_apply_object_provenance(
+        state,
+        exiled_id,
+        ObjectProvenanceEdit::ExiledBy {
+            old,
+            new: Some(player),
+        },
+    );
 }
 
 /// CR 611.2a + CR 607.2a: Source-linked durations expire when that same source

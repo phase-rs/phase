@@ -3573,7 +3573,7 @@ fn record_lingering_permissions(
         //     (Discover, Suspend, "without paying its mana cost").
         //   - otherwise → `ExileWithAltCost { mana_cost }` (Nashi-style "you
         //     may play one of those cards" with normal mana payment).
-        if let Some(obj) = state.objects.get_mut(&obj_id) {
+        if let Some(obj) = state.objects.get(&obj_id) {
             // CR 611.2a + CR 118.9: The cast-from-zone effect is granted by an
             // ability whose controller is the player allowed to cast the
             // exiled card. Without this binding, an `ExileWithAltCost` on a
@@ -3736,7 +3736,7 @@ fn record_lingering_permissions(
             // own budget group, so the permission a second activation writes
             // differs from the first one's and both stay: two grants, two casts.
             if !obj.casting_permissions.contains(&permission) {
-                obj.casting_permissions.push(permission);
+                crate::game::zones::grant_casting_permission(state, obj_id, permission);
                 if host_bound {
                     needs_lifetime_check = true;
                 }
@@ -3788,8 +3788,11 @@ fn record_lingering_permissions(
                     play_window: None,
                 };
 
-                if !obj.casting_permissions.contains(&play_permission) {
-                    obj.casting_permissions.push(play_permission);
+                if !state.objects[&obj_id]
+                    .casting_permissions
+                    .contains(&play_permission)
+                {
+                    crate::game::zones::grant_casting_permission(state, obj_id, play_permission);
                 }
             }
         }

@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use engine::analysis::decision_template::{IterationCount, ShortcutDecisionSchema};
-use engine::analysis::loop_check::{LoopCertificate, ShortcutResponse};
+use engine::analysis::loop_check::{LoopCertificate, ShortcutResponse, WinKind};
 use engine::analysis::repetition_delta::{certify, first_breakpoint, foreign_breakpoint_for_tests};
 use engine::analysis::resource::{
     history_covers_for_tests, loop_states_equal_modulo_resources, CounterClass, FodderCoverRefusal,
@@ -361,6 +361,7 @@ pub(crate) fn markers(events: &[GameEvent]) -> Vec<(PlayerId, u32)> {
             GameEvent::ShortcutRepetition {
                 controller,
                 repetition,
+                ..
             } => Some((*controller, *repetition)),
             _ => None,
         })
@@ -1468,10 +1469,12 @@ fn a_take_of_the_bats_capture_keeps_each_seat_that_leaves_in_an_elided_repetitio
     let first = at(&GameEvent::ShortcutRepetition {
         controller: P0,
         repetition: 1,
+        stop: None,
     });
     let last = at(&GameEvent::ShortcutRepetition {
         controller: P0,
         repetition: BOUND,
+        stop: None,
     });
     let lost = |player_id| GameEvent::PlayerLost {
         player_id,
@@ -2216,6 +2219,11 @@ fn make_sliver(state: &mut GameState, queen: ObjectId, answers: &Answers) {
 /// P0's newest Sliver sacrificed to `altar` for mana, then the stack.
 fn sacrifice_newest_sliver(state: &mut GameState, altar: ObjectId, answers: &Answers) {
     let sliver = *tokens(state, "Sliver").last().expect("a Sliver");
+    sacrifice_sliver(state, altar, sliver, answers);
+}
+
+/// `sliver` sacrificed to `altar` for mana, then the stack.
+fn sacrifice_sliver(state: &mut GameState, altar: ObjectId, sliver: ObjectId, answers: &Answers) {
     tap_for_mana(state, altar);
     let answers = Answers {
         cost: Some(sliver),
@@ -2421,6 +2429,61 @@ fn a_sliver_made_and_sacrificed_for_more_mana_than_it_costs_is_offered_and_taken
             "{context}, {count} cycles"
         );
     }
+}
+
+/// CR 111.7 + CR 120.2b + CR 733.2a: beside Warstorm Surge ("Whenever a creature you control
+/// enters, it deals damage equal to its power to any target.") each repetition makes two Slivers,
+/// which deal P1 2, and sacrifices one an earlier repetition left, so with P1 at 16 the loop is
+/// offered 8 times: 7 leave P1 at 2 and 8 win.
+#[test]
+fn slivers_that_deal_damage_are_offered_at_p1s_life_when_an_older_one_is_sacrificed() {
+    let db = shared_card_db().expect("the card fixture");
+    let (mut scenario, queen, altar, forests) = netted_sliver_scenario(db);
+    scenario.add_real_card(P0, "Warstorm Surge", Zone::Battlefield, db);
+    let answers = Answers {
+        aim: Some(TargetRef::Player(P1)),
+        ..untargeted()
+    };
+    let mut live = in_mode(scenario.build().state(), LoopDetectionMode::Off);
+    for forest in forests {
+        tap_for_mana(&mut live, forest);
+        settle(&mut live, &answers);
+    }
+    make_sliver(&mut live, queen, &answers);
+    sacrifice_newest_sliver(&mut live, altar, &answers);
+    let [older] = tokens(&live, "Sliver")[..] else {
+        panic!("one Sliver is left");
+    };
+
+    // Detection waits until there is an older Sliver for the offered repetition to sacrifice.
+    live.loop_detection = LoopDetectionMode::Interactive;
+    make_sliver(&mut live, queen, &answers);
+    sacrifice_sliver(&mut live, altar, older, &answers);
+    let slivers = tokens(&live, "Sliver");
+    assert!(
+        slivers.len() == 2
+            && !slivers.contains(&older)
+            && slivers
+                .iter()
+                .all(|id| !live.objects[id].dealt_damage_kinds.is_empty()),
+        "reach: both Slivers made with the older one sacrificed dealt damage"
+    );
+    assert!(is_offer(&live), "no offer");
+    let (certificate, schema) = offer(&live);
+    assert_eq!(certificate.win_kind, Some(WinKind::LethalDamage));
+    assert_eq!(schema.iteration_count, IterationCount::Fixed(8));
+    assert_eq!(live.players[1].life, 16);
+
+    let [seven, eight] = [7, 8].map(|count| {
+        let mut taken = live.clone();
+        take(&mut taken, count);
+        taken
+    });
+    assert_eq!(seven.players[1].life, 2);
+    assert!(matches!(
+        eight.waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    ));
 }
 
 /// Mystic Reflection cast on a Sliver that is then sacrificed waits to copy a creature only

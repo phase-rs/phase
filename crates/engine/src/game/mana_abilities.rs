@@ -3569,14 +3569,27 @@ pub(super) fn advance_mana_ability_activation(
             let activation_context =
                 super::casting::pending_mana_ability_payment_context(state, &pending);
             let activation_ctx = activation_context.as_payment_context();
-            let plans = enumerate_hybrid_payment_plans(state, &pending, sub_cost, &activation_ctx);
+            // CR 605.3c: auto-tap may not pay with a source suspended beneath this one.
+            let excluded_sources: HashSet<ObjectId> = pending
+                .suspended_chain()
+                .map(|begun| begun.source_id)
+                .collect();
+            // CR 733.2a: a payment that was shown tapping sources is not planned from the pool.
+            let taps_again = super::casting_costs::repeated_auto_taps(
+                state,
+                pending.player,
+                Some(pending.source_id),
+                sub_cost,
+                &excluded_sources,
+                None,
+            )
+            .is_some_and(|taps| !taps.sources.is_empty());
+            let plans = match taps_again {
+                true => Vec::new(),
+                false => enumerate_hybrid_payment_plans(state, &pending, sub_cost, &activation_ctx),
+            };
             match plans.len() {
                 0 if {
-                    // CR 605.3c: auto-tap may not pay with a source suspended beneath this one.
-                    let excluded_sources: HashSet<ObjectId> = pending
-                        .suspended_chain()
-                        .map(|begun| begun.source_id)
-                        .collect();
                     !super::casting::can_pay_mana_cost_after_auto_tap_with_context(
                         state.clone(),
                         pending.player,
@@ -7608,23 +7621,28 @@ fn pay_mana_sub_cost(
     };
     let ctx = activation_context.as_payment_context();
     state.restamp_pool_pip_ids(player);
-    let spent = select_cost_with_plan(
-        &state.players[player.0 as usize].mana_pool,
-        cost,
-        hybrid_plan,
-        &ctx,
-        super::casting::player_mana_spend_permission_for_payment(
-            state,
-            player,
-            Some(source_id),
-            Some(&ctx),
-        ),
-        sub_cost_demand,
-        pins,
-    )
-    .map_err(|_| {
-        EngineError::ActionNotAllowed("Mana pool cannot cover mana ability cost".to_string())
-    })?;
+    let permission = super::casting::player_mana_spend_permission_for_payment(
+        state,
+        player,
+        Some(source_id),
+        Some(&ctx),
+    );
+    let (spent, _) =
+        super::period_confirm::select_repeated(state, player, Some(source_id), |pool| {
+            select_cost_with_plan(
+                pool,
+                cost,
+                hybrid_plan,
+                &ctx,
+                permission,
+                sub_cost_demand,
+                pins,
+            )
+            .map(|spent| (spent, Vec::new()))
+        })
+        .map_err(|_| {
+            EngineError::ActionNotAllowed("Mana pool cannot cover mana ability cost".to_string())
+        })?;
     let recipient = state.mana_payment_recipient(source_id, player);
     state
         .resolve_and_apply_mana_spend(player, recipient, &spent)

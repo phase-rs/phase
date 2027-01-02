@@ -4254,6 +4254,7 @@ fn finalize_standard_search_selection(
         .active_search_decision_controls
         .remove(&player)
         .map(|decision| decision.searched_zone_owner);
+    state.note_library_search_found(player, chosen);
     set_priority(state, player);
     let events_before_drain = events.len();
     // CR 608.2c: Count cards still in hand immediately before a

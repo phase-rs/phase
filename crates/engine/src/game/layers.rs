@@ -1,5 +1,6 @@
 use crate::game::object_reads::Reader;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::sync::Arc;
 
 use petgraph::algo::tarjan_scc;
@@ -11652,7 +11653,11 @@ fn fixed_node_dependencies(
     state: &GameState,
 ) -> BTreeSet<(usize, usize)> {
     let mut edges = BTreeSet::new();
+    let writes = BucketWrites::of(sorted);
     for (i, dependent) in sorted.iter().enumerate() {
+        if !writes.may_reach(dependent) {
+            continue;
+        }
         for (j, provider) in sorted.iter().enumerate() {
             if node_of[i] != node_of[j] && depends_on(dependent, provider, state) {
                 edges.insert((node_of[j], node_of[i]));
@@ -11660,6 +11665,40 @@ fn fixed_node_dependencies(
         }
     }
     edges
+}
+
+/// What the effects of one bucket write that `depends_on` can answer yes for.
+struct BucketWrites {
+    copies: bool,
+    types: bool,
+    abilities: bool,
+    pt: bool,
+    granted_statics: bool,
+}
+
+impl BucketWrites {
+    fn of(bucket: &[&ActiveContinuousEffect]) -> Self {
+        let any = |writes: fn(&ActiveContinuousEffect) -> bool| {
+            bucket.iter().any(|provider| writes(provider))
+        };
+        Self {
+            copies: any(|b| matches!(b.modification, ContinuousModification::CopyValues { .. })),
+            types: any(|b| b.modification.layer() == Layer::Type),
+            abilities: any(|b| changes_abilities(&b.modification)),
+            pt: any(|b| changes_pt(&b.modification)),
+            granted_statics: any(|b| granted_static_definition(b).is_some()),
+        }
+    }
+
+    /// CR 613.8a: whether `depends_on` may find `dependent` to depend on an effect of the bucket;
+    /// each of its edges needs one of these.
+    fn may_reach(&self, dependent: &ActiveContinuousEffect) -> bool {
+        self.copies
+            || self.types && dependent.fixed_affected_set.is_none()
+            || self.abilities && filter_references_ability(&dependent.affected_filter)
+            || self.pt && filter_references_pt_stat(&dependent.affected_filter)
+            || self.granted_statics && granted_static_child_origin(dependent).is_some()
+    }
 }
 
 /// CR 205.3d + CR 613.8a: whether a layer-4 bucket needs the live
@@ -12925,12 +12964,17 @@ fn dependency_application_order(
     }
 
     let mut ordered = Vec::with_capacity(len);
-    let mut processed = vec![false; len];
-    while let Some(next) = (0..len).find(|&idx| !processed[idx] && in_degree[idx] == 0) {
-        processed[next] = true;
+    let mut ready: BinaryHeap<Reverse<usize>> = (0..len)
+        .filter(|&idx| in_degree[idx] == 0)
+        .map(Reverse)
+        .collect();
+    while let Some(Reverse(next)) = ready.pop() {
         ordered.push(next);
         for &dependent in &dependents[next] {
             in_degree[dependent] -= 1;
+            if in_degree[dependent] == 0 {
+                ready.push(Reverse(dependent));
+            }
         }
     }
     ordered
@@ -13421,6 +13465,21 @@ fn control_effect_output(
     }
 }
 
+/// CR 613.8a(b) + CR 109.5: whether no Layer 2 effect can change what `effect` does: its filter and
+/// condition read no controller, and its "you" was fixed when it resolved.
+fn control_effect_reads_no_controller(effect: &ActiveContinuousEffect) -> bool {
+    effect.transient_id.is_some()
+        && !target_filter_characteristic_reads(&effect.affected_filter)
+            .union(
+                effect
+                    .condition
+                    .as_ref()
+                    .map(static_condition_characteristic_reads)
+                    .unwrap_or(CharacteristicKinds::EMPTY),
+            )
+            .intersects(CharacteristicKinds::CONTROLLER)
+}
+
 /// CR 613.8a(b) + CR 109.5: `provider` provably cannot change what `dependent`
 /// does. Layer 2 writes only controllers, so `provider` can change `dependent`
 /// only through a controller `dependent` reads: one its affected filter or
@@ -13521,9 +13580,12 @@ fn apply_control_effects_in_dependency_order(
     zone_cache: &mut LayerZoneObjectCache,
     started_effect_sets: &mut StartedContinuousEffectSets,
 ) {
-    let mut pending = order_by_timestamp(effects);
-    while !pending.is_empty() {
-        let next = {
+    let mut pending = std::collections::VecDeque::from(order_by_timestamp(effects));
+    while let Some(oldest) = pending.front() {
+        // CR 613.8b: the oldest effect applies next when it depends on nothing.
+        let next = if control_effect_reads_no_controller(oldest) {
+            0
+        } else {
             let mut edges = vec![Vec::new(); pending.len()];
             let mut before: Vec<Option<ControlEffectOutput>> = std::iter::repeat_with(|| None)
                 .take(pending.len())
@@ -13572,7 +13634,9 @@ fn apply_control_effects_in_dependency_order(
             }
             select_next_effect(&edges)
         };
-        let selected = pending.remove(next);
+        let selected = pending
+            .remove(next)
+            .expect("the selected effect is pending");
         apply_continuous_effect_filtered(
             state,
             &selected,
@@ -13686,9 +13750,18 @@ fn depends_on(a: &ActiveContinuousEffect, b: &ActiveContinuousEffect, state: &Ga
         }
     }
 
-    // If b adds/removes abilities and a's filter checks for abilities
-    let b_changes_abilities = matches!(
-        &b.modification,
+    if changes_abilities(&b.modification) && filter_references_ability(&a.affected_filter) {
+        return true;
+    }
+
+    // CR 613.8a: b modifies power/toughness and a's filter compares P/T.
+    changes_pt(&b.modification) && filter_references_pt_stat(&a.affected_filter)
+}
+
+/// CR 613.8a: whether a modification adds or removes abilities, which a filter may check for.
+fn changes_abilities(modification: &ContinuousModification) -> bool {
+    matches!(
+        modification,
         ContinuousModification::AddKeyword { .. }
             | ContinuousModification::RemoveKeyword { .. }
             | ContinuousModification::RemoveChosenKeyword
@@ -13707,15 +13780,12 @@ fn depends_on(a: &ActiveContinuousEffect, b: &ActiveContinuousEffect, state: &Ga
             | ContinuousModification::RetainPrintedTriggerFromSource { .. }
             | ContinuousModification::RetainPrintedAbilityFromSource { .. }
             | ContinuousModification::RetainAllOtherAbilitiesFromSource
-    );
+    )
+}
 
-    if b_changes_abilities && filter_references_ability(&a.affected_filter) {
-        return true;
-    }
-
-    // CR 613.8a: b modifies power/toughness and a's filter compares P/T.
-    let b_changes_pt = matches!(
-        &b.modification,
+fn changes_pt(modification: &ContinuousModification) -> bool {
+    matches!(
+        modification,
         ContinuousModification::AddPower { .. }
             | ContinuousModification::AddToughness { .. }
             | ContinuousModification::AddDynamicPower { .. }
@@ -13726,9 +13796,7 @@ fn depends_on(a: &ActiveContinuousEffect, b: &ActiveContinuousEffect, state: &Ga
             | ContinuousModification::SetToughnessDynamic { .. }
             | ContinuousModification::SetDynamicPower { .. }
             | ContinuousModification::SetDynamicToughness { .. }
-    );
-
-    b_changes_pt && filter_references_pt_stat(&a.affected_filter)
+    )
 }
 
 /// CR 205.1a + CR 205.3d: whether a type-changing modification can decide
@@ -15537,7 +15605,6 @@ fn apply_continuous_effect_filtered(
     } else {
         None
     };
-    let all_creature_types = state.all_creature_types.clone();
     let copied_card_data = state.copied_card_data;
     // CR 201.5a: a granted body's by-name references bind to the granting object.
     let granter = state
@@ -15556,9 +15623,8 @@ fn apply_continuous_effect_filtered(
         .as_ref()
         .unwrap_or(&effect.modification);
     // CR 613.1b + CR 726.5: pre-read the monarch for designation-anchored
-    // control — a `Copy` scalar read before the per-recipient loop (same
-    // pattern as `all_creature_types` above), so the apply arm below never
-    // borrows `state` under the `obj` mutable borrow. Conditional like the
+    // control — a `Copy` scalar read before the per-recipient loop, so the apply
+    // arm below never borrows `state` under the `obj` mutable borrow. Conditional like the
     // other pre-reads: only designation-anchored effects pay for it.
     let designation_monarch = if matches!(
         effect.modification,
@@ -16035,7 +16101,7 @@ fn apply_continuous_effect_filtered(
                     modification,
                     chosen_subtype.as_deref(),
                     chosen_color,
-                    &all_creature_types,
+                    &state.all_creature_types,
                     effect.characteristic_defining,
                 );
                 debug_assert_eq!(applied, TypeColorModification::Applied);
@@ -35015,6 +35081,88 @@ mod tests {
         ];
         let refs: Vec<&ActiveContinuousEffect> = anonymous.iter().collect();
         assert_eq!(effect_nodes(&refs, &state), vec![vec![0], vec![1]]);
+    }
+
+    /// CR 613.8a: the pairs left unasked have no edge, for each thing a dependent can read.
+    #[test]
+    fn a_bucket_asks_every_pair_that_has_an_edge() {
+        let mut state = setup();
+        let bears = make_creature(&mut state, "Grizzly Bears", 2, 2, PlayerId(0));
+        let other = make_creature(&mut state, "Runeclaw Bear", 2, 2, PlayerId(0));
+        let on = |source: u64, modification| {
+            entry(ObjectId(source), Some(0), None, 0, source, modification)
+        };
+        let reads = |source: u64, properties: Vec<FilterProp>, modification| {
+            let mut effect = on(source, modification);
+            effect.affected_filter =
+                TargetFilter::Typed(TypedFilter::creature().properties(properties));
+            effect
+        };
+        let add_power = || ContinuousModification::AddPower { value: 1 };
+        let keyword = |keyword| ContinuousModification::AddKeyword { keyword };
+        let origin = TriggerProducerOrigin::Static {
+            source: ObjectIncarnationRef::from_object(&state.objects[&bears]),
+            definition_index: 0,
+            modification_index: 0,
+        };
+        let mut parent = on(
+            1,
+            ContinuousModification::GrantStaticAbility {
+                definition: Box::new(StaticDefinition::continuous()),
+            },
+        );
+        parent.trigger_producer_origin = Some(origin.clone());
+        let mut child = entry(other, None, None, 0, 2, keyword(Keyword::Trample));
+        child.trigger_producer_origin = Some(origin);
+        let flying = FilterProp::WithKeyword {
+            value: Keyword::Flying,
+        };
+        let artifact = ContinuousModification::AddType {
+            core_type: CoreType::Artifact,
+        };
+        let creature = ContinuousModification::AddType {
+            core_type: CoreType::Creature,
+        };
+        // A provider, an effect that depends on it, and one that does not.
+        let buckets = [
+            [on(1, copy_values_of(&state, other)), on(2, add_power()), {
+                let mut cda = on(3, add_power());
+                cda.characteristic_defining = true;
+                cda
+            }],
+            [on(1, creature), reads(2, vec![], artifact.clone()), {
+                let mut fixed = reads(3, vec![], artifact);
+                fixed.fixed_affected_set = Some(vec![]);
+                fixed
+            }],
+            [
+                on(1, keyword(Keyword::Flying)),
+                reads(2, vec![flying], keyword(Keyword::Trample)),
+                reads(3, vec![], keyword(Keyword::Haste)),
+            ],
+            [
+                on(1, add_power()),
+                reads(2, vec![FilterProp::ToughnessGTPower], add_power()),
+                reads(3, vec![], add_power()),
+            ],
+            [parent, child, on(3, keyword(Keyword::Haste))],
+        ];
+        for (kind, bucket) in buckets.iter().enumerate() {
+            let sorted: Vec<&ActiveContinuousEffect> = bucket.iter().collect();
+            let (_, node_of) = effect_nodes_with_index(&sorted, &state);
+            let asked = fixed_node_dependencies(&sorted, &node_of, &state);
+            let every: BTreeSet<(usize, usize)> = (0..3)
+                .flat_map(|provider| (0..3).map(move |dependent| (provider, dependent)))
+                .filter(|&(provider, dependent)| {
+                    node_of[provider] != node_of[dependent]
+                        && depends_on(sorted[dependent], sorted[provider], &state)
+                })
+                .map(|(provider, dependent)| (node_of[provider], node_of[dependent]))
+                .collect();
+            assert_eq!(asked, every, "bucket {kind}");
+            assert!(every.contains(&(0, 1)), "bucket {kind}: {every:?}");
+            assert!(!every.contains(&(0, 2)), "bucket {kind}: {every:?}");
+        }
     }
 
     #[test]

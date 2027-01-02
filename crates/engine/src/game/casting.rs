@@ -32637,23 +32637,21 @@ pub(super) fn pay_mana_cost_from_pool_with_choices(
     state.restamp_pool_pip_ids(player);
     let hand_demand = mana_payment::compute_hand_color_demand(state, player, source_id);
     let pins: Vec<crate::types::mana::ManaPipId> = state.active_payment_pins.clone();
-    let player_data = state
-        .players
-        .iter()
-        .find(|p| p.id == player)
-        .expect("player exists");
-    let (spent_units, life_payments) = mana_payment::select_mana_payment_with_life_budget(
-        &player_data.mana_pool,
-        cost,
-        Some(&hand_demand),
-        spell_ctx.as_ref(),
-        permissions.mana_spend_permission,
-        phyrexian_choices,
-        permissions.life_colors,
-        &pins,
-        Some(usize::try_from(permissions.max_life).unwrap_or(usize::MAX)),
-    )
-    .map_err(|_| EngineError::ActionNotAllowed("Mana payment failed".to_string()))?;
+    let (spent_units, life_payments) =
+        super::period_confirm::select_repeated(state, player, Some(source_id), |pool| {
+            mana_payment::select_mana_payment_with_life_budget(
+                pool,
+                cost,
+                Some(&hand_demand),
+                spell_ctx.as_ref(),
+                permissions.mana_spend_permission,
+                phyrexian_choices,
+                permissions.life_colors,
+                &pins,
+                Some(usize::try_from(permissions.max_life).unwrap_or(usize::MAX)),
+            )
+        })
+        .map_err(|_| EngineError::ActionNotAllowed("Mana payment failed".to_string()))?;
     let recipient = state.mana_payment_recipient(source_id, player);
     state
         .resolve_and_apply_mana_spend(player, recipient, &spent_units)
@@ -33424,24 +33422,22 @@ fn pay_non_cast_mana_cost(
     }
 
     state.restamp_pool_pip_ids(player);
-    let player_data = state
-        .players
-        .iter()
-        .find(|p| p.id == player)
-        .expect("player exists");
-    let (spent_units, life_payments) = mana_payment::select_mana_payment_with_life_budget(
-        &player_data.mana_pool,
-        cost,
-        None,
-        Some(&ctx),
-        permissions.mana_spend_permission,
-        None,
-        permissions.life_colors,
-        // CR 118.3a: non-cast mana costs (effects/special actions) are not pinnable.
-        &[],
-        Some(usize::try_from(permissions.max_life).unwrap_or(usize::MAX)),
-    )
-    .map_err(|_| EngineError::ActionNotAllowed("Mana payment failed".to_string()))?;
+    let (spent_units, life_payments) =
+        super::period_confirm::select_repeated(state, player, source_id, |pool| {
+            mana_payment::select_mana_payment_with_life_budget(
+                pool,
+                cost,
+                None,
+                Some(&ctx),
+                permissions.mana_spend_permission,
+                None,
+                permissions.life_colors,
+                // CR 118.3a: non-cast mana costs (effects/special actions) are not pinnable.
+                &[],
+                Some(usize::try_from(permissions.max_life).unwrap_or(usize::MAX)),
+            )
+        })
+        .map_err(|_| EngineError::ActionNotAllowed("Mana payment failed".to_string()))?;
     let recipient = source_id
         .map(|source| state.mana_payment_recipient(source, player))
         .unwrap_or(ManaPaymentRecipient::Player(player));
@@ -33634,23 +33630,21 @@ fn auto_tap_and_pay_cost_excluding(
     // there). The funnel early-outs to legacy ordering when this slice is empty,
     // so non-manual casts and activated-ability / sub-cost payments are unaffected.
     let pins: Vec<crate::types::mana::ManaPipId> = state.active_payment_pins.clone();
-    let player_data = state
-        .players
-        .iter()
-        .find(|p| p.id == player)
-        .expect("player exists");
-    let (spent_units, life_payments) = mana_payment::select_mana_payment_with_life_budget(
-        &player_data.mana_pool,
-        cost,
-        Some(&combined_demand),
-        ctx,
-        permissions.mana_spend_permission,
-        phyrexian_choices,
-        permissions.life_colors,
-        &pins,
-        Some(usize::try_from(permissions.max_life).unwrap_or(usize::MAX)),
-    )
-    .map_err(|_| EngineError::ActionNotAllowed("Mana payment failed".to_string()))?;
+    let (spent_units, life_payments) =
+        super::period_confirm::select_repeated(state, player, Some(source_id), |pool| {
+            mana_payment::select_mana_payment_with_life_budget(
+                pool,
+                cost,
+                Some(&combined_demand),
+                ctx,
+                permissions.mana_spend_permission,
+                phyrexian_choices,
+                permissions.life_colors,
+                &pins,
+                Some(usize::try_from(permissions.max_life).unwrap_or(usize::MAX)),
+            )
+        })
+        .map_err(|_| EngineError::ActionNotAllowed("Mana payment failed".to_string()))?;
     let recipient = state.mana_payment_recipient(source_id, player);
     state
         .resolve_and_apply_mana_spend(player, recipient, &spent_units)

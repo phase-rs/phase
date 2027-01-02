@@ -16,7 +16,7 @@ use crate::types::card_type::is_land_subtype;
 use crate::types::events::{GameEvent, PlayerActionKind};
 use crate::types::game_state::{
     ActiveLibrarySearch, ActiveSearchDecisionAuthority, ActiveSearchDecisionControl, GameState,
-    ParentTargetOccurrences, ResolvingTriggerContext, WaitingFor,
+    ParentTargetOccurrences, ResolvingTriggerContext, SearchMemoryWrite, WaitingFor,
 };
 use crate::types::identifiers::ObjectIncarnationRef;
 use crate::types::player::PlayerId;
@@ -162,6 +162,42 @@ fn library_search_top_limit(state: &GameState, searcher_id: PlayerId) -> Option<
             _ => None,
         })
         .min()
+}
+
+/// CR 701.23a: whether `searcher`'s search of `library_owner`'s library is theirs alone over all of
+/// it: their own library, no top-N restriction (CR 701.23f), and no other player making its
+/// decisions (CR 724.5). Only such a search writes its searcher's record.
+fn search_is_recorded(state: &GameState, searcher: PlayerId, library_owner: PlayerId) -> bool {
+    searcher == library_owner
+        && library_search_top_limit(state, searcher).is_none()
+        && crate::game::turn_control::library_search_decision_controller(
+            state,
+            searcher,
+            Some(library_owner),
+        ) == searcher
+}
+
+/// CR 701.23a + CR 401.2: opens, in a view, the window of a recorded search of the searcher's own
+/// library, before its pool is read.
+fn open_recorded_search_window(state: &mut GameState, ability: &ResolvedAbility) {
+    let Effect::SearchLibrary {
+        target_player,
+        source_zones,
+        ..
+    } = &ability.effect
+    else {
+        return;
+    };
+    if !source_zones.contains(&Zone::Library) {
+        return;
+    }
+    if let Some((searcher, owner, false)) =
+        search_participants(state, ability, target_player.as_ref(), source_zones)
+    {
+        if search_is_recorded(state, searcher, owner) {
+            crate::game::visibility::open_search_window(state, searcher);
+        }
+    }
 }
 
 /// CR 701.23a + CR 608.2d: Each found card must be a distinct object from
@@ -430,6 +466,8 @@ pub(crate) struct PreparedEffectiveSearch {
     pub ordering_hint: SearchOrderingHint,
     pub split: Option<crate::types::ability::SearchDestinationSplit>,
     pub active_search: Option<ActiveLibrarySearch>,
+    /// What installing `active_search` does to its searcher's record.
+    pub memory_write: SearchMemoryWrite,
     pub hidden_event: Option<GameEvent>,
     pub decision: ActiveSearchDecisionControl,
 }
@@ -1007,6 +1045,16 @@ pub(crate) fn prepare_effective_search(
     );
     let learned_audience =
         crate::game::turn_control::decision_audience_for_controller(searcher, controller);
+    let memory_write = match effective_library_owner {
+        Some(owner) if search_is_recorded(state, searcher, owner) => SearchMemoryWrite::Record(
+            looked_at
+                .iter()
+                .filter(|(_, zone, _)| *zone == Zone::Library)
+                .map(|(_, _, identity)| identity.object_id)
+                .collect(),
+        ),
+        Some(_) | None => SearchMemoryWrite::Clear,
+    };
     let has_hidden_view = !looked_at.is_empty();
     let active_search = has_hidden_view
         .then(|| {
@@ -1037,6 +1085,7 @@ pub(crate) fn prepare_effective_search(
         constraint,
         split,
         active_search,
+        memory_write,
         hidden_event,
         ordering_hint: search_ordering_hint(state, ability, count),
         decision: ActiveSearchDecisionControl {
@@ -1061,6 +1110,7 @@ pub fn resolve(
         return Err(EffectError::SearchAlreadyActive);
     }
     state.last_searched_zone_owner = None;
+    open_recorded_search_window(state, ability);
     let Some(prepared) = prepare_effective_search(state, ability)? else {
         // CR 101.2 + CR 608.2b + CR 608.2c: a search that can't happen supplies no card either.
         state.last_parent_target_missing_reason = Some(ParentTargetMissingReason::SearchLibrary);
@@ -1088,7 +1138,7 @@ pub fn resolve(
             .insert(prepared.searcher);
     }
     if let Some(search) = prepared.active_search.clone() {
-        state.active_library_searches.insert(search);
+        state.install_library_search(search, prepared.memory_write.clone());
     }
     if let Some(event) = prepared.hidden_event.clone() {
         events.push(event);
@@ -1113,6 +1163,7 @@ pub fn resolve(
             subject: None,
         });
         state.active_library_searches.remove(&prepared.searcher);
+        state.note_library_search_found(prepared.searcher, &[]);
         return Ok(());
     }
     state.set_waiting_for(WaitingFor::SearchChoice {

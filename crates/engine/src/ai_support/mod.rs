@@ -2091,9 +2091,10 @@ pub fn shortened_priority_state(
 }
 
 /// CR 733.2a: the count `window`'s proposer is shown, read from the offer's suggestion; for a
-/// period that draws from the proposer's library, the most repetitions that leave it the cards
-/// the turn structure takes (`draw_buffer`) up to and including its next turn's draw step
-/// (CR 504.1 + CR 704.5b). Draws from other abilities, such as Phyrexian Arena's, are not counted.
+/// period that draws from the proposer's library or searches cards out of it (CR 701.23a), the
+/// most repetitions that leave it the cards the turn structure takes (`draw_buffer`) up to and
+/// including its next turn's draw step (CR 504.1 + CR 704.5b). Draws from other abilities, such
+/// as Phyrexian Arena's, are not counted.
 /// `None` for a `WithoutEnd` suggestion, or when no repetition leaves those cards.
 pub(crate) fn proposer_count(window: &GameState) -> Option<u32> {
     use crate::analysis::decision_template::IterationCount;
@@ -2115,7 +2116,7 @@ pub(crate) fn proposer_count(window: &GameState) -> Option<u32> {
     };
     let proposer = *proposer;
     // A take the proposer wins needs no library afterwards (CR 104.2a); every scope's `period`
-    // states its first repetition, so one that leaves the library is outside the draw class.
+    // states its first repetition, so one that takes no card from the library needs no lower count.
     let Some(signature) = certificate.per_cycle.as_ref().filter(|signature| {
         *predicted_winner != Some(proposer)
             && signature

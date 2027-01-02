@@ -495,6 +495,12 @@ pub(crate) fn turn_tally_count(state: &GameState, tally: &ResolvedTurnTally) -> 
         ResolvedTurnTally::CardsDiscarded { player } => {
             state.cards_discarded_this_turn_by_player.get(player)
         }
+        ResolvedTurnTally::PermanentLoyalty { object } => (state.objects.get(&object.object_id))
+            .filter(|_| object.is_current(state))
+            .map(|object| &object.loyalty_activations_this_turn),
+        ResolvedTurnTally::PlayerLoyalty { player } => {
+            state.loyalty_abilities_activated_this_turn.get(player)
+        }
     };
     count.copied().unwrap_or(0)
 }
@@ -831,6 +837,14 @@ pub fn apply_resolved_ledger_edit(
                     return Err(ResolvedLedgerEditReplayInvariantError::TriggerAlreadyRecorded);
                 }
             }
+            ResolvedTriggerLedgerEdit::AddedMana { player } => {
+                if !state
+                    .triggered_abilities_added_mana_this_turn
+                    .insert((trigger.clone(), *player))
+                {
+                    return Err(ResolvedLedgerEditReplayInvariantError::TriggerAlreadyRecorded);
+                }
+            }
             // CR 603.2h: the source's controller took this ability's indicated action.
             ResolvedTriggerLedgerEdit::IndicatedActionTaken { player } => {
                 if !state
@@ -971,6 +985,25 @@ pub fn apply_resolved_ledger_edit(
                         next,
                     );
                 }
+                ResolvedTurnTally::PermanentLoyalty { object } => {
+                    if !object.is_current(state) {
+                        return Err(ResolvedLedgerEditReplayInvariantError::TurnTallyMismatch {
+                            tally: tally.clone(),
+                            expected: *expected_old,
+                            found,
+                        });
+                    }
+                    if let Some(object) = state.objects.get_mut(&object.object_id) {
+                        object.loyalty_activations_this_turn = next;
+                    }
+                }
+                ResolvedTurnTally::PlayerLoyalty { player } => {
+                    store_turn_tally(
+                        &mut state.loyalty_abilities_activated_this_turn,
+                        *player,
+                        next,
+                    );
+                }
             }
         }
         ResolvedLedgerEdit::PlayerActionRecorded {
@@ -1044,6 +1077,30 @@ pub fn apply_resolved_ledger_edit(
                 if newly_any | newly_kind {
                     state.layers_dirty.mark_full();
                 }
+            }
+        }
+        ResolvedLedgerEdit::RingTierGained { player } => {
+            let level = state.ring_level.entry(*player).or_insert(0);
+            *level = (*level + 1).min(crate::game::effects::ring::RING_LEVEL_CAP);
+        }
+        ResolvedLedgerEdit::RingTempted {
+            player,
+            bearer,
+            expected_count,
+        } => {
+            let count = state.ring_tempt_count.entry(*player).or_default();
+            if *count != *expected_count || ledger_edit_is_invalid(&command.edit) {
+                return Err(
+                    ResolvedLedgerEditReplayInvariantError::RingTemptationMismatch {
+                        expected: *expected_count,
+                        found: *count,
+                    },
+                );
+            }
+            *count += 1;
+            if let Some(bearer) = bearer {
+                state.ring_bearer.insert(*player, Some(*bearer));
+                crate::game::layers::mark_layers_full(state);
             }
         }
         ResolvedLedgerEdit::CreatureFought { fighter } => {

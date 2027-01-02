@@ -412,6 +412,42 @@ fn authority_matrix() -> Value {
             "rebuild_entry": "crate::game::zone_pipeline::with_detached_staged_entry",
             "derivability": "A synchronous lexical view of a detached staged battlefield batch's population_devour_snapshot and pre_choice_player_life (CR 614.12 + CR 616.1): installed and restored within one scheduler consultation, recheck or delivery run and never serialized, so no command carries it."
         }));
+    // The search record is written by the same search install and decision
+    // end as `active_library_searches`, and classified as that row is.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "library_search_memory",
+            "classification": "proposed_authority",
+            "authority_status": "proposed_p2_seam",
+            "owning_module": "crates/engine/src/game/effects/mod.rs",
+            "final_authority": "crate::game::effects::apply_resolution_prompt_transition (P2, new)",
+            "command_family": "Continuation/prompt state",
+            "command_scopes": [{
+                "family": "Continuation/prompt state",
+                "scope": "typed prompt/frame transition captures the exact active frame, answer, and return boundary."
+            }],
+            "composition_policy": "top-frame semantic transition only; use ResolutionStack top-only APIs and never reconstruct a prompt from an effect AST."
+        }));
+    // A parked take is written beside its search dialogue and retired with it, and is
+    // classified as that prompt's continuation state.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "parked_take",
+            "classification": "proposed_authority",
+            "authority_status": "proposed_p2_seam",
+            "owning_module": "crates/engine/src/game/engine.rs",
+            "final_authority": "crate::game::effects::apply_resolution_prompt_transition (P2, new)",
+            "command_family": "Continuation/prompt state",
+            "command_scopes": [{
+                "family": "Continuation/prompt state",
+                "scope": "typed prompt/frame transition captures the exact active frame, answer, and return boundary."
+            }],
+            "composition_policy": "top-frame semantic transition only; use ResolutionStack top-only APIs and never reconstruct a prompt from an effect AST."
+        }));
     // The compressed P0 snapshot predates the layer pass's record of which static
     // effects started (`started_static_effects`, CR 613.6), a serde-skipped cache.
     matrix["fields"]

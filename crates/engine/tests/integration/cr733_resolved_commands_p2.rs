@@ -19,7 +19,7 @@ use engine::types::resolved_commands::{
     ResolvedManaReplayInvariantError, ResolvedObjectCounterEdit,
     ResolvedObjectCounterReplayInvariantError, ResolvedObjectEditReplayInvariantError,
     ResolvedPlayerEdit, ResolvedPlayerEditCommand, ResolvedPlayerEditReplayInvariantError,
-    ResolvedRulesCommand, RulesExecutionNodeRef,
+    ResolvedRulesCommand, ResolvedTriggerLedgerEdit, RulesExecutionNodeRef,
 };
 
 use crate::support::only_coin_set;
@@ -1861,6 +1861,125 @@ fn creature_fought_edit_replays_once() {
         "both fights dealt their damage"
     );
     assert_eq!(second.objects[&theirs[1]].zone, Zone::Graveyard);
+}
+
+fn is_ring_edit(edit: &ResolvedLedgerEdit) -> bool {
+    matches!(
+        edit,
+        ResolvedLedgerEdit::RingTierGained { .. } | ResolvedLedgerEdit::RingTempted { .. }
+    )
+}
+
+/// The states before and after the Ring tempts P0 as `card` is cast from their hand, a creature
+/// already on the battlefield and itself chosen where a Ring-bearer is asked for.
+fn tempted(runner: &mut GameRunner, card: ObjectId) -> [GameState; 2] {
+    use engine::types::game_state::WaitingFor;
+    let mut pre = runner.state().clone();
+    drop(runner.cast(card).commit());
+    drive_until(runner, |state| state.battlefield.contains(&card));
+    if runner.state().battlefield.contains(&card) {
+        pre = runner.state().clone();
+    }
+    drive_until(runner, |state| {
+        matches!(state.waiting_for, WaitingFor::ChooseRingBearer { .. }) || state.stack.is_empty()
+    });
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChooseRingBearer { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseRingBearer { target: card })
+            .expect("a Ring-bearer is chosen");
+        drive_until(runner, |state| state.stack.is_empty());
+    }
+    [pre, runner.state().clone()]
+}
+
+/// CR 701.54a + CR 701.54c + CR 701.54d: Nazgûl ("When this creature enters, the Ring tempts you.")
+/// cast twice, each its own Ring-bearer, and Birthday Escape ("Draw a card. The Ring
+/// tempts you.") with no creature to choose: a replay gives the tier, the bearer and the count, and
+/// refuses to count a temptation again.
+#[test]
+fn ring_temptation_edits_replay_once() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::zones::Zone;
+    let db = card_db();
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let nazguls = [(); 2].map(|()| scenario.add_real_card(P0, "Nazgûl", Zone::Hand, db));
+    lands(&mut scenario, &[ManaColor::Black; 6]);
+    let mut runner = scenario.build();
+    for (at, nazgul) in nazguls.into_iter().enumerate() {
+        let [pre, post] = tempted(&mut runner, nazgul);
+        let tempts = at as u32 + 1;
+        assert_eq!(post.ring_level[&P0], tempts as u8);
+        assert_eq!(post.ring_bearer[&P0], Some(nazgul));
+        assert_eq!(post.ring_tempt_count[&P0], tempts);
+        for field in ["ring_level", "ring_bearer", "ring_tempt_count"] {
+            let refused = assert_ledger_edit_replays_once(&pre, &post, is_ring_edit, field);
+            assert_eq!(
+                refused,
+                ResolvedLedgerEditReplayInvariantError::RingTemptationMismatch {
+                    expected: tempts - 1,
+                    found: tempts,
+                }
+            );
+        }
+    }
+
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let escape = scenario.add_real_card(P0, "Birthday Escape", Zone::Hand, db);
+    scenario.with_library_top(P0, &["Card A", "Card B"]);
+    lands(&mut scenario, &[ManaColor::Blue]);
+    let mut runner = scenario.build();
+    let [pre, post] = tempted(&mut runner, escape);
+    assert_eq!(post.ring_tempt_count[&P0], 1);
+    assert_eq!(post.ring_bearer.get(&P0).copied().flatten(), None);
+    let bearers: Vec<_> = (ledger_edits(&pre, &post, is_ring_edit).into_iter())
+        .filter_map(|command| match command.edit {
+            ResolvedLedgerEdit::RingTempted { bearer, .. } => Some(bearer),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bearers, [None]);
+}
+
+/// CR 106.4: Priest of Gix ("When this creature enters, add {B}{B}{B}.") notes once that its
+/// trigger added mana this turn.
+#[test]
+fn a_triggers_added_mana_edit_replays_once() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::zones::Zone;
+    let db = card_db();
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let priest = scenario.add_real_card(P0, "Priest of Gix", Zone::Hand, db);
+    lands(&mut scenario, &[ManaColor::Black; 3]);
+    let mut runner = scenario.build();
+    let pre = runner.state().clone();
+    runner.cast(priest).resolve();
+    let post = runner.state().clone();
+    let is_added_mana = |edit: &ResolvedLedgerEdit| {
+        matches!(
+            edit,
+            ResolvedLedgerEdit::TriggerFired {
+                edit: ResolvedTriggerLedgerEdit::AddedMana { .. },
+                ..
+            }
+        )
+    };
+    assert_eq!(ledger_edits(&pre, &post, is_added_mana).len(), 1);
+    let refused = assert_ledger_edit_replays_once(
+        &pre,
+        &post,
+        is_added_mana,
+        "triggered_abilities_added_mana_this_turn",
+    );
+    assert_eq!(
+        refused,
+        ResolvedLedgerEditReplayInvariantError::TriggerAlreadyRecorded
+    );
 }
 
 /// Danny Pink and a creature P0 controls, with `fangs` Unexpected Fangs in P0's hand.

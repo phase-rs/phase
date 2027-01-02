@@ -1,6 +1,7 @@
 //! CR 733.2a: every loop offer the combo corpus reaches is shown to its AI proposer at one count,
-//! and every difficulty answers it the same way; a draw loop's count leaves the proposer the cards
-//! its draw steps take up to and including its next turn's (CR 504.1 + CR 704.5b).
+//! and every difficulty answers it the same way; a library-spending loop's count leaves the
+//! proposer the cards its draw steps take up to and including its next turn's (CR 504.1 +
+//! CR 704.5b).
 
 use engine::analysis::corpus;
 use engine::analysis::decision_template::{IterationCount, ShortcutDecisionSchema};
@@ -108,15 +109,10 @@ fn declare(state: &GameState, count: u32) -> GameAction {
     }
 }
 
-/// The proposer answers `state` with `expected` on each of `difficulties` and seeds 0, 1 and 2.
-fn assert_answers(
-    state: &GameState,
-    difficulties: &[AiDifficulty],
-    expected: &GameAction,
-    row: &str,
-) {
+/// The proposer answers `state` with `expected` on every difficulty and seeds 0, 1 and 2.
+fn assert_every_answer(state: &GameState, expected: &GameAction, row: &str) {
     let proposer = offer(state).proposer;
-    for &difficulty in difficulties {
+    for difficulty in EVERY_DIFFICULTY {
         let config = create_config(difficulty, Platform::Native);
         for seed in 0..3u64 {
             let action =
@@ -130,13 +126,8 @@ fn assert_answers(
     }
 }
 
-/// Every difficulty and seed answers `state` with `expected`.
-fn assert_every_answer(state: &GameState, expected: &GameAction, row: &str) {
-    assert_answers(state, &EVERY_DIFFICULTY, expected, row);
-}
-
-/// CR 733.2a + CR 733.2b: the proposer's library after it declares `count` and every other
-/// player accepts.
+/// CR 733.2a + CR 733.2b: the proposer's library after it declares `count`, every other player
+/// accepts, and the proposer finds every card the take searches for (CR 701.23a).
 fn library_after_take(state: &GameState, count: u32) -> usize {
     let proposer = offer(state).proposer;
     let mut after = state.clone();
@@ -152,6 +143,11 @@ fn library_after_take(state: &GameState, count: u32) -> usize {
         )
         .expect("the acceptance is legal");
     }
+    if let WaitingFor::SearchChoice { cards, count, .. } = &after.waiting_for {
+        let cards = cards.iter().take(*count).copied().collect();
+        engine::game::engine::apply(&mut after, proposer, GameAction::SelectCards { cards })
+            .expect("the cards found are legal");
+    }
     after.library_of(proposer).len()
 }
 
@@ -165,6 +161,23 @@ fn library_rate(state: &GameState) -> Option<i64> {
         .as_ref()
         .and_then(PeriodSignature::every_repetition)
         .and_then(|period| period.delta.library_delta.get(&offer.proposer).copied())
+}
+
+/// Whether the offer's first repetition takes cards from the proposer's library.
+fn spends_library(state: &GameState) -> bool {
+    let offer = offer(state);
+    offer
+        .certificate
+        .per_cycle
+        .as_ref()
+        .is_some_and(|signature| {
+            signature
+                .period
+                .delta
+                .library_delta
+                .get(&offer.proposer)
+                .is_some_and(|moved| *moved < 0)
+        })
 }
 
 /// CR 605.3a: whether the period is made of mana abilities alone and moves only the proposer's
@@ -202,7 +215,7 @@ enum Shape {
     Unstated,
     ManaOnly,
     WinsForProposer,
-    DrawsFromProposer,
+    SpendsLibrary,
     Other,
 }
 
@@ -214,36 +227,38 @@ fn shape(state: &GameState) -> Shape {
     let unstated =
         offered_fixed_count(offer.schema, offer.predicted_winner, offer.certificate).is_none();
     match offer.predicted_winner {
+        None if (unstated || offer.schema.is_bounded()) && spends_library(state) => {
+            Shape::SpendsLibrary
+        }
         None if unstated => Shape::Unstated,
         Some(winner) if winner == offer.proposer && offer.schema.is_bounded() => {
             Shape::WinsForProposer
-        }
-        None if offer.schema.is_bounded() && library_rate(state).is_some_and(|rate| rate < 0) => {
-            Shape::DrawsFromProposer
         }
         _ => Shape::Other,
     }
 }
 
-/// Each corpus offer of one of `shapes` is shown its count and answered by its shape on each of
-/// `difficulties`, and each of `shapes` holds a row.
-fn assert_corpus_offers_answered(shapes: &[Shape], difficulties: &[AiDifficulty]) {
+/// CR 733.2a: on every difficulty each offer of the corpus's rows `quarter`, `quarter + 4` and so on
+/// is shown its count and answered by its shape, and each shape but `Other` holds one of them,
+/// `ManaOnly` where `also` names it: an offer stating no take, naming no winner and spending no
+/// library is declared at its suggestion, a period of mana abilities alone is declined (CR 605.3a),
+/// a bounded offer naming its proposer is declared at its winning count (CR 104.2a), and a loop
+/// that spends the proposer's library is declared at the most repetitions that leave the proposer a
+/// card for its next draw step (CR 504.1 + CR 704.5b).
+fn assert_corpus_offers_answered(quarter: usize, also: &[Shape]) {
     let db = db();
-    let offers = corpus::driven_offers(&db);
+    let offers = corpus::driven_offers(&db, quarter, 4);
     let mut reached = std::collections::BTreeMap::<Shape, usize>::new();
     for (row, state) in &offers {
         let IterationCount::Fixed(suggestion) = offer(state).schema.iteration_count else {
             continue;
         };
         let shape = shape(state);
-        if !shapes.contains(&shape) {
-            continue;
-        }
         // The count the proposer is shown, and its answer.
         let (shown, answer) = match shape {
             Shape::Unstated | Shape::WinsForProposer => (suggestion, declare(state, suggestion)),
             Shape::ManaOnly => (suggestion, GameAction::DeclineShortcut),
-            Shape::DrawsFromProposer => {
+            Shape::SpendsLibrary => {
                 // The buffer is 1: the frame is on the proposer's turn past its draw step, and no
                 // static grants it another player's draw step.
                 assert_eq!(state.active_player, offer(state).proposer, "{row}");
@@ -255,7 +270,7 @@ fn assert_corpus_offers_answered(shapes: &[Shape], difficulties: &[AiDifficulty]
                     ..
                 }) = issued.first()
                 else {
-                    panic!("{row}: a draw loop is shown at a count, got {issued:?}");
+                    panic!("{row}: the offer is shown at a count, got {issued:?}");
                 };
                 assert!(
                     library_after_take(state, *count) >= 1,
@@ -274,9 +289,14 @@ fn assert_corpus_offers_answered(shapes: &[Shape], difficulties: &[AiDifficulty]
             vec![declare(state, shown), GameAction::DeclineShortcut],
             "{row}"
         );
-        assert_answers(state, difficulties, &answer, row);
+        assert_every_answer(state, &answer, row);
     }
-    for branch in shapes {
+    let always = [
+        Shape::Unstated,
+        Shape::WinsForProposer,
+        Shape::SpendsLibrary,
+    ];
+    for branch in always.iter().chain(also) {
         assert!(
             reached.get(branch).is_some_and(|rows| *rows > 0),
             "REACH-GUARD: no corpus row reached {branch:?}: {reached:?}"
@@ -284,34 +304,24 @@ fn assert_corpus_offers_answered(shapes: &[Shape], difficulties: &[AiDifficulty]
     }
 }
 
-/// CR 733.2a: a corpus offer stating no take of its own and naming no winner is declared at its
-/// suggestion on VeryEasy, Easy and Medium.
 #[test]
-fn corpus_offers_stating_no_take_are_declared_at_their_suggestion_on_the_lower_difficulties() {
-    assert_corpus_offers_answered(&[Shape::Unstated], &EVERY_DIFFICULTY[..3]);
+fn the_first_quarter_of_the_corpus_offers_is_answered_by_its_shape() {
+    assert_corpus_offers_answered(0, &[Shape::ManaOnly]);
 }
 
-/// CR 733.2a: a corpus offer stating no take of its own and naming no winner is declared at its
-/// suggestion on Hard, VeryHard and CEDH.
 #[test]
-fn corpus_offers_stating_no_take_are_declared_at_their_suggestion_on_the_higher_difficulties() {
-    assert_corpus_offers_answered(&[Shape::Unstated], &EVERY_DIFFICULTY[3..]);
+fn the_second_quarter_of_the_corpus_offers_is_answered_by_its_shape() {
+    assert_corpus_offers_answered(1, &[]);
 }
 
-/// CR 733.2a: on every difficulty a corpus period of mana abilities alone is declined
-/// (CR 605.3a), a bounded offer naming its proposer is declared at its winning count
-/// (CR 104.2a), and a bounded draw loop is declared at the most repetitions that leave the
-/// proposer a card for its next draw step (CR 504.1 + CR 704.5b).
 #[test]
-fn corpus_mana_winning_and_draw_offers_are_answered_by_their_shape() {
-    assert_corpus_offers_answered(
-        &[
-            Shape::ManaOnly,
-            Shape::WinsForProposer,
-            Shape::DrawsFromProposer,
-        ],
-        &EVERY_DIFFICULTY,
-    );
+fn the_third_quarter_of_the_corpus_offers_is_answered_by_its_shape() {
+    assert_corpus_offers_answered(2, &[]);
+}
+
+#[test]
+fn the_last_quarter_of_the_corpus_offers_is_answered_by_its_shape() {
+    assert_corpus_offers_answered(3, &[Shape::ManaOnly]);
 }
 
 /// The Archaeomancer, Mnemonic Wall, Ghostly Flicker and Time Warp row's offer frame.
@@ -566,4 +576,75 @@ fn an_ai_draw_loop_counts_the_draw_steps_of_its_skipped_turns() {
     );
     assert_every_answer(&state, &declare(&state, 25), "Chulane skipping");
     assert_eq!(library_after_take(&state, 25), 4);
+}
+
+/// CR 733.2a: with Kiki-Jiki, Mirror Breaker and Zealous Conscripts, the real activation that makes
+/// the offer checks its count, and the asks a Hard search makes over the same board check nothing.
+#[test]
+fn a_search_does_not_check_the_counts_of_its_asks() {
+    use engine::game::perf_counters::{period_batch_counters, play_out_counters};
+    use engine::game::scenario::GameScenario;
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::ability::TargetRef;
+    use engine::types::game_state::{CastPaymentMode, LoopDetectionMode};
+    use engine::types::zones::Zone;
+    let db = db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let [kiki, conscripts] = ["Kiki-Jiki, Mirror Breaker", "Zealous Conscripts"]
+        .map(|name| scenario.add_real_card(P0, name, Zone::Battlefield, &db));
+    for seat in [P0, P1] {
+        scenario.with_library_top(seat, &["Forest"; 30]);
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let work = || {
+        let batch = period_batch_counters();
+        let checked = batch.applied + play_out_counters().lines;
+        [batch.performed, checked]
+    };
+    let [_, before] = work();
+    while !matches!(runner.state().waiting_for, WaitingFor::LoopShortcut { .. }) {
+        let aim = |target| GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        };
+        let action = match runner.state().waiting_for {
+            WaitingFor::Priority { .. } if !runner.state().objects[&kiki].tapped => {
+                GameAction::ActivateAbility {
+                    source_id: kiki,
+                    ability_index: 0,
+                    payment_mode: CastPaymentMode::Auto,
+                }
+            }
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::TargetSelection { .. } => aim(conscripts),
+            WaitingFor::TriggerTargetSelection { .. } => aim(kiki),
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            ref other => panic!("{other:?}"),
+        };
+        runner.act(action).expect("the answer is taken");
+    }
+    assert!(work()[1] > before, "reach: the offer's count is checked");
+    assert_eq!(
+        offer(runner.state()).schema.iteration_count,
+        IterationCount::Fixed(1000)
+    );
+    runner
+        .act(GameAction::DeclineShortcut)
+        .expect("P0 declines the offer");
+    let state = runner.state();
+    assert!(
+        state.stack.is_empty() && !state.objects[&kiki].tapped,
+        "reach"
+    );
+
+    let [asked, before] = work();
+    let mut config = create_config(AiDifficulty::Hard, Platform::Native);
+    config.search.time_budget_ms = None;
+    choose_action(state, P0, &config, &mut SmallRng::seed_from_u64(1)).expect("an action");
+    let [performed, checked] = work();
+    assert!(performed > asked, "reach: the search asks");
+    assert_eq!(checked, before);
 }

@@ -5,9 +5,10 @@ use crate::types::game_state::{
     CastPaymentMode, GameState, PendingCast, PendingCostMoveResume, StackEntry, StackEntryKind,
     WaitingFor,
 };
-use crate::types::identifiers::ObjectId;
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::mana::ManaCost;
 use crate::types::player::PlayerId;
+use crate::types::resolved_commands::ResolvedTurnTally;
 
 use super::ability_utils::{
     assign_selected_slots_in_chain, auto_select_targets_for_ability,
@@ -21,7 +22,7 @@ use super::stack;
 
 use crate::types::ability::{AbilityProvenance, ResolvedAbility};
 
-use super::game_object::GameObject;
+use super::game_object::{GameObject, ObjectIncarnationRefExt};
 
 /// CR 306.5d + CR 606.3: Loyalty abilities may only be activated once per turn.
 /// CR 606.1: Loyalty abilities are activated abilities with a loyalty symbol in their cost.
@@ -457,14 +458,19 @@ pub fn handle_activate_loyalty_with_payment_mode(
 /// CR 603.4: The per-player counter is keyed by the player who activated —
 /// "you activated a loyalty ability" reads as the *activator's* history.
 pub(super) fn record_loyalty_activation(state: &mut GameState, pw_id: ObjectId, player: PlayerId) {
-    if let Some(obj) = state.objects.get_mut(&pw_id) {
-        obj.loyalty_activations_this_turn = obj.loyalty_activations_this_turn.saturating_add(1);
+    let permanent = state
+        .objects
+        .get(&pw_id)
+        .map(|obj| ResolvedTurnTally::PermanentLoyalty {
+            object: ObjectIncarnationRef::from_object(obj),
+        });
+    for tally in permanent
+        .into_iter()
+        .chain([ResolvedTurnTally::PlayerLoyalty { player }])
+    {
+        crate::game::ledger::record_turn_tally(state, tally)
+            .expect("a loyalty tally increments from its live count");
     }
-    state
-        .loyalty_abilities_activated_this_turn
-        .entry(player)
-        .and_modify(|count| *count = count.saturating_add(1))
-        .or_insert(1);
 }
 
 /// Extract the loyalty cost from a typed ability definition.

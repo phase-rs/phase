@@ -347,7 +347,7 @@ pub fn resolve(
                 .lifetime()
                 .duration
                 .is_some_and(crate::types::ability::Duration::ends_when_host_leaves_play);
-            obj.casting_permissions.push(granted);
+            crate::game::zones::grant_casting_permission(state, obj_id, granted);
             if host_bound {
                 needs_lifetime_check = true;
             }

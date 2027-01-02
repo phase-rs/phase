@@ -17,10 +17,10 @@ use crate::game::perf_counters;
 use crate::game::triggers::{ConsumedTriggerEventOccurrence, PendingTriggerContext};
 
 use super::ability::{
-    AdditionalCostInstancePayment, CastTimingPermission, CastVariantPaid, ChosenAttribute,
-    CoinFlipResult, ContinuousModification, CopiableValues, CostPaidObjectSnapshot,
-    GameRestriction, KickerVariant, ReplacementDefinition, ResolvedAbility, ThisWayCause,
-    TriggerDefinitionRef,
+    AdditionalCostInstancePayment, CastTimingPermission, CastVariantPaid, CastingPermission,
+    ChosenAttribute, CoinFlipResult, ContinuousModification, CopiableValues,
+    CostPaidObjectSnapshot, GameRestriction, KickerVariant, ReplacementDefinition, ResolvedAbility,
+    ThisWayCause, TriggerDefinitionRef,
 };
 use super::actions::GameAction;
 use super::card::TokenImageRef;
@@ -165,6 +165,8 @@ pub enum ResolvedObjectStatus {
     /// CR 702.2b + CR 704.5h: The creature was dealt damage by a source with
     /// deathtouch since state-based actions were last checked.
     DealtDeathtouchDamage,
+    /// CR 723.3a: The permanent's prepared designation.
+    Prepared,
 }
 
 /// One in-place edit of an extant object, each with an optimistic old-value precondition.
@@ -1035,6 +1037,16 @@ pub enum ObjectProvenanceEdit {
     /// CR 613.7m: the simultaneous battlefield entry a permanent took part in, named by the
     /// lowest timestamp among its entrants.
     EntryGroup { old: Option<u64>, new: Option<u64> },
+    /// CR 608.2c: the player who exiled the card.
+    ExiledBy {
+        old: Option<PlayerId>,
+        new: Option<PlayerId>,
+    },
+    /// CR 611.2a: the permissions effects have given to play or cast the card.
+    CastingPermissions {
+        old: Vec<CastingPermission>,
+        new: Vec<CastingPermission>,
+    },
 }
 
 impl ObjectProvenanceEdit {
@@ -1045,6 +1057,8 @@ impl ObjectProvenanceEdit {
             Self::PlayedFrom { old, new } => old == new,
             Self::Discarded { old, new } => old == new,
             Self::EntryGroup { old, new } => old == new,
+            Self::ExiledBy { old, new } => old == new,
+            Self::CastingPermissions { old, new } => old == new,
         }
     }
 }
@@ -1442,6 +1456,8 @@ pub enum ResolvedTriggerLedgerEdit {
     MaxTimesPerTurn { expected_old: u32 },
     /// CR 603.2h: this player took this ability's indicated action this turn.
     IndicatedActionTaken { player: PlayerId },
+    /// CR 106.4: this trigger's resolving ability added mana to this player's pool this turn.
+    AddedMana { player: PlayerId },
     /// CR 603.2c: these zone changes were collected by this batched trigger;
     /// each key is `(recorded_turn_number, turn_zone_change_index)`.
     BatchedZoneChanges {
@@ -1494,6 +1510,14 @@ pub enum ResolvedTurnTally {
     },
     /// CR 701.9a: the cards this player discarded this turn.
     CardsDiscarded {
+        player: PlayerId,
+    },
+    /// CR 606.3: the loyalty abilities of this permanent activated this turn.
+    PermanentLoyalty {
+        object: ObjectIncarnationRef,
+    },
+    /// CR 606.3: the loyalty abilities this player activated this turn.
+    PlayerLoyalty {
         player: PlayerId,
     },
 }
@@ -1673,6 +1697,14 @@ pub enum ResolvedLedgerEdit {
     },
     /// CR 705.2 + CR 705.3: one coin-flip fact.
     CoinFlip { edit: ResolvedCoinFlipLedgerEdit },
+    /// CR 701.54c: the Ring gains its next tier, the fourth being the last.
+    RingTierGained { player: PlayerId },
+    /// CR 701.54a + CR 701.54d: one completed temptation and the Ring-bearer it chose, if any.
+    RingTempted {
+        player: PlayerId,
+        bearer: Option<ObjectId>,
+        expected_count: u32,
+    },
     /// CR 603.3b: one trigger-ordering template slot, keyed by owner and group, moved from
     /// `expected_old` to `resulting` (`None` is an absent slot).
     DecisionTemplateKey {
@@ -1701,6 +1733,8 @@ impl ResolvedLedgerEdit {
             | Self::DecisionTemplateKey { .. }
             | Self::LoopDecisionTallied { .. }
             | Self::TurnTally { .. }
+            | Self::RingTierGained { .. }
+            | Self::RingTempted { .. }
             | Self::CoinFlip {
                 edit: ResolvedCoinFlipLedgerEdit::Result { .. },
             } => JournalRetention::Action,
@@ -3187,6 +3221,10 @@ pub enum ResolvedLedgerEditReplayInvariantError {
         found: u32,
     },
     CreatureAlreadyFought(ObjectIncarnationRef),
+    RingTemptationMismatch {
+        expected: u32,
+        found: u32,
+    },
     CommanderReturnNotDeclinable(ObjectIncarnationRef),
     TrackedSetRowMismatch(TrackedSetId),
     DecisionTemplatePreconditionMismatch,
@@ -3265,6 +3303,9 @@ impl std::fmt::Display for ResolvedLedgerEditReplayInvariantError {
                 f,
                 "resolved ledger append expected history length {expected}, found {found}"
             ),
+            Self::RingTemptationMismatch { expected, found } => {
+                write!(f, "resolved temptation expected count {expected}, found {found}")
+            }
             Self::CreatureAlreadyFought(fighter) => {
                 write!(f, "resolved fight repeats a recorded fighter: {fighter:?}")
             }
@@ -3540,8 +3581,15 @@ pub struct ResolvedRulesJournal {
     index: JournalIndex,
 }
 
-// An entry's `==` is reflexive, so an entry shared by pointer is equal without a walk; the entry
-// type is not `Eq`, so neither `Arc` nor `im::Vector` takes that shortcut.
+/// An entry's `==` is reflexive, so an entry shared by pointer is equal without a walk; the entry
+/// type is not `Eq`, so neither `Arc` nor `im::Vector` takes that shortcut.
+pub(crate) fn entries_equal(
+    a: &im::Vector<Arc<ResolvedCommandJournalEntry>>,
+    b: &im::Vector<Arc<ResolvedCommandJournalEntry>>,
+) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
+}
+
 impl PartialEq for ResolvedRulesJournal {
     fn eq(&self, other: &Self) -> bool {
         let Self {
@@ -3556,11 +3604,7 @@ impl PartialEq for ResolvedRulesJournal {
         } = self;
         *next_command_ordinal == other.next_command_ordinal
             && *next_settlement_node_ordinal == other.next_settlement_node_ordinal
-            && entries.len() == other.entries.len()
-            && entries
-                .iter()
-                .zip(&other.entries)
-                .all(|(entry, other)| Arc::ptr_eq(entry, other) || entry == other)
+            && entries_equal(entries, &other.entries)
             && *nodes == other.nodes
             && *produced_mana == other.produced_mana
             && *spent_mana == other.spent_mana
@@ -4586,18 +4630,28 @@ impl ResolvedRulesJournal {
         node: RulesExecutionNodeRef,
         command: ResolvedRulesCommand,
     ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
-        self.ensure_command_capacity()?;
-        let node_index = self.node_index(node)?;
-        let ordinal = self.allocate_command();
-        let entry = ResolvedCommandJournalEntry {
+        let ordinal = self.next_command_ordinal();
+        self.append_entry(Arc::new(ResolvedCommandJournalEntry {
             ordinal,
             node,
             command: Some(command),
-        };
-        self.index.record_entry(self.entries.len(), &entry);
-        self.entries.push_back(Arc::new(entry));
-        self.nodes[node_index].journal_ordinals.push(ordinal);
+        }))?;
         Ok(ordinal)
+    }
+
+    /// Appends `entry`, which holds the next command ordinal, sharing its command.
+    pub(crate) fn append_entry(
+        &mut self,
+        entry: Arc<ResolvedCommandJournalEntry>,
+    ) -> Result<(), ResolvedRulesJournalError> {
+        self.ensure_command_capacity()?;
+        let node_index = self.node_index(entry.node)?;
+        let ordinal = self.allocate_command();
+        debug_assert_eq!(entry.ordinal, ordinal);
+        self.index.record_entry(self.entries.len(), &entry);
+        self.entries.push_back(entry);
+        self.nodes[node_index].journal_ordinals.push(ordinal);
+        Ok(())
     }
 
     /// Refuses a journal with fewer than [`RESTORE_ORDINAL_RESERVE`] ordinals left in either
@@ -5869,7 +5923,9 @@ pub(crate) fn ledger_edit_is_invalid(edit: &ResolvedLedgerEdit) -> bool {
         ResolvedLedgerEdit::TriggerFired { .. }
         | ResolvedLedgerEdit::OncePerTurnPermission { .. }
         | ResolvedLedgerEdit::CreatureFought { .. }
+        | ResolvedLedgerEdit::RingTierGained { .. }
         | ResolvedLedgerEdit::CommanderZoneReturnDeclined { .. } => false,
+        ResolvedLedgerEdit::RingTempted { expected_count, .. } => *expected_count == u32::MAX,
         ResolvedLedgerEdit::TrackedSet {
             expected_old,
             resulting,

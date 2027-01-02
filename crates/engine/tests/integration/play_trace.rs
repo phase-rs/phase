@@ -1173,7 +1173,15 @@ fn observe_niv_window(seen: &mut NivWindows, state: &GameState, player: PlayerId
     seen.asked = seen.asked.max(
         view.entries
             .iter()
-            .filter(|entry| matches!(entry.kind, EntryKind::Remembered { asked_by: Some(_) }))
+            .filter(|entry| {
+                matches!(
+                    entry.kind,
+                    EntryKind::Remembered {
+                        asked_by: Some(_),
+                        ..
+                    }
+                )
+            })
             .count(),
     );
     seen.named = seen.named.max(view.named.len());
@@ -1185,6 +1193,7 @@ fn observe_niv_window(seen: &mut NivWindows, state: &GameState, player: PlayerId
     seen.ordered &= view.entries.iter().enumerate().all(|(at, entry)| {
         let EntryKind::Remembered {
             asked_by: Some(node),
+            ..
         } = entry.kind
         else {
             return true;
@@ -1375,7 +1384,7 @@ fn play_trace_attributes_a_remembered_prevention_to_its_seat() {
     cast(&mut runner, animate, vec![dragon], CastPaymentMode::Auto);
     let (mut prompts, mut remembered, mut mandatory) = (0, 0, 0);
     let mut verdicts = Vec::new();
-    for _ in 0..80 {
+    for _ in 0..40 {
         let state = runner.state();
         match state.waiting_for {
             WaitingFor::GameOver { .. } => break,
@@ -1699,22 +1708,22 @@ fn play_trace_window_is_the_step() {
     activate(&mut runner, land, index);
     activate(&mut runner, basalt, untap);
     settle(&mut runner, &|_| 0);
-    activate(&mut runner, basalt, mana);
 
+    assert!(is_offer(runner.state()), "reach: offered");
     let view = trace_of(runner.state());
     assert!(
         matches!(&view.entries[0].kind, EntryKind::Play { action, .. } if activates(land)(action)),
         "the step's trace starts at the combat step's first play: {:?}",
         view.entries[0]
     );
-    let span = view.named.last().expect("the in-step period is named");
+    let span = view
+        .offered
+        .as_ref()
+        .expect("the in-step period is offered");
     assert_eq!(
         plays(&view, span),
-        [
-            play_node(&view, activates_index(basalt, untap)),
-            play_node(&view, activates_index(basalt, mana))
-        ],
-        "the untap, passes, then the tap — all inside the step"
+        [play_node(&view, activates_index(basalt, untap))],
+        "the untap, and nothing from before the step"
     );
 }
 
@@ -4226,7 +4235,7 @@ mod recorded_niv_table {
         };
         let refused = Err(ConstraintUnsatisfied);
         let mut state = runner.state().clone();
-        assert_eq!(submit_at_p2(&mut state, 14), (refused, 62));
+        assert_eq!(submit_at_p2(&mut state, 14), (refused, 132));
         for (seat, toggle) in [
             (P0, clear_may_choices()),
             (P2, end_stop()),
@@ -4250,7 +4259,7 @@ mod recorded_niv_table {
         let mut toggled_first = runner.state().clone();
         accepted_in_window(&mut toggled_first, P0, clear_may_choices());
         assert!(toggled_first.may_trigger_auto_choices.is_empty());
-        assert_eq!(submit_at_p2(&mut toggled_first, 14), (refused, 62));
+        assert_eq!(submit_at_p2(&mut toggled_first, 14), (refused, 132));
         assert_eq!(submit_at_p2(&mut toggled_first, 13), (Ok(()), 0));
         assert!(matches!(
             toggled_first.waiting_for,

@@ -1,13 +1,16 @@
 //! CR 120.3e + CR 120.6 + CR 701.26a: marked damage, the deathtouch flag and the tapped state of
 //! an extant permanent are journaled as exact object edits, so a repetition's journal slice
-//! re-applies them.
+//! re-applies them; so are the prepared designation (CR 723.3a), who exiled a card (CR 608.2c), the
+//! permissions to cast it (CR 611.2a) and the loyalty abilities activated this turn (CR 606.3).
 
-use engine::analysis::repetition_delta::{condition_two_residual_for_tests, slice_between};
+use engine::analysis::repetition_delta::{
+    condition_two_residual_for_tests, repetition_state_diff, slice_between,
+};
 use engine::game::combat::AttackTarget;
 use engine::game::mana_abilities::is_mana_ability;
 use engine::game::object_reads::Reader;
 use engine::game::period_batch::{
-    apply_slice, BatchRefusal, CommandRefusal, PerformEveryRepetition,
+    apply_command, apply_slice, BatchRefusal, CommandRefusal, PerformEveryRepetition,
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -21,12 +24,14 @@ use engine::types::mana::ManaType;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::resolved_commands::{
-    ResolvedObjectEdit, ResolvedObjectEditReplayInvariantError, ResolvedObjectStatus,
-    ResolvedRulesCommand,
+    ObjectProvenanceEdit, ResolvedLedgerEdit, ResolvedObjectEdit,
+    ResolvedObjectEditReplayInvariantError, ResolvedObjectProvenanceReplayInvariantError,
+    ResolvedObjectStatus, ResolvedRulesCommand, ResolvedTurnTally,
 };
 use engine::types::zones::Zone;
 
 use crate::loop_period_remade_token_source::{make_treasures, settle, take_recorded, Answers};
+use crate::play_trace::{activate, cast, names, settle as settle_scored};
 use crate::support::shared_card_db;
 
 fn reapplied(from: &GameState, to: &GameState) -> GameState {
@@ -595,4 +600,319 @@ fn a_copy_entering_tapped_is_journaled() {
         true
     )));
     assert!(reapplied(&before, &after).objects[&entered].tapped);
+}
+
+/// The five commands the rows below look for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Family {
+    PermanentLoyalty,
+    PlayerLoyalty,
+    Prepared,
+    ExiledBy,
+    CastingPermissions,
+}
+
+fn family(command: &ResolvedRulesCommand) -> Option<Family> {
+    match command {
+        ResolvedRulesCommand::LedgerEdit(command) => match &command.edit {
+            ResolvedLedgerEdit::TurnTally { tally, .. } => match tally {
+                ResolvedTurnTally::PermanentLoyalty { .. } => Some(Family::PermanentLoyalty),
+                ResolvedTurnTally::PlayerLoyalty { .. } => Some(Family::PlayerLoyalty),
+                _ => None,
+            },
+            _ => None,
+        },
+        ResolvedRulesCommand::ObjectEdit(command) => match command.edit {
+            ResolvedObjectEdit::Status {
+                status: ResolvedObjectStatus::Prepared,
+                ..
+            } => Some(Family::Prepared),
+            _ => None,
+        },
+        ResolvedRulesCommand::ObjectProvenance(command) => match command.edit {
+            ObjectProvenanceEdit::ExiledBy { .. } => Some(Family::ExiledBy),
+            ObjectProvenanceEdit::CastingPermissions { .. } => Some(Family::CastingPermissions),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The families of the commands the journal recorded between the two frames, in order.
+fn recorded(from: &GameState, to: &GameState) -> Vec<Family> {
+    slice_between(from, to)
+        .expect("one turn's journal extends the other")
+        .entries
+        .iter()
+        .filter_map(|entry| family(entry.command.as_ref()?))
+        .collect()
+}
+
+/// Asserts that the slice between the two frames holds the commands of `expected`, in order, and
+/// that re-applying it to the first leaves each object and the players' loyalty counts as in the
+/// second.
+fn assert_reapplies(from: &GameState, to: &GameState, expected: &[Family]) {
+    let mut found = recorded(from, to);
+    found.retain(|family| expected.contains(family));
+    assert_eq!(found, expected, "reach: the slice's commands");
+    let mut residue = repetition_state_diff(&reapplied(from, to), to);
+    residue
+        .retain(|left| ["objects", "loyalty_abilities_activated_this_turn"].contains(&left.field));
+    assert_eq!(residue, vec![]);
+}
+
+/// P0's cards on the battlefield and in hand, with `lands`, at the first main phase.
+fn board_of(battlefield: &[&str], hand: &[&str], lands: &[(&str, usize)]) -> GameRunner {
+    let db = shared_card_db().expect("the card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for name in battlefield {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    for name in hand {
+        scenario.add_real_card(P0, name, Zone::Hand, db);
+    }
+    for &(land, count) in lands {
+        for _ in 0..count {
+            scenario.add_real_card(P0, land, Zone::Battlefield, db);
+        }
+    }
+    scenario.build()
+}
+
+/// The object named `name` that is no token.
+fn printed(state: &GameState, name: &str) -> ObjectId {
+    state
+        .objects
+        .values()
+        .find(|object| object.name == name && !object.is_token)
+        .map(|object| object.id)
+        .unwrap_or_else(|| panic!("{name} is in the game"))
+}
+
+/// Casts `name` and resolves the stack, preferring the answers that name `chosen`.
+fn cast_and_settle(runner: &mut GameRunner, name: &str, chosen: &[ObjectId]) {
+    let card = printed(runner.state(), name);
+    cast(runner, card, Vec::new(), CastPaymentMode::Auto);
+    settle_scored(runner, &names(chosen));
+}
+
+/// Saheeli Rai's "[−2]: Create a token that's a copy of target artifact or creature you control"
+/// activated at Felidar Guardian; the token's "you may exile another target permanent you control,
+/// then return that card" is accepted at Saheeli when `blinks` and declined otherwise.
+fn saheeli_copies(runner: &mut GameRunner, blinks: bool) {
+    let saheeli = printed(runner.state(), "Saheeli Rai");
+    let guardian = printed(runner.state(), "Felidar Guardian");
+    let copy = runner.state().objects[&saheeli]
+        .abilities
+        .iter()
+        .position(|ability| {
+            (ability.description.as_deref()).is_some_and(|text| text.contains("Create a token"))
+        })
+        .expect("Saheeli's second ability");
+    activate(runner, saheeli, copy);
+    settle_scored(runner, &|action| match action {
+        GameAction::DecideOptionalEffect { accept } => i32::from(*accept == blinks),
+        action => names(&[saheeli])(action) * 2 + names(&[guardian])(action),
+    });
+}
+
+/// The board before Saheeli's first activation, after its token blinked her, and after her second
+/// one.
+fn saheeli_twice() -> [GameState; 3] {
+    let mut runner = board_of(
+        &["Felidar Guardian"],
+        &["Saheeli Rai"],
+        &[("Island", 1), ("Mountain", 2)],
+    );
+    cast_and_settle(&mut runner, "Saheeli Rai", &[]);
+    let start = runner.state().clone();
+    saheeli_copies(&mut runner, true);
+    let blinked = runner.state().clone();
+    saheeli_copies(&mut runner, false);
+    [start, blinked, runner.state().clone()]
+}
+
+/// CR 606.3 + CR 400.7: each of Saheeli Rai's activations counts for her and for P0 through the
+/// journal, and a returned Saheeli has activated none while P0 has.
+#[test]
+fn a_loyalty_activation_counts_through_the_journal() {
+    let [start, blinked, end] = saheeli_twice();
+    let saheeli = printed(&start, "Saheeli Rai");
+    let counts = |state: &GameState| {
+        (
+            state.objects[&saheeli].loyalty_activations_this_turn,
+            state
+                .loyalty_abilities_activated_this_turn
+                .get(&P0)
+                .copied(),
+        )
+    };
+    assert_eq!(counts(&start), (0, None));
+    assert_eq!(counts(&blinked), (0, Some(1)));
+    assert_eq!(counts(&end), (1, Some(2)));
+    for (from, to, activations) in [
+        (&start, &blinked, 1),
+        (&blinked, &end, 1),
+        (&start, &end, 2),
+    ] {
+        assert_reapplies(
+            from,
+            to,
+            &[Family::PermanentLoyalty, Family::PlayerLoyalty].repeat(activations),
+        );
+    }
+}
+
+/// Blazing Firesinger in hand, resolved, after its Seething Song copy is cast, and after Cloudshift
+/// returned it.
+fn firesinger_prepared_and_cast() -> [GameState; 4] {
+    let mut runner = board_of(
+        &[],
+        &["Blazing Firesinger", "Cloudshift"],
+        &[("Mountain", 6), ("Plains", 1)],
+    );
+    let firesinger = printed(runner.state(), "Blazing Firesinger");
+    let hand = runner.state().clone();
+    cast_and_settle(&mut runner, "Blazing Firesinger", &[]);
+    let prepared = runner.state().clone();
+    runner
+        .act(GameAction::CastPreparedCopy { source: firesinger })
+        .expect("the prepared spell's copy is cast");
+    settle_scored(&mut runner, &|_| 0);
+    let song = runner.state().clone();
+    cast_and_settle(&mut runner, "Cloudshift", &[firesinger]);
+    [hand, prepared, song, runner.state().clone()]
+}
+
+/// CR 723.3a + CR 723.3c: Blazing Firesinger's designation is given as it enters and taken as the
+/// copy of its spell is cast, both through the journal.
+#[test]
+fn the_prepared_designation_is_given_and_taken_through_the_journal() {
+    let [hand, prepared, song, returned] = firesinger_prepared_and_cast();
+    let firesinger = printed(&hand, "Blazing Firesinger");
+    let is_prepared = |state: &GameState| state.objects[&firesinger].prepared.is_some();
+    assert_eq!(
+        [&hand, &prepared, &song, &returned].map(is_prepared),
+        [false, true, false, true]
+    );
+    for (from, to) in [(&hand, &prepared), (&prepared, &song), (&song, &returned)] {
+        assert_reapplies(from, to, &[Family::Prepared]);
+    }
+}
+
+/// Appa, Steadfast Guardian in hand beside Grizzly Bears and Ornithopter, after its trigger
+/// airbent both, and after the Bears are cast from exile for {2}.
+fn appa_airbends_and_recasts() -> [GameState; 3] {
+    let mut runner = board_of(
+        &["Grizzly Bears", "Ornithopter"],
+        &["Appa, Steadfast Guardian"],
+        &[("Plains", 6)],
+    );
+    let airbent = ["Grizzly Bears", "Ornithopter"].map(|name| printed(runner.state(), name));
+    let hand = runner.state().clone();
+    cast_and_settle(&mut runner, "Appa, Steadfast Guardian", &airbent);
+    let exiled = runner.state().clone();
+    cast_and_settle(&mut runner, "Grizzly Bears", &[]);
+    [hand, exiled, runner.state().clone()]
+}
+
+/// CR 608.2c + CR 611.2a + CR 118.9: Appa's "Exile them. While each one is exiled, its owner may
+/// cast it for {2} rather than its mana cost." stamps who exiled each card and the permission to
+/// cast it through the journal.
+#[test]
+fn an_airbent_cards_exiler_and_permission_are_journaled() {
+    let [hand, exiled, recast] = appa_airbends_and_recasts();
+    for name in ["Grizzly Bears", "Ornithopter"] {
+        let card = &exiled.objects[&printed(&exiled, name)];
+        assert_eq!(card.zone, Zone::Exile, "reach: {name} is airbent");
+        assert_eq!(card.exiled_by, Some(P0), "{name}");
+        assert_eq!(card.casting_permissions.len(), 1, "{name}");
+    }
+    let bears = &recast.objects[&printed(&recast, "Grizzly Bears")];
+    assert_eq!(
+        bears.zone,
+        Zone::Battlefield,
+        "reach: the Bears are cast again"
+    );
+    let stamped = recorded(&hand, &exiled);
+    for family in [Family::ExiledBy, Family::CastingPermissions] {
+        let stamps = stamped.iter().filter(|stamp| **stamp == family).count();
+        assert_eq!(stamps, 2, "reach: {family:?} in {stamped:?}");
+    }
+    assert_reapplies(&hand, &exiled, &stamped);
+    assert_reapplies(&exiled, &recast, &[]);
+}
+
+/// CR 400.7: each of these commands is refused where the value it replaces is no longer there, and
+/// where the object it names has become another, and leaves the state as it was.
+#[test]
+fn a_replayed_stamp_refuses_another_value_and_an_old_occurrence() {
+    let [start, blinked, _] = saheeli_twice();
+    let [_, prepared, song, returned] = firesinger_prepared_and_cast();
+    let [hand, exiled, recast] = appa_airbends_and_recasts();
+    let bears = printed(&hand, "Grizzly Bears");
+    let mut seen = std::collections::BTreeSet::new();
+    for (from, to, later) in [
+        (&start, &blinked, &blinked),
+        (&prepared, &song, &returned),
+        (&hand, &exiled, &recast),
+    ] {
+        let mut state = from.clone();
+        for entry in &slice_between(from, to).expect("one turn").entries {
+            let Some(command) = &entry.command else {
+                continue;
+            };
+            assert_eq!(apply_command(&mut state, command), Ok(()), "{command:?}");
+            let Some(family) = family(command) else {
+                continue;
+            };
+            seen.insert(family);
+            let mut twice = state.clone();
+            assert!(apply_command(&mut twice, command).is_err(), "{command:?}");
+            assert_eq!(repetition_state_diff(&twice, &state), vec![], "{family:?}");
+
+            let mut old = later.clone();
+            let refused = apply_command(&mut old, command);
+            assert_eq!(repetition_state_diff(&old, later), vec![], "{family:?}");
+            match (family, command) {
+                (Family::PlayerLoyalty, _) => {}
+                (Family::PermanentLoyalty, ResolvedRulesCommand::LedgerEdit(_)) => assert!(
+                    refused.is_err(),
+                    "the returned Saheeli's own count is 0 too: {refused:?}"
+                ),
+                (Family::Prepared, _) => assert!(
+                    matches!(
+                        refused,
+                        Err(CommandRefusal::ObjectEdit(
+                            ResolvedObjectEditReplayInvariantError::StaleObject { .. }
+                        ))
+                    ),
+                    "{refused:?}"
+                ),
+                (_, ResolvedRulesCommand::ObjectProvenance(stamp)) => assert!(
+                    stamp.object.object_id != bears
+                        || matches!(
+                            refused,
+                            Err(CommandRefusal::ObjectProvenance(
+                                ResolvedObjectProvenanceReplayInvariantError::StaleObject { .. }
+                            ))
+                        ),
+                    "{refused:?}"
+                ),
+                (family, command) => panic!("{family:?}: {command:?}"),
+            }
+        }
+    }
+    assert_eq!(
+        seen.into_iter().collect::<Vec<_>>(),
+        [
+            Family::PermanentLoyalty,
+            Family::PlayerLoyalty,
+            Family::Prepared,
+            Family::ExiledBy,
+            Family::CastingPermissions,
+        ],
+        "reach: each command was applied"
+    );
 }

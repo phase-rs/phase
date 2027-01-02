@@ -24,6 +24,19 @@ pub fn resolve_and_apply_library_shuffle(
     resolve_and_apply_library_shuffle_excluding(state, player, &[], events)
 }
 
+/// CR 701.24a: ends `owner`'s hold and randomizes their library; the release is no shuffle
+/// instruction, so its event is not published.
+pub(crate) fn release_held_library(state: &mut GameState, owner: PlayerId) {
+    if state
+        .library_search_memory
+        .as_deref_mut()
+        .is_some_and(|memory| memory.held.remove(&owner))
+    {
+        resolve_and_apply_library_shuffle(state, owner, &mut Vec::new())
+            .expect("a held library's owner must exist");
+    }
+}
+
 /// Identifies the shuffle reserved by the delivering member's own move.
 pub(super) fn capture_delivery_shuffle(
     state: &GameState,
@@ -154,6 +167,29 @@ pub(crate) fn resolve_and_apply_library_shuffle_excluding(
     {
         return Err(ResolvedLibraryShuffleReplayInvariantError::InvalidLibraryOrderReceipt);
     }
+    // CR 701.24a + CR 401.2: a view's search window holds its shuffle: every effect but the
+    // permutation, which draws nothing and records nothing; it closes the window.
+    if state
+        .library_search_memory
+        .as_deref()
+        .is_some_and(|memory| memory.open == Some(player))
+    {
+        let shuffled: Vec<_> = shuffled.into_iter().collect();
+        settle_library_shuffle(state, player, &shuffled, events);
+        crate::game::visibility::close_search_window(state, player);
+        return Ok(());
+    }
+    // CR 701.24a + CR 603.2: a library a live take holds is shuffled at the take's end, so each
+    // of its shuffles keeps every effect but the permutation, its event included.
+    if state
+        .library_search_memory
+        .as_deref()
+        .is_some_and(|memory| memory.held.contains(&player))
+    {
+        let shuffled: Vec<_> = shuffled.into_iter().collect();
+        settle_library_shuffle(state, player, &shuffled, events);
+        return Ok(());
+    }
 
     // Existing random consumers may have advanced the live stream before their
     // own P2 authority is factored. Synchronize the persisted high-water through
@@ -237,22 +273,39 @@ pub fn apply_resolved_library_shuffle(
     // or choose a different permutation.
     // allow-raw-zone: permutation install, not a zone event (CR 701.24a).
     *state.library_of_mut(command.player) = im::Vector::from(command.resulting_order.clone());
-    state.advance_library_knowledge_epoch(command.player);
+    state
+        .advance_rng_high_water(command.post_word_pos)
+        .expect("validated library entropy receipt cannot rewind the RNG");
+    let excluded: HashSet<_> = command.excluded.iter().copied().collect();
+    let shuffled: Vec<_> = command
+        .precondition_order
+        .iter()
+        .copied()
+        .filter(|id| !excluded.contains(id))
+        .collect();
+    settle_library_shuffle(state, command.player, &shuffled, events);
+    Ok(())
+}
+
+/// What a shuffle of `player`'s library does besides installing its order: `shuffled` are the
+/// cards it reordered.
+fn settle_library_shuffle(
+    state: &mut GameState,
+    player: PlayerId,
+    shuffled: &[ObjectId],
+    events: &mut Vec<GameEvent>,
+) {
+    state.advance_library_knowledge_epoch(player);
     // CR 701.20e + CR 701.24a: a look at a card ends when it is shuffled away, so nobody
     // sees where it went (Knowledge Exploitation's find, when it isn't cast).
     if !state.private_look_ids.is_empty() {
-        state
-            .private_look_ids
-            .retain(|id| command.excluded.contains(id) || !command.precondition_order.contains(id));
+        state.private_look_ids.retain(|id| !shuffled.contains(id));
         if state.private_look_ids.is_empty() {
             state.private_look_player = None;
         }
     }
-    let holder = state.zone_storage_seat(crate::types::zones::Zone::Library, command.player);
+    let holder = state.zone_storage_seat(crate::types::zones::Zone::Library, player);
     state.arranged_libraries_this_resolution.remove(&holder);
-    state
-        .advance_rng_high_water(command.post_word_pos)
-        .expect("validated library entropy receipt cannot rewind the RNG");
 
     // CR 401.5 + CR 611.3a: the changed top card can alter a live static
     // ability. This mark is derived cache state, rebuilt from the installed
@@ -270,24 +323,16 @@ pub fn apply_resolved_library_shuffle(
     // sampled permutation matches the input order (identity shuffle). A zero-
     // or one-card library shuffle is still a shuffle. Retire reveals for any
     // non-empty library that was shuffled.
-    let excluded: HashSet<_> = command.excluded.iter().copied().collect();
-    let shuffled: Vec<_> = command
-        .precondition_order
-        .iter()
-        .copied()
-        .filter(|id| !excluded.contains(id))
-        .collect();
-    crate::game::zones::retire_reordered_library_reveals(state, &shuffled);
+    crate::game::zones::retire_reordered_library_reveals(state, shuffled);
     // CR 701.24a + CR 701.24e: every library shuffle, including an identity
     // shuffle of a zero- or one-card library, publishes one action event.
     events.push(GameEvent::PlayerPerformedAction {
-        player_id: command.player,
+        player_id: player,
         action: PlayerActionKind::ShuffledLibrary,
         look_count: None,
         scry_bottom_count: None,
         scry_top_count: None,
     });
-    Ok(())
 }
 
 #[cfg(test)]
