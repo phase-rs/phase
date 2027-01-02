@@ -905,17 +905,20 @@ pub(crate) fn try_parse_cost_modification(
         // Strip trailing period/punctuation
         let count_text = after_for_each.original.trim_end_matches('.');
         let count_lower = count_text.to_ascii_lowercase();
-        // CR 601.2f: "that spell" in a cost modifier is the spell being cast.
-        let named_like_spell =
-            all_consuming(nom_quantity::parse_cards_named_like_cost_modified_spell)
-                .parse(count_lower.as_str())
-                .ok()
-                .map(|(_, qty)| qty);
+        // CR 601.2f: "that spell" in a cost modifier is the spell being cast, and
+        // an "other spell" is any spell cast before its total cost is determined.
+        let cost_modified_spell_count = all_consuming(alt((
+            nom_quantity::parse_cards_named_like_cost_modified_spell,
+            nom_quantity::parse_other_spells_cast_at_cost_determination,
+        )))
+        .parse(count_lower.as_str())
+        .ok()
+        .map(|(_, qty)| qty);
         let population_union = all_consuming(nom_quantity::parse_for_each_population_union)
             .parse(count_lower.as_str())
             .ok()
             .map(|(_, qty)| qty);
-        let count = named_like_spell
+        let count = cost_modified_spell_count
             .or(population_union)
             .or_else(|| super::oracle_quantity::parse_for_each_clause(count_text))
             .or_else(|| {
