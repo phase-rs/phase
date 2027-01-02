@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use engine::ai_support::{
     analyze_land_plays, AiDecisionContext, CandidateAction, LandAnalysis, LandAnalysisLimits,
 };
@@ -14,6 +16,7 @@ use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaCost;
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
 
 use crate::ability_chain::AbilityWalk;
 use crate::cast_facts::{
@@ -472,6 +475,30 @@ impl<'a> PolicyContext<'a> {
     /// runtime-granted abilities in the engine's production index space.
     pub fn effective_activated_ability(&self) -> Option<AbilityDefinition> {
         effective_activated_ability(self.state, &self.candidate.action)
+    }
+
+    /// [`Self::effective_activated_ability`] without enumerating the board for a
+    /// printed ability: the engine numbers printed abilities first, by position
+    /// (`engine::game::casting::activated_ability_definitions`), so a printed index
+    /// names `GameObject::abilities[index]` itself. A runtime-granted index, and any
+    /// index of a face-down card in exile (whose printed abilities the engine hides,
+    /// CR 406.3a), is resolved through the engine's enumeration.
+    pub(crate) fn activated_ability_slot(&self) -> Option<Cow<'a, AbilityDefinition>> {
+        let GameAction::ActivateAbility {
+            source_id,
+            ability_index,
+            ..
+        } = &self.candidate.action
+        else {
+            return None;
+        };
+        let object = self.state.objects.get(source_id)?;
+        match object.abilities.get(*ability_index) {
+            Some(printed) if !(object.zone == Zone::Exile && object.face_down) => {
+                Some(Cow::Borrowed(printed))
+            }
+            Some(_) | None => self.effective_activated_ability().map(Cow::Owned),
+        }
     }
 
     /// Effect-level profile for both spells and activated abilities.
