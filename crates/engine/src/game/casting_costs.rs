@@ -26236,16 +26236,6 @@ fn handle_resolution_cast_success(
             // CR 202.3: shrink the shared budget by what was actually spent on
             // mana value (resulting MV after X, copies, etc.).
             let budget_left = remaining_mv_budget.map(|b| b.saturating_sub(resulting_mv));
-            let request = super::effects::free_cast_from_zones::free_cast_window_resolution_request(
-                controller,
-                casts_left,
-                budget_left,
-                (*face_policy).clone(),
-                zones.clone(),
-                graveyard_replacement.clone(),
-                enters_with_modifications.clone(),
-                member_pool.clone(),
-            );
             // CR 608.2c + CR 406.3: the re-offer consumes the window's single
             // offer decision, shared with the entry open and the resume
             // re-offer. Exhaustion closes here before projecting any
@@ -26261,6 +26251,17 @@ fn handle_resolution_cast_success(
                 &member_pool,
                 casts_left,
                 || {
+                    let request =
+                        super::effects::free_cast_from_zones::free_cast_window_resolution_request(
+                            controller,
+                            casts_left,
+                            budget_left,
+                            (*face_policy).clone(),
+                            zones.clone(),
+                            graveyard_replacement.clone(),
+                            enters_with_modifications.clone(),
+                            member_pool.clone(),
+                        );
                     crate::game::effects::free_cast_from_zones::eligible_candidates(
                         state,
                         &zones,

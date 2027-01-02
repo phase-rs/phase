@@ -86,7 +86,7 @@ pub(in crate::game) fn free_cast_window_resolution_request(
 /// CR 406.3: whether the window's member batch is hidden — a member still in
 /// exile face down. The SINGLE face-down-pile verdict for the free-cast
 /// window's private-offer rule, consumed through
-/// [`free_cast_window_should_offer`]. An empty pool (a zone-scan window,
+/// [`free_cast_window_offer`]. An empty pool (a zone-scan window,
 /// which never forwards a batch) reads hidden for no member and keeps the
 /// skip.
 pub(in crate::game) fn free_cast_window_batch_hidden(
@@ -99,25 +99,6 @@ pub(in crate::game) fn free_cast_window_batch_hidden(
             .get(id)
             .is_some_and(|obj| obj.zone == Zone::Exile && obj.face_down)
     })
-}
-
-/// CR 601.2 + CR 406.3: THE offer verdict for the free-cast window's
-/// private-offer rule — the single verdict [`free_cast_window_offer`]
-/// applies for the same candidates and member pool, so the same pool opens,
-/// re-opens, and resumes identically. Cast-count exhaustion (`Some(0)`, the
-/// printed-zero case included) closes even over a hidden batch; otherwise
-/// the window opens unless its candidates run dry over a public pool.
-/// `None` is the unbounded "any number of spells" form and never exhausts.
-pub(in crate::game) fn free_cast_window_should_offer(
-    state: &GameState,
-    candidates: &[ObjectId],
-    member_pool: &[ObjectId],
-    remaining_casts: Option<u8>,
-) -> bool {
-    if remaining_casts == Some(0) {
-        return false;
-    }
-    !candidates.is_empty() || free_cast_window_batch_hidden(state, member_pool)
 }
 
 /// CR 601.2 + CR 406.3 + CR 608.2c: THE free-cast offer boundary — the one
@@ -139,7 +120,7 @@ pub(in crate::game) fn free_cast_window_offer(
         return None;
     }
     let candidates = project();
-    if !free_cast_window_should_offer(state, &candidates, member_pool, remaining_casts) {
+    if candidates.is_empty() && !free_cast_window_batch_hidden(state, member_pool) {
         return None;
     }
     Some(candidates)
@@ -299,17 +280,6 @@ pub(crate) fn resolve_with_face_policy(
         .with_play_mode(face_policy.play_mode)
     };
 
-    let cast_request = free_cast_window_resolution_request(
-        controller,
-        count,
-        max_total_mv,
-        face_policy.clone(),
-        zones.clone(),
-        graveyard_replacement.clone(),
-        enters_with_modifications.clone(),
-        member_pool.clone(),
-    );
-
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::FreeCastFromZones,
         source_id: ability.source_id,
@@ -328,6 +298,16 @@ pub(crate) fn resolve_with_face_policy(
     // candidate list. The member pool only carries a batch when one was
     // forwarded, so a zone-scan window keeps the skip.
     let Some(candidates) = free_cast_window_offer(state, &member_pool, count, || {
+        let cast_request = free_cast_window_resolution_request(
+            controller,
+            count,
+            max_total_mv,
+            face_policy.clone(),
+            zones.clone(),
+            graveyard_replacement.clone(),
+            enters_with_modifications.clone(),
+            member_pool.clone(),
+        );
         eligible_candidates(state, &zones, &member_pool, &cast_request)
     }) else {
         return Ok(());
@@ -2235,60 +2215,6 @@ mod tests {
         );
     }
 
-    /// F1 (round 9): THE offer decision — one verdict for the entry open and
-    /// both re-offers. Cast-count exhaustion closes even over a hidden batch;
-    /// otherwise an empty pool opens only while a member hides face down.
-    #[test]
-    fn one_offer_decision_closes_on_exhaustion_and_public_empties() {
-        let mut state = GameState::new_two_player(1);
-        let hidden = add_card(&mut state, PlayerId(0), Zone::Exile, CoreType::Instant, 1);
-        state.objects.get_mut(&hidden).unwrap().face_down = true;
-        let public = add_card(&mut state, PlayerId(0), Zone::Exile, CoreType::Instant, 1);
-        let hidden_pool = vec![hidden];
-        let public_pool = vec![public];
-
-        // Exhaustion closes even over a hidden batch, with or without candidates.
-        assert!(
-            !free_cast_window_should_offer(&state, &[], &hidden_pool, Some(0)),
-            "exhaustion closes the hidden empty"
-        );
-        assert!(
-            !free_cast_window_should_offer(&state, &[hidden], &hidden_pool, Some(0)),
-            "exhaustion closes under candidates too"
-        );
-        assert!(
-            !free_cast_window_should_offer(&state, &[public], &public_pool, Some(0)),
-            "exhaustion closes over a public pool"
-        );
-        // A public empty closes at every remaining count, bounded or not.
-        assert!(
-            !free_cast_window_should_offer(&state, &[], &public_pool, Some(1)),
-            "a public empty closes"
-        );
-        assert!(
-            !free_cast_window_should_offer(&state, &[], &public_pool, None),
-            "a public empty closes unbounded too"
-        );
-        assert!(
-            !free_cast_window_should_offer(&state, &[], &[], Some(1)),
-            "a zone-scan empty closes"
-        );
-        // A hidden empty opens while casts remain.
-        assert!(
-            free_cast_window_should_offer(&state, &[], &hidden_pool, Some(1)),
-            "a hidden empty opens"
-        );
-        assert!(
-            free_cast_window_should_offer(&state, &[], &hidden_pool, None),
-            "a hidden empty opens unbounded too"
-        );
-        // Candidates open while casts remain, even over a public pool.
-        assert!(
-            free_cast_window_should_offer(&state, &[public], &public_pool, Some(1)),
-            "candidates open"
-        );
-    }
-
     /// F1 (round 11): the offer boundary owns projection — exhaustion
     /// returns before the projector runs, so no caller can reintroduce a
     /// scan after the count. A spy projector proves the short-circuit;
@@ -2358,6 +2284,17 @@ mod tests {
             projected.get(),
             "the non-exhausted window must project before deciding"
         );
+        // The same visibility boundary applies to unbounded and zone-scan offers.
+        assert_eq!(
+            free_cast_window_offer(&state, &hidden_pool, None, Vec::new),
+            Some(Vec::new())
+        );
+        assert_eq!(
+            free_cast_window_offer(&state, &public_pool, None, Vec::new),
+            None
+        );
+        assert_eq!(free_cast_window_offer(&state, &[], Some(1), Vec::new), None);
+
         // Candidates still project and open while casts remain.
         let projected = std::cell::Cell::new(false);
         assert_eq!(
