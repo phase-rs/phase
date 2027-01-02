@@ -4,7 +4,14 @@ import {
   boxOf, cardTipPoint, chooseBow, contains, curveOf, drawnPart, fullBow, leanToward, cornersBetween, plateTipPoint, pointAlong, pointOn, reachToward,
   covers, tailPoint, uncovered, type Box, type Curve, type Label, type Point,
 } from "../arrowGeometry.ts";
+import { polygonOf } from "../../animation/tileShape.ts";
 import type { LiveRect } from "../../hooks/useLiveElementRects.ts";
+
+// The real outline, counted.
+vi.mock("../../animation/tileShape.ts", async (original) => {
+  const real = await original<typeof import("../../animation/tileShape.ts")>();
+  return { ...real, polygonOf: vi.fn(real.polygonOf) };
+});
 
 const card = (x: number, y: number, turnDeg = 0): Box => ({ x, y, width: 160, height: 120, turn: turnDeg * Math.PI / 180 });
 const ALONE = { slot: 0, count: 1 };
@@ -354,6 +361,25 @@ describe("chooseBow", () => {
     const panel = { left: 500, top: 80, width: 160, height: 220 };
     expect(chooseBow(start, end, [label], [], []) !== 0, "without the panel the name is in the way").toBe(true);
     expect(chooseBow(start, end, [label], [], [], panel) !== 0).toBe(counts);
+  });
+
+  it("makes the stack panel's outline once for several arrows", () => {
+    const panel = { left: 500, top: 80, width: 160, height: 220 };
+    const label: Label = { x: 500, y: 190, width: 60, height: 20, turn: 0, ids: ["7"] };
+    vi.mocked(polygonOf).mockClear();
+    expect(chooseBow({ x: 480, y: 100 }, { x: 480, y: 300 }, [label], [], [], panel)).not.toBe(0);
+    expect(chooseBow({ x: 485, y: 100 }, { x: 485, y: 300 }, [label], [], [], panel)).not.toBe(0);
+    expect(polygonOf).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts nothing for a name well under the stack panel, without making an outline", () => {
+    const panel = { left: 500, top: 80, width: 160, height: 220 };
+    const label: Label = { x: 580, y: 190, width: 60, height: 20, turn: 0, ids: ["7"] };
+    const [start, end] = [{ x: 580, y: 100 }, { x: 580, y: 300 }];
+    expect(chooseBow(start, end, [label], [], [])).not.toBe(0);
+    vi.mocked(polygonOf).mockClear();
+    expect(chooseBow(start, end, [label], [], [], panel)).toBe(0);
+    expect(polygonOf).not.toHaveBeenCalled();
   });
 
   it("keeps clear of a name that shows in a round corner of the stack panel", () => {

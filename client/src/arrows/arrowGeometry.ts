@@ -1,4 +1,4 @@
-import { polygonOf } from "../animation/tileShape.ts";
+import { polygonOf, type Polygon } from "../animation/tileShape.ts";
 import type { LiveRect } from "../hooks/useLiveElementRects.ts";
 
 export interface Point {
@@ -341,12 +341,20 @@ export function curveOf(from: Point, tip: Point, bow: number): Curve {
   };
 }
 
-export function pointOn({ from, bend, tip }: Curve, share: number): Point {
+/** One coordinate of a curve's point at `share`, from its three points' coordinates. */
+export function quadratic(from: number, bend: number, tip: number, share: number): number {
   const rest = 1 - share;
-  return {
-    x: rest * rest * from.x + 2 * rest * share * bend.x + share * share * tip.x,
-    y: rest * rest * from.y + 2 * rest * share * bend.y + share * share * tip.y,
-  };
+  return rest * rest * from + 2 * rest * share * bend + share * share * tip;
+}
+
+/** One coordinate of the middle point of a curve's first `share`, which ends at
+ *  `quadratic` of the same share. */
+export function partBend(from: number, bend: number, share: number): number {
+  return from + (bend - from) * share;
+}
+
+export function pointOn({ from, bend, tip }: Curve, share: number): Point {
+  return { x: quadratic(from.x, bend.x, tip.x, share), y: quadratic(from.y, bend.y, tip.y, share) };
 }
 
 /** The first `share` of a curve, itself a curve. */
@@ -354,7 +362,7 @@ export function drawnPart(curve: Curve, share: number): Curve {
   const { from, bend } = curve;
   return {
     from,
-    bend: { x: from.x + (bend.x - from.x) * share, y: from.y + (bend.y - from.y) * share },
+    bend: { x: partBend(from.x, bend.x, share), y: partBend(from.y, bend.y, share) },
     tip: pointOn(curve, share),
   };
 }
@@ -418,6 +426,20 @@ function meets(shape: readonly Point[], curve: Curve): boolean {
   return inside || shape.some((p, i) => reachesEdge(p, next(i), curve));
 }
 
+/** The outline of each covering panel, made for the first label that needs it and reused
+ *  for the rest, by every arrow born while the panel's rect is the same. */
+const outlines = new WeakMap<LiveRect, Polygon>();
+
+function outlineOf(cover: LiveRect): Polygon {
+  let outline = outlines.get(cover);
+  if (!outline) {
+    const { left, top, width, height } = cover;
+    outline = polygonOf({ x: left + width / 2, y: top + height / 2, w: width, h: height, angleDeg: 0, radius: PANEL_CORNER - 1 });
+    outlines.set(cover, outline);
+  }
+  return outline;
+}
+
 /** The parts of a label the player sees, less a graze at its edges: all of it, or what
  *  reaches past each side of the stack panel's outline. */
 function shownParts(label: Box, cover: LiveRect | null): Point[][] {
@@ -428,11 +450,13 @@ function shownParts(label: Box, cover: LiveRect | null): Point[][] {
   const [xs, ys] = [shape.map(({ x }) => x), shape.map(({ y }) => y)];
   if (!cover || Math.max(...xs) <= cover.left || Math.min(...xs) >= cover.left + cover.width
     || Math.max(...ys) <= cover.top || Math.min(...ys) >= cover.top + cover.height) return [shape];
+  // Clear of the corners on every side: wholly under the panel, with nothing to cut.
+  if (Math.min(...xs) >= cover.left + PANEL_CORNER && Math.max(...xs) <= cover.left + cover.width - PANEL_CORNER
+    && Math.min(...ys) >= cover.top + PANEL_CORNER && Math.max(...ys) <= cover.top + cover.height - PANEL_CORNER) return [];
   // With round corners a pixel tighter than the panel's, the outline holds the whole panel, so
   // nothing under it counts, though touching exactly on its edge does. A sliver under GRAZE
   // showing at a corner may count as covered.
-  const { left, top, width, height } = cover;
-  const outline = polygonOf({ x: left + width / 2, y: top + height / 2, w: width, h: height, angleDeg: 0, radius: PANEL_CORNER - 1 });
+  const outline = outlineOf(cover);
   return outline.flatMap(([x, y], i) => {
     const [nextX, nextY] = outline[(i + 1) % outline.length];
     const beyond = (point: Point) => (nextY - y) * (point.x - x) - (nextX - x) * (point.y - y);
