@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ability::{AbilityTag, Comparator, TriggerDefinitionOccurrenceRef};
 use super::events::GameEvent;
-use super::game_state::ProductionOverride;
+use super::game_state::{omit_client_unread, ManaSpentSourceSnapshot, ProductionOverride};
 use super::identifiers::{ObjectId, ObjectIncarnationRef};
 use super::phase::Phase;
 use super::player::PlayerId;
@@ -647,11 +647,24 @@ enum PoolProvenance {
 #[derive(Serialize, Deserialize)]
 struct ManaPoolWire {
     mana: Vec<ManaUnit>,
+    /// Missing in a save written before sources were recorded, and in a client's copy.
+    #[serde(default, skip_serializing_if = "omit_client_unread")]
+    sources: Option<Vec<ManaProduction>>,
+}
+
+/// CR 106.3 + CR 113.7a: what one source was when it made its units from pip `first` on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ManaProduction {
+    first: ManaPipId,
+    source: ManaSpentSourceSnapshot,
 }
 
 impl From<ManaPoolWire> for ManaPool {
     fn from(wire: ManaPoolWire) -> Self {
-        ManaPool::from_units(wire.mana)
+        ManaPool {
+            sources: wire.sources,
+            ..ManaPool::from_units(wire.mana)
+        }
     }
 }
 
@@ -659,6 +672,8 @@ impl From<ManaPool> for ManaPoolWire {
     fn from(pool: ManaPool) -> Self {
         ManaPoolWire {
             mana: pool.units().collect(),
+            // Written even when empty, because a missing key marks an old save.
+            sources: Some(pool.sources.unwrap_or_default()),
         }
     }
 }
@@ -674,13 +689,28 @@ impl From<ManaPool> for ManaPoolWire {
 /// [`Self::first_pinned_where`] or [`Self::unit_by_pip`], each of which answers
 /// at the minimum matching slot. Every other reader (counts, `any`/`all`, pip
 /// membership) reads [`Self::shapes`] or an operation built on it.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[cfg_attr(not(feature = "test-support"), derive(Clone))]
 #[serde(from = "ManaPoolWire", into = "ManaPoolWire")]
 pub struct ManaPool {
     entries: Vec<PoolEntry>,
     next_slot: u64,
     provenance: PoolProvenance,
+    /// In pip order: a unit's record is its source's latest at or before the unit's pip.
+    /// `None` only if this was loaded without them and no mana was added since.
+    sources: Option<Vec<ManaProduction>>,
+}
+
+impl Default for ManaPool {
+    fn default() -> Self {
+        ManaPool {
+            entries: Vec::new(),
+            next_slot: 0,
+            provenance: PoolProvenance::default(),
+            // Not `None`, which would make a new game look like an old save.
+            sources: Some(Vec::new()),
+        }
+    }
 }
 
 // Counts the slots a copy does not share with its original.
@@ -692,6 +722,7 @@ impl Clone for ManaPool {
             entries: self.entries.clone(),
             next_slot: self.next_slot,
             provenance: self.provenance,
+            sources: self.sources.clone(),
         };
         crate::game::perf_counters::record_pool_entries_walked(
             self.entries
@@ -715,14 +746,16 @@ impl std::fmt::Debug for ManaPool {
     }
 }
 
-// Pips are excluded, as `ManaUnit` equality excludes them (CR 104.4b). Under `RenderingStrict`
-// each ordered unit's pip is compared too, as the `Debug` renders it.
+// Pips are excluded, as `ManaUnit` equality excludes them (CR 104.4b), and so is what each
+// source was. Under `RenderingStrict` each ordered unit's pip is compared too, as the `Debug`
+// renders it.
 impl PartialEq for ManaPool {
     fn eq(&self, other: &Self) -> bool {
         let ManaPool {
             entries,
             next_slot: _,
             provenance: _,
+            sources: _,
         } = self;
         let strict = rendering_strict();
         let this = self.ordered();
@@ -766,8 +799,57 @@ impl ManaPool {
 
     /// Pushes a unit whose pip the caller has checked unique and nonzero and
     /// whose producer is in the owning state's journal.
-    pub(crate) fn insert_journaled(&mut self, unit: ManaUnit) {
+    pub(crate) fn insert_journaled(
+        &mut self,
+        unit: ManaUnit,
+        source: Option<ManaSpentSourceSnapshot>,
+    ) {
+        self.record_production(unit.pip_id, source);
         self.push_merged(unit);
+    }
+
+    fn record_production(&mut self, first: ManaPipId, source: Option<ManaSpentSourceSnapshot>) {
+        // Before the return, so mana from an unknown source isn't taken for an old save's.
+        let sources = self.sources.get_or_insert_default();
+        let Some(source) = source else {
+            return;
+        };
+        let latest = sources
+            .iter()
+            .rfind(|made| made.source.source_id == source.source_id);
+        if latest.is_some_and(|made| made.source == source) {
+            return;
+        }
+        // Not dropped at the spend, because a unit just spent is still looked up.
+        let held: std::collections::HashSet<ObjectId> = self
+            .entries
+            .iter()
+            .map(|entry| entry.shape.source_id)
+            .collect();
+        sources.retain(|made| held.contains(&made.source.source_id));
+        sources.push(ManaProduction { first, source });
+    }
+
+    /// CR 106.3 + CR 113.7a: what the source of `unit` was when it made `unit`, which this
+    /// pool holds or has just paid.
+    pub(crate) fn source_when_made(&self, unit: &ManaUnit) -> Option<&ManaSpentSourceSnapshot> {
+        self.sources
+            .iter()
+            .flatten()
+            .rfind(|made| made.source.source_id == unit.source_id && made.first <= unit.pip_id)
+            .map(|made| &made.source)
+    }
+
+    pub(crate) fn sources_mut(&mut self) -> impl Iterator<Item = &mut ManaSpentSourceSnapshot> {
+        self.sources
+            .iter_mut()
+            .flatten()
+            .map(|made| &mut made.source)
+    }
+
+    /// Whether this was loaded from a save that didn't record what made mana.
+    pub(crate) fn lacks_sources(&self) -> bool {
+        self.sources.is_none()
     }
 
     fn push_merged(&mut self, unit: ManaUnit) -> PoolSlot {
@@ -2040,7 +2122,7 @@ mod tests {
         }
         assert_eq!(
             serde_json::to_value(pool).unwrap(),
-            serde_json::json!({ "mana": reference.0 }),
+            serde_json::json!({ "mana": reference.0, "sources": [] }),
             "{step}: serialized pool"
         );
         assert_eq!(
@@ -2193,7 +2275,7 @@ mod tests {
             assert_answers_as(&pool, &reference, "add");
         }
         assert!(!pool.is_verified(), "a raw push leaves the pool unverified");
-        pool.insert_journaled(relic(15));
+        pool.insert_journaled(relic(15), None);
         reference.0.push(relic(15));
         assert_answers_as(&pool, &reference, "insert_journaled");
 
@@ -2353,10 +2435,13 @@ mod tests {
         assert!(!pool.is_verified(), "a pool built from units is unverified");
         pool.mark_verified();
         assert!(pool.is_verified(), "reach: the pool is verified");
-        pool.insert_journaled(ManaUnit {
-            pip_id: ManaPipId(5),
-            ..units[0].clone()
-        });
+        pool.insert_journaled(
+            ManaUnit {
+                pip_id: ManaPipId(5),
+                ..units[0].clone()
+            },
+            None,
+        );
         assert!(
             pool.is_verified(),
             "a journaled insert keeps the pool verified"

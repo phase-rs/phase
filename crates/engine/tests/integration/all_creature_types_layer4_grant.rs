@@ -1,5 +1,5 @@
-//! "with all creature types" / "gain(s) all creature types" is a layer-4 type
-//! change (CR 205.3m + CR 613.1d), not a granted Changeling keyword (layer 6).
+//! "With", "gain(s)" and "is/are all creature types" change subtypes in
+//! layer 4 (CR 205.3m + CR 613.1d) without granting the Changeling keyword.
 //!
 //! * A lord whose first application is in layer 6 (Lord of Atlantis: +1/+1 and
 //!   islandwalk) fixes its affected set there (CR 613.6), so the types must
@@ -11,8 +11,9 @@
 //! * Losing all creature types after a printed Changeling CDA leaves the
 //!   object with none, while it keeps the Changeling ability (CR 613.3).
 //!
-//! Every card is loaded from the generated card data, so each test also runs
-//! the parse the game uses.
+//! Stalactite Dagger and Undercover Skrull are parsed from Oracle text at
+//! test time so a parser regression is visible even with updated fixtures.
+//! The other cards use generated card data.
 
 use engine::database::CardDatabase;
 use engine::game::layers::evaluate_layers;
@@ -20,17 +21,18 @@ use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
-use engine::types::ability::TargetRef;
+use engine::types::ability::{AbilityTag, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::object_data::AttachTarget;
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use crate::support::{assert_complete, shared_card_db};
 
 fn db() -> &'static CardDatabase {
     shared_card_db().expect("these tests load real cards from the integration card data")
@@ -104,6 +106,136 @@ fn assert_creature_subtypes_eq(runner: &GameRunner, id: ObjectId, expected: &[&s
     let mut want: Vec<String> = expected.iter().map(|s| s.to_string()).collect();
     want.sort();
     assert_eq!(creature_subtypes(runner, id), want, "{what}");
+}
+
+#[test]
+fn stalactite_dagger_grants_all_types_only_to_the_current_host() {
+    const DAGGER_ORACLE: &str =
+        "When this Equipment enters, create a 1/1 colorless Shapeshifter creature token with changeling. (It's every creature type.)\n\
+         Equipped creature gets +1/+1 and is all creature types.\n\
+         Equip {2} ({2}: Attach to target creature you control. Equip only as a sorcery.)";
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let dagger = scenario
+        .add_artifact_to_hand_from_oracle(P0, "Stalactite Dagger", DAGGER_ORACLE)
+        .with_subtypes(vec!["Equipment"])
+        .with_mana_cost(ManaCost::generic(2))
+        .id();
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let merfolk =
+        scenario.add_real_card(P0, "Merfolk of the Pearl Trident", Zone::Battlefield, db());
+    scenario.with_mana_pool(P0, mana(&[ManaType::Colorless; 6], false));
+    let mut runner = build(scenario);
+
+    runner.cast(dagger).resolve();
+    runner.advance_until_stack_empty();
+    assert_complete(runner.state());
+    // CR 301.5b: the Equipment enters unattached.
+    let equipment = &runner.state().objects[&dagger];
+    assert_eq!(equipment.zone, Zone::Battlefield);
+    assert_eq!(equipment.attached_to, None);
+    assert_eq!(pt(&runner, bears), (Some(2), Some(2)));
+    assert_creature_subtypes_eq(&runner, bears, &["Bear"], "unattached");
+    let equip_index = equipment
+        .abilities
+        .iter()
+        .position(|ability| ability.ability_tag == Some(AbilityTag::Equip))
+        .expect("Equip {2}");
+
+    // CR 603.6a + CR 111.2 + CR 111.3: the entry trigger creates one token
+    // whose own Changeling supplies its types independently (CR 702.73a).
+    let check_token = |runner: &GameRunner| {
+        let mut tokens = runner.state().objects.values().filter(|o| o.is_token);
+        let token = tokens.next().expect("the Shapeshifter token");
+        assert!(tokens.next().is_none());
+        assert_eq!(token.zone, Zone::Battlefield);
+        assert_eq!(token.controller, P0);
+        assert!(token.color.is_empty());
+        assert_eq!(token.base_card_types.subtypes, ["Shapeshifter"]);
+        assert_eq!(pt(runner, token.id), (Some(1), Some(1)));
+        assert!(has_keyword(runner, token.id, &Keyword::Changeling));
+        assert!(has_subtype(runner, token.id, "Goblin"));
+        assert_all_creature_types(runner, token.id, "Shapeshifter token");
+    };
+    check_token(&runner);
+
+    // CR 702.6a + CR 604.4: moving the Equipment moves both bonuses.
+    for (host, boosted, other, base, subtype) in [
+        (bears, 3, merfolk, 1, "Merfolk"),
+        (merfolk, 2, bears, 2, "Bear"),
+    ] {
+        runner
+            .activate(dagger, equip_index)
+            .target_object(host)
+            .resolve();
+        runner.advance_until_stack_empty();
+        assert_complete(runner.state());
+        assert_eq!(
+            runner.state().objects[&dagger].attached_to,
+            Some(AttachTarget::Object(host))
+        );
+        assert_eq!(pt(&runner, host), (Some(boosted), Some(boosted)));
+        assert!(has_subtype(&runner, host, "Goblin"));
+        assert_all_creature_types(&runner, host, "equipped creature");
+        assert!(!has_keyword(&runner, host, &Keyword::Changeling));
+        assert_eq!(pt(&runner, other), (Some(base), Some(base)));
+        assert_creature_subtypes_eq(&runner, other, &[subtype], "unequipped creature");
+        check_token(&runner);
+    }
+}
+
+#[test]
+fn undercover_skrull_loses_the_pump_and_types_below_two_creature_cards() {
+    const SKRULL_ORACLE: &str =
+        "As long as there are two or more creature cards in your graveyard, this creature gets +2/+2 and is all creature types.\n\
+         {T}: Add one mana of any color.";
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let skrull = scenario
+        .add_creature_to_hand_from_oracle(P0, "Undercover Skrull", 1, 1, SKRULL_ORACLE)
+        .with_subtypes(vec!["Skrull", "Shapeshifter", "Villain"])
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Green],
+        })
+        .id();
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db());
+    scenario.add_real_card(P0, "Merfolk of the Pearl Trident", Zone::Graveyard, db());
+    scenario.add_real_card(P0, "Forest", Zone::Graveyard, db());
+    scenario.add_real_card(P1, "Grizzly Bears", Zone::Graveyard, db());
+    scenario.add_real_card(P1, "Merfolk of the Pearl Trident", Zone::Graveyard, db());
+    let raise_dead = scenario.add_real_card(P0, "Raise Dead", Zone::Hand, db());
+    scenario.with_mana_pool(
+        P0,
+        mana(
+            &[ManaType::Colorless, ManaType::Green, ManaType::Black],
+            false,
+        ),
+    );
+    let mut runner = build(scenario);
+
+    runner.cast(skrull).resolve();
+    runner.advance_until_stack_empty();
+    assert_complete(runner.state());
+    assert_eq!(runner.state().objects[&skrull].zone, Zone::Battlefield);
+    assert_eq!(pt(&runner, skrull), (Some(3), Some(3)));
+    assert!(has_subtype(&runner, skrull, "Goblin"));
+    assert_all_creature_types(&runner, skrull, "two creature cards");
+    assert!(!has_keyword(&runner, skrull, &Keyword::Changeling));
+
+    // CR 109.5 + CR 611.3a: recheck the current controller's creature cards.
+    // Neither the Forest nor the opponent's creatures count toward two.
+    runner.cast(raise_dead).target_object(bears).resolve();
+    runner.advance_until_stack_empty();
+    assert_complete(runner.state());
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
+    assert_eq!(pt(&runner, skrull), (Some(1), Some(1)));
+    assert_creature_subtypes_eq(
+        &runner,
+        skrull,
+        &["Skrull", "Shapeshifter", "Villain"],
+        "one creature card",
+    );
 }
 
 /// Every "with … all creature types" land animation, wherever the phrase sits

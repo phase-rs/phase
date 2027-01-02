@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import init, { evaluate_deck_compatibility_js, load_card_database } from "@wasm/engine";
@@ -10,6 +10,7 @@ import init, { evaluate_deck_compatibility_js, load_card_database } from "@wasm/
 import { CardSupportBadge } from "../../components/draft/CardSupportBadge";
 import { CardInspector } from "../../components/draft/workspace/CardInspector";
 import { DeckTextList } from "../../components/draft/workspace/DeckTextList";
+import { OWNS_TAP_ATTRIBUTE } from "../../hooks/useLongPress";
 import { integrationCardsExist, readIntegrationCardsJson } from "../../test/helpers/integrationCards";
 
 /**
@@ -58,7 +59,10 @@ vi.mock("../../hooks/useCardImage", () => ({
   useCardImage: () => ({ src: "/card.png", isLoading: false }),
 }));
 
-function touchTap(element: HTMLElement) {
+async function touchTap(element: HTMLElement) {
+  // The tooltip adds its tap listeners in an effect, which can run after the
+  // badge is already in the page. It marks the badge when it has them.
+  await waitFor(() => expect(element).toHaveAttribute(OWNS_TAP_ATTRIBUTE));
   fireEvent.pointerEnter(element, { pointerType: "touch" });
   fireEvent.pointerDown(element, { pointerType: "touch" });
   fireEvent.pointerUp(element, { pointerType: "touch" });
@@ -84,10 +88,17 @@ describe.skipIf(!INPUTS_PRESENT)("cardSupport — real engine verdict", () => {
   beforeEach(async () => {
     const { resetCardSupportCache } = await import("../cardSupport");
     resetCardSupportCache();
+    // The environment reports any focused element as keyboard-focused, which
+    // would open the tooltip without the tap.
+    const matches = Element.prototype.matches;
+    vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector: string) {
+      return selector === ":focus-visible" ? false : matches.call(this, selector);
+    });
   });
 
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
   });
 
   it("reports printed gap details for Agent of Acquisitions and Weight Room // Moldering Gym while keeping supported cards clean", async () => {
@@ -175,7 +186,7 @@ describe.skipIf(!INPUTS_PRESENT)("cardSupport — real engine verdict", () => {
       name: new RegExp(AGENT_CLAUSE_FRAGMENT),
     });
     expect(agentBadge).toHaveAttribute("data-card-support", "unsupported");
-    touchTap(agentBadge);
+    await touchTap(agentBadge);
     expect(screen.getByRole("tooltip")).toBeVisible();
     expect(screen.getByRole("tooltip")).toHaveTextContent(AGENT_CLAUSE_FRAGMENT);
 
@@ -190,7 +201,7 @@ describe.skipIf(!INPUTS_PRESENT)("cardSupport — real engine verdict", () => {
       name: /When you unlock this door, manifest dread/,
     });
     expect(roomBadge).toHaveAttribute("data-card-support", "unsupported");
-    touchTap(roomBadge);
+    await touchTap(roomBadge);
     expect(screen.getByRole("tooltip")).toHaveTextContent(WEIGHT_ROOM_CLAUSE);
 
     expect(screen.getByTestId("shock-badge").querySelector("[data-card-support]")).toBeNull();

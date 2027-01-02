@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "DistributionUnit gains Prevention (CR 615.7): WaitingFor::DistributeAmong and saved abilities carry it for a counted prevention divided among targets (Remedy), and an older peer cannot decode it. ResolvedAbility gains the optional distribution_order, which an older peer drops."
+}

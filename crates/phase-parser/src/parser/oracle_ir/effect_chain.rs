@@ -396,17 +396,19 @@ pub(crate) struct AbilityShellIr {
     /// result. The alternative — expressing the flag on the first clause and
     /// letting assembly carry it to the root — is **not** equivalent:
     /// `assemble_effect_chain` maps a clause's optionality to the root
-    /// conditionally, through four suppressions plus an up-to `SearchOutsideGame`
-    /// arm that forces `optional = false`. A recognizer whose printed text says
-    /// "you may" would silently lose the flag on any input that took one of
-    /// those arms. Named, so the claim is checkable: the `clause_ir.parsed
-    /// .optional` propagation in `assemble_effect_chain` is suppressed for
-    /// `Effect::GrantCastingPermission`, for `is_lingering_cast_from_zone`, for
+    /// conditionally, through four suppressions plus the `SearchOutsideGame`
+    /// fold, which moves the flag into an up-to count. A recognizer whose
+    /// printed text says "you may" would silently lose the flag on any input
+    /// that took one of those arms. Named, so the claim is checkable: the
+    /// `clause_ir.parsed.optional` propagation in `assemble_effect_chain` is
+    /// suppressed for `Effect::GrantCastingPermission`, for
+    /// `is_lingering_cast_from_zone`, for
     /// `is_join_forces_pay_any_amount_mana_cost` and for
-    /// `is_pay_to_end_effect_termination`, and a following arm sets
-    /// `def.optional = false` for up-to `Effect::SearchOutsideGame`. It also
-    /// assumes clause 0 becomes the emitted root, which `ClauseDisposition` does
-    /// not guarantee. The shell is the only place the stamp can be unconditional
+    /// `is_pay_to_end_effect_termination`, and
+    /// `fold_may_into_outside_game_choice` clears `def.optional` for an
+    /// `Effect::SearchOutsideGame` of one card or up to N. It also assumes
+    /// clause 0 becomes the emitted root, which `ClauseDisposition` does not
+    /// guarantee. The shell is the only place the stamp can be unconditional
     /// *and* survive the IR conversion, so the field lives here and the
     /// categorical impurity is paid knowingly.
     ///
@@ -1120,12 +1122,14 @@ pub(crate) struct ClauseIr {
     /// nothing to distribute, including for a clause whose window is trailing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) head_window: Option<Duration>,
-    /// CR 406.3 + CR 701.24a: whether this clause's head exile moves its cards into
-    /// a face-down pile ("exile all creature cards from target player's graveyard in
-    /// a face-down pile"). Derived once at [`ClauseDraft::push`] from the clause's
-    /// printed text (`conceal_face_down_exile_pile`), which also conceals the
-    /// instruction's further list slots on `parsed.sub_ability`; assembly stamps it
-    /// onto the head definition's `face_down_in_exile`.
+    /// CR 406.3: whether this clause's head exile conceals its cards ("exile all creature
+    /// cards from target player's graveyard in a face-down pile", "exile all cards
+    /// from your hand face down"). Derived once
+    /// at [`ClauseDraft::push`] from the clause's printed text
+    /// (`conceal_face_down_exile`), which also conceals the instruction's further
+    /// exiles on `parsed.sub_ability`; assembly stamps it
+    /// onto the head definition's `face_down_in_exile`. This records concealment
+    /// only; permission to look is a separate grant.
     #[serde(default, skip_serializing_if = "ExileConcealment::is_public")]
     pub(crate) exile_concealment: ExileConcealment,
     /// Construction seal: a private field forces all construction through
@@ -2226,7 +2230,7 @@ impl ClauseDraftFields<'_> {
         }
         self.builder.next_clause_id += 1;
         let token_creation_result = self.declare_token_creation_result();
-        let exile_concealment = conceal_face_down_exile_pile(&self.source_text, &mut self.parsed);
+        let exile_concealment = conceal_face_down_exile(&self.source_text, &mut self.parsed);
         let (repeat_for, repeat_timing) = RepeatCount::into_parts(self.repeat_for);
         self.builder.clauses.push(ClauseIr {
             id,
@@ -2289,19 +2293,49 @@ fn parse_face_down_pile_tail(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
-/// CR 406.3 + CR 608.2c: a clause printing "exile … in a face-down pile" exiles
+/// CR 406.3: a whole-hand exile printed face down ("exile all cards from your
+/// hand face down"), anchored at the end of the clause. Concealment and
+/// permission to look are separate: this records only the former. Other
+/// face-down hand exiles are not matched here.
+fn parse_hand_face_down_tail(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        all_consuming((
+            tag("all cards from "),
+            alt((tag("your"), tag("their"))),
+            tag(" hand face down"),
+            opt(tag(".")),
+        )),
+    )
+    .parse(input)
+}
+
+/// CR 406.3 + CR 608.2c: a clause printing "exile … in a face-down pile" or
+/// "exile all cards from your/their hand face down" exiles
 /// every card its instruction names face down — the head and each further list
 /// slot of the same instruction ("exile it and the top card of your library in a
 /// face-down pile", Jeskai Infiltrator). Conceals the list slots on
 /// `parsed.sub_ability` in place and returns the head exile's concealment, which
-/// assembly stamps onto the head definition. A clause whose head is not an exile
-/// is left untouched, so a pile phrase on another verb never conceals a move.
-fn conceal_face_down_exile_pile(
-    source_text: &str,
-    parsed: &mut ParsedEffectClause,
-) -> ExileConcealment {
+/// assembly stamps onto the head definition. Behind a `TargetOnly` head ("target
+/// player exiles …") the exile is the sub-definition, which is concealed in place.
+/// A clause with no exile there is left untouched, so the phrase on another verb
+/// never conceals a move.
+fn conceal_face_down_exile(source_text: &str, parsed: &mut ParsedEffectClause) -> ExileConcealment {
     let lower = source_text.trim().to_ascii_lowercase();
-    if scan_at_word_boundaries(&lower, parse_face_down_pile_tail).is_none() {
+    if scan_at_word_boundaries(&lower, |i| {
+        alt((parse_face_down_pile_tail, parse_hand_face_down_tail)).parse(i)
+    })
+    .is_none()
+    {
+        return ExileConcealment::Public;
+    }
+    // CR 115.1: the announced player is only a target slot; the exile follows it.
+    if matches!(parsed.effect, Effect::TargetOnly { .. }) {
+        if let Some(def) = parsed.sub_ability.as_deref_mut() {
+            if let Some(concealment) = conceal_exile_slot(&mut def.effect) {
+                def.face_down_in_exile = concealment;
+            }
+        }
         return ExileConcealment::Public;
     }
     let Some(head) = conceal_exile_slot(&mut parsed.effect) else {
@@ -3033,5 +3067,71 @@ mod tests {
         assert_eq!(clause.player_scope, Some(PlayerFilter::All));
         assert_eq!(clause.parsed.duration, Some(Duration::Permanent));
         assert!(clause.parsed.sub_ability.is_some());
+    }
+}
+
+#[cfg(test)]
+mod hand_face_down_tests {
+    use serde_json::Value;
+
+    /// The face-down flag of every hand-to-exile definition in the parse.
+    fn hand_exile_flags(value: &Value, out: &mut Vec<bool>) {
+        match value {
+            Value::Object(map) => {
+                let effect = &value["effect"];
+                if effect["origin"] == "Hand" && effect["destination"] == "Exile" {
+                    out.push(value["face_down_in_exile"] == true);
+                }
+                map.values().for_each(|child| hand_exile_flags(child, out));
+            }
+            Value::Array(items) => items.iter().for_each(|child| hand_exile_flags(child, out)),
+            _ => {}
+        }
+    }
+
+    fn assert_flags(cards: &[(&str, &str, &str)], face_down: bool) {
+        for (name, card_type, text) in cards {
+            let parsed = crate::parser::oracle::parse_oracle_text(
+                text,
+                name,
+                &[],
+                &[card_type.to_string()],
+                &[],
+            );
+            let mut flags = Vec::new();
+            hand_exile_flags(&serde_json::to_value(&parsed).unwrap(), &mut flags);
+            assert!(!flags.is_empty(), "{name}: no hand exile in {parsed:?}");
+            assert!(
+                flags.iter().all(|flag| *flag == face_down),
+                "{name}: {flags:?}"
+            );
+        }
+    }
+
+    /// CR 406.3: whole-hand face-down exiles are concealed.
+    #[test]
+    fn whole_hand_face_down_exile_is_concealed() {
+        assert_flags(
+            &[
+                ("Bottled Cloister", "Artifact", "At the beginning of each opponent's upkeep, exile all cards from your hand face down.\nAt the beginning of your upkeep, return all cards you own exiled with this artifact to your hand, then draw a card."),
+                ("Duplicity", "Enchantment", "When this enchantment enters, exile the top five cards of your library face down.\nAt the beginning of your upkeep, you may exile all cards from your hand face down. If you do, put all other cards you own exiled with this enchantment into your hand.\nAt the beginning of your end step, discard a card.\nWhen you lose control of this enchantment, put all cards exiled with this enchantment into their owner's graveyard."),
+                ("Ignorant Bliss", "Instant", "Exile all cards from your hand face down. At the beginning of the next end step, return those cards to your hand, then draw a card."),
+                ("Induced Amnesia", "Enchantment", "When this enchantment enters, target player exiles all cards from their hand face down, then draws that many cards.\nWhen this enchantment is put into a graveyard from the battlefield, return the exiled cards to their owner's hand."),
+                ("Magus of the Jar", "Creature", "{T}, Sacrifice this creature: Each player exiles all cards from their hand face down and draws seven cards. At the beginning of the next end step, each player discards their hand and returns to their hand each card they exiled this way."),
+                ("Memory Jar", "Artifact", "{T}, Sacrifice this artifact: Each player exiles all cards from their hand face down and draws seven cards. At the beginning of the next end step, each player discards their hand and returns to their hand each card they exiled this way."),
+                ("Moonring Mirror", "Artifact", "Whenever you draw a card, exile the top card of your library face down.\nAt the beginning of your upkeep, you may exile all cards from your hand face down. If you do, put all other cards you own exiled with this artifact into your hand."),
+                ("Suppress", "Sorcery", "Target player exiles all cards from their hand face down. At the beginning of the end step of that player's next turn, that player returns those cards to their hand."),
+            ],
+            true,
+        );
+    }
+
+    /// CR 406.3: a whole-hand exile that does not say "face down" stays face up.
+    #[test]
+    fn face_up_hand_exile_stays_public() {
+        assert_flags(
+            &[("Wormfang Behemoth", "Creature", "When this creature enters, exile all cards from your hand.\nWhen this creature leaves the battlefield, return the exiled cards to their owner's hand.")],
+            false,
+        );
     }
 }

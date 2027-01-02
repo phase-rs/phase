@@ -126,6 +126,7 @@ pub fn resolve(
         optional: true,
         decline_runs_continuation: true,
         cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE,
+        purpose: crate::types::game_state::RevealChoicePurpose::PickFromRevealed,
         pending_mana_ability: None,
     });
 

@@ -1476,6 +1476,7 @@ fn stamp_effect_printed_slot(effect: &mut Effect, slot: usize, kind: PrintedItem
         Effect::ExileFromTopUntil { .. } => {}
         Effect::RevealUntil { .. } => {}
         Effect::Discover { .. } => {}
+        Effect::BidLife { .. } => {}
         Effect::PhysicalContest { .. } => {}
         Effect::Heist { .. } => {}
         Effect::HeistExile => {}
