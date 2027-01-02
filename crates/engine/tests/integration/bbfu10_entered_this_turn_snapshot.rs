@@ -400,18 +400,26 @@ fn bbfu10_cloudspire_or_filter_counts_mount_and_vehicle() {
 }
 
 // ===========================================================================
-// T6 — `FilterProp::Another` still excludes the ability source
+// T6 — `FilterProp::OtherThanTriggerObject` falls back to the ability source with no trigger event
 // ===========================================================================
 
-/// T6 (hostile, two candidate authorities). Geralf's "each OTHER Zombie" must
-/// exclude the ability source's own ledger record. Both the source and another
-/// Zombie are recorded, so a dropped `source_id` would read 2.
+/// T6 (hostile, two candidate authorities). Geralf's "each OTHER Zombie" is
+/// relative to the Zombie whose entry caused the trigger (CR 608.2k), so it
+/// parses as `FilterProp::OtherThanTriggerObject`. This direct
+/// `resolve_quantity` call has no trigger event in scope, so the ledger anchor
+/// falls back to the ability source — the same fallback
+/// `object_count_matching_candidate_ids` uses. The source is made a Zombie and
+/// both it and another Zombie are recorded, so excluding nothing would read 2.
+/// The production trigger-relative reading is covered by
+/// `geralf_fleshwright.rs` (integration_3).
 ///
-/// REVERT-PROBE: pass `None` for `source_id` on the ledger resolution path
-/// (`game/quantity.rs`, the `BattlefieldEntriesThisTurn` arm) → `Another` can
-/// exclude nothing, the count becomes 2, FAIL.
+/// REVERT-PROBE: drop the `.or(Some(filter_ctx.source_id))` fallback on the
+/// ledger resolution path (`game/quantity.rs`, the `BattlefieldEntriesThisTurn`
+/// arm) → `OtherThanTriggerObject` has no anchor and fails closed for every
+/// record, the count becomes 0, FAIL. Remove the matcher's
+/// `OtherThanTriggerObject` arm → the same fail-closed 0, FAIL.
 #[test]
-fn bbfu10_geralf_another_excludes_source() {
+fn bbfu10_geralf_other_excludes_trigger_object_fallback_source() {
     let parsed = parse_card(
         GERALF,
         "Geralf, the Fleshwright",
@@ -431,15 +439,16 @@ fn bbfu10_geralf_another_excludes_source() {
         count,
         ledger_typed(
             vec![TypeFilter::Subtype("Zombie".to_string())],
-            vec![FilterProp::Another]
+            vec![FilterProp::OtherThanTriggerObject]
         ),
-        "reach-guard: the migrated shape carries FilterProp::Another on a bare filter"
+        "reach-guard: the migrated shape carries FilterProp::OtherThanTriggerObject \
+         on a bare filter"
     );
 
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    // The source is itself a Zombie, so `Another` is load-bearing rather than
-    // trivially satisfied.
+    // The source is itself a Zombie, so the source fallback is load-bearing
+    // rather than trivially satisfied.
     let geralf = scenario
         .add_creature_from_oracle(P0, "Geralf, the Fleshwright", 3, 3, GERALF)
         .with_subtypes(vec!["Zombie"])
@@ -458,13 +467,13 @@ fn bbfu10_geralf_another_excludes_source() {
         runner.state().battlefield_entries_this_turn.len(),
         2,
         "reach-guard: BOTH Zombie entries are on the ledger, so a count of 1 is \
-         the `Another` exclusion and not a missing record"
+         the fallback exclusion and not a missing record"
     );
     assert_eq!(
         resolve_quantity(runner.state(), &count, P0, geralf),
         1,
-        "CR 109.1: the source's own entry is excluded; the departed OTHER Zombie \
-         still counts (CR 608.2i)"
+        "with no trigger event the anchor falls back to the source, whose own \
+         entry is excluded; the departed OTHER Zombie still counts (CR 608.2i)"
     );
 }
 

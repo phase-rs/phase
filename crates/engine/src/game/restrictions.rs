@@ -1029,6 +1029,11 @@ pub(crate) fn battlefield_entry_matches_filter(
     // `FilterProp::Another` excludes nothing it could match (stays `false`),
     // preserving the prior `_ => false` behavior.
     source_id: Option<ObjectId>,
+    // CR 608.2k: the object that caused the trigger, for the
+    // `FilterProp::OtherThanTriggerObject` exclusion ("each other Zombie that
+    // entered"). `None` where no trigger or source anchor exists — there the
+    // predicate fails closed (`false`).
+    triggering_object: Option<ObjectId>,
 ) -> bool {
     match filter {
         TargetFilter::Any => true,
@@ -1067,6 +1072,22 @@ pub(crate) fn battlefield_entry_matches_filter(
                 // source context the predicate cannot exclude self, so it stays
                 // false (the prior behavior for this prop on these paths).
                 FilterProp::Another => source_id.is_some_and(|s| record.object_id != s),
+                // CR 608.2k: 'other' relative to the object that caused the trigger,
+                // not the ability source (Geralf, the Fleshwright: "for each other
+                // Zombie that entered the battlefield under your control this turn").
+                // Identity is the record's `object_id`, the same key the `Another`
+                // arm above uses. KNOWN LIMITATION (CR 400.7): `BattlefieldEntryRecord`
+                // carries no incarnation, so an earlier incarnation of the triggering
+                // object that entered and left this turn is excluded too, although it
+                // is a different object; this ledger path does not meet
+                // `FilterProp::OtherThanTriggerObject`'s id+incarnation identity
+                // contract. So if the triggering object entered, left and returned
+                // this turn, its earlier entry is not counted and the count is one
+                // short. Tracked in #13280: store the incarnation on
+                // `BattlefieldEntryRecord` and compare id + incarnation here.
+                FilterProp::OtherThanTriggerObject => {
+                    triggering_object.is_some_and(|t| record.object_id != t)
+                }
                 // CR 111.1 + CR 608.2i: use the token identity captured at entry.
                 FilterProp::Token => record.token_status == Some(EntryTokenStatus::Token),
                 FilterProp::NonToken => record.token_status == Some(EntryTokenStatus::Nontoken),
@@ -1094,10 +1115,24 @@ pub(crate) fn battlefield_entry_matches_filter(
         // with the callers failing closed on `None`). No printed card in the
         // class uses a top-level `Not` (measured: 0/34).
         TargetFilter::Or { filters } => filters.iter().any(|inner| {
-            battlefield_entry_matches_filter(record, inner, player, all_creature_types, source_id)
+            battlefield_entry_matches_filter(
+                record,
+                inner,
+                player,
+                all_creature_types,
+                source_id,
+                triggering_object,
+            )
         }),
         TargetFilter::And { filters } => filters.iter().all(|inner| {
-            battlefield_entry_matches_filter(record, inner, player, all_creature_types, source_id)
+            battlefield_entry_matches_filter(
+                record,
+                inner,
+                player,
+                all_creature_types,
+                source_id,
+                triggering_object,
+            )
         }),
         _ => false,
     }
@@ -2703,6 +2738,9 @@ fn evaluate_condition_for_granter(
                         filter,
                         player,
                         &state.all_creature_types,
+                        Some(source_id),
+                        // CR 608.2k: no trigger event is in scope for a
+                        // condition read; fall back to the source.
                         Some(source_id),
                     )
                 })
@@ -6548,11 +6586,59 @@ mod tests {
                 "{prop:?} is answered by the matcher, so the allow-list must name it"
             );
             assert!(
-                battlefield_entry_matches_filter(&record, &filter, player, &[], Some(source_id)),
+                battlefield_entry_matches_filter(
+                    &record,
+                    &filter,
+                    player,
+                    &[],
+                    Some(source_id),
+                    Some(source_id)
+                ),
                 "{prop:?} must MATCH this record — otherwise the allow-list claims an \
                  evaluability the matcher does not have"
             );
         }
+
+        // CR 608.2k: `OtherThanTriggerObject` is answered against the
+        // caller-supplied triggering object, not the source.
+        let other_than_trigger = typed(vec![FilterProp::OtherThanTriggerObject], None);
+        assert!(
+            ledger_filter_is_evaluable(&other_than_trigger),
+            "OtherThanTriggerObject is answered by the matcher, so the allow-list must name it"
+        );
+        assert!(
+            battlefield_entry_matches_filter(
+                &record,
+                &other_than_trigger,
+                player,
+                &[],
+                Some(source_id),
+                Some(ObjectId(99)),
+            ),
+            "a record other than the triggering object must MATCH"
+        );
+        assert!(
+            !battlefield_entry_matches_filter(
+                &record,
+                &other_than_trigger,
+                player,
+                &[],
+                Some(source_id),
+                Some(record.object_id),
+            ),
+            "the triggering object's own record is excluded"
+        );
+        assert!(
+            !battlefield_entry_matches_filter(
+                &record,
+                &other_than_trigger,
+                player,
+                &[],
+                Some(source_id),
+                None,
+            ),
+            "no triggering-object anchor fails closed"
+        );
 
         // FaceDown — test with a face-down record.
         let face_down_record = BattlefieldEntryRecord {
@@ -6575,6 +6661,7 @@ mod tests {
                 &face_down_filter,
                 player,
                 &[],
+                Some(source_id),
                 Some(source_id)
             ),
             "FaceDown must MATCH a face-down record"
@@ -6586,6 +6673,7 @@ mod tests {
                 &face_down_filter,
                 player,
                 &[],
+                Some(source_id),
                 Some(source_id)
             ),
             "FaceDown must NOT match a face-up record"
@@ -6612,6 +6700,7 @@ mod tests {
                         &filter,
                         player,
                         &[],
+                        Some(source_id),
                         Some(source_id)
                     ),
                     status == Some(expected_status),
@@ -6651,6 +6740,7 @@ mod tests {
                 unsupported,
                 player,
                 &[],
+                Some(source_id),
                 Some(source_id)
             ));
         }

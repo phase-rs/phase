@@ -8368,7 +8368,7 @@ fn parse_unless_return_to_hand(rest: &str) -> Option<AbilityCost> {
 /// `FilterProp::OtherThanTriggerObject` for trigger-scope quantity
 /// comparisons. Recurses through `And`/`Or`/`Not` combinators and `Typed`
 /// property lists so nested filters are covered.
-fn substitute_another_in_filter(filter: &TargetFilter) -> TargetFilter {
+pub(crate) fn substitute_another_in_filter(filter: &TargetFilter) -> TargetFilter {
     match filter {
         TargetFilter::Typed(tf) => {
             let mut rewritten = tf.clone();
@@ -25750,7 +25750,10 @@ fn parse_player_action_phrase_nom(input: &str) -> OracleResult<'_, PlayerActionK
 
 /// Parse "whenever you cast your Nth spell each turn" (or "in a turn") and
 /// "whenever an opponent casts their Nth [noncreature] spell each turn" into a SpellCast
-/// trigger with a NthSpellThisTurn constraint.
+/// trigger with a NthSpellThisTurn constraint. The "other than the first" form
+/// also accepts a "during your turn" window licensing a "that turn" tail
+/// ("whenever you cast a spell during your turn other than your first spell
+/// that turn"); see [`parse_other_than_first_spell_trigger`].
 fn try_parse_nth_spell_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefinition)> {
     match parse_other_than_first_spell_trigger(lower) {
         OtherThanFirstSpellParse::Accepted(def) => {
@@ -25797,9 +25800,31 @@ enum NonFirstExclusionForm {
     Possessive,
 }
 
+/// The turn scope a non-first-spell tail names: "each turn", or "that turn"
+/// (anaphoric to a preceding turn window).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NonFirstTurnScope {
+    EachTurn,
+    ThatTurn,
+}
+
+fn parse_nonfirst_turn_scope(input: &str) -> OracleResult<'_, NonFirstTurnScope> {
+    alt((
+        value(NonFirstTurnScope::EachTurn, tag("each turn")),
+        value(NonFirstTurnScope::ThatTurn, tag("that turn")),
+    ))
+    .parse(input)
+}
+
 /// CR 603.2: this event qualifier is fire-time only, unlike a CR 603.4
 /// intervening-if condition. A recognized exclusion determiner commits the
 /// predicate, so a malformed repeated qualifier or tail fails closed.
+///
+/// CR 603.2: the 'other than the first' ordinal and an optional
+/// 'during <player's> turn' window are both event qualifiers; the window is
+/// attached as `TriggerCondition::EventTime` (not CR 603.4 intervening-if), and
+/// 'that turn' is only licensed by that window. CR 102.1: 'your turn' = the
+/// controller is the active player.
 fn parse_other_than_first_spell_trigger(input: &str) -> OtherThanFirstSpellParse {
     // `parse_trigger_condition` passes the complete trigger head (including
     // "whenever"), while direct classifier tests pass its payload. Normalize
@@ -25841,12 +25866,19 @@ fn parse_other_than_first_spell_trigger(input: &str) -> OtherThanFirstSpellParse
     let Ok((after_actor, actor)) = actor_parser.parse(input) else {
         return OtherThanFirstSpellParse::NotCandidate;
     };
-    let Ok((after_marker, first_qualifier)) = alt((
-        terminated(
-            take_until(" spell other than "),
-            tag::<_, _, OracleError<'_>>(" spell other than "),
+    // Marker: "[qualifier] spell [during <player's> turn] other than ". The bare
+    // branch comes first; the typed turn window is optional on both.
+    let Ok((after_marker, (first_qualifier, window, _))) = alt((
+        (
+            value("", tag::<_, _, OracleError<'_>>("spell ")),
+            opt(terminated(parse_trailing_turn_condition, tag(" "))),
+            tag("other than "),
         ),
-        value("", tag("spell other than ")),
+        (
+            terminated(take_until(" spell "), tag(" spell ")),
+            opt(terminated(parse_trailing_turn_condition, tag(" "))),
+            tag("other than "),
+        ),
     ))
     .parse(after_actor) else {
         return OtherThanFirstSpellParse::NotCandidate;
@@ -25868,38 +25900,43 @@ fn parse_other_than_first_spell_trigger(input: &str) -> OtherThanFirstSpellParse
     .parse(after_determiner) else {
         return OtherThanFirstSpellParse::Rejected;
     };
-    let tail_is_valid = match (form, actor) {
+    // The tail only classifies the turn scope; whether that scope is licensed
+    // is decided by the pairing match below.
+    let scope = match (form, actor) {
         (NonFirstExclusionForm::Possessive, OtherThanFirstSpellActor::You) => {
-            all_consuming(tag::<_, _, OracleError<'_>>("each turn"))
+            all_consuming(parse_nonfirst_turn_scope)
                 .parse(after_repeated)
-                .is_ok()
+                .ok()
+                .map(|(_, scope)| scope)
         }
         (
             NonFirstExclusionForm::Possessive,
             OtherThanFirstSpellActor::Opponent
             | OtherThanFirstSpellActor::AnyPlayer
             | OtherThanFirstSpellActor::EnchantedPlayer,
-        ) => false,
+        ) => None,
         (NonFirstExclusionForm::Definite, OtherThanFirstSpellActor::You) => {
-            all_consuming(tag::<_, _, OracleError<'_>>("you cast each turn"))
+            all_consuming(preceded(tag("you cast "), parse_nonfirst_turn_scope))
                 .parse(after_repeated)
-                .is_ok()
+                .ok()
+                .map(|(_, scope)| scope)
         }
         (
             NonFirstExclusionForm::Definite,
             OtherThanFirstSpellActor::Opponent
             | OtherThanFirstSpellActor::AnyPlayer
             | OtherThanFirstSpellActor::EnchantedPlayer,
-        ) => all_consuming(alt((
-            tag::<_, _, OracleError<'_>>("that player casts each turn"),
-            tag("they cast each turn"),
-        )))
+        ) => all_consuming(preceded(
+            alt((tag("that player casts "), tag("they cast "))),
+            parse_nonfirst_turn_scope,
+        ))
         .parse(after_repeated)
-        .is_ok(),
+        .ok()
+        .map(|(_, scope)| scope),
     };
-    if !tail_is_valid {
+    let Some(scope) = scope else {
         return OtherThanFirstSpellParse::Rejected;
-    }
+    };
     let parse_qualifier = |qualifier: &str| {
         let qualifier = qualifier.trim();
         if qualifier.is_empty() {
@@ -25920,6 +25957,38 @@ fn parse_other_than_first_spell_trigger(input: &str) -> OtherThanFirstSpellParse
     if first_filter != repeated_filter {
         return OtherThanFirstSpellParse::Rejected;
     }
+    // CR 603.2 + CR 102.1: "that turn" is licensed only by a preceding turn
+    // window, and the only windowed form accepted is the possessive,
+    // unqualified "during your turn" one (Geralf, the Fleshwright). Every
+    // other windowed form fails closed.
+    let licensed = match (window.as_ref(), scope, form) {
+        (
+            None,
+            NonFirstTurnScope::EachTurn,
+            NonFirstExclusionForm::Possessive | NonFirstExclusionForm::Definite,
+        ) => true,
+        (
+            None,
+            NonFirstTurnScope::ThatTurn,
+            NonFirstExclusionForm::Possessive | NonFirstExclusionForm::Definite,
+        ) => false,
+        (
+            Some(_),
+            NonFirstTurnScope::EachTurn,
+            NonFirstExclusionForm::Possessive | NonFirstExclusionForm::Definite,
+        ) => false,
+        (Some(_), NonFirstTurnScope::ThatTurn, NonFirstExclusionForm::Definite) => false,
+        (Some(window), NonFirstTurnScope::ThatTurn, NonFirstExclusionForm::Possessive) => {
+            *window
+                == TriggerCondition::DuringPlayersTurn {
+                    player: PlayerFilter::Controller,
+                }
+                && first_filter.is_none()
+        }
+    };
+    if !licensed {
+        return OtherThanFirstSpellParse::Rejected;
+    }
     let mut def = make_base();
     def.mode = TriggerMode::SpellCast;
     def.valid_target = match actor {
@@ -25938,6 +26007,7 @@ fn parse_other_than_first_spell_trigger(input: &str) -> OtherThanFirstSpellParse
         comparator: Comparator::GT,
         filter: first_filter,
     });
+    attach_event_window(&mut def, window);
     OtherThanFirstSpellParse::Accepted(Box::new(def))
 }
 
