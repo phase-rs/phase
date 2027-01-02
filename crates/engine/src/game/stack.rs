@@ -116,6 +116,7 @@ pub(super) fn finish_resolving_stack_entry(
     // CR 706.4 + CR 608.2c: the die results end with the resolution that rolled
     // them, including one that paused for a replacement or copy choice.
     state.die_results_this_resolution.clear();
+    state.votes_received_this_resolution.clear();
     // CR 201.4 + CR 608.2c: so does the chosen card name.
     state.named_card_name_this_resolution = None;
     // CR 705.2 + CR 608.2c: so do the coin-flip results.
@@ -3036,6 +3037,7 @@ fn clear_resolution_locals(state: &mut GameState) {
     // CR 706.4 + CR 608.2c: the individual die results a roll instruction
     // published are this resolution's; no other stack object may read them.
     state.die_results_this_resolution.clear();
+    state.votes_received_this_resolution.clear();
     // CR 201.4 + CR 608.2b: this object's target recheck must not read a name
     // chosen outside its own resolution.
     state.named_card_name_this_resolution = None;

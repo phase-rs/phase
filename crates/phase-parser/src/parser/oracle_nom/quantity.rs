@@ -7339,6 +7339,23 @@ fn parse_population_player_anaphor(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
+/// CR 701.38b: "who received no votes" tests the scoped player's votes for zero.
+pub(crate) fn parse_received_no_votes_clause(
+    input: &str,
+) -> OracleResult<'_, (QuantityRef, Comparator, i32)> {
+    value(
+        (
+            QuantityRef::VotesReceived {
+                player: PlayerScope::ScopedPlayer,
+            },
+            Comparator::EQ,
+            0,
+        ),
+        (tag("who received "), tag("no "), tag("votes")),
+    )
+    .parse(input)
+}
+
 fn parse_for_each_clause_ref_with_they_controller<'a>(
     input: &'a str,
     antecedents: &PlayerAntecedents,
@@ -7357,6 +7374,18 @@ fn parse_for_each_clause_ref_with_they_controller<'a>(
         parse_event_context_opponent_dealt_damage,
         // Nested to keep the outer `alt` within nom's tuple arity.
         alt((
+            // CR 701.38b + CR 109.5: distinguish the affected player from "you".
+            map(
+                (
+                    tag("vote "),
+                    alt((
+                        value(PlayerScope::ScopedPlayer, tag("they")),
+                        value(PlayerScope::Controller, tag("you")),
+                    )),
+                    tag(" received"),
+                ),
+                |(_, player, _)| QuantityRef::VotesReceived { player },
+            ),
             parse_for_each_card_drawn_this_way,
             parse_for_each_die_result,
         )),
@@ -16783,6 +16812,20 @@ mod tests {
                 "{rejected:?} is not a quantity controller suffix"
             );
         }
+    }
+
+    #[test]
+    fn votes_received_bind_the_pronoun() {
+        for (phrase, player) in [
+            ("vote they received", PlayerScope::ScopedPlayer),
+            ("vote you received", PlayerScope::Controller),
+        ] {
+            assert_eq!(
+                parse_for_each_clause_ref_complete(phrase).unwrap().1,
+                QuantityRef::VotesReceived { player }
+            );
+        }
+        assert!(parse_for_each_clause_ref_complete("vote they cast").is_err());
     }
 
     /// CR 305.6 + CR 601.2f: domain must be reachable through the `for each`

@@ -3811,15 +3811,25 @@ pub(crate) fn draw_step_grants<'a>(
         .count()
 }
 
-/// Distinct players in `group`, preserving first-seen order.
-fn distinct_draw_seats(group: &[PlayerId]) -> Vec<PlayerId> {
+/// CR 805.2 + CR 805.6a: the primary player orders the living drawers,
+/// even when the primary player has no draws.
+pub(super) fn team_draw_order(
+    state: &GameState,
+    group: &[PlayerId],
+) -> Option<(PlayerId, Vec<PlayerId>)> {
     let mut distinct = Vec::new();
     for &seat in group {
-        if !distinct.contains(&seat) {
+        if super::players::is_alive(state, seat) && !distinct.contains(&seat) {
             distinct.push(seat);
         }
     }
-    distinct
+    if distinct.len() < 2 || !super::topology::side_takes_shared_turn(state, distinct[0]) {
+        return None;
+    }
+    Some((
+        super::topology::normalize_shared_turn_recipient(state, distinct[0]),
+        distinct,
+    ))
 }
 
 /// CR 121.2d + CR 805.6a: Expand a team's chosen seat ordering back into the
@@ -3861,16 +3871,11 @@ pub(crate) fn advance_draw_step_groups(
                 state.pending_draw_step_teams.remove(0);
                 continue;
             }
-            let distinct = distinct_draw_seats(&living_group);
-            if distinct.len() >= 2 && super::topology::side_takes_shared_turn(state, distinct[0]) {
+            if let Some((player, candidates)) = team_draw_order(state, &living_group) {
                 state.pending_draw_step_teams[0] = living_group;
-                // CR 805.2 + CR 121.2d + CR 805.6a: the team's primary
-                // representative decides the draw order even when that player
-                // is not one of the seats currently drawing (e.g. Archenemy
-                // heroes where P1 is primary and only P2 and P3 have emblems).
                 let wf = WaitingFor::ChooseDrawStepOrder {
-                    player: super::topology::normalize_shared_turn_recipient(state, distinct[0]),
-                    candidates: distinct,
+                    player,
+                    candidates,
                     ordered: Vec::new(),
                 };
                 state.set_waiting_for(wf.clone());
@@ -4407,6 +4412,15 @@ pub(super) fn apnap_team_order_prompt(
     state: &GameState,
     eligible: &[PlayerId],
 ) -> Option<WaitingFor> {
+    let (player, candidates) = apnap_team_order(state, eligible)?;
+    Some(team_order_prompt(state, player, candidates.into_iter()))
+}
+
+/// CR 805.6: teammates choose their order within the first unfinished team.
+pub(super) fn apnap_team_order(
+    state: &GameState,
+    eligible: &[PlayerId],
+) -> Option<(PlayerId, Vec<PlayerId>)> {
     let &first = eligible.first()?;
     if !super::topology::side_takes_shared_turn(state, first) {
         return None;
@@ -4417,7 +4431,12 @@ pub(super) fn apnap_team_order_prompt(
         .copied()
         .filter(|seat| members.contains(seat))
         .collect();
-    (candidates.len() > 1).then(|| team_order_prompt(state, first, candidates.into_iter()))
+    (candidates.len() > 1).then(|| {
+        (
+            super::topology::normalize_shared_turn_recipient(state, first),
+            candidates,
+        )
+    })
 }
 
 pub(super) fn team_order_prompt(

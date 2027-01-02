@@ -715,6 +715,93 @@ fn cast_borrowed_to_optional(runner: &mut GameRunner, spell: ObjectId) {
     panic!("the borrowed spell did not reach its optional prompt");
 }
 
+#[test]
+fn a_thief_leaving_at_the_card_choice_gets_no_search() {
+    departed_approach("Sphinx's Approach", SPHINX_APPROACH, "Sphinx of Jwar Isle", "Sphinx", "Flying\nShroud (This creature can't be the target of spells or abilities.)\nYou may look at the top card of your library any time.");
+}
+
+#[test]
+fn dragons_approach_also_requires_the_whole_exile_payment() {
+    departed_approach("Dragon's Approach", "Dragon's Approach deals 3 damage to each opponent. You may exile this spell and four cards named Dragon's Approach from your graveyard. If you do, search your library for a Dragon creature card, put it onto the battlefield, then shuffle.\nA deck can have any number of cards named Dragon's Approach.", "Shivan Dragon", "Dragon", "Flying\n{R}: This creature gets +1/+0 until end of turn.");
+}
+
+fn departed_approach(name: &str, oracle: &str, creature: &str, subtype: &str, text: &str) {
+    const COMMANDEER: &str = "You may exile two blue cards from your hand rather than pay this \
+spell's mana cost.\nGain control of target noncreature spell. You may choose new targets for it. \
+(If that spell is an artifact, enchantment, or planeswalker, the permanent enters under your \
+control.)";
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in (0..3).map(PlayerId) {
+        for _ in 0..6 {
+            scenario.add_land_to_library_top(player, "Island");
+        }
+    }
+    let target = scenario
+        .add_creature_to_library_top(P0, creature, 5, 5)
+        .with_subtypes(vec![subtype])
+        .from_oracle_text(text)
+        .id();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, name, false, oracle)
+        .id();
+    let theft = scenario
+        .add_spell_to_hand_from_oracle(P1, "Commandeer", true, COMMANDEER)
+        .id();
+    for _ in 0..5 {
+        scenario
+            .add_spell_to_graveyard(P1, name, false)
+            .from_oracle_text(oracle);
+    }
+    let mut runner = scenario.build();
+    runner.cast(spell).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(theft).target_object(spell).commit();
+    runner.resolve_top();
+    // Commandeer's "you may choose new targets".
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .unwrap();
+    assert_eq!(runner.state().objects[&spell].controller, P1);
+    runner.resolve_top();
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::EffectZoneChoice { player: P1, cards, count: 4, .. } if cards.len() == 5
+    ));
+
+    let events = runner
+        .act(GameAction::Concede { player_id: P1 })
+        .unwrap()
+        .events;
+    assert_priority(&runner);
+    assert_eq!(zone(&runner, spell), Zone::Graveyard);
+    assert!(runner.state().players[0].graveyard.contains(&spell));
+    assert_eq!(zone(&runner, target), Zone::Library);
+    assert!(runner.state().active_ability_continuation().is_none());
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        GameEvent::PlayerPerformedAction {
+            action: PlayerActionKind::SearchedLibrary | PlayerActionKind::ShuffledLibrary,
+            ..
+        } | GameEvent::EffectResolved {
+            kind: engine::types::ability::EffectKind::SearchLibrary,
+            ..
+        }
+    )));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, GameEvent::StackResolved {
+        object_id, outcome: engine::types::events::StackResolutionOutcome::Resolved
+    } if *object_id == spell))
+            .count(),
+        1
+    );
+}
+
 /// CR 800.4a + CR 118.12: the closing regression for the borrowed-spell case.
 /// P0 casts P1's Sphinx's Approach with Gonti. At the "you may" offer, P1 (the
 /// spell's owner) concedes through the production action; CR 800.4a removes the

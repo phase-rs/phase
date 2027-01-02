@@ -8,9 +8,6 @@
 //! Every card is printed and built from its verbatim Oracle text, with its mana
 //! cost set to zero unless the text reads it.
 
-use engine::game::interaction::{
-    bind_interaction_authority, derive_viewer_interaction, submit_interaction,
-};
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::{filter_state_for_viewer, HIDDEN_CARD_NAME};
@@ -23,14 +20,12 @@ use engine::types::game_state::{
     ZoneOpponentChooserPurpose,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::interaction::{
-    InteractionOpportunityResponse, InteractionPresentationSurface, InteractionResponse,
-    InteractionResponseSpec, InteractionSessionId, InteractionSubmission, SelectionConstraint,
-};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::submit_cards;
 
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
@@ -1112,64 +1107,6 @@ fn memory_leaks_caster_takes_over_the_pick_from_the_targets_graveyard_and_hand()
         assert_eq!(zone(&runner, buried[0]), Zone::Graveyard);
         assert_eq!(hand(&runner, P2), kept);
     }
-}
-
-/// `actor`'s one interaction must be a selection of `min..=max` cards over exactly
-/// `offered`; submits `chosen` through it.
-fn submit_cards(
-    runner: &mut GameRunner,
-    actor: PlayerId,
-    (min, max): (u32, u32),
-    offered: &[ObjectId],
-    chosen: &[ObjectId],
-) -> bool {
-    bind_interaction_authority(
-        runner.state_mut(),
-        InteractionSessionId("counted-hand-reveal".into()),
-    )
-    .expect("the interaction authority binds");
-    let filtered = filter_state_for_viewer(runner.state(), actor);
-    let view = derive_viewer_interaction(runner.state(), &filtered, actor);
-    let [opportunity] = view.opportunities.as_slice() else {
-        panic!("expected one interaction, got {:?}", view.opportunities);
-    };
-    let InteractionOpportunityResponse::Schema {
-        spec: InteractionResponseSpec::Select { constraint, .. },
-        candidates,
-    } = &opportunity.response
-    else {
-        panic!("expected a card selection, got {:?}", opportunity.response);
-    };
-    assert_eq!(*constraint, SelectionConstraint::Count { min, max });
-    let object_of = |surfaces: &[InteractionPresentationSurface]| {
-        surfaces.iter().find_map(|surface| match surface {
-            InteractionPresentationSurface::Object { reference, .. } => {
-                reference.parse().ok().map(ObjectId)
-            }
-            _ => None,
-        })
-    };
-    let objects: Vec<ObjectId> = candidates
-        .iter()
-        .filter_map(|choice| object_of(&choice.surfaces))
-        .collect();
-    assert_eq!(objects, offered);
-    let choice_ids = chosen
-        .iter()
-        .map(|card| {
-            candidates
-                .iter()
-                .find(|choice| object_of(&choice.surfaces) == Some(*card))
-                .expect("the card is offered")
-                .id
-                .clone()
-        })
-        .collect();
-    let submission = InteractionSubmission {
-        interaction_id: opportunity.interaction_id.clone(),
-        response: InteractionResponse::Select { choice_ids },
-    };
-    submit_interaction(runner.state_mut(), actor, submission).is_ok()
 }
 
 /// CR 701.20a + CR 608.2d: a client is offered the hand itself, not a bounded list
