@@ -4810,7 +4810,8 @@ impl<'de> Deserialize<'de> for ResolvedAbility {
     /// (its continuations decode through this same impl) folds a legacy keyed
     /// pin list into positional pins and is refused, as a decode error rather
     /// than a later panic or fail-open read, when its pins are not aligned with
-    /// its targets.
+    /// its targets. Its division (CR 601.2d) is put in the order of its targets,
+    /// or refused (`DecodedDivisionError`).
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut ability = ResolvedAbility::deserialize(deserializer)?;
         ability

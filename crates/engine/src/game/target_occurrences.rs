@@ -20,6 +20,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use crate::game::ability_utils::checked_division_total;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{DivisionOrder, ResolvedAbility, TargetRef};
 use crate::types::game_state::GameState;
@@ -171,17 +172,27 @@ pub(crate) fn pins_align_with(
     Ok(())
 }
 
-/// CR 400.7 + CR 601.2d: a saved division has two shares for one object, and nothing
-/// records which target each belongs to.
+/// CR 601.2d: why a saved division can't be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AmbiguousDivision;
+pub enum DecodedDivisionError {
+    /// CR 400.7: two shares are for one object, and nothing records which target each
+    /// belongs to.
+    AmbiguousShares,
+    /// The shares add up past `u32::MAX`, which no divided amount can be.
+    TotalOverflows,
+}
 
-impl std::fmt::Display for AmbiguousDivision {
+impl std::fmt::Display for DecodedDivisionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(
-            "RESTORE_INCOMPATIBLE_DIVIDED_SHARES: a division saved by an earlier version \
-             does not say which share belongs to which target",
-        )
+        f.write_str(match self {
+            Self::AmbiguousShares => {
+                "RESTORE_INCOMPATIBLE_DIVIDED_SHARES: a division saved by an earlier version \
+                 does not say which share belongs to which target"
+            }
+            Self::TotalOverflows => {
+                "RESTORE_INCOMPATIBLE_DIVIDED_SHARES: the total of a division's shares overflows"
+            }
+        })
     }
 }
 
@@ -270,8 +281,13 @@ impl ResolvedAbility {
     /// CR 400.7 + CR 601.2d: the decode boundary for one node's division. Earlier
     /// versions stored the shares in the order the player listed them, so each is put
     /// with the target it names. Two shares that name one object can be only when they
-    /// are equal and that object is targeted twice.
-    pub(crate) fn normalize_decoded_division(&mut self) -> Result<(), AmbiguousDivision> {
+    /// are equal and that object is targeted twice. In any order, shares whose total
+    /// overflows are refused.
+    pub(crate) fn normalize_decoded_division(&mut self) -> Result<(), DecodedDivisionError> {
+        let shares = self.distribution.iter().flatten().map(|(_, share)| *share);
+        if checked_division_total(shares).is_none() {
+            return Err(DecodedDivisionError::TotalOverflows);
+        }
         if self.distribution_order == DivisionOrder::ByTarget {
             return Ok(());
         }
@@ -286,7 +302,7 @@ impl ResolvedAbility {
                 .is_some_and(|other| ordered.is_err() || other != share)
         });
         if ambiguous {
-            return Err(AmbiguousDivision);
+            return Err(DecodedDivisionError::AmbiguousShares);
         }
         match ordered {
             Ok(ordered) => {
@@ -686,6 +702,52 @@ mod tests {
             current.distribution,
             Some(vec![(object(1), 1), (object(1), 2)])
         );
+    }
+
+    /// CR 601.2d: shares whose total overflows are refused in either order and on every
+    /// node of a chain, whatever else the node holds. A total of `u32::MAX` decodes.
+    #[test]
+    fn a_decoded_division_whose_total_overflows_is_refused_on_every_node() {
+        let targets = [
+            TargetRef::Object(ObjectId(1)),
+            TargetRef::Player(PlayerId(1)),
+            TargetRef::Object(ObjectId(2)),
+        ];
+        let divided = |shares: [u32; 3], order| {
+            let mut ability = node(targets.to_vec());
+            ability.distribution = Some(targets.iter().cloned().zip(shares).collect());
+            ability.distribution_order = order;
+            ability
+        };
+        for order in [DivisionOrder::ByTarget, DivisionOrder::ByRecipient] {
+            for (shares, fits) in [
+                ([u32::MAX - 3, 1, 2], true),
+                ([u32::MAX - 3, 2, 2], false),
+                ([1, 2, u32::MAX - 2], false),
+                ([u32::MAX; 3], false),
+            ] {
+                let own = divided(shares, order);
+                let mut sub = node(Vec::new());
+                sub.sub_ability = Some(Box::new(own.clone()));
+                let mut otherwise = node(Vec::new());
+                otherwise.else_ability = Some(Box::new(sub.clone()));
+                for ability in [own, sub, otherwise] {
+                    let saved = serde_json::to_value(&ability).expect("the ability serializes");
+                    match decode(saved) {
+                        Ok(decoded) => {
+                            assert!(fits, "{shares:?} {order:?}");
+                            let again = serde_json::to_value(&decoded).expect("it serializes");
+                            assert_eq!(decode(again), Ok(decoded));
+                        }
+                        Err(error) => {
+                            assert!(!fits, "{shares:?} {order:?}: {error}");
+                            assert!(error.contains("RESTORE_INCOMPATIBLE_DIVIDED_SHARES"));
+                            assert!(error.contains("overflows"), "{error}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// CR 400.7 + CR 115.3: decoding a legacy keyed pin list for `[P1, A, A]`

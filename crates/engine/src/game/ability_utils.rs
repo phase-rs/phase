@@ -5061,8 +5061,7 @@ fn override_division_total(state: &GameState, ability: &ResolvedAbility) -> Opti
 
 /// CR 601.2d: The division to store instead of one v0.153.0 made of the replaced
 /// clause's amount where an "instead" sub's applied (X, not twice X, for Shatterskull
-/// Smashing). A single target gets the whole amount; several shares are refused, and so
-/// are shares of any division whose total overflows.
+/// Smashing). A single target gets the whole amount; several shares are refused.
 fn corrected_override_division(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -5071,11 +5070,9 @@ fn corrected_override_division(
     else {
         return Ok(None);
     };
-    let saved_total = checked_division_total(division.iter().map(|(_, share)| *share))
-        .ok_or("RESTORE_INCOMPATIBLE_DIVIDED_SHARES: the total of a division's shares overflows")?;
-    let Some(expected) =
-        override_division_total(state, ability).filter(|&total| total != saved_total)
-    else {
+    let Some(expected) = override_division_total(state, ability).filter(|&total| {
+        checked_division_total(division.iter().map(|(_, share)| *share)) != Some(total)
+    }) else {
         return Ok(None);
     };
     match division {
@@ -5323,10 +5320,9 @@ impl<'a> DistributionCoverage<'a> {
 
 /// The total of a submitted division's portions, or `None` if it exceeds
 /// `u32::MAX`. The combat-damage (CR 510.1e) and distribution (CR 601.2d /
-/// CR 608.2d) validators of client-submitted divisions and the restore of saved
-/// ones (`corrected_override_division`) sum through this, so
-/// a crafted portion cannot wrap the total onto the required amount in a
-/// build without overflow checks.
+/// CR 608.2d) validators of client-submitted divisions and the decoding of saved
+/// ones (`normalize_decoded_division`) sum through this, so a crafted portion cannot
+/// wrap the total onto the required amount in a build without overflow checks.
 pub(crate) fn checked_division_total(amounts: impl IntoIterator<Item = u32>) -> Option<u32> {
     amounts.into_iter().try_fold(0u32, u32::checked_add)
 }

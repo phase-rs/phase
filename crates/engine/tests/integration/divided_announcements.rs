@@ -360,6 +360,17 @@ fn recast_shatterskull_smashing_reads_its_own_x() {
 
 #[test]
 fn death_to_our_enemies_divides_seven_as_its_trigger_goes_on_the_stack() {
+    let (mut runner, wall) = death_to_our_enemies_trigger();
+    let division = [(TargetRef::Object(wall), 3), (TargetRef::Player(P1), 4)];
+    divide(&mut runner, 2, &division);
+    runner.advance_until_stack_empty();
+    assert_eq!(marked(&runner, &[wall]), [3]);
+    assert_eq!(runner.life(P1), 16);
+}
+
+/// Death to Our Enemies is sacrificed, and its trigger's targets are to be chosen.
+/// Returns P1's creature too.
+fn death_to_our_enemies_trigger() -> (GameRunner, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let wall = scenario.add_creature(P1, "Wall", 0, 20).id();
@@ -381,11 +392,7 @@ fn death_to_our_enemies_divides_seven_as_its_trigger_goes_on_the_stack() {
         runner.pass_both_players();
     }
     assert_eq!(runner.state().objects[&plan].zone, Zone::Graveyard);
-    let division = [(TargetRef::Object(wall), 3), (TargetRef::Player(P1), 4)];
-    divide(&mut runner, 2, &division);
-    runner.advance_until_stack_empty();
-    assert_eq!(marked(&runner, &[wall]), [3]);
-    assert_eq!(runner.life(P1), 16);
+    (runner, wall)
 }
 
 /// CR 400.7 + CR 608.2b: a creature that left and came back is a new object. Chosen
@@ -612,6 +619,209 @@ fn a_save_whose_shares_overflow_is_refused() {
         let mut runner = GameRunner::from_state(restore(current).expect("the save restores"));
         runner.advance_until_stack_empty();
         assert_eq!(marked(&runner, &board.walls), dealt);
+    }
+}
+
+/// The place of every division in `value`, as JSON pointers.
+fn division_paths(value: &serde_json::Value, path: &str) -> Vec<String> {
+    let children: Vec<(String, &serde_json::Value)> = match value {
+        serde_json::Value::Object(fields) => fields
+            .iter()
+            .map(|(key, child)| (key.replace('~', "~0").replace('/', "~1"), child))
+            .collect(),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(index, child)| (index.to_string(), child))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let own = path.ends_with("/distribution") && value.is_array();
+    own.then(|| path.to_string())
+        .into_iter()
+        .chain(
+            children
+                .iter()
+                .flat_map(|(key, child)| division_paths(child, &format!("{path}/{key}"))),
+        )
+        .collect()
+}
+
+/// Refuses the game of `runner` with any one of its saved divisions overflowing, though
+/// it wraps to the right total, and restores it unedited with every share as it was. The
+/// divisions are at least in the places `held` names.
+fn assert_each_held_division_is_checked(runner: &GameRunner, held: &[&str]) -> GameRunner {
+    let save = serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+        .expect("the game serializes");
+    let paths = division_paths(&save, "");
+    for place in held {
+        assert!(
+            paths.iter().any(|path| path.contains(place)),
+            "no division in {place}: {paths:?}"
+        );
+    }
+    for path in &paths {
+        let mut overflowing = save.clone();
+        let division = overflowing.pointer_mut(path).expect("the path is saved");
+        let mut shares: Vec<(TargetRef, u32)> =
+            serde_json::from_value(division.clone()).expect("the shares are readable");
+        let total: u32 = shares.iter().map(|(_, share)| share).sum();
+        assert!(shares.len() > 1, "{path} has one share");
+        for (index, (_, share)) in shares.iter_mut().enumerate() {
+            *share = match index {
+                0 => u32::MAX,
+                1 => total + 1,
+                _ => 0,
+            };
+        }
+        *division = serde_json::to_value(&shares).expect("the shares serialize");
+        let Err(error) = restore(overflowing) else {
+            panic!("{path} is not checked");
+        };
+        assert!(
+            error.contains("RESTORE_INCOMPATIBLE_DIVIDED_SHARES") && error.contains("overflows"),
+            "{path}: {error}"
+        );
+    }
+    let restored = restore(save.clone()).expect("the save restores");
+    let again = serde_json::to_value(PersistedGameState::capture(restored.clone()))
+        .expect("the game serializes");
+    for path in &paths {
+        assert_eq!(again.pointer(path), save.pointer(path), "{path}");
+    }
+    GameRunner::from_state(restored)
+}
+
+fn arc_lightning_in(scenario: GameScenario, payment_mode: CastPaymentMode) -> Board {
+    let cost = ManaCost::generic(3);
+    let mut board = board_in(scenario, "Arc Lightning", ARC_LIGHTNING, cost, 3);
+    announce_paid(&mut board.runner, board.spell, payment_mode);
+    board
+}
+
+/// An ordinary division has no amount that a restore could correct, so its shares are
+/// checked as they are decoded: while the spell is paid for, for a copy still waiting for
+/// its targets, and for the spell that copy is made from.
+#[test]
+fn an_overflowing_arc_lightning_is_refused_while_paid_for_and_while_copied() {
+    let Board {
+        mut runner, walls, ..
+    } = arc_lightning_in(GameScenario::new(), CastPaymentMode::Manual);
+    choose_targets(&mut runner, 3, &[walls[1], walls[0]].map(TargetRef::Object));
+    runner
+        .act(GameAction::DistributeAmong {
+            distribution: shares(&[walls[1], walls[0]], &[2, 1]),
+        })
+        .expect("the division is legal");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    let mut runner = assert_each_held_division_is_checked(&runner, &["/pending_cast/"]);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the floating mana pays");
+    runner.advance_until_stack_empty();
+    assert_eq!(marked(&runner, &walls), [1, 2, 0]);
+
+    let Board {
+        mut runner,
+        spell,
+        display_of_power,
+        walls,
+        ..
+    } = arc_lightning_in(GameScenario::new(), CastPaymentMode::Auto);
+    divide(&mut runner, 3, &shares(&walls, &[2, 1]));
+    runner.cast(display_of_power).target_object(spell).commit();
+    runner.resolve_top();
+    let mut runner = assert_each_held_division_is_checked(
+        &runner,
+        &["/state/stack/", "/staged_copies/", "/spell_copy_sources/"],
+    );
+    for wall in [walls[2], walls[1]] {
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::CopyRetarget { .. }),
+            "{:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(wall)),
+            })
+            .expect("the copy may have another first target");
+    }
+    runner.advance_until_stack_empty();
+    assert_eq!(marked(&runner, &walls), [2, 2, 2]);
+}
+
+/// CR 608.2h: Swarm Intelligence copies the record of an Arc Lightning that Hesitation
+/// countered.
+#[test]
+fn an_overflowing_arc_lightning_is_refused_after_it_is_countered() {
+    let mut scenario = GameScenario::new();
+    scenario.add_enchantment_from_oracle(P0, "Swarm Intelligence", SWARM_INTELLIGENCE);
+    scenario.add_enchantment_from_oracle(P1, "Hesitation", HESITATION);
+    let Board {
+        mut runner,
+        spell,
+        walls,
+        ..
+    } = arc_lightning_in(scenario, CastPaymentMode::Auto);
+    divide(&mut runner, 3, &shares(&walls, &[2, 1]));
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+
+    let mut runner = assert_each_held_division_is_checked(&runner, &["/departed_stack_spells/"]);
+    runner.resolve_top();
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("Swarm Intelligence's copy is optional");
+    runner
+        .act(GameAction::KeepAllCopyTargets)
+        .expect("the copy may keep its targets");
+    runner.advance_until_stack_empty();
+    assert_eq!(marked(&runner, &walls), [2, 1, 0]);
+}
+
+/// CR 601.2d: divided counters and prevention are checked like damage, and so is the
+/// division of a triggered ability (CR 603.3d), with a player among its targets.
+#[test]
+fn an_overflowing_division_is_refused_for_every_unit_and_for_a_trigger() {
+    let free = ManaCost::generic(0);
+    let mut remedy = board("Remedy", REMEDY, free.clone(), 0);
+    announce(&mut remedy.runner, remedy.spell);
+    let slots = offered_targets(&remedy.runner);
+    divide(&mut remedy.runner, slots, &shares(&remedy.walls, &[3, 2]));
+    assert_each_held_division_is_checked(&remedy.runner, &["/state/stack/"]);
+
+    let mut blessings = board("Blessings of Nature", BLESSINGS_OF_NATURE, free, 0);
+    announce(&mut blessings.runner, blessings.spell);
+    let slots = offered_targets(&blessings.runner);
+    let division = shares(&blessings.walls, &[1, 2, 1]);
+    divide(&mut blessings.runner, slots, &division);
+    let mut runner = assert_each_held_division_is_checked(&blessings.runner, &["/state/stack/"]);
+    runner.advance_until_stack_empty();
+    for (wall, power) in blessings.walls.iter().zip([1, 2, 1]) {
+        assert_eq!(
+            runner.state().objects[wall].power(Reader::Outside),
+            Some(power)
+        );
+    }
+
+    let (mut runner, wall) = death_to_our_enemies_trigger();
+    let division = [(TargetRef::Player(P1), 4), (TargetRef::Object(wall), 3)];
+    divide(&mut runner, 2, &division);
+    let mut runner = assert_each_held_division_is_checked(&runner, &["/state/stack/"]);
+    runner.advance_until_stack_empty();
+    assert_eq!(marked(&runner, &[wall]), [3]);
+    assert_eq!(runner.life(P1), 16);
+}
+
+fn offered_targets(runner: &GameRunner) -> usize {
+    match &runner.state().waiting_for {
+        WaitingFor::TargetSelection { target_slots, .. } => target_slots.len(),
+        other => panic!("targets must be asked for, got {other:?}"),
     }
 }
 

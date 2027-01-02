@@ -11792,6 +11792,133 @@ mod single_player_counter_restore_tests {
 }
 
 #[cfg(test)]
+mod staged_division_import_tests {
+    use super::*;
+    use engine::game::object_reads::Reader;
+    use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+    use engine::types::ability::TargetRef;
+    use engine::types::mana::{ManaType, ManaUnit};
+    use engine::types::phase::Phase;
+    use serde_json::{json, Value};
+
+    const ARC_LIGHTNING: &str =
+        "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.";
+    const DISPLAY_OF_POWER: &str = "This spell can't be copied.\nCopy any number of target instant and/or sorcery spells. You may choose new targets for the copies.";
+
+    /// The native body of `import_game_state`.
+    fn import(save: &str) -> Result<(), String> {
+        restore_local_game_state(save, validate_saved_state_finish_bounds)
+    }
+
+    /// The copy waiting for its targets, and the record of the spell it is made from.
+    const HOLDERS: [&str; 2] = ["staged_copies", "spell_copy_sources"];
+
+    fn copied_division<'a>(save: &'a mut Value, holder: &str) -> &'a mut Value {
+        let repeat = save["state"]["resolution_frames"]["frames"]
+            .as_array_mut()
+            .expect("the frames are saved")
+            .iter_mut()
+            .map(|frame| &mut frame["data"])
+            .find(|data| data["staged_copies"].is_array())
+            .expect("a copy is staged");
+        &mut repeat[holder][0]["entry"]["kind"]["data"]["ability"]["distribution"]
+    }
+
+    /// CR 601.2d + CR 707.10: a file whose shares overflow is refused before it replaces the
+    /// installed game, also when only a copy still waiting for its targets holds them. The
+    /// unedited file imports, and the copy deals its shares of 2 and 1.
+    #[test]
+    fn import_refuses_an_overflowing_staged_division_and_keeps_a_valid_one() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            (0..3)
+                .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let walls = [(); 3].map(|()| scenario.add_creature(P1, "Wall", 0, 20).id());
+        let lightning = scenario
+            .add_spell_to_hand_from_oracle(P0, "Arc Lightning", false, ARC_LIGHTNING)
+            .with_mana_cost(ManaCost::generic(3))
+            .id();
+        let display = scenario
+            .add_spell_to_hand_from_oracle(P0, "Display of Power", true, DISPLAY_OF_POWER)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .cast(lightning)
+            .target_objects(&walls[..2])
+            .distribute_among(&[
+                (TargetRef::Object(walls[0]), 2),
+                (TargetRef::Object(walls[1]), 1),
+            ])
+            .commit();
+        runner.cast(display).target_object(lightning).commit();
+        runner.resolve_top();
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::CopyRetarget { .. }),
+            "{:?}",
+            runner.state().waiting_for
+        );
+        let save = serialize_trusted_game_state(runner.state_mut()).expect("the game saves");
+        let mut saved: Value = serde_json::from_str(&save).expect("the save is JSON");
+        let divided = HOLDERS.map(|holder| copied_division(&mut saved, holder).clone());
+        assert_eq!([&divided[0][0][1], &divided[0][1][1]], [2, 1]);
+
+        install_game_state(Some(GameState::new_two_player(17)));
+        let before = export_game_state_json().unwrap();
+        for holder in HOLDERS {
+            let mut edited = saved.clone();
+            let division = copied_division(&mut edited, holder);
+            division[0][1] = json!(u32::MAX);
+            division[1][1] = json!(4);
+            let error = import(&edited.to_string()).expect_err("the shares overflow");
+            assert!(
+                error.contains("RESTORE_INCOMPATIBLE_DIVIDED_SHARES"),
+                "{error}"
+            );
+            assert_eq!(
+                export_game_state_json().unwrap(),
+                before,
+                "the installed game is unchanged"
+            );
+        }
+
+        import(&save).expect("the unedited file imports");
+        let mut runner = GameRunner::from_state(
+            with_installed_state(Clone::clone).expect("a game is installed"),
+        );
+        let mut imported: Value = serde_json::from_str(
+            &serialize_trusted_game_state(runner.state_mut()).expect("the game saves"),
+        )
+        .expect("the save is JSON");
+        assert_eq!(
+            HOLDERS.map(|holder| copied_division(&mut imported, holder).clone()),
+            divided
+        );
+        for wall in [walls[2], walls[1]] {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(wall)),
+                })
+                .expect("the copy may have another first target");
+        }
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            walls.map(|wall| runner.state().objects[&wall].damage_marked(Reader::Outside)),
+            [2, 2, 2]
+        );
+        clear_game_state();
+    }
+}
+
+#[cfg(test)]
 mod legacy_pending_cast_timing_restore_tests {
     use engine::game::object_reads::Reader;
     use std::io::Read;
