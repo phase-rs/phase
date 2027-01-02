@@ -306,6 +306,12 @@
 //! x86_64-unknown-linux-gnu (nightly-2026-11-19), so the ceiling moves to
 //! 17,104.next_multiple_of(256) + 256 = 17,408 B.
 //!
+//! The local Undo's two runtime-only counters (`undo_window`, a `u64`, and
+//! `priority_passes_recorded`, a `u32`) are paired with boxing
+//! `pending_player_scope_reveal` (56 B inline, filled only while one
+//! player-scoped hand reveal collects its selections), keeping `GameState`
+//! under the 17,408 B ceiling.
+//!
 //! When one of these fires, re-run the measurement above and change the number
 //! deliberately — do not widen a ceiling to make a build pass.
 //!

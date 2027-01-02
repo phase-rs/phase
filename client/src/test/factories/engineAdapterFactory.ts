@@ -4,6 +4,42 @@ import type { EngineAdapter, EngineSnapshot, GameState, LocalCheckpoint, LocalGa
 import { nextSnapshotSeq, persistedGameStateView } from "../../adapter/types.ts";
 import { buildGameState, buildLegalActionsResult } from "./gameStateFactory.ts";
 
+const mockUndoWindows = new WeakMap<GameState, number>();
+
+/**
+ * Put `state` in the engine Undo window `undoWindow`, as if an irreversible
+ * action had closed the earlier ones. The engine's window
+ * (`GameState::undo_window`) is not part of the client's game state, so the
+ * double keeps every other state in one open window, 0.
+ */
+export function setMockUndoWindow(state: GameState, undoWindow: number): GameState {
+  mockUndoWindows.set(state, undoWindow);
+  return state;
+}
+
+/** The engine Undo window the double reports for `state`. */
+function mockUndoWindow(state: GameState): number {
+  return mockUndoWindows.get(state) ?? 0;
+}
+
+/**
+ * Serialize `state` as the engine's trusted capture does: its Undo window
+ * travels in the bytes beside it (`TrustedGameStateEnvelope::undo_window`),
+ * omitted while it is 0.
+ */
+export function mockTrustedExport(state: GameState): string {
+  const undoWindow = mockUndoWindow(state);
+  return JSON.stringify({ state, precast_shortcut_runtime: null, ...(undoWindow ? { undo_window: undoWindow } : {}) });
+}
+
+/** The game a restore of `persisted` installs, in the Undo window its bytes carry. */
+export function mockRestoredState(persisted: PersistedGameState): GameState {
+  const state = persistedGameStateView(persisted);
+  return "state" in persisted && persisted.undo_window !== undefined
+    ? setMockUndoWindow(state, persisted.undo_window)
+    : state;
+}
+
 /** Test double for metadata supplied by the local WASM authority. */
 export function mockLocalPosition(state: GameState, installation = "test-engine"): LocalGamePosition {
   const gameNumber = state.game_number ?? 1;
@@ -17,6 +53,7 @@ export function mockLocalPosition(state: GameState, installation = "test-engine"
     position: [installation, gameNumber, turnNumber, state.derived?.state_revision ?? 0].join(":"),
     scope: playable ? installation + ":" + gameNumber : null,
     resumable: state.match_phase !== "Completed" && state.waiting_for.type !== "GameOver",
+    undoWindow: mockUndoWindow(state),
   };
 }
 
@@ -60,7 +97,9 @@ export const buildEngineAdapterMock = (
       const exported = await ref.current!.exportPersistenceState?.();
       if (!exported) return { kind: "stale" };
       const state = JSON.parse(exported) as PersistedGameState;
-      const context = mockLocalPosition(persistedGameStateView(state));
+      // As the engine's capture: the position and Undo window of the game the
+      // bytes hold, read in the same request.
+      const context = mockLocalPosition(mockRestoredState(state));
       return expected !== undefined && context.position !== expected
         ? { kind: "stale" }
         : { kind: "captured", context, state };

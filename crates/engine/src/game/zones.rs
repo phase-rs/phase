@@ -599,13 +599,14 @@ pub(crate) fn finish_object_departure(
 
 /// CR 712.6a + CR 708.9 + CR 710.2: give an object leaving `from` the face its card
 /// has in `to`: the front face of a double-faced card, the identity of a face-down
-/// one and the normal half of a flip card.
+/// one and the normal half of a flip card. Returns `true` when CR 708.9 revealed a
+/// face-down permanent or spell on exit.
 pub(super) fn restore_card_face_on_exit(
     object: &mut GameObject,
     rules: CardIdentityRules,
     from: Zone,
     to: Zone,
-) {
+) -> bool {
     // CR 712.6a + CR 400.7: A double-faced card uses its front face in zones other
     // than the battlefield or stack.
     // `swap_object_faces` stores the face shown on the battlefield or stack as
@@ -636,9 +637,9 @@ pub(super) fn restore_card_face_on_exit(
     // is revealed to all players. Restore its stored identity so public zones
     // show the real card instead of a face-down 2/2 shell.
     let face_down_component = rules == CardIdentityRules::Kept && object.is_face_down_component();
-    if (from == Zone::Battlefield && (object.face_down || face_down_component))
-        || (from == Zone::Stack && to != Zone::Battlefield && object.face_down)
-    {
+    let face_down_reveal = (from == Zone::Battlefield && (object.face_down || face_down_component))
+        || (from == Zone::Stack && to != Zone::Battlefield && object.face_down);
+    if face_down_reveal {
         object.face_down = false;
         object.forget_face_down_marks();
         if let Some(back_face) = object.back_face.take() {
@@ -661,6 +662,7 @@ pub(super) fn restore_card_face_on_exit(
     // consume the flip stash and leave the face-down 2/2 shell to be
     // restored into the graveyard.
     crate::game::flip::revert_flip_on_zone_exit(object);
+    face_down_reveal
 }
 
 /// CR 400.7: the departing object's own state, and the per-object tables keyed
@@ -747,6 +749,10 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
     let preserve_counters = counters_persist_on_move(state, object_id, to);
     let rules = state.card_identity_rules;
 
+    // Track whether a face-down permanent is revealed on exit (CR 708.9),
+    // so we can journal the public reveal after the mutable borrow on the object ends.
+    let mut face_down_reveal = false;
+
     if let Some(obj_mut) = state.objects.get_mut(&object_id) {
         // CR 400.7 + CR 614.1a: Rod of Absorption's stack-exile rider is a
         // transient marker on the spell object. The stack resolver snapshots it
@@ -768,7 +774,7 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
         // this never clobbers the initial set.
         obj_mut.split_from_merge_survivor = None;
 
-        restore_card_face_on_exit(obj_mut, rules, from, to);
+        face_down_reveal = restore_card_face_on_exit(obj_mut, rules, from, to);
 
         // CR 601.2b + CR 400.7 (#7565): the cast conversation ends with any
         // move that is not onto the stack (resolve, counter, discard, bounce,
@@ -797,6 +803,8 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
             // destination is the stack and whose object carries the cast
             // stash (`spell_is_cast_face_down`, #5171's discriminator).
             if !(to == Zone::Stack && obj_mut.spell_is_cast_face_down()) {
+                // Whether the card is shown is decided once its new zone's
+                // face is settled (`record_face_down_exile_arrival`).
                 obj_mut.face_down = false;
             }
             obj_mut.casting_permissions.retain(|p| {
@@ -1005,6 +1013,14 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
             state.layers_dirty.mark_full();
         }
         retire_cast_counterprohibition_on_stack_exit(obj_mut, from, to);
+    }
+
+    // CR 708.9: Record the transient public disclosure of a face-down permanent
+    // leaving the battlefield (or face-down spell leaving the stack for a
+    // non-battlefield zone) so local Undo cannot step back past it, without
+    // installing a persistent reveal marker on a hidden destination (CR 402.3).
+    if face_down_reveal {
+        state.record_face_down_disclosure(object_id);
     }
 }
 
@@ -3215,6 +3231,24 @@ pub(crate) fn stamp_departed_face_down(
             });
             rewrite_zone_rows(state, rewrite, None);
         }
+    }
+}
+
+/// CR 400.2 + CR 406.3: record that a card which left exile face down has been
+/// shown to every player. Called once the delivery has settled the face the card
+/// has in its new zone, because the exile exit alone cannot tell: a manifested or
+/// cloaked card (CR 701.40a + CR 701.58a) enters the battlefield face down and
+/// shows nothing, and only a face-up arrival in a public zone is a disclosure.
+///
+/// A hand or library arrival stays hidden (CR 402.3 + CR 401.2). The stack is left
+/// to the stack-commitment boundary (CR 601.2i), so a cast still being proposed
+/// stays reversible.
+pub(crate) fn record_face_down_exile_arrival(state: &mut GameState, object_id: ObjectId) {
+    let shown = state.objects.get(&object_id).is_some_and(|object| {
+        object.zone.is_public() && object.zone != Zone::Stack && !object.face_down
+    });
+    if shown {
+        state.record_face_down_disclosure(object_id);
     }
 }
 

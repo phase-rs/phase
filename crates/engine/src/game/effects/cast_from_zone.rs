@@ -690,6 +690,26 @@ fn open_private_zone_cast_selection(
     // cleared and the reference would read 0 and reject every cast. Freeze the
     // gate to a `Fixed` on the stashed ability now, while the trigger context is
     // live, so the resume's finalize-time re-evaluation is correct.
+    // CR 701.20e: offering cards from a library or another player's hand
+    // discloses hidden card identities to the chooser.
+    if source_zone == Zone::Library {
+        state.record_private_look(ability.controller, &eligible);
+    } else if source_zone == Zone::Hand {
+        let foreign_hand_cards: Vec<ObjectId> = eligible
+            .iter()
+            .copied()
+            .filter(|id| {
+                state
+                    .objects
+                    .get(id)
+                    .is_some_and(|obj| obj.owner != ability.controller)
+            })
+            .collect();
+        if !foreign_hand_cards.is_empty() {
+            state.record_private_look(ability.controller, &foreign_hand_cards);
+        }
+    }
+
     crate::game::effects::append_to_pending_continuation(state, Some(Box::new(stash)));
     state.set_waiting_for(WaitingFor::EffectZoneChoice {
         prior_choices: Default::default(),

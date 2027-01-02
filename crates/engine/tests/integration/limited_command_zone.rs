@@ -31,6 +31,9 @@ use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, submit_interaction,
 };
 use engine::game::scenario::{GameRunner, P0, P1};
+use engine::game::undo_window::{
+    admit_undo_checkpoint, crossed_boundary, UndoBoundary, UndoCheckpointRefusal,
+};
 use engine::game::visibility::{
     filter_events_for_viewer, filter_state_for_unseated_viewer, filter_state_for_viewer,
     HIDDEN_CARD_NAME,
@@ -54,6 +57,7 @@ use engine::types::log::{LogCategory, LogImportance, LogSegment, LogVisibility};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::resolved_commands::ResolvedRulesCommand;
 use engine::types::statics::{CostModifyMode, CostReductionReach, StaticMode};
 use engine::types::zones::Zone;
 use std::sync::Arc;
@@ -414,6 +418,23 @@ fn limited_command_zone_turn_hidden_agenda_face_up_special_action() {
         "face-down conspiracy is offered as turn-face-up legal action"
     );
 
+    let before_turn_up = runner.state().clone();
+    let journal_start = before_turn_up.resolved_rules_journal.entries().len();
+    assert_eq!(
+        admit_undo_checkpoint(
+            &runner.state().local_checkpoint_boundary(),
+            &before_turn_up.local_checkpoint_boundary(),
+        ),
+        Ok(()),
+        "reach guard: checkpoint is undoable before turning the conspiracy face up"
+    );
+    let p1_before = filter_state_for_viewer(&before_turn_up, P1);
+    assert_eq!(p1_before.objects[&brago_id].name, HIDDEN_CARD_NAME);
+    assert!(
+        p1_before.objects[&brago_id].chosen_attributes.is_empty(),
+        "opponent cannot see the chosen name before turn-up"
+    );
+
     let result = runner
         .act(GameAction::TurnFaceUp {
             object_id: brago_id,
@@ -463,14 +484,51 @@ fn limited_command_zone_turn_hidden_agenda_face_up_special_action() {
         "secret name transferred to chosen_attributes upon turning face up"
     );
 
-    // Both players can see its identity now
+    // Both players can see its identity and chosen name now
     let p1_view = filter_state_for_viewer(runner.state(), P1);
     assert_eq!(p1_view.objects[&brago_id].name, "Brago's Favor");
+    assert_eq!(
+        p1_view.objects[&brago_id].chosen_attributes,
+        vec![ChosenAttribute::CardName("Grizzly Bears".to_string())],
+        "opponent observes the chosen name once Brago's Favor is turned face up"
+    );
 
     // Priority remains with P0
     assert_eq!(
         runner.state().waiting_for,
         WaitingFor::Priority { player: P0 }
+    );
+
+    // CR 702.106c: revealing the hidden-agenda conspiracy and its chosen name
+    // journals a transient face-down disclosure and closes the Undo window even
+    // though P0 retains priority.
+    assert!(
+        runner
+            .state()
+            .resolved_rules_journal
+            .entries_since(journal_start)
+            .iter()
+            .any(|entry| matches!(
+                entry.command.as_ref(),
+                Some(ResolvedRulesCommand::FaceDownDisclosure(cmd)) if cmd.object_id == brago_id
+            )),
+        "turning a hidden-agenda conspiracy face up journals a FaceDownDisclosure"
+    );
+    assert!(
+        !runner.state().public_revealed_cards.contains(&brago_id),
+        "turning a conspiracy face up does not install a persistent public reveal marker"
+    );
+    assert_eq!(
+        crossed_boundary(&before_turn_up, runner.state(), journal_start),
+        Some(UndoBoundary::HiddenInformation)
+    );
+    assert_eq!(
+        admit_undo_checkpoint(
+            &runner.state().local_checkpoint_boundary(),
+            &before_turn_up.local_checkpoint_boundary(),
+        ),
+        Err(UndoCheckpointRefusal::WindowClosed),
+        "ordinary Undo refuses the checkpoint taken before turning Brago's Favor face up"
     );
 }
 
@@ -485,6 +543,16 @@ fn limited_command_zone_double_agenda_two_chosen_names() {
     assert!(state.objects[&obj_id].chosen_attributes.is_empty());
 
     let mut runner = GameRunner::from_state(state);
+    let before_turn_up = runner.state().clone();
+    let journal_start = before_turn_up.resolved_rules_journal.entries().len();
+    assert_eq!(
+        admit_undo_checkpoint(
+            &runner.state().local_checkpoint_boundary(),
+            &before_turn_up.local_checkpoint_boundary(),
+        ),
+        Ok(())
+    );
+
     let result = runner.act(GameAction::TurnFaceUp {
         object_id: obj_id,
         x: Some(0),
@@ -500,6 +568,43 @@ fn limited_command_zone_double_agenda_two_chosen_names() {
             ChosenAttribute::CardName("Runeclaw Bear".to_string()),
         ],
         "both secretly chosen names are transferred to chosen_attributes"
+    );
+    let p1_view = filter_state_for_viewer(runner.state(), P1);
+    assert_eq!(
+        p1_view.objects[&obj_id].chosen_attributes,
+        vec![
+            ChosenAttribute::CardName("Grizzly Bears".to_string()),
+            ChosenAttribute::CardName("Runeclaw Bear".to_string()),
+        ],
+        "opponent observes both chosen names once Summoner's Bond is turned face up"
+    );
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert!(
+        runner
+            .state()
+            .resolved_rules_journal
+            .entries_since(journal_start)
+            .iter()
+            .any(|entry| matches!(
+                entry.command.as_ref(),
+                Some(ResolvedRulesCommand::FaceDownDisclosure(cmd)) if cmd.object_id == obj_id
+            )),
+        "turning a double-agenda conspiracy face up journals a FaceDownDisclosure"
+    );
+    assert_eq!(
+        crossed_boundary(&before_turn_up, runner.state(), journal_start),
+        Some(UndoBoundary::HiddenInformation)
+    );
+    assert_eq!(
+        admit_undo_checkpoint(
+            &runner.state().local_checkpoint_boundary(),
+            &before_turn_up.local_checkpoint_boundary(),
+        ),
+        Err(UndoCheckpointRefusal::WindowClosed),
+        "ordinary Undo refuses the checkpoint taken before turning Summoner's Bond face up"
     );
 }
 

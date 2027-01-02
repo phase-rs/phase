@@ -121,6 +121,10 @@ pub fn resolve(
     // injects the single chosen card onto `cont.chain.targets`, and because
     // `HeistExile` carries no `sub_ability`, the unchosen candidates are never
     // forwarded anywhere — they simply stay in the library.
+    // CR 701.20e: heist lets the controller look at the chosen library cards
+    // privately before picking one to exile face down.
+    state.record_private_look(controller, &candidates);
+
     let finalize = ResolvedAbility::new(Effect::HeistExile, vec![], source_id, controller);
     state.park_ability_continuation(PendingContinuation::new(Box::new(finalize), state));
 

@@ -385,6 +385,8 @@ fn exact_mana_spend_rejects_a_second_removal() {
             | ResolvedRulesCommand::StackPush(_)
             | ResolvedRulesCommand::StackEntryFinalize(_)
             | ResolvedRulesCommand::UncommittedTriggerRemoval(_)
+            | ResolvedRulesCommand::PrivateLook(_)
+            | ResolvedRulesCommand::FaceDownDisclosure(_)
             | ResolvedRulesCommand::StackRemoval(_)
             | ResolvedRulesCommand::StackEntryEdit(_) => {
                 apply_semantic_command(&mut replay, command)

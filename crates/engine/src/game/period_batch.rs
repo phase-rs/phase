@@ -171,6 +171,10 @@ pub fn apply_command(
         C::Information(command) => state
             .apply_resolved_information(command)
             .map_err(R::Information),
+        // A private look or transient face-down disclosure records an Undo
+        // boundary without changing persisted visibility; replay applies no
+        // game-state mutation for it.
+        C::PrivateLook(_) | C::FaceDownDisclosure(_) => Ok(()),
         C::LedgerEdit(command) => {
             ledger::apply_resolved_ledger_edit(state, command).map_err(R::LedgerEdit)
         }
@@ -269,6 +273,10 @@ fn rerecord(
             .record_token_creation(command.as_ref().clone())
             .map(drop),
         C::Information(command) => journal.record_information(command.clone()).map(drop),
+        C::PrivateLook(command) => journal.record_private_look(command.clone()).map(drop),
+        C::FaceDownDisclosure(command) => journal
+            .record_face_down_disclosure(command.clone())
+            .map(drop),
         C::LedgerEdit(command) => journal.record_ledger_edit(command.clone()).map(drop),
         C::LibraryShuffle(command) => journal.record_library_shuffle(command.clone()).map(drop),
         C::RandomDraw(command) => journal.record_random_draw(command.clone()).map(drop),
@@ -561,6 +569,8 @@ fn fold_role(command: &ResolvedRulesCommand) -> FoldRole {
         | C::PlayerLeave(_)
         | C::TokenCreation(_)
         | C::Information(_)
+        | C::PrivateLook(_)
+        | C::FaceDownDisclosure(_)
         | C::LibraryShuffle(_)
         | C::RandomDraw(_)
         | C::ZoneChange(_)

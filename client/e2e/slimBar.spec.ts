@@ -27,7 +27,10 @@ const island = {
   oracle_text: "({T}: Add {U}.)",
 };
 
-function stateWithHand(cards: number, seats = 2, libraryCards = 0, seat0: Record<string, unknown> = {}) {
+/** The id of P0's untapped Forest on the battlefield, when the state has one. */
+const LAND_ID = 900;
+
+function stateWithHand(cards: number, seats = 2, libraryCards = 0, seat0: Record<string, unknown> = {}, land = false) {
   const ids = Array.from({ length: cards }, (_, index) => index + 1);
   // Cards to draw, so a game that is played on does not end at the first draw.
   const libraries = Array.from({ length: seats }, (_, seat) => Array.from({ length: libraryCards }, (_, index) => cards + 1 + seat * libraryCards + index));
@@ -43,9 +46,13 @@ function stateWithHand(cards: number, seats = 2, libraryCards = 0, seat0: Record
       base_keywords: [], base_color: [], timestamp: id, entered_battlefield_turn: null,
     }];
   }));
+  if (land) {
+    (objects as Record<number, unknown>)[LAND_ID] = { ...objects[1], id: LAND_ID, card_id: LAND_ID, name: forest.name, card_types: forest.card_type, mana_cost: forest.mana_cost, zone: "Battlefield", timestamp: LAND_ID, entered_battlefield_turn: 0 };
+  }
   return {
     ...native,
-    objects, battlefield: [], stack: [], exile: [], command_zone: [], next_object_id: cards + seats * libraryCards + 1,
+    objects, battlefield: land ? [LAND_ID] : [], stack: [], exile: [], command_zone: [],
+    next_object_id: land ? LAND_ID + 1 : cards + seats * libraryCards + 1,
     players: Array.from({ length: seats }, (_, seat) => ({ ...native.players[0], id: seat, hand: seat === 0 ? ids : [], library: libraries[seat], graveyard: [], ...(seat === 0 ? seat0 : {}) })),
     seat_order: Array.from({ length: seats }, (_, seat) => seat),
     format_config: seats === 2 ? native.format_config : { ...(native.format_config as object), format: "FreeForAll", min_players: 2, max_players: seats },
@@ -55,7 +62,7 @@ function stateWithHand(cards: number, seats = 2, libraryCards = 0, seat0: Record
 }
 
 
-async function load(page: Page, width: number, height: number, log: "open" | "closed", cards = 7, seats = 2, motion: "reduce" | "no-preference" = "reduce", libraryCards = 0, previewDelayMs = 0, prefs: Record<string, unknown> = {}, seat0: Record<string, unknown> = {}) {
+async function load(page: Page, width: number, height: number, log: "open" | "closed", cards = 7, seats = 2, motion: "reduce" | "no-preference" = "reduce", libraryCards = 0, previewDelayMs = 0, prefs: Record<string, unknown> = {}, seat0: Record<string, unknown> = {}, land = false) {
   await page.setViewportSize({ width, height });
   await page.emulateMedia({ reducedMotion: motion });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest, island } }));
@@ -81,9 +88,23 @@ async function load(page: Page, width: number, height: number, log: "open" | "cl
     loadState: { load: string };
   };
   await page.getByRole("button", { name: menu.home.load.title, exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(stateWithHand(cards, seats, libraryCards, seat0)));
+  await page.getByRole("textbox").fill(JSON.stringify(stateWithHand(cards, seats, libraryCards, seat0, land)));
   await page.getByRole("button", { name: menu.loadState.load, exact: true }).click();
   await expect(page.locator("[data-hand-card]")).toHaveCount(cards);
+}
+
+/**
+ * Load with an untapped Forest on P0's battlefield: tapping it for mana is a
+ * reversible step, which makes Undo available. A pass would not: it closes
+ * the engine's Undo window.
+ */
+function loadWithLand(page: Page, width: number, height: number, log: "open" | "closed", cards = 7, seats = 2, libraryCards = 0) {
+  return load(page, width, height, log, cards, seats, "reduce", libraryCards, 0, {}, {}, true);
+}
+
+/** Tap P0's Forest for mana: the reversible step that makes Undo appear. */
+async function tapForUndo(page: Page) {
+  await page.locator(`[data-object-id="${LAND_ID}"]`).first().click();
 }
 
 /** The row's centre less the resting hand fan's centre, in px. */
@@ -283,7 +304,7 @@ for (const [width, height, log, seats] of [
   [1024, 768, "open", 4],
 ] as const) {
   test(`the buttons beside the bar stay clickable at ${width}x${height} with the log ${log} and ${seats} players`, async ({ page }) => {
-    await load(page, width, height, log, 7, seats);
+    await loadWithLand(page, width, height, log, 7, seats);
     // Not the hidden place kept for Undo.
     const buttons = page.locator("[data-player-hud-side-controls] button:not([data-undo-reserve])");
     const clickable = () => buttons.evaluateAll((nodes) => nodes.map((node) => {
@@ -291,8 +312,8 @@ for (const [width, height, log, seats] of [
       return [0.2, 0.5, 0.8].every((at) => node.contains(document.elementFromPoint(box.left + box.width * at, box.top + box.height / 2)));
     }));
     await expect(buttons).toHaveCount(0);
-    // Passing priority once makes Undo available; Manual now lives on the bar.
-    await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Go to Combat", exact: true }).click();
+    // A reversible step makes Undo available; Manual now lives on the bar.
+    await tapForUndo(page);
     await expect(buttons).toHaveCount(1);
     await expect.poll(clickable).toEqual([true]);
     const bar = page.locator("[data-player-bar-layout]");
@@ -517,8 +538,8 @@ test.describe("the bar's controls on a touch tablet", () => {
   for (const [width, height] of [[1024, 768], [1024, 1366], [1366, 1024]] as const) {
     for (const log of ["open", "closed"] as const) {
       test(`take a finger at ${width}x${height} with the log ${log}`, async ({ page }) => {
-        await load(page, width, height, log);
-        await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Go to Combat", exact: true }).click();
+        await loadWithLand(page, width, height, log);
+        await tapForUndo(page);
         const bar = page.locator("[data-player-bar-layout]");
         // Not the hidden place kept for Undo.
         const side = page.locator("[data-player-hud-side-controls] button:not([data-undo-reserve])");
@@ -532,8 +553,8 @@ test.describe("the bar's controls on a touch tablet", () => {
         await expect(current).toBeVisible();
         // Where all eleven steps sit behind one tile, that tile is the marked one and is labelled "Steps"; the step's
         // name is then the label slot beside it.
-        if (await current.getAttribute("data-phase-group")) await expect(bar.getByTestId("bar-step-name-slot")).toContainText(/ombat/);
-        else await expect(current).toHaveAttribute("aria-label", /ombat/);
+        if (await current.getAttribute("data-phase-group")) await expect(bar.getByTestId("bar-step-name-slot")).toContainText(/ain/);
+        else await expect(current).toHaveAttribute("aria-label", /ain/);
         await expectReach44(current);
         if (width === 1024 && log === "open") {
           await expect(page.locator("[data-player-hud-side-controls]")).toHaveAttribute("data-placement", "rail");
@@ -572,8 +593,8 @@ test.describe("beside the plate on a portrait touch tablet", () => {
   test.use({ hasTouch: true });
   for (const [width, height] of [[744, 1133], [820, 1180]] as const) {
     test(`Manual and Undo take a finger at ${width}x${height}`, async ({ page }) => {
-      await load(page, width, height, "closed");
-      await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Go to Combat", exact: true }).click();
+      await loadWithLand(page, width, height, "closed");
+      await tapForUndo(page);
       const side = page.locator("[data-player-hud-side-controls] button");
       await expect(side).toHaveCount(1);
       await expectReach44(side);
@@ -814,11 +835,9 @@ for (const [width, height, log, touch] of [[1440, 900, "open", false], [1366, 10
   test(`nothing moves as a four-player turn goes on, ${width}x${height} with the log ${log}`, async ({ page }) => {
     test.setTimeout(120_000);
     await load(page, width, height, log, 4, 4, "reduce", 12);
-    // The one-time first-run hint sits under Undo in the rail and comes and goes.
+    // The one-time first-run hint sits in the rail and comes and goes.
     await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
-    // Measure the stable HUD once the first undoable action exposes Undo.
-    await page.getByTestId("action-column").getByRole("button", { name: "Go to Combat", exact: true }).click();
-    await expect(page.locator("[data-undo-button]")).toBeVisible();
+    // Every pass closes the Undo window, so Undo stays away through the cycle.
     const action = page.getByTestId("action-column").locator("> :last-child");
 
     const read = () => page.evaluate(() => {

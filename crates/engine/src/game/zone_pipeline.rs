@@ -13467,6 +13467,12 @@ fn deliver_replaced_batch_member(
         // blocked manifest/morph entry must not strand the card face down in its
         // origin zone.
         let face_down_preflight = to == Zone::Battlefield && face_down_profile.is_some();
+        // CR 406.3: read before the preflight below, which flags a card leaving a
+        // face-up exile as well.
+        let left_exile_face_down = state
+            .objects
+            .get(&object_id)
+            .is_some_and(|object| object.zone == Zone::Exile && object.face_down);
         let prior_face_down = if face_down_preflight {
             turn_face_down_before_battlefield_entry(state, object_id)
         } else {
@@ -13713,6 +13719,11 @@ fn deliver_replaced_batch_member(
             // land becomes a creature, or Copy Enchantment becomes an Aura).
             // Update the battlefield entry record to reflect the entry-time state.
             crate::game::restrictions::update_battlefield_entry_record_for_object(state, object_id);
+        }
+        // CR 400.2 + CR 406.3: the face the card has in its new zone is settled now.
+        // A rejected move left it in exile, still face down.
+        if left_exile_face_down {
+            zones::record_face_down_exile_arrival(state, object_id);
         }
         // CR 614.1c + CR 611.2a + CR 616.1: install every "and with …" entry
         // grant the applied replacements folded onto this event, in

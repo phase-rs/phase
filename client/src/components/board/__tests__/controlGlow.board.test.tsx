@@ -270,7 +270,7 @@ it("clears the pulse as soon as local Undo starts rewinding an unrelated priorit
   // Seat 0 manually passes last, at an empty stack: only this pass gets an Undo checkpoint.
   publish(passed, [{ type: "PhaseChanged", data: { phase: "BeginCombat" } }]);
   setGameStoreForTest({
-    gameState: passed, localPosition: position, stateHistory: [{ state: beforePass, scope: position.scope!, logSeq: 0 }],
+    gameState: passed, localPosition: position, stateHistory: [{ state: beforePass, scope: position.scope!, undoWindow: position.undoWindow, logSeq: 0 }],
   });
   const mounted = tile();
   expect(glow()?.parentElement).toBe(mounted);

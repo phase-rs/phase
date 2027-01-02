@@ -87,24 +87,24 @@ use crate::types::resolved_commands::{
     ResolvedCombatMembershipCommand, ResolvedCombatMembershipEdit, ResolvedCommandJournalEntry,
     ResolvedCommandOrdinal, ResolvedContinuousEffectCommand, ResolvedContinuousEffectEdit,
     ResolvedContinuousEffectRetirementCommand, ResolvedControllerOverrideCommand,
-    ResolvedCopyCreationCommand, ResolvedDelayedTriggerCommand, ResolvedFrameTransition,
-    ResolvedFrameTransitionCommand, ResolvedInformationCommand, ResolvedInformationLifetime,
-    ResolvedKeyEdit, ResolvedLedgerEdit, ResolvedLedgerEditCommand,
+    ResolvedCopyCreationCommand, ResolvedDelayedTriggerCommand, ResolvedFaceDownDisclosureCommand,
+    ResolvedFrameTransition, ResolvedFrameTransitionCommand, ResolvedInformationCommand,
+    ResolvedInformationLifetime, ResolvedKeyEdit, ResolvedLedgerEdit, ResolvedLedgerEditCommand,
     ResolvedLibraryArrangementCommand, ResolvedLibraryShuffleCommand, ResolvedLoopDecisionCounter,
     ResolvedManaInsertCommand, ResolvedManaPoolEditCommand, ResolvedManaSpendCommand,
     ResolvedManaSpentUnit, ResolvedObjectCeaseCommand, ResolvedObjectCounterCommand,
     ResolvedObjectCounterEdit, ResolvedObjectEdit, ResolvedObjectEditCommand,
     ResolvedObjectProvenanceCommand, ResolvedObjectTransformCommand, ResolvedPlayerEdit,
     ResolvedPlayerEditCommand, ResolvedPlayerLeaveCommand, ResolvedPoolUnitEdit,
-    ResolvedPromptTransition, ResolvedPromptTransitionCommand, ResolvedRandomDrawCommand,
-    ResolvedRowEdit, ResolvedRowRewrite, ResolvedRulesCommand, ResolvedRulesJournal,
-    ResolvedStackEntryEditCommand, ResolvedStackEntryFinalizeCommand, ResolvedStackPushCommand,
-    ResolvedStackRemovalCommand, ResolvedTokenCreationCommand, ResolvedTriggerCollection,
-    ResolvedTriggerCollectionCommand, ResolvedTriggerLedgerEdit, ResolvedTurnTally,
-    ResolvedUncommittedTriggerRemovalCommand, ResolvedZoneChangeCommand, ResolvedZoneRecordCommand,
-    ResolvedZoneRecordEdit, RetainedStickerTimestamp, RulesExecutionNodeKind,
-    RulesExecutionNodeRef, SettlementNode, SettlementNodeOrdinal, SpentManaUnit, TrackedSetRow,
-    TriggerQueueWithdrawal,
+    ResolvedPrivateLookCommand, ResolvedPromptTransition, ResolvedPromptTransitionCommand,
+    ResolvedRandomDrawCommand, ResolvedRowEdit, ResolvedRowRewrite, ResolvedRulesCommand,
+    ResolvedRulesJournal, ResolvedStackEntryEditCommand, ResolvedStackEntryFinalizeCommand,
+    ResolvedStackPushCommand, ResolvedStackRemovalCommand, ResolvedTokenCreationCommand,
+    ResolvedTriggerCollection, ResolvedTriggerCollectionCommand, ResolvedTriggerLedgerEdit,
+    ResolvedTurnTally, ResolvedUncommittedTriggerRemovalCommand, ResolvedZoneChangeCommand,
+    ResolvedZoneRecordCommand, ResolvedZoneRecordEdit, RetainedStickerTimestamp,
+    RulesExecutionNodeKind, RulesExecutionNodeRef, SettlementNode, SettlementNodeOrdinal,
+    SpentManaUnit, TrackedSetRow, TriggerQueueWithdrawal,
 };
 use crate::types::zones::Zone;
 
@@ -670,6 +670,10 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         state_revision: _,
         // A presentation count of opened priority windows, excluded from `PartialEq`.
         priority_windows_opened: _,
+        // Monotone local Undo window counter, excluded from `PartialEq`.
+        undo_window: _,
+        // Runtime priority-pass witness for Undo, excluded from `PartialEq`.
+        priority_passes_recorded: _,
         // A hold's identity counter, excluded from `PartialEq`.
         loop_key_edges: _,
         // A presentation-only touch receipt, excluded from `PartialEq`.
@@ -3188,6 +3192,26 @@ impl AdvanceOperands for ResolvedInformationCommand {
             ResolvedInformationLifetime::UntilActionBoundary
             | ResolvedInformationLifetime::UntilZoneChange => {}
         }
+        cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedPrivateLookCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            player: _,
+            card_ids,
+            cause,
+        } = self;
+        card_ids.operands(f);
+        cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for ResolvedFaceDownDisclosureCommand {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self { object_id, cause } = self;
+        object_id.operands(f);
         cause.operands(f);
     }
 }
@@ -6579,6 +6603,8 @@ impl AdvanceOperands for ResolvedRulesCommand {
             Self::PlayerLeave(command) => command.operands(f),
             Self::TokenCreation(command) => command.operands(f),
             Self::Information(command) => command.operands(f),
+            Self::PrivateLook(command) => command.operands(f),
+            Self::FaceDownDisclosure(command) => command.operands(f),
             Self::LedgerEdit(command) => command.operands(f),
             Self::LibraryShuffle(command) => command.operands(f),
             Self::RandomDraw(command) => command.operands(f),
@@ -11644,7 +11670,9 @@ fn command_kind(command: &ResolvedRulesCommand) -> CommandKind {
         | C::ObjectCease(_)
         | C::TokenCreation(_)
         | C::CopyCreation(_)
-        | C::Information(_) => CommandKind::Other,
+        | C::Information(_)
+        | C::PrivateLook(_)
+        | C::FaceDownDisclosure(_) => CommandKind::Other,
         // Bookkeeping of the stack, triggers, frames and ledgers, which condition 1 holds equal.
         C::DelayedTriggerInstall(_)
         | C::CombatMembership(_)

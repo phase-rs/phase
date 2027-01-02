@@ -2344,6 +2344,12 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // viewer clone carries no window count outside `derived.priority_window_identity`, which
     // `derive_filtered_views` reads from the authoritative state.
     filtered.priority_windows_opened = 0;
+    // The Undo window is local-checkpoint bookkeeping; the browser-local adapter reads it from
+    // the authoritative state (`local_game_position`), so no viewer projection carries it.
+    filtered.undo_window = 0;
+    // Same authority-only bookkeeping: the pass witness is read from the
+    // authoritative state by the Undo boundary scan, never by a viewer.
+    filtered.priority_passes_recorded = 0;
     // In-process projection hygiene for the presentation receipt: the viewer clone carries no
     // receipt; `derived.own_touch` is read from the authoritative state.
     filtered.touch_receipt = None;

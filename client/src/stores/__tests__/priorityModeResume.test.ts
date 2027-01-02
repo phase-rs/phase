@@ -17,6 +17,7 @@ function restored(mode: PriorityPassingMode) {
       resumable: false,
       gameNumber: 1,
       turnNumber: 1,
+      undoWindow: 0,
     },
   };
 }
