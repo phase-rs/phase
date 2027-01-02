@@ -254,3 +254,84 @@ fn a_hexproof_opponent_is_not_offered() {
     let offered = sacrifice_targets_for(scenario, P0, |_| {});
     assert_eq!(offered, vec![TargetRef::Player(P2)]);
 }
+
+/// CR 700.2b: with one opponent, no two of Balor's modes can name different
+/// players, so only one mode may be chosen.
+#[test]
+fn balor_with_one_opponent_allows_one_mode() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let balor = scenario
+        .add_creature_from_oracle(P0, "Balor", 5, 6, BALOR)
+        .id();
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(balor, engine::game::combat::AttackTarget::Player(P1))])
+        .expect("attack");
+    let WaitingFor::AbilityModeChoice { modal, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected the mode choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(modal.max_choices, 1);
+    assert!(
+        runner
+            .act(GameAction::SelectModes {
+                indices: vec![0, 1],
+            })
+            .is_err(),
+        "the caster is not a second opponent"
+    );
+    runner
+        .act(GameAction::SelectModes { indices: vec![1] })
+        .expect("choose the sacrifice mode");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "its only legal target is chosen: {:?}",
+        runner.state().waiting_for
+    );
+}
+
+const ROOTCAST: &str = "Choose three. You may choose the same mode more than once.\n• Put two +1/+1 counters on target creature.\n• Create a token that's a copy of target token you control.\n• Target player creates a 1/1 green Squirrel creature token.\n• Target opponent sacrifices a nontoken artifact of their choice.";
+
+/// CR 700.2d: a repeated mode may name the same player again, and the sacrifice
+/// mode chosen after it still offers opponents only.
+#[test]
+fn a_repeated_mode_before_the_sacrifice_mode_offers_only_opponents() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Rootcast Apprenticeship", false, ROOTCAST)
+        .id();
+    let mut runner = scenario.build();
+    let pool = &mut runner.state_mut().players[0].mana_pool;
+    for _ in 0..4 {
+        pool.add(ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]));
+    }
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Rootcast Apprenticeship");
+    runner
+        .act(GameAction::SelectModes {
+            indices: vec![2, 2, 3],
+        })
+        .expect("choose modes");
+    let everyone = vec![
+        TargetRef::Player(P0),
+        TargetRef::Player(P1),
+        TargetRef::Player(P2),
+    ];
+    assert_eq!(offered_after(&mut runner, P0), everyone);
+    assert_eq!(
+        offered_after(&mut runner, P0),
+        vec![TargetRef::Player(P1), TargetRef::Player(P2)]
+    );
+}
