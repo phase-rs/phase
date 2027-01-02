@@ -4,6 +4,7 @@
 //! left, not as it was when the ability triggered. "You" stays the ability's
 //! controller (CR 603.3a).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -102,6 +103,10 @@ fn a_vault_untapped_before_it_left_deals_no_damage() {
 
     runner.resolve_top();
     assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
     assert_eq!(runner.life(P0), life);
 }
 
@@ -162,6 +167,10 @@ fn a_returned_vault_tapped_and_destroyed_does_not_answer_either() {
 
     runner.resolve_top();
     assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
     assert_eq!(runner.life(P0), life);
 }
 
@@ -245,18 +254,33 @@ fn a_departed_ascendancy_answers_with_the_counters_it_left_with() {
                     payment_mode: CastPaymentMode::Auto,
                 })
                 .expect("sacrifice Hexmage");
-            if matches!(
-                runner.state().waiting_for,
-                WaitingFor::TargetSelection { .. }
-            ) {
-                runner
-                    .act(GameAction::ChooseTarget {
-                        target: Some(TargetRef::Object(ascendancy)),
-                    })
-                    .expect("target Ascendancy");
-            }
+            let WaitingFor::TargetSelection {
+                player,
+                target_slots,
+                ..
+            } = &runner.state().waiting_for
+            else {
+                panic!("expected a target prompt: {:?}", runner.state().waiting_for);
+            };
+            assert_eq!(*player, P0);
+            assert!(target_slots[0]
+                .legal_targets
+                .contains(&TargetRef::Object(ascendancy)));
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(ascendancy)),
+                })
+                .expect("target Ascendancy");
             runner.resolve_top();
             assert_eq!(runner.state().objects[&hexmage].zone, Zone::Graveyard);
+            assert_eq!(
+                runner.state().objects[&ascendancy]
+                    .counters(Reader::Outside)
+                    .get(&CounterType::Generic("growth".into()))
+                    .copied()
+                    .unwrap_or(0),
+                0
+            );
         }
         runner.cast(disenchant).target_object(ascendancy).commit();
         runner.resolve_top();
@@ -264,10 +288,23 @@ fn a_departed_ascendancy_answers_with_the_counters_it_left_with() {
         assert_eq!(runner.state().stack.len(), 1, "the win trigger waits");
 
         runner.resolve_top();
-        let won = matches!(
-            runner.state().waiting_for,
-            WaitingFor::GameOver { winner: Some(P0) }
-        );
-        assert_eq!(won, !remove_counters);
+        if remove_counters {
+            // The trigger finished and play goes on.
+            assert!(runner.state().stack.is_empty());
+            assert!(
+                matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+                "{:?}",
+                runner.state().waiting_for
+            );
+        } else {
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::GameOver { winner: Some(P0) }
+                ),
+                "{:?}",
+                runner.state().waiting_for
+            );
+        }
     }
 }
