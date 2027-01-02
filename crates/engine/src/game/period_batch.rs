@@ -1551,10 +1551,10 @@ fn charged_horizon(
 /// CR 733.1b + CR 733.2c: performs `until` repetitions of `repetition` from `state`, the frame
 /// after `start` of them, reaching what performing each would reach. Each segment's first two
 /// repetitions are performed and measured; a segment whose first measured window refuses with no
-/// breakpoint slides once, and stays performed repetition by repetition only when the slid window
-/// also refuses. A certified segment is applied in closed form up to its first breakpoint, the next
-/// pin boundary or the last repetition, each of which is performed. With `record`, each performed
-/// repetition appends its marker and its events.
+/// breakpoint slides once, and when the slid window also refuses, the repetitions are performed
+/// until twice as many are done and then measured again. A certified segment is applied in closed
+/// form up to its first breakpoint, the next pin boundary or the last repetition, each of which is
+/// performed. With `record`, each performed repetition appends its marker and its events.
 pub(crate) fn perform(
     state: &mut GameState,
     repetition: &Repetition<'_>,
@@ -1634,6 +1634,9 @@ pub(crate) fn perform_observed<'p>(
         revealed: false,
     };
     let mut batching = run.may_batch;
+    // CR 733.1b: where a loop two windows refused is measured again, because what refused them, such
+    // as mana the loop does not make again, may be used up by then.
+    let mut measures_again: Option<u32> = None;
     // Where the last window opened, when it certified nothing and the next one measures on.
     let mut refused_from = None;
     let mut differences = 0;
@@ -1689,6 +1692,9 @@ pub(crate) fn perform_observed<'p>(
                 break;
             }
         }
+        if measures_again.take_if(|again| at >= *again).is_some() {
+            batching = true;
+        }
         if !batching
             || to_go <= 2
             || near_boundary(run.count.repetitions())
@@ -1701,7 +1707,7 @@ pub(crate) fn perform_observed<'p>(
             // CR 733.1b + CR 401.2: once a repetition shows its holder nothing after one that
             // did, the repetitions are again determined without performing them.
             if !batching && run.may_batch && revealed_before && !run.revealed {
-                batching = true;
+                (batching, measures_again) = (true, None);
             }
             continue;
         }
@@ -1787,13 +1793,19 @@ pub(crate) fn perform_observed<'p>(
                     // CR 733.1b: a refused window may open on a lead-in the loop did not mint, so
                     // the segment slides once to the window one repetition later, where one more
                     // repetition, a stretch and the performed last one still fit before the count
-                    // and any boundary. A window still learning its groups slides on, each slide
-                    // feeding one more member.
+                    // and any boundary. Past that it is measured again only once the count has
+                    // doubled, so a loop never certified has few windows measured. A window still
+                    // learning its groups slides on, each slide feeding one more member.
                     if (slid && !learning)
                         || left(&run.count) < 3
                         || near_boundary(run.count.repetitions() - 1)
                     {
                         batching = false;
+                        refused_from = Some(at);
+                        // CR 401.2: a loop that shows its holder cards is measured again by the
+                        // first repetition that shows none.
+                        measures_again =
+                            (!run.revealed).then(|| run.count.repetitions() * 2 - start);
                         continue 'segments;
                     }
                     slid = true;

@@ -23499,7 +23499,15 @@ impl LoopBoard {
         let selection = (activatable_mana_source_selections(state, self.proposer).into_iter())
             .find(|selection| selection.source.object_id == source);
         if let Some(selection) = selection {
-            return Some(GameAction::ActivateManaSource { selection });
+            let types = &state.objects[&source].card_types.core_types;
+            return Some(if types.contains(&CoreType::Land) {
+                GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: CastPaymentMode::Auto,
+                }
+            } else {
+                GameAction::ActivateManaSource { selection }
+            });
         }
         let action = GameAction::ActivateAbility {
             source_id: source,
@@ -25512,6 +25520,35 @@ fn a_win_paid_for_from_floating_mana_is_offered() {
     assert_eq!((offered.count(), offered.win()), (6, None));
     let took = taken(&offered.state, 6);
     assert_eq!((floating(&took, P0), lives(&took)[1]), (0, 26));
+}
+
+/// CR 733.2a: lands tapped first pay for a few repetitions, and then the rocks that Dramatic Reversal
+/// ("Untap all nonland permanents you control.") untaps do: a take of 1000 applies what follows,
+/// and one of 40 leaves what performing each repetition does.
+#[test]
+fn a_take_whose_first_repetitions_are_paid_by_lands_is_taken_by_arithmetic() {
+    let lands_first = LoopBoard {
+        loops: &[
+            (P0, "Isochron Scepter", 1),
+            (P0, "Chromatic Lantern", 1),
+            (P0, "Coalition Relic", 1),
+            (P0, "Sol Ring", 1),
+            (P0, "Plains", 6),
+        ],
+        start: Start::Activate(&[
+            "Plains",
+            "Isochron Scepter",
+            "Chromatic Lantern",
+            "Coalition Relic",
+            "Sol Ring",
+        ]),
+        ..SCEPTER
+    };
+    let offered = lands_first.offered();
+    assert_eq!(offered.count(), 1000);
+    let (performed, _) = performed_by_take(&offered.state, 1000);
+    assert!((5..=12).contains(&performed), "{performed}");
+    take_both_ways(&offered.state, 40);
 }
 
 /// Prodigal Sorcerer ("{T}: This creature deals 1 damage to any target.") untapped by [`PAID`]'s
