@@ -5,9 +5,10 @@ Never regenerate these files with a newer engine: their value is that they are
 what v0.154.0 wrote, byte for byte. They are written by the generator below,
 which runs on a clean checkout of the tag.
 
-In the first two saves P0 starts with Goblin Assault, Jinnie Fay, Jetmir's Second and six lands on the
-battlefield, and Maelstrom Pulse and Cackling Counterpart in hand. In the third,
-P0 has Rhythm of the Wild instead of Jinnie Fay, and Clone in hand.
+In the first two saves P0 starts with Goblin Assault, Jinnie Fay, Jetmir's
+Second and six lands on the battlefield, and Maelstrom Pulse and Cackling
+Counterpart in hand. In the third, P0 has seven lands, Rhythm of the Wild
+instead of Jinnie Fay, and Clone instead of Cackling Counterpart.
 
 paused_goblin: taken at P0's next upkeep, while Goblin Assault's trigger waits
   for the choice. No Goblin exists yet. The save holds its name as "Goblin",

@@ -584,8 +584,9 @@ impl Serialize for CopyTokenSpec {
 }
 
 impl<'de> Deserialize<'de> for CopyTokenSpec {
-    /// CR 111.4 + CR 707.2: see [`settle_copied_token_name`]. A copy that is still to be made is only
-    /// read from a save: a recording replays from its first action, in memory.
+    /// CR 111.4 + CR 707.2: see [`settle_copied_token_name`]. Canceling a cast decodes the journal too,
+    /// also while an older recording replays. Its rows of tokens that already exist can take today's
+    /// name there; those tokens keep theirs, and nothing applies such a row again.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut copy = CopyTokenSpec::deserialize(deserializer)?;
         settle_copied_token_name(&mut copy.values, &copy.display);
