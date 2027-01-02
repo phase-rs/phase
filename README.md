@@ -209,10 +209,14 @@ the first from the packaging format, the other two from that inheritance:
 
 A packaged shell must not self-update: `/app` is read-only and `flatpak update`
 owns upgrades. `client/src-tauri/src/update_authority.rs` detects the sandbox
-and declines every release the updater offers. That guard is compiled **into the
-shell binary**, so it only holds for artifacts built from a release that
-contains it — `build-local.sh` refuses to stage an older binary rather than
-produce a package that tries to rewrite its own read-only `/app`. Most releases
+(and, more generally, any externally managed Linux install — `.deb`/`.rpm` or
+repacked system packages, source builds, and AppImage binaries launched without
+`APPIMAGE`) and declines every release the updater offers. Only a self-managed
+AppImage launched from `AppRun` (and macOS/Windows bundles) may replace itself.
+That guard is compiled **into the shell binary**, so it only holds for artifacts
+built from a release that contains it — `build-local.sh` refuses to stage an
+older binary rather than produce a package that tries to rewrite its own
+read-only `/app`. Most releases
 do not touch the package at all: the shell is a thin bootstrap that loads the
 current web channel over the network, so web-app releases arrive without any
 package update.
