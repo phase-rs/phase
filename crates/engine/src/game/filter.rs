@@ -10890,6 +10890,25 @@ fn object_creature_subtypes<'a>(
     })
 }
 
+/// CR 205.3m + CR 702.73a: Whether two live objects have a creature type in
+/// common. The same answer as overlapping their `SharedQuality::CreatureType`
+/// value sets, without building them: Coat of Arms asks this for every pair of
+/// creatures each time layers are evaluated.
+fn objects_share_creature_type(
+    left: &GameObject,
+    right: &GameObject,
+    all_creature_types: &[String],
+) -> bool {
+    // List the shorter side: an object with every creature type has hundreds.
+    let (fewer, more) = if left.card_types.subtypes.len() <= right.card_types.subtypes.len() {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    object_creature_subtypes(fewer, all_creature_types)
+        .any(|subtype| object_matches_subtype(more, subtype, all_creature_types))
+}
+
 pub(crate) fn subtype_matches_host_supertype(subtype: &str, supertypes: &[Supertype]) -> bool {
     subtype.eq_ignore_ascii_case("host") && supertypes.contains(&Supertype::Host)
 }
@@ -16380,25 +16399,35 @@ fn object_shares_quality_values(
     )
 }
 
-fn parent_target_shared_quality_values(
-    state: &GameState,
-    source: &SourceContext<'_>,
+/// Whether two live objects share a value of `quality`. References read from
+/// a snapshot use `object_shares_quality_values`.
+fn objects_share_quality(
+    left: &GameObject,
+    right: &GameObject,
     quality: &SharedQuality,
-) -> Option<HashSet<String>> {
+    all_creature_types: &[String],
+) -> bool {
+    if matches!(quality, SharedQuality::CreatureType) {
+        return objects_share_creature_type(left, right, all_creature_types);
+    }
+    object_shares_quality_values(
+        left,
+        quality,
+        &object_shared_quality_values(right, quality, all_creature_types),
+        all_creature_types,
+    )
+}
+
+fn parent_target_object_id(source: &SourceContext<'_>) -> Option<ObjectId> {
     // `ParentTarget` normally references the first selected object target.
     // In layer evaluation there is no selected target, so recipient-relative
     // quantities bind it to the affected object instead.
     // R2: suspension-resume reads carry no ability, but the parked frame
     // kept the node's targets — the first selected object is the same
     // reference the live path reads, through the same ladder below.
-    let target_id = source
+    source
         .ability
-        .and_then(|ability| {
-            ability.targets.iter().find_map(|target| match target {
-                TargetRef::Object(id) => Some(*id),
-                TargetRef::Player(_) => None,
-            })
-        })
+        .and_then(first_object_target)
         .or(source.recipient_id)
         .or_else(|| {
             source.ability_targets.and_then(|parked| {
@@ -16407,7 +16436,15 @@ fn parent_target_shared_quality_values(
                     TargetRef::Player(_) => None,
                 })
             })
-        });
+        })
+}
+
+fn parent_target_shared_quality_values(
+    state: &GameState,
+    source: &SourceContext<'_>,
+    quality: &SharedQuality,
+) -> Option<HashSet<String>> {
+    let target_id = parent_target_object_id(source);
 
     // Resolution ladder: live object → target-id LKI → effect-context snapshot.
     // The first two rungs honor a genuinely chosen target; the snapshot rung is a
@@ -16703,6 +16740,11 @@ fn object_shares_quality_with_reference_filter(
     source: &SourceContext<'_>,
 ) -> bool {
     if matches!(reference_filter, TargetFilter::ParentTarget) {
+        if let Some(reference_obj) =
+            parent_target_object_id(source).and_then(|id| state.objects.get(&id))
+        {
+            return objects_share_quality(obj, reference_obj, quality, &state.all_creature_types);
+        }
         return parent_target_shared_quality_values(state, source, quality).is_some_and(|values| {
             object_shares_quality_values(obj, quality, &values, &state.all_creature_types)
         });
@@ -16860,19 +16902,7 @@ fn object_shares_quality_with_reference_filter(
             .get(&reference_id)
             .is_some_and(|reference_obj| {
                 reference_leg_admits(state, reference_id, reference_obj, reference_filter, &ctx)
-                    && {
-                        let values = object_shared_quality_values(
-                            reference_obj,
-                            quality,
-                            &state.all_creature_types,
-                        );
-                        object_shares_quality_values(
-                            obj,
-                            quality,
-                            &values,
-                            &state.all_creature_types,
-                        )
-                    }
+                    && objects_share_quality(obj, reference_obj, quality, &state.all_creature_types)
             })
     })
 }
@@ -25133,6 +25163,132 @@ mod tests {
             &card_types(&state, creature_a),
             &card_types(&state, instant),
         ));
+    }
+
+    /// CR 205.3m + CR 702.73a: for every pair of objects, the direct creature
+    /// type test gives the same answer as the value sets.
+    #[test]
+    fn objects_share_creature_type_agrees_with_the_value_sets() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::game::scenario_db::GameScenarioDbExt;
+
+        let db = crate::test_support::shared_card_db();
+        let vocabulary = db.creature_type_vocabulary().to_vec();
+        let mut scenario = GameScenario::new();
+        let mut add = |name, zone| scenario.add_real_card(P0, name, zone, db);
+        let piker = add("Goblin Piker", Zone::Battlefield);
+        let merfolk = add("Merfolk of the Pearl Trident", Zone::Battlefield);
+        let automaton = add("Universal Automaton", Zone::Battlefield);
+        let arbor = add("Dryad Arbor", Zone::Battlefield);
+        let bitterblossom = add("Bitterblossom", Zone::Battlefield);
+        let ring = add("Sol Ring", Zone::Battlefield);
+        let hand_automaton = add("Universal Automaton", Zone::Hand);
+        scenario.state.all_creature_types = vocabulary.clone();
+        crate::game::layers::evaluate_layers(&mut scenario.state);
+
+        let object = |id: ObjectId| scenario.state.objects[&id].clone();
+        let piker = object(piker);
+        let merfolk = object(merfolk);
+        let automaton = object(automaton);
+        let arbor = object(arbor);
+        let bitterblossom = object(bitterblossom);
+        let ring = object(ring);
+        let hand_automaton = object(hand_automaton);
+        // On the battlefield changeling writes every type; in hand the types
+        // come from the keyword alone.
+        assert!(automaton.card_types.subtypes.len() > 100);
+        assert_eq!(hand_automaton.card_types.subtypes, ["Shapeshifter"]);
+
+        // Volatile Claws: "Until end of turn, creatures you control get +2/+0
+        // and gain all creature types."
+        let mut all_types_piker = piker.clone();
+        all_types_piker.card_types.subtypes = vocabulary.clone();
+        // Amoeboid Changeling: "{T}: Target creature loses all creature types
+        // until end of turn." The changeling ability stays.
+        let mut typeless_automaton = automaton.clone();
+        typeless_automaton.card_types.subtypes.clear();
+        assert!(typeless_automaton.has_keyword(&Keyword::Changeling));
+        // Ashaya, Soul of the Wild: "Nontoken creatures you control are Forest
+        // lands in addition to their other types."
+        let mut forest_piker = piker.clone();
+        forest_piker.card_types.core_types.push(CoreType::Land);
+        forest_piker.card_types.subtypes.push("Forest".to_string());
+        // Synthetic: the comparison can see a granted changeling keyword
+        // before subtype expansion has populated all creature types.
+        let mut impostor_piker = piker.clone();
+        impostor_piker.keywords.push(Keyword::Changeling);
+        // Synthetic: no printed card has a lower-case subtype. Nearest printed
+        // card: Goblin Piker, "Goblin Warrior".
+        let mut lower_case_piker = piker.clone();
+        lower_case_piker.card_types.subtypes = vec!["goblin".to_string()];
+        // Synthetic: CR 205.3d bars a creature type on a plain artifact.
+        // Nearest printed card: Sol Ring under Amoeboid Changeling's "{T}:
+        // Target creature gains all creature types until end of turn." after it
+        // stops being a creature.
+        let mut goblin_ring = ring.clone();
+        goblin_ring.card_types.subtypes = vec!["Goblin".to_string()];
+
+        let objects = [
+            ("Piker", &piker),
+            ("Merfolk", &merfolk),
+            ("Automaton", &automaton),
+            ("Dryad Arbor", &arbor),
+            ("Bitterblossom", &bitterblossom),
+            ("Sol Ring", &ring),
+            ("Automaton in hand", &hand_automaton),
+            ("Piker with every type", &all_types_piker),
+            ("typeless Automaton", &typeless_automaton),
+            ("Forest Piker", &forest_piker),
+            ("Piker with changeling", &impostor_piker),
+            ("lower-case Piker", &lower_case_piker),
+            ("Goblin Sol Ring", &goblin_ring),
+        ];
+        let other_case = vec!["GOBLIN".to_string(), "merfolk".to_string()];
+        for catalog in [&vocabulary, &Vec::new(), &other_case] {
+            let values = |object: &GameObject| {
+                super::object_shared_quality_values(object, &SharedQuality::CreatureType, catalog)
+            };
+            for (left_name, left) in objects {
+                for (right_name, right) in objects {
+                    let shares = super::objects_share_creature_type(left, right, catalog);
+                    assert_eq!(
+                        shares,
+                        super::quality_sets_overlap(&values(left), &values(right)),
+                        "{left_name} / {right_name}, {} known types",
+                        catalog.len()
+                    );
+                    assert!(!shares || !catalog.is_empty());
+                }
+            }
+        }
+
+        // The answers the cards give.
+        for (left, right, expected) in [
+            (&piker, &automaton, true),
+            (&automaton, &hand_automaton, true),
+            (&hand_automaton, &piker, true),
+            (&automaton, &bitterblossom, true),
+            (&merfolk, &hand_automaton, true),
+            (&piker, &piker, true),
+            (&piker, &lower_case_piker, true),
+            (&piker, &merfolk, false),
+            // Both are Forests, which is not a creature type.
+            (&arbor, &forest_piker, false),
+            (&ring, &ring, false),
+            (&typeless_automaton, &typeless_automaton, false),
+            (&typeless_automaton, &automaton, false),
+            (&goblin_ring, &piker, false),
+        ] {
+            assert_eq!(
+                super::objects_share_creature_type(left, right, &vocabulary),
+                expected,
+                "{} {:?} / {} {:?}",
+                left.name,
+                left.zone,
+                right.name,
+                right.zone
+            );
+        }
     }
 
     #[test]

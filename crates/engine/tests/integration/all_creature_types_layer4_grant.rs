@@ -471,6 +471,43 @@ fn losing_all_creature_types_overrides_a_printed_changeling_until_it_ends() {
     assert!(has_subtype(&runner, automaton, "Shapeshifter"));
 }
 
+/// Coat of Arms ("Each creature gets +1/+1 for each other creature on the
+/// battlefield that shares at least one creature type with it.") counts printed
+/// changelings for every creature. Once Amoeboid Changeling's "{T}: Target
+/// creature loses all creature types until end of turn." resolves on Universal
+/// Automaton, the Automaton shares no type, though it keeps changeling.
+#[test]
+fn coat_of_arms_counts_printed_changelings() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Coat of Arms", Zone::Battlefield, db());
+    let automaton = scenario.add_real_card(P0, "Universal Automaton", Zone::Battlefield, db());
+    let amoeboid = scenario.add_real_card(P0, "Amoeboid Changeling", Zone::Battlefield, db());
+    let piker = scenario.add_real_card(P0, "Goblin Piker", Zone::Battlefield, db());
+    let merfolk =
+        scenario.add_real_card(P1, "Merfolk of the Pearl Trident", Zone::Battlefield, db());
+    let mut runner = build(scenario);
+
+    // Each changeling shares a type with the three other creatures; the Goblin
+    // and the Merfolk share one only with the two changelings.
+    assert_eq!(pt(&runner, automaton), (Some(4), Some(4)));
+    assert_eq!(pt(&runner, amoeboid), (Some(4), Some(4)));
+    assert_eq!(pt(&runner, piker), (Some(4), Some(3)));
+    assert_eq!(pt(&runner, merfolk), (Some(3), Some(3)));
+
+    runner
+        .activate(amoeboid, 1)
+        .target_object(automaton)
+        .resolve();
+    runner.advance_until_stack_empty();
+
+    assert!(has_keyword(&runner, automaton, &Keyword::Changeling));
+    assert_eq!(pt(&runner, automaton), (Some(1), Some(1)));
+    assert_eq!(pt(&runner, amoeboid), (Some(3), Some(3)));
+    assert_eq!(pt(&runner, piker), (Some(3), Some(2)));
+    assert_eq!(pt(&runner, merfolk), (Some(2), Some(2)));
+}
+
 /// CR 205.3d: Amoeboid Changeling's "Target creature gains all creature types
 /// until end of turn" on an Ensoul Artifact'd Sol Ring. Once Ensoul Artifact
 /// leaves, the Ring is no longer a creature, so the grant still bound to it
