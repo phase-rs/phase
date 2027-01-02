@@ -2122,8 +2122,9 @@ pub(crate) fn eliminate_players(
             }
         }
 
-        // CR 800.4a: a surviving player may be choosing the face of a card
-        // that left the game with its owner, which leaves nothing to cast.
+        // CR 800.4a: a departure can take away what a surviving player needs to
+        // cast either face they are choosing between (the card, its permission
+        // or their mana), which leaves the prompt no answer.
         if let WaitingFor::CastOffer {
             player,
             kind: CastOfferKind::Adventure { object_id, .. },
@@ -2133,7 +2134,14 @@ pub(crate) fn eliminate_players(
                 .objects
                 .get(&object_id)
                 .is_none_or(|obj| !players::is_alive(state, obj.owner));
-            if card_left_the_game && state.resolving_stack_entry.is_none() {
+            let neither_face_castable = || {
+                [true, false].into_iter().all(|creature| {
+                    !super::casting::can_cast_adventure_face_now(state, player, object_id, creature)
+                })
+            };
+            if state.resolving_stack_entry.is_none()
+                && (card_left_the_game || neither_face_castable())
+            {
                 state.set_waiting_for(WaitingFor::Priority { player });
             }
         }

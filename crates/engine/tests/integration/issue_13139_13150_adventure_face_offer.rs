@@ -639,3 +639,83 @@ fn adventure_cast_from_an_opponents_land_leaves_the_land_to_the_caster() {
         runner.state().objects[&land].casting_permissions
     );
 }
+
+/// CR 800.4a: another player's departure can take the mana the choice needs.
+#[test]
+fn losing_the_only_mana_at_the_face_prompt_ends_the_prompt() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let p2 = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let giant = scenario.add_real_card(P0, "Bonecrusher Giant", Zone::Exile, db);
+    let lands = [
+        scenario.add_real_card(p2, "Mountain", Zone::Battlefield, db),
+        scenario.add_real_card(p2, "Mountain", Zone::Battlefield, db),
+    ];
+    let mut runner = build(scenario, db);
+    for land in lands {
+        let object = runner.state_mut().objects.get_mut(&land).expect("land");
+        object.controller = P0;
+        object.base_controller = Some(P0);
+    }
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&giant)
+        .expect("giant exists")
+        .casting_permissions = vec![impulse_grant(TargetFilter::Any)];
+    assert!(cast_listed(&runner, giant), "reach: the borrowed lands pay");
+    begin_cast(&mut runner, giant);
+    assert!(face_prompt_open(&runner));
+    runner
+        .act(GameAction::Concede { player_id: p2 })
+        .expect("concede");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::PassPriority)
+        .expect("play continues");
+}
+
+/// CR 716.3d: "that player" is whoever controls the spell as it resolves.
+#[test]
+fn a_stolen_adventure_leaves_the_creature_to_the_thief() {
+    let Some((mut scenario, giant, db)) = scenario_with_hand_card("Bonecrusher Giant") else {
+        return;
+    };
+    let commandeer = scenario.add_real_card(P1, "Commandeer", Zone::Hand, db);
+    let mut runner = build(scenario, db);
+    set_mana(&mut runner, &[ManaType::Red, ManaType::Red]);
+    runner
+        .cast(giant)
+        .adventure_face(false)
+        .target_player(P1)
+        .commit();
+    runner.act(GameAction::PassPriority).expect("pass to P1");
+    let pool = &mut runner
+        .state_mut()
+        .players
+        .iter_mut()
+        .find(|p| p.id == P1)
+        .unwrap()
+        .mana_pool;
+    for _ in 0..7 {
+        pool.add(ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]));
+    }
+    runner.cast(commandeer).target_object(giant).resolve();
+    runner.advance_until_stack_empty();
+
+    let card = &runner.state().objects[&giant];
+    assert_eq!(card.zone, Zone::Exile, "reach: Stomp resolved");
+    assert_eq!(
+        card.casting_permissions,
+        vec![CastingPermission::AdventureCreature {
+            granted_to: Some(P1)
+        }]
+    );
+}

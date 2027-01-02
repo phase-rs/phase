@@ -2939,7 +2939,7 @@ pub(super) fn finish_deferred_spell_resolution(
     let start = events.len();
     match deliver_resolved_spell_off_stack(state, entry.id, entry.controller, dest, events) {
         ZoneMoveTerminalResult::Completed(_) => {
-            finish_spell_stack_exit(state, entry.id, entry.controller, casting_variant, events);
+            finish_spell_stack_exit(state, entry.id, live_controller, casting_variant, events);
             let owed = take_final_part(state, entry.id);
             TerminalStackReport::without_chapter(owed.spell)
                 .publish(StackResolutionOutcome::Resolved, events);
@@ -4291,7 +4291,7 @@ fn finish_stack_resolution(
             }
         }
 
-        finish_spell_stack_exit(state, entry.id, entry.controller, casting_variant, events);
+        finish_spell_stack_exit(state, entry.id, live_controller, casting_variant, events);
 
         // CR 608.3c: An Aura spell resolving becomes a permanent put onto the
         // battlefield attached to the player or object it was targeting.
