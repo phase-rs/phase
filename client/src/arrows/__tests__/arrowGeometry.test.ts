@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   boxOf, cardTipPoint, chooseBow, contains, curveOf, drawnPart, fullBow, leanToward, cornersBetween, plateTipPoint, pointAlong, pointOn, reachToward,
@@ -236,6 +236,19 @@ describe("chooseBow", () => {
 
   it("gives an arrow that fans out from a shared source the full bend", () => {
     expect(chooseBow(from, tip, [], [], [], null, true)).toBeCloseTo(fullBow(600));
+  });
+
+  it("keeps the full bend on a tie when arrows share a source", () => {
+    const start = { x: 200, y: 100 };
+    const end = { x: 200, y: 1060 };
+    const label: Label = { x: 230, y: 580, width: 44, height: 16, turn: 0, ids: ["7"] };
+    vi.stubGlobal("innerHeight", 1200);
+    try {
+      expect(chooseBow(start, end, [label], [], [])).toBe(0);
+      expect(chooseBow(start, end, [label], [], [], null, true)).toBeCloseTo(-fullBow(960));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("counts nothing for a box without an area", () => {

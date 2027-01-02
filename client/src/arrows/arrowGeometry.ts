@@ -43,10 +43,10 @@ const STUB_LENGTH = 56;
 /** How far an arrow bends, as a share of its length, and in pixels for a long one. */
 const BOW = 0.15;
 const LONGEST_BOW = 80;
-/** The shares of that bend an arrow may take to keep clear of things, smallest first; below
- *  0 on the other side. The last two go past the full bend. A later choice wins only where it
- *  leaves less in the way than every earlier one. */
-const BOW_CHOICES = [0, 0.3, -0.3, 0.6, -0.6, 0.8, -0.8, 1, -1, 1.2, -1.2];
+/** Candidate shares of the full bend, in shared-source tie order. Negative shares
+ *  bend to the other side. Independent arrows prefer smaller bends on a tie. */
+const FANNED_BOW_CHOICES = [1, -1, 0.8, -0.8, 0.6, -0.6, 1.2, -1.2, 0.3, -0.3, 0];
+const INDEPENDENT_BOW_CHOICES = [...FANNED_BOW_CHOICES].sort((a, b) => Math.abs(a) - Math.abs(b));
 const BOW_SAMPLES = 60;
 const CROSSING_SAMPLES = 10;
 /** What a bow costs, next to crossing one name: leaving the screen and crossing another arrow;
@@ -442,7 +442,7 @@ function shownParts(label: Box, cover: LiveRect | null): Point[][] {
   });
 }
 
-/** How a new arrow bends: the choice in BOW_CHOICES with the least cost for the names, the
+/** How a new arrow bends: the choice with the least cost for the names, the
  *  screen edge and `drawn` arrows it meets, straight unless something is in the way. On a tie
  *  the earlier choice stays, so an arrow that can go straight does. */
 export function chooseBow(
@@ -467,7 +467,7 @@ export function chooseBow(
   }).map((label) => ({ x: label.x, y: label.y, reach: Math.hypot(label.width, label.height) / 2 + 1, parts: shownParts(label, cover) }));
   const side = tip.x >= from.x ? 1 : -1;
   let best = { bow: 0, cost: Infinity };
-  for (const choice of BOW_CHOICES) {
+  for (const choice of fanned ? FANNED_BOW_CHOICES : INDEPENDENT_BOW_CHOICES) {
     const bow = choice * full * side;
     const curve = curveOf(from, tip, bow);
     let leaves = false;
