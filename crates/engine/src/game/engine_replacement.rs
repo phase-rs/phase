@@ -7820,6 +7820,7 @@ pub(crate) fn is_entry_event_of(event: &GameEvent, source_id: ObjectId) -> bool 
         | GameEvent::CardPredicateGuessMade { .. }
         | GameEvent::FaceDilemmaPlaced { .. }
         | GameEvent::CardNamed { .. }
+        | GameEvent::CreatureTypeChosen { .. }
         | GameEvent::Regenerated { .. }
         | GameEvent::CreatureSuspected { .. }
         | GameEvent::CreatureNoLongerSuspected { .. }
@@ -7996,6 +7997,7 @@ fn parked_event_holds(parked: &GameEvent, event: &GameEvent) -> bool {
         | GameEvent::CardPredicateGuessMade { .. }
         | GameEvent::FaceDilemmaPlaced { .. }
         | GameEvent::CardNamed { .. }
+        | GameEvent::CreatureTypeChosen { .. }
         | GameEvent::Regenerated { .. }
         | GameEvent::CreatureSuspected { .. }
         | GameEvent::CreatureNoLongerSuspected { .. }
@@ -8448,6 +8450,7 @@ fn parked_entry_is_of_incarnation(event: &GameEvent, entrant: ObjectIncarnationR
             | GameEvent::CardPredicateGuessMade { .. }
             | GameEvent::FaceDilemmaPlaced { .. }
             | GameEvent::CardNamed { .. }
+            | GameEvent::CreatureTypeChosen { .. }
             | GameEvent::Regenerated { .. }
             | GameEvent::CreatureSuspected { .. }
             | GameEvent::CreatureNoLongerSuspected { .. }
@@ -8947,6 +8950,7 @@ fn parked_entrant_left_the_game(state: &GameState, event: &GameEvent) -> bool {
             | GameEvent::CardPredicateGuessMade { .. }
             | GameEvent::FaceDilemmaPlaced { .. }
             | GameEvent::CardNamed { .. }
+            | GameEvent::CreatureTypeChosen { .. }
             | GameEvent::Regenerated { .. }
             | GameEvent::CreatureSuspected { .. }
             | GameEvent::CreatureNoLongerSuspected { .. }
@@ -9117,6 +9121,7 @@ fn parked_entrant_left_the_game(state: &GameState, event: &GameEvent) -> bool {
         | GameEvent::CardPredicateGuessMade { .. }
         | GameEvent::FaceDilemmaPlaced { .. }
         | GameEvent::CardNamed { .. }
+        | GameEvent::CreatureTypeChosen { .. }
         | GameEvent::Regenerated { .. }
         | GameEvent::CreatureSuspected { .. }
         | GameEvent::CreatureNoLongerSuspected { .. }

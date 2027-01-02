@@ -25,6 +25,7 @@ use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::keywords::Keyword;
+use engine::types::log::{LogSegment, LogVisibility};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -225,7 +226,7 @@ fn etb_creates_three_typed_tokens_and_records_chosen_type() {
         );
     }
 
-    runner
+    let answer = runner
         .act(GameAction::ChooseOption {
             choice: "Goblin".to_string(),
         })
@@ -236,6 +237,12 @@ fn etb_creates_three_typed_tokens_and_records_chosen_type() {
         Some("Goblin"),
         "the enchantment must record the secretly-chosen creature type"
     );
+    assert!(!answer
+        .log_entries
+        .iter()
+        .filter(|entry| entry.presentation.visibility == LogVisibility::Public)
+        .flat_map(|entry| &entry.segments)
+        .any(|segment| matches!(segment, LogSegment::Text(text) if text == "Goblin")));
 }
 
 /// #2 — candidate restriction (design Q1): the pending choice offers exactly the

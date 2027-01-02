@@ -1820,7 +1820,23 @@ pub fn candidate_actions_broad_with_probe(
             ..
         } => {
             let sizes = (if *up_to { 0 } else { *count })..=*count;
-            if let Some(
+            if *up_to && constraint.is_none() {
+                let mut offered = bounded_select_card_candidates(*player, cards, sizes);
+                let largest = cards[..(*count).min(cards.len())].to_vec();
+                if !offered.iter().any(|offer| {
+                    matches!(&offer.action, GameAction::SelectCards { cards } if *cards == largest)
+                }) {
+                    if offered.len() == SELECTION_CANDIDATE_CAP {
+                        offered.pop();
+                    }
+                    offered.push(candidate(
+                        GameAction::SelectCards { cards: largest },
+                        TacticalClass::Selection,
+                        Some(*player),
+                    ));
+                }
+                offered
+            } else if let Some(
                 constraint @ ChooseFromZoneConstraint::SharesQualities {
                     qualities,
                     relation: SharedQualityRelation::DoesNotShare,
@@ -11272,6 +11288,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let cards: Vec<ObjectId> = (1..=30).map(ObjectId).collect();
         state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            prior_quality_choices: Default::default(),
             prior_choices: Default::default(),
             player: PlayerId(0),
             cards,

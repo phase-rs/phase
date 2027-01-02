@@ -5,6 +5,7 @@ import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getPlayerDisplayName } from "../../stores/multiplayerStore.ts";
+import { PriorQualityChoices } from "./PriorQualityChoices.tsx";
 import { PriorZoneChoices } from "./PriorZoneChoices.tsx";
 import { ChoiceModal } from "./ChoiceModal.tsx";
 
@@ -40,7 +41,7 @@ export function ZoneOpponentChooserModalContent({
   dispatch,
 }: ZoneOpponentChooserModalContentProps) {
   const { t } = useTranslation("game");
-  const { candidates, player, purpose } = waitingFor.data;
+  const { candidates, player, purpose, prior_quality_choices, prior_choices } = waitingFor.data;
   const [title, subtitle] =
     purpose === "PerPlayerChoiceOrder"
       ? [
@@ -70,9 +71,12 @@ export function ZoneOpponentChooserModalContent({
     <ChoiceModal
       title={title}
       subtitle={subtitle}
-      footer={waitingFor.data.prior_choices?.length
-        ? <PriorZoneChoices choices={waitingFor.data.prior_choices} />
-        : undefined}
+      footer={(!!prior_quality_choices?.length || !!prior_choices?.length) && (
+        <>
+          <PriorQualityChoices choices={prior_quality_choices} />
+          <PriorZoneChoices choices={prior_choices} />
+        </>
+      )}
       options={candidates.map((candidate) => ({
         id: String(candidate),
         label: getPlayerDisplayName(candidate, player, purpose === "PerPlayerChoiceOrder" ? "seat" : "opponent"),

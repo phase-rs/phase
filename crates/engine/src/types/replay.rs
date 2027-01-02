@@ -141,7 +141,13 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// and Mages' Contest also require targets (CR 601.2c). Earlier recordings
 /// skipped bidding and cast these spells without targets. `ReplayPlayer`
 /// rejects them at the first changed cast, offer, priority stop, or bid.
-pub const REPLAY_FORMAT_VERSION: u32 = LIFE_AUCTION_FORMAT_VERSION;
+/// Version 25 keeps each player's graveyard-return type choice local to the
+/// resolution instead of also binding it to the source. Earlier recordings are
+/// rejected at that choice because the source could later use the old binding.
+pub const REPLAY_FORMAT_VERSION: u32 = GRAVEYARD_RETURN_TYPE_FORMAT_VERSION;
+
+/// First format version with resolution-local graveyard-return type choices.
+pub const GRAVEYARD_RETURN_TYPE_FORMAT_VERSION: u32 = 25;
 
 /// First format version with life auctions and their targets.
 pub const LIFE_AUCTION_FORMAT_VERSION: u32 = 24;

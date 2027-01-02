@@ -1714,6 +1714,7 @@ fn oracle_text_homing_lightning_orders_dralnu_replacements_apnap() {
                 id,
                 public_name: Some(name.to_owned()),
             }),
+            additional_cards: Vec::new(),
         })
         .collect();
     let p1_view = filter_state_for_viewer(runner.state(), P1);

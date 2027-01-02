@@ -4818,6 +4818,7 @@ pub(crate) fn extract_target_object_from_event(
         | GameEvent::PhysicalContestResolved { .. }
         | GameEvent::VoteCast { .. }
         | GameEvent::CardNamed { .. }
+        | GameEvent::CreatureTypeChosen { .. }
         | GameEvent::VoteResolved { .. }
         | GameEvent::PowerToughnessChanged { .. }
         | GameEvent::CascadeMissed { .. }

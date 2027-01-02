@@ -14344,6 +14344,7 @@ fn as_enters_roller(roll: &GameEvent) -> Option<ObjectId> {
         | GameEvent::CardPredicateGuessMade { .. }
         | GameEvent::FaceDilemmaPlaced { .. }
         | GameEvent::CardNamed { .. }
+        | GameEvent::CreatureTypeChosen { .. }
         | GameEvent::Regenerated { .. }
         | GameEvent::CreatureSuspected { .. }
         | GameEvent::CreatureNoLongerSuspected { .. }

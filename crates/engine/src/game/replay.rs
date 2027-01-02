@@ -44,7 +44,8 @@ use crate::types::replay::{
     CARD_IDENTITY_FORMAT_VERSION, CHOSEN_NUMBER_COUNT_FORMAT_VERSION,
     COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, COPIED_CARD_DATA_FORMAT_VERSION,
     EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, EXILE_CARD_COPY_FORMAT_VERSION,
-    EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION, LIFE_AUCTION_FORMAT_VERSION,
+    EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION,
+    GRAVEYARD_RETURN_TYPE_FORMAT_VERSION, LIFE_AUCTION_FORMAT_VERSION,
     OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
     RESOLUTION_LOSS_TIMING_FORMAT_VERSION, SIMULTANEOUS_FLIP_FORMAT_VERSION,
     SOLVED_TRIGGER_FORMAT_VERSION, STACK_EXIT_EXILE_FORMAT_VERSION,
@@ -442,6 +443,7 @@ impl ReplayPlayer {
         {
             admit_recorded_pass(self.log.format_version, &state, recorded)?;
             reject_pre_equip_numbering_activation(self.log.format_version, &state, recorded)?;
+            reject_pre_graveyard_return_type_choice(self.log.format_version, &state, recorded)?;
             let game_before = game_on_board(&state);
             let first_strike_done_before = state
                 .combat
@@ -1262,6 +1264,35 @@ fn reject_pre_life_auction_recording(
             message: format!(
                 "recording predates replay format version {LIFE_AUCTION_FORMAT_VERSION}: \
                  a life auction was skipped when this spell resolved (CR 608.2d)"
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn reject_pre_graveyard_return_type_choice(
+    format_version: Option<u32>,
+    state: &GameState,
+    recorded: &RecordedAction,
+) -> Result<(), ReplayError> {
+    if format_version.is_some_and(|version| version < GRAVEYARD_RETURN_TYPE_FORMAT_VERSION)
+        && matches!(recorded.action, GameAction::ChooseOption { .. })
+        && matches!(
+            state.waiting_for,
+            WaitingFor::NamedChoice {
+                choice_type: ChoiceType::CreatureType { .. },
+                persist_player: Some(_),
+                substituted_quality: None,
+                ..
+            }
+        )
+        && super::effects::choose::graveyard_return_type_picker_depth(state).is_some()
+    {
+        return Err(ReplayError::Desync {
+            index: recorded.seq,
+            message: format!(
+                "recording predates replay format version {GRAVEYARD_RETURN_TYPE_FORMAT_VERSION}: \
+                 a graveyard-return type choice was also bound to its source"
             ),
         });
     }
@@ -2379,7 +2410,8 @@ mod tests {
     };
     use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
     use crate::types::mana::{
-        ManaSourceOutput, ManaSourcePenalty, ManaSourceSelection, ManaType, TapsForManaSelection,
+        ManaSourceOutput, ManaSourcePenalty, ManaSourceSelection, ManaType, ManaUnit,
+        TapsForManaSelection,
     };
     use crate::types::match_config::{DeckCardCount, MatchConfig, MatchType};
     use crate::types::phase::Phase;
@@ -4983,6 +5015,74 @@ mod tests {
                 if message.contains(&format!("version {version}"))),
             "{error:?}"
         );
+    }
+
+    #[test]
+    fn legacy_graveyard_return_type_answer_is_refused_but_other_type_choices_replay() {
+        for name in ["Grave Sifter", "Adaptive Automaton"] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let card = scenario.add_real_card(PlayerId(0), name, Zone::Hand, shared_card_db());
+            scenario.with_mana_pool(
+                PlayerId(0),
+                (0..6)
+                    .map(|_| ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]))
+                    .collect(),
+            );
+            let mut runner = scenario.build();
+            runner.state_mut().all_creature_types = vec!["Elf".into()];
+            runner.cast(card).commit();
+            for _ in 0..4 {
+                if runner.state().objects[&card].zone != Zone::Stack
+                    || matches!(runner.state().waiting_for, WaitingFor::NamedChoice { .. })
+                {
+                    break;
+                }
+                runner.pass_holding_team().unwrap();
+            }
+            if name == "Grave Sifter" {
+                runner.resolve_top();
+            }
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::NamedChoice {
+                        choice_type: ChoiceType::CreatureType { .. },
+                        ..
+                    }
+                ),
+                "{name}: {:?}",
+                runner.state().waiting_for
+            );
+            let initial = runner.state().clone();
+            let action = GameAction::ChooseOption {
+                choice: "Elf".into(),
+            };
+            runner
+                .act(action.clone())
+                .expect("the type choice is legal");
+            let mut log = ReplayLog::new(two_player_header(5));
+            log.push_action(PlayerId(0), action.clone());
+            if name == "Grave Sifter" {
+                runner
+                    .act(action.clone())
+                    .expect("the second type choice is legal");
+                log.push_action(PlayerId(1), action);
+            }
+            let mut current = player_from(&initial, log.clone());
+            assert_eq!(
+                current.seek(log.actions.len() as u32).unwrap(),
+                runner.state()
+            );
+
+            log.format_version = Some(GRAVEYARD_RETURN_TYPE_FORMAT_VERSION - 1);
+            let mut legacy = player_from(&initial, log);
+            if name == "Grave Sifter" {
+                assert_refused_at_version(&mut legacy, GRAVEYARD_RETURN_TYPE_FORMAT_VERSION);
+            } else {
+                assert_eq!(legacy.seek(1).unwrap(), runner.state());
+            }
+        }
     }
 
     /// P0 proposes to resolve the stack of `runner`, and the recording holds P1's consent with

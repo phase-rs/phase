@@ -28461,6 +28461,7 @@ impl GameState {
                 | GameEvent::CardPredicateGuessMade { .. }
                 | GameEvent::FaceDilemmaPlaced { .. }
                 | GameEvent::CardNamed { .. }
+                | GameEvent::CreatureTypeChosen { .. }
                 | GameEvent::Regenerated { .. }
                 | GameEvent::CreatureSuspected { .. }
                 | GameEvent::CreatureNoLongerSuspected { .. }
@@ -32807,6 +32808,9 @@ pub enum WaitingFor {
     /// Chosen/unchosen cards flow into sub-abilities via pending_continuation,
     /// unlike DigChoice which moves to fixed zones.
     ChooseFromZoneChoice {
+        /// Public seat/type answers from the preceding round, in choice order.
+        #[serde(default, skip_serializing_if = "LazyBoxedVec::is_empty")]
+        prior_quality_choices: LazyBoxedVec<(PlayerId, String)>,
         #[serde(default, skip_serializing_if = "PublicZoneChoices::is_empty")]
         prior_choices: PublicZoneChoices,
         player: PlayerId,
@@ -34237,6 +34241,9 @@ pub enum WaitingFor {
     /// picked opponent. `purpose` names the pending choice the picked player is
     /// for, and so the authority that answers it.
     ChooseFromZoneOpponentChooser {
+        /// Public seat/type answers from the preceding round, in choice order.
+        #[serde(default, skip_serializing_if = "LazyBoxedVec::is_empty")]
+        prior_quality_choices: LazyBoxedVec<(PlayerId, String)>,
         #[serde(default, skip_serializing_if = "PublicZoneChoices::is_empty")]
         prior_choices: PublicZoneChoices,
         player: PlayerId,
@@ -58100,6 +58107,7 @@ impl GameState {
                 | GameEvent::PhysicalContestResolved { .. }
                 | GameEvent::VoteCast { .. }
                 | GameEvent::CardNamed { .. }
+                | GameEvent::CreatureTypeChosen { .. }
                 | GameEvent::VoteResolved { .. }
                 | GameEvent::PowerToughnessChanged { .. }
                 | GameEvent::CascadeMissed { .. }
@@ -58445,6 +58453,7 @@ impl GameState {
                 | GameEvent::CardPredicateGuessMade { .. }
                 | GameEvent::FaceDilemmaPlaced { .. }
                 | GameEvent::CardNamed { .. }
+                | GameEvent::CreatureTypeChosen { .. }
                 | GameEvent::Regenerated { .. }
                 | GameEvent::CreatureSuspected { .. }
                 | GameEvent::CreatureNoLongerSuspected { .. }
@@ -58636,6 +58645,7 @@ impl GameState {
                 | GameEvent::CardPredicateGuessMade { .. }
                 | GameEvent::FaceDilemmaPlaced { .. }
                 | GameEvent::CardNamed { .. }
+                | GameEvent::CreatureTypeChosen { .. }
                 | GameEvent::Regenerated { .. }
                 | GameEvent::CreatureSuspected { .. }
                 | GameEvent::CreatureNoLongerSuspected { .. }
@@ -86460,6 +86470,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             cards: vec![ObjectId(1)],
         }));
         variants.push(Box::new(WaitingFor::ChooseFromZoneChoice {
+            prior_quality_choices: Default::default(),
             prior_choices: Default::default(),
             player: PlayerId(0),
             cards: vec![ObjectId(1)],

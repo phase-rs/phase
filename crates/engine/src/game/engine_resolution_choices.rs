@@ -1552,6 +1552,7 @@ fn build_outside_game_subset_opponent_chooser(
     subset: crate::types::game_state::PendingOutsideGameSubset,
 ) -> WaitingFor {
     WaitingFor::ChooseFromZoneOpponentChooser {
+        prior_quality_choices: Default::default(),
         prior_choices: Default::default(),
         player: owner,
         candidates,
@@ -1607,6 +1608,7 @@ pub(crate) fn settle_outside_game_subset_after_departure(
             suspended_auction: _,
             prior_choices,
             ability,
+            ..
         } => {
             let owner = outside_game_subset
                 .as_ref()
@@ -1657,6 +1659,7 @@ pub(crate) fn settle_outside_game_subset_after_departure(
                 _ => {
                     if surviving.len() != orig_len {
                         state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
+                            prior_quality_choices: Default::default(),
                             prior_choices,
                             player,
                             candidates: surviving,
@@ -4590,6 +4593,7 @@ impl VoteRoundState {
             return None;
         };
         Some(WaitingFor::ChooseFromZoneOpponentChooser {
+            prior_quality_choices: Default::default(),
             prior_choices: Default::default(),
             player: election.elector,
             candidates: election.candidates,
@@ -12273,6 +12277,26 @@ pub(super) fn handle_resolution_choice(
                     events,
                 )?;
                 return Ok(ResolutionChoiceOutcome::WaitingFor(waiting_for));
+            }
+
+            if let Some(seat) =
+                persist_player.filter(|_| matches!(choice_type, ChoiceType::CreatureType { .. }))
+            {
+                // CR 101.4b: These per-player choices are public as they are made.
+                events.push(GameEvent::CreatureTypeChosen {
+                    player_id: player,
+                    creature_type: choice.clone(),
+                });
+                if effects::choose::record_graveyard_return_type(state, seat, &choice) {
+                    effects::choose::record_player_quality_choice(
+                        state,
+                        seat,
+                        &choice_type,
+                        &choice,
+                    );
+                    let waiting_for = finish_with_continuation(state, player, events);
+                    return Ok(ResolutionChoiceOutcome::WaitingFor(waiting_for));
+                }
             }
 
             // CR 607.2d + CR 613.1: Persist the chosen attribute on the source

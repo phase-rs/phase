@@ -6585,6 +6585,7 @@ fn try_begin_deferred_else_branch_target_selection(
                 state,
             ));
             state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
+                prior_quality_choices: Default::default(),
                 prior_choices: Default::default(),
                 player: else_resolved.controller,
                 cards: candidates,
@@ -7817,6 +7818,7 @@ fn bind_parent_chain_context(
     let child_table_quality_choice_seat = child.context.table_quality_choice_seat;
     let child_table_quality_choice_team =
         std::mem::take(&mut child.context.table_quality_choice_team);
+    let graveyard_return_types = std::mem::take(&mut child.context.graveyard_return_types);
     let copy_result = child.context.forwarded_result_context.take();
     child.context = parent.context.clone();
     if child.effect.specified_copy_target() == Some(CopyTargetReferent::LastCreated) {
@@ -7824,6 +7826,7 @@ fn bind_parent_chain_context(
     }
     child.context.table_quality_choice_team = child_table_quality_choice_team;
     child.context.table_quality_choice_seat = child_table_quality_choice_seat;
+    child.context.graveyard_return_types = graveyard_return_types;
     child.context.revealed_cards_by_player = child_revealed_cards_by_player;
     // Unscoped handoffs can lead into an already-bound player iteration.
     child.context.resolving_controller =
@@ -16720,12 +16723,8 @@ fn is_player_scope_local_continuation(
                 },
                 Effect::Shuffle { .. }
             )
-            // CR 608.2c + CR 101.4: "each player chooses [value] and returns
-            // [cards] from their graveyard to their hand" (Grave Sifter) — the
-            // persisting `Choose` and the graveyard `ChangeZone` are one
-            // per-player instruction. Detaching the return as an unscoped tail
-            // would run every player's return only after ALL players chose,
-            // skipping each player's return after their own choice (#5279).
+            // CR 608.2c: a persisting choice feeds its own zone-change leg
+            // unless the chain explicitly collects a table of seat-local answers.
             | (
                 Effect::Choose { persist: true, .. },
                 Effect::ChangeZone {
@@ -17425,8 +17424,7 @@ fn detach_after_player_scope_local_chain(
     {
         // CR 608.2c: co-scoped continuations kept inside the scoped template
         // inherit the outer iteration — redundant `player_scope` on the child
-        // would re-enter the fan-out driver mid-instruction (Grave Sifter:
-        // Choose → graveyard ChangeZone must run once per outer iteration).
+        // would re-enter the fan-out driver mid-instruction.
         if next_is_local_continuation {
             next.player_scope = None;
         }
@@ -17495,7 +17493,7 @@ fn shuffle_then_place_completion(ability: &ResolvedAbility) -> Option<LibraryPos
     };
     (source_zones.as_slice() == [Zone::Library]
         && *filter == TargetFilter::Typed(TypedFilter::card())
-        && has_no_resolution_riders_beyond_chain(ability)
+        && has_no_resolution_riders_beyond_chain(ability, TargetChoiceTiming::Stack)
         && matches!(
             shuffle.effect,
             Effect::Shuffle {
@@ -17503,7 +17501,7 @@ fn shuffle_then_place_completion(ability: &ResolvedAbility) -> Option<LibraryPos
             }
         )
         && shuffle.sub_link == SubAbilityLink::ContinuationStep
-        && has_no_resolution_riders_beyond_chain(shuffle)
+        && has_no_resolution_riders_beyond_chain(shuffle, TargetChoiceTiming::Stack)
         && plain_continuation(shuffle)
         && matches!(
             placement.effect,
@@ -19824,6 +19822,7 @@ fn park_resolution_object_choice(
     };
     state.park_ability_continuation(PendingContinuation::new(Box::new(continuation), state));
     state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
+        prior_quality_choices: Default::default(),
         prior_choices: Default::default(),
         player,
         cards,
@@ -23895,6 +23894,7 @@ fn drive_empty_reciprocal_producer(
         _ => {
             prepend_to_pending_continuation(state, consumer.clone());
             state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
+                prior_quality_choices: Default::default(),
                 prior_choices: Default::default(),
                 player: ability.controller,
                 candidates: opponents,
@@ -28193,6 +28193,7 @@ fn collect_settled_discards(
             | GameEvent::CardPredicateGuessMade { .. }
             | GameEvent::FaceDilemmaPlaced { .. }
             | GameEvent::CardNamed { .. }
+            | GameEvent::CreatureTypeChosen { .. }
             | GameEvent::Regenerated { .. }
             | GameEvent::CreatureSuspected { .. }
             | GameEvent::CreatureNoLongerSuspected { .. }
@@ -29709,6 +29710,7 @@ pub(crate) fn public_zone_choices_for_selection(
         choices.push(crate::types::resolution::PublicZoneChoice {
             player,
             chosen: None,
+            additional_cards: Vec::new(),
         });
     } else {
         for &id in cards {
@@ -29724,6 +29726,7 @@ pub(crate) fn public_zone_choices_for_selection(
             choices.push(crate::types::resolution::PublicZoneChoice {
                 player,
                 chosen: Some(crate::types::resolution::PublicZoneObject { id, public_name }),
+                additional_cards: Vec::new(),
             });
         }
     }
@@ -35059,7 +35062,9 @@ fn resolve_chain_body(
         let shuffle_then_place = shuffle_then_place_completion(ability);
         let scoped_search_delivery_is_safe =
             scoped_library_search::has_only_detachable_shuffle_tail(ability);
-        let (mut scoped_template, mut after_scope) = split_player_scope_chain(ability, scope);
+        let (mut scoped_template, mut after_scope) =
+            choose::split_player_scope_type_return(ability)
+                .unwrap_or_else(|| split_player_scope_chain(ability, scope));
         // CR 608.2c + CR 118.12: the detached remainder is the instruction
         // printed after this clause, so it receives this clause's chain hand-off
         // before any route takes it (the linearized route already got it from
@@ -35798,6 +35803,7 @@ fn resolve_chain_body(
                                     state,
                                 ));
                                 state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
+                                    prior_quality_choices: Default::default(),
                                     prior_choices: Default::default(),
                                     player: chosen,
                                     cards: candidates,
@@ -36883,6 +36889,7 @@ fn resolve_chain_body(
                         state,
                     ));
                     state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
+                        prior_quality_choices: Default::default(),
                         prior_choices: Default::default(),
                         player: chooser,
                         cards: candidates,
@@ -74831,9 +74838,8 @@ mod tests {
             "the detached Draw keeps its own player_scope so it fans out post-all-reveals"
         );
 
-        // Choose(CreatureType) → ChangeZone(graveyard return), all scope=All
-        // (Grave Sifter, issue #5279). The return must stay inside each outer
-        // iteration and must not re-enter the fan-out driver mid-instruction.
+        // A scoped type choice with a return that lacks own-graveyard
+        // membership stays in the seat's iteration.
         let mut choose_return = ResolvedAbility::new(
             Effect::Choose {
                 chooser: crate::types::ability::ControllerRef::You,

@@ -6,6 +6,7 @@ import { motion } from "framer-motion";
 import { CardTextboxPreview } from "./CardTextboxPreview.tsx";
 import { ChoiceOverlay, ConfirmButton } from "./ChoiceOverlay.tsx";
 import { NumberEntry } from "./NumberEntry.tsx";
+import { PriorQualityChoices } from "./PriorQualityChoices.tsx";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useSeatColor } from "../../hooks/useSeatColor.ts";
@@ -343,12 +344,8 @@ function ButtonGrid({ data, typeKey }: { data: OptionChoice["data"]; typeKey: st
       maxWidthClassName="max-w-3xl"
       footer={<ConfirmButton onClick={handleConfirm} disabled={selected === null} />}
     >
-      {"prior_quality_choices" in data && !!data.prior_quality_choices?.length && (
-        <ul className="mx-auto mb-4 w-full max-w-sm px-6 text-sm">
-          {data.prior_quality_choices.map(([seat, answer]) => (
-            <li key={seat}>{getPlayerDisplayName(seat, undefined, "seat")} · {answer}</li>
-          ))}
-        </ul>
+      {"prior_quality_choices" in data && (
+        <PriorQualityChoices choices={data.prior_quality_choices} />
       )}
       {subject && (
         <div className="mx-auto mb-4 w-full max-w-sm px-6" data-testid="named-choice-subject">

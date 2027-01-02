@@ -185,6 +185,7 @@ pub(crate) fn reconcile_auction(
                 player: election.elector,
                 candidates: election.candidates,
                 ability,
+                prior_quality_choices: Default::default(),
                 prior_choices: Default::default(),
                 purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
                 outside_game_subset: None,

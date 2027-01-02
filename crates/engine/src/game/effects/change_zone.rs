@@ -4338,6 +4338,7 @@ fn open_arranger_election(
     let election = crate::game::players::substitute_chooser_election(state, entry);
     pending.arranger_election = Some(batch);
     state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
+        prior_quality_choices: Default::default(),
         prior_choices: Default::default(),
         player: election.elector,
         candidates: election.candidates,

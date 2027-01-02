@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Public graveyard choices can announce multiple selected cards in each answer, and card selection and team-order prompts carry the public creature type choices."
+}
