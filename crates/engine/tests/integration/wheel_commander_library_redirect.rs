@@ -10,16 +10,19 @@
 //! in; a declined one was).
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::EffectKind;
 use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{ReplacementChoiceKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::ManaColor;
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
@@ -239,6 +242,101 @@ fn assert_not_in_command(runner: &GameRunner, commander: ObjectId) {
         matches!(zone, Zone::Library | Zone::Hand),
         "a declined commander is shuffled in (and may be redrawn), got {zone:?}"
     );
+}
+
+fn timetwister_at_commander_prompt(
+    players: u8,
+) -> (GameRunner, ObjectId, ObjectId, Vec<GameEvent>) {
+    let mut scenario = commander_game(players);
+    let db = shared_card_db().expect("integration card fixture");
+    let spell = scenario.add_real_card(P0, "Timetwister", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 3],
+    );
+    for player in (0..players).map(PlayerId) {
+        seat(&mut scenario, player, &["H1", "H2", "H3"]);
+    }
+    let commander = scenario.add_real_card(P1, "Isamaru, Hound of Konda", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&commander)
+        .unwrap()
+        .is_commander = true;
+    let outcome = runner.cast(spell).resolve();
+    let WaitingFor::ReplacementChoice {
+        player: P1,
+        kind: ReplacementChoiceKind::OptionalBranch,
+        candidates,
+        ..
+    } = outcome.final_waiting_for()
+    else {
+        panic!(
+            "expected P1's commander prompt, got {:?}",
+            outcome.final_waiting_for()
+        );
+    };
+    assert_eq!(candidates.first().unwrap().source_id, commander);
+    (runner, spell, commander, outcome.events().to_vec())
+}
+
+#[test]
+fn timetwister_last_seat_commander_prompt_precedes_every_draw() {
+    let mut draws_before_prompt = Vec::new();
+    for answer in [ACCEPT, DECLINE] {
+        let (mut runner, spell, commander, events) = timetwister_at_commander_prompt(2);
+        draws_before_prompt.push(
+            events
+                .iter()
+                .filter(|event| matches!(event, GameEvent::CardDrawn { .. }))
+                .count(),
+        );
+        let resolution = finish(&mut runner, events, &[answer]);
+        assert_eq!(resolution.prompted, [P1]);
+        if answer == ACCEPT {
+            assert_eq!(runner.state().objects[&commander].zone, Zone::Command);
+        } else {
+            assert_not_in_command(&runner, commander);
+        }
+        assert_eq!(drawn(&runner), [7, 7]);
+        let spell_exit = zone_change_index(&resolution.events, spell, Zone::Graveyard);
+        assert!(draw_indices(&resolution.events, P1)[6] < spell_exit);
+    }
+    // CR 903.9b + CR 608.2e: both answers settle the shuffle round first.
+    assert_eq!(draws_before_prompt, [0, 0]);
+}
+
+#[test]
+fn timetwister_continues_when_a_player_concedes_at_the_commander_prompt() {
+    let (mut runner, spell, _, before) = timetwister_at_commander_prompt(3);
+    let events = runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 can concede at their commander prompt")
+        .events;
+    let resolution = finish(&mut runner, events, &[]);
+    assert!(resolution.prompted.is_empty());
+    assert!(runner.state().eliminated_players.contains(&P1));
+    assert!(!shuffled_players(&before).contains(&P2));
+    let concession = resolution
+        .events
+        .iter()
+        .position(|event| matches!(event, GameEvent::PlayerLost { player_id: P1, .. }))
+        .expect("P1's loss is published");
+    assert!(concession < shuffle_index(&resolution.events, P2));
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    let after_draws = [P0, P1, P2].map(|player| draw_indices(&resolution.events, player).len());
+    // CR 104.3a + CR 608.2e: the draw round begins after the concession and
+    // after the remaining player shuffles.
+    assert_eq!(
+        (
+            [P0, P1, P2].map(|player| draw_indices(&before, player).len()),
+            after_draws
+        ),
+        ([0, 0, 0], [7, 0, 7])
+    );
+    assert!(shuffle_index(&resolution.events, P2) < draw_indices(&resolution.events, P0)[0]);
 }
 
 /// CR 903.9b + CR 608.2c: seat 0's move pauses on the commander choice; the
@@ -565,8 +663,8 @@ fn whirlpool_warrior_etb_without_a_commander_draws_the_shuffled_count() {
     assert_eq!(hand_and_library(&runner, P0).0, 3);
 }
 
-/// CR 903.9b + CR 614.6 (The Great Aurora ruling): the paused seat's in-leg
-/// draw counts only that seat's own arrivals.
+/// CR 903.9b + CR 614.6 + CR 608.2e: every draw comes in the round after the
+/// pause, and each player's draw counts only that player's own arrivals.
 #[test]
 fn great_aurora_seat_zero_accept_draws_each_players_own_count() {
     let mut scenario = commander_game(2);
@@ -590,7 +688,13 @@ fn great_aurora_seat_zero_accept_draws_each_players_own_count() {
         "each player is offered the land drop, in turn order"
     );
     assert_eq!(runner.state().objects[&spell].zone, Zone::Exile);
-    assert_draws_follow_own_shuffle(&resolution.events, &[P0, P1]);
+    assert_eq!(shuffled_players(&resolution.events), [P0, P1]);
+    let first_draw = resolution
+        .events
+        .iter()
+        .position(|event| matches!(event, GameEvent::CardDrawn { .. }))
+        .expect("players drew cards");
+    assert!(shuffle_index(&resolution.events, P1) < first_draw);
 }
 
 /// CR 903.9b + CR 614.6: the paused last seat reads its own arrivals, not the

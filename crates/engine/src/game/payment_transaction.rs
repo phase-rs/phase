@@ -1175,6 +1175,7 @@ fn hydrate_runtime_authorities(shadow: &mut GameState, live: &GameState) {
     shadow.card_identity_rules = live.card_identity_rules;
     shadow.copied_card_data = live.copied_card_data;
     shadow.stored_face_cleanup_rules = live.stored_face_cleanup_rules;
+    shadow.player_action_order = live.player_action_order;
     shadow.solved_trigger_rules = live.solved_trigger_rules;
     shadow.card_face_registry = live.card_face_registry.clone();
     shadow.meld_pair_registry = live.meld_pair_registry.clone();
@@ -1579,11 +1580,13 @@ mod tests {
         let mut live = GameState::new_two_player(7);
         let mut shadow = live.clone();
         live.stored_face_cleanup_rules = StoredFaceCleanupRules::StaysInStoredFace;
+        live.player_action_order = crate::types::game_state::PlayerActionOrder::EachSeat;
         hydrate_runtime_authorities(&mut shadow, &live);
         assert_eq!(
             shadow.stored_face_cleanup_rules,
             StoredFaceCleanupRules::StaysInStoredFace
         );
+        assert_eq!(shadow.player_action_order, live.player_action_order);
     }
 
     /// CR 702.169c: a payment shadow of a replayed game also reads a Case's "Solved" triggered

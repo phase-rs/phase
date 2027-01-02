@@ -718,6 +718,7 @@ mod planet_station_thresholds;
 mod play_card_during_resolution;
 mod play_or_cast_origin_trigger;
 mod play_with_fire_damage_scry;
+mod player_action_order;
 mod player_action_recording_after_choice;
 mod player_cant_follow_up;
 mod player_hexproof_shroud_grants;

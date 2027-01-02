@@ -919,6 +919,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         card_identity_rules,
         copied_card_data,
         stored_face_cleanup_rules,
+        player_action_order,
         solved_trigger_rules,
         booster_shelf,
         booster_pack_pool,
@@ -1133,7 +1134,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         named_color_this_resolution, named_label_this_resolution, named_card_name_this_resolution,
         placed_sticker_this_resolution, noted_numbers_this_resolution, last_chosen_damage_source,
         all_creature_types, all_card_names, card_identity_rules, copied_card_data, stored_face_cleanup_rules,
-        solved_trigger_rules, booster_shelf,
+        player_action_order, solved_trigger_rules, booster_shelf,
         booster_pack_pool, log_player_names,
         last_created_token_ids, last_revealed_ids, revealed_publications,
         private_library_piles, unindexed_library_pile_reveals,
@@ -15828,8 +15829,14 @@ mod tests {
     fn a_difference_in_any_compared_field_is_reported() {
         let (base, bear) = board();
         type Plant = fn(&mut GameState, ObjectId);
-        let plants: [(Plant, &str); 7] = [
+        let plants: [(Plant, &str); 8] = [
             (|s, _| s.turn_number += 1, "turn_number"),
+            (
+                |s, _| {
+                    s.player_action_order = crate::types::game_state::PlayerActionOrder::EachSeat
+                },
+                "player_action_order",
+            ),
             (|s, _| s.planar_deck.push_back(ObjectId(999)), "planar_deck"),
             (
                 |s, bear| {

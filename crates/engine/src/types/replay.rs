@@ -141,7 +141,13 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// and Mages' Contest also require targets (CR 601.2c). Earlier recordings
 /// skipped bidding and cast these spells without targets. `ReplayPlayer`
 /// rejects them at the first changed cast, offer, priority stop, or bid.
-pub const REPLAY_FORMAT_VERSION: u32 = LIFE_AUCTION_FORMAT_VERSION;
+/// Version 25 resolves separately scoped recipient actions such as wheel draws
+/// in their own rounds (CR 608.2e). Earlier recordings keep those continuations
+/// within each seat's iteration.
+pub const REPLAY_FORMAT_VERSION: u32 = PLAYER_ACTION_ORDER_FORMAT_VERSION;
+
+/// First format version with separately scoped actions resolved in rounds.
+pub const PLAYER_ACTION_ORDER_FORMAT_VERSION: u32 = 25;
 
 /// First format version with life auctions and their targets.
 pub const LIFE_AUCTION_FORMAT_VERSION: u32 = 24;

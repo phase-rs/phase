@@ -1,13 +1,9 @@
-//! All-player private-zone wheels keep every move, shuffle, and draw local to
-//! the player whose iteration is resolving.
+//! All players move and shuffle their own cards before the draw round.
 
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::parser::oracle_effect::parse_effect_chain;
-use engine::types::ability::{
-    AbilityKind, Effect, LibraryShuffleMode, PlayerFilter, QuantityExpr, TargetFilter,
-};
 use engine::types::events::{GameEvent, PlayerActionKind};
+use engine::types::game_state::CastingVariant;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -17,58 +13,32 @@ use engine::types::zones::Zone;
 use crate::support::shared_card_db;
 
 const P2: PlayerId = PlayerId(2);
-const ECHO_OF_EONS_ORACLE: &str =
-    "Each player shuffles their hand and graveyard into their library, then draws seven cards.";
 
-/// CR 608.2c + CR 701.24a: Echo of Eons resolves one complete private-zone
-/// wheel for each player. Both origin moves, the terminal shuffle, and the draw
-/// use the current iteration's player rather than the spell controller.
+/// CR 608.2e: Echo of Eons finishes every player's shuffle before the draw round.
 #[test]
 fn echo_of_eons_scopes_every_origin_shuffle_and_draw_to_each_player() {
-    let parsed = parse_effect_chain(ECHO_OF_EONS_ORACLE, AbilityKind::Spell);
-    assert_eq!(parsed.player_scope, Some(PlayerFilter::All));
-    assert!(matches!(
-        parsed.effect.as_ref(),
-        Effect::ChangeZoneAll {
-            origin: Some(Zone::Hand),
-            destination: Zone::Library,
-            target: TargetFilter::ScopedPlayer,
-            library_shuffle: LibraryShuffleMode::TerminalShuffle,
-            ..
-        }
-    ));
-    let graveyard = parsed.sub_ability.as_deref().expect("graveyard move");
-    assert!(matches!(
-        graveyard.effect.as_ref(),
-        Effect::ChangeZoneAll {
-            origin: Some(Zone::Graveyard),
-            destination: Zone::Library,
-            target: TargetFilter::ScopedPlayer,
-            library_shuffle: LibraryShuffleMode::TerminalShuffle,
-            ..
-        }
-    ));
-    let shuffle = graveyard.sub_ability.as_deref().expect("terminal shuffle");
-    assert!(matches!(
-        shuffle.effect.as_ref(),
-        Effect::Shuffle {
-            target: TargetFilter::ScopedPlayer,
-        }
-    ));
-    let draw = shuffle.sub_ability.as_deref().expect("seven-card draw");
-    assert!(matches!(
-        draw.effect.as_ref(),
-        Effect::Draw {
-            count: QuantityExpr::Fixed { value: 7 },
-            target: TargetFilter::ScopedPlayer,
-        }
-    ));
+    assert_echo_of_eons_wheel(Zone::Hand, 6, Zone::Graveyard);
+}
 
+/// CR 702.34a: flashback pays its own cost and exiles the spell as it leaves the stack.
+#[test]
+fn echo_of_eons_flashback_shuffles_before_drawing_and_exiles_the_spell() {
+    assert_echo_of_eons_wheel(Zone::Graveyard, 3, Zone::Exile);
+}
+
+fn assert_echo_of_eons_wheel(cast_from: Zone, mana: usize, spell_exit: Zone) {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
-    let echo = scenario
-        .add_spell_to_hand_from_oracle(P0, "Echo of Eons", false, ECHO_OF_EONS_ORACLE)
-        .id();
+    let echo = scenario.add_real_card(
+        P0,
+        "Echo of Eons",
+        cast_from,
+        shared_card_db().expect("integration card fixture"),
+    );
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); mana],
+    );
 
     let mut moved_cards = Vec::new();
     for player in [P0, P1, P2] {
@@ -89,7 +59,14 @@ fn echo_of_eons_scopes_every_origin_shuffle_and_draw_to_each_player() {
     }
 
     let mut runner = scenario.build();
-    let outcome = runner.cast(echo).resolve();
+    let cast = runner.cast(echo);
+    let outcome = if cast_from == Zone::Graveyard {
+        cast.casting_variant(CastingVariant::Flashback).resolve()
+    } else {
+        cast.resolve()
+    };
+    outcome.assert_zone(&[echo], spell_exit);
+    assert!(outcome.state().stack.is_empty());
 
     for (name, origin, owner) in moved_cards {
         assert!(
@@ -121,6 +98,25 @@ fn echo_of_eons_scopes_every_origin_shuffle_and_draw_to_each_player() {
         .collect();
     shuffled_players.sort_by_key(|player| player.0);
     assert_eq!(shuffled_players, vec![P0, P1, P2]);
+    let last_shuffle = outcome
+        .events()
+        .iter()
+        .rposition(|event| {
+            matches!(
+                event,
+                GameEvent::PlayerPerformedAction {
+                    action: PlayerActionKind::ShuffledLibrary,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    let first_draw = outcome
+        .events()
+        .iter()
+        .position(|event| matches!(event, GameEvent::CardDrawn { .. }))
+        .unwrap();
+    assert!(last_shuffle < first_draw);
 
     for player in [P0, P1, P2] {
         assert_eq!(

@@ -670,6 +670,7 @@ fn restart_between_games_with_starting_player(
     next_state.card_identity_rules = state.card_identity_rules;
     next_state.copied_card_data = state.copied_card_data;
     next_state.stored_face_cleanup_rules = state.stored_face_cleanup_rules;
+    next_state.player_action_order = state.player_action_order;
     next_state.solved_trigger_rules = state.solved_trigger_rules;
 
     load_next_game_decks(&mut next_state, &payload, &state.deck_pools);
@@ -1576,6 +1577,7 @@ mod tests {
         // A replayed older match keeps its clean-up rule in the rebuilt game (CR 400.7).
         state.stored_face_cleanup_rules =
             crate::types::game_state::StoredFaceCleanupRules::StaysInStoredFace;
+        state.player_action_order = crate::types::game_state::PlayerActionOrder::EachSeat;
         // CR 702.169c: and its reading of a Case's "Solved" triggered ability.
         state.solved_trigger_rules =
             crate::types::game_state::SolvedTriggerRules::AlsoWhileUnsolved;
@@ -1633,6 +1635,10 @@ mod tests {
         assert_eq!(
             state.stored_face_cleanup_rules,
             crate::types::game_state::StoredFaceCleanupRules::StaysInStoredFace
+        );
+        assert_eq!(
+            state.player_action_order,
+            crate::types::game_state::PlayerActionOrder::EachSeat
         );
         assert_eq!(
             state.solved_trigger_rules,

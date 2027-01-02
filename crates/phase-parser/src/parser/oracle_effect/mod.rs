@@ -50547,10 +50547,8 @@ fn rewrite_condition_quantity_expr(expr: &mut QuantityExpr) {
     }
 }
 
-/// CR 608.2c + CR 701.24a: An all-player library shuffle is one local
-/// instruction per player. Normalize only its immediate structural chain:
-/// the ordinary target walker intentionally excludes `Shuffle`, and an
-/// EventContextAmount draw after that shuffle belongs to the same iteration.
+/// CR 701.24a + CR 608.2e: each player shuffles their own library and draws
+/// in the following round. Normalize the recipients of the immediate chain.
 fn normalize_all_player_ordinary_library_wheel_chain(def: &mut AbilityDefinition) {
     let actor_default_target = |target: &TargetFilter| {
         matches!(
@@ -50667,12 +50665,10 @@ fn normalize_all_player_library_shuffle_chain(def: &mut AbilityDefinition) {
         return;
     };
 
-    // CR 608.2c + CR 121.1: The Great Aurora class keeps "then draws
-    // that many" in the same per-player shuffle instruction. Its compound
-    // population has no single origin and the subject injector copies that
-    // population filter onto the draw. Bind the move, shuffle, and draw to the
-    // enclosing All iteration instead of starting fresh nested iterations.
-    let keeps_draw_in_outer_iteration = origin.is_none()
+    // CR 608.2e: after the owner-scoped population is shuffled, each player
+    // draws their own move count in a separate round. The subject injector copies
+    // the population filter onto the draw, so that target counts as unset too.
+    let is_owner_shuffle_with_counted_draw = origin.is_none()
         && move_target.is_all_player_owner_shuffle_population()
         && shuffle.sub_ability.as_deref().is_some_and(|draw| {
             matches!(
@@ -50686,7 +50682,7 @@ fn normalize_all_player_library_shuffle_chain(def: &mut AbilityDefinition) {
                     || target == move_target
             )
         });
-    if keeps_draw_in_outer_iteration {
+    if is_owner_shuffle_with_counted_draw {
         shuffle.player_scope = None;
         let draw = shuffle
             .sub_ability
@@ -50696,7 +50692,7 @@ fn normalize_all_player_library_shuffle_chain(def: &mut AbilityDefinition) {
             unreachable!("compound all-player shuffle draw checked above");
         };
         *target = TargetFilter::ScopedPlayer;
-        draw.player_scope = None;
+        draw.player_scope = Some(PlayerFilter::All);
     }
 
     if *origin != Some(Zone::Hand) {

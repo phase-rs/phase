@@ -27525,6 +27525,7 @@ impl GameState {
     fn settle_older_card_identity(&mut self) {
         self.card_identity_rules = CardIdentityRules::default();
         self.stored_face_cleanup_rules = StoredFaceCleanupRules::default();
+        self.player_action_order = PlayerActionOrder::default();
         self.solved_trigger_rules = SolvedTriggerRules::default();
         self.settle_marks_of_an_older_save();
     }
@@ -40213,6 +40214,15 @@ pub enum StoredFaceCleanupRules {
     StaysInStoredFace,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PlayerActionOrder {
+    /// CR 608.2e: resolve separately scoped recipient actions in their own rounds.
+    #[default]
+    EachAction,
+    /// Earlier recordings keep draw and similar continuations inside each seat's action.
+    EachSeat,
+}
+
 /// Whether a "Solved" triggered ability of an unsolved Case triggers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SolvedTriggerRules {
@@ -42771,6 +42781,9 @@ declare_game_state! {
     /// game is set up; anything but the default only while an older recording replays.
     #[serde(skip)]
     pub stored_face_cleanup_rules: StoredFaceCleanupRules,
+    /// Fixed when the game is set up. Older recordings use their original order.
+    #[serde(skip)]
+    pub player_action_order: PlayerActionOrder,
     /// Whether a "Solved" triggered ability of an unsolved Case triggers. Fixed when the game is
     /// set up; anything but the default only while an older recording replays.
     #[serde(skip)]
@@ -55102,6 +55115,7 @@ impl GameState {
             card_identity_rules: CardIdentityRules::default(),
             copied_card_data: CopiedCardData::default(),
             stored_face_cleanup_rules: StoredFaceCleanupRules::default(),
+            player_action_order: PlayerActionOrder::default(),
             solved_trigger_rules: SolvedTriggerRules::default(),
             booster_shelf: Arc::new(BoosterShelf::default()),
             booster_pack_pool: None,
@@ -60038,6 +60052,7 @@ impl GameState {
             card_identity_rules: _,
             copied_card_data: _,
             stored_face_cleanup_rules: _,
+            player_action_order: _,
             solved_trigger_rules: _,
             booster_shelf: _,
             booster_pack_pool: _,
@@ -61592,6 +61607,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         card_identity_rules: _,
         copied_card_data: _,
         stored_face_cleanup_rules: _,
+        player_action_order: _,
         solved_trigger_rules: _,
         booster_shelf: _,
         booster_pack_pool: _,

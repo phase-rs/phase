@@ -21576,7 +21576,7 @@ fn compound_parent_target_shuffle_hand_and_graveyard_keeps_player_scope() {
 }
 
 #[test]
-fn great_aurora_keeps_move_shuffle_draw_inside_each_player_iteration() {
+fn great_aurora_scopes_the_draw_round_separately() {
     let def = parse_effect_chain(
         "Each player shuffles all cards from their hand and all permanents they own into their library, then draws that many cards. Each player may put any number of land cards from their hand onto the battlefield. Exile The Great Aurora.",
         AbilityKind::Spell,
@@ -21611,7 +21611,7 @@ fn great_aurora_keeps_move_shuffle_draw_inside_each_player_iteration() {
             target: TargetFilter::ScopedPlayer,
         }
     ));
-    assert_eq!(draw.player_scope, None);
+    assert_eq!(draw.player_scope, Some(PlayerFilter::All));
     assert_eq!(draw.sub_link, SubAbilityLink::ContinuationStep);
 }
 
