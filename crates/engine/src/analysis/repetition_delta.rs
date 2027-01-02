@@ -4164,6 +4164,22 @@ impl AdvanceOperands for LinkedExileSnapshot {
         exiled_id.operands(f);
         match supplier {
             Some(ExileSupplier::Paired(source)) => source.operands(f),
+            Some(ExileSupplier::GrantedFrom { recipient, origin }) => {
+                recipient.operands(f);
+                match origin {
+                    crate::game::game_object::GrantedExileOrigin::Provider(provider) => {
+                        provider.operands(f);
+                    }
+                    crate::game::game_object::GrantedExileOrigin::TransientEffect(
+                        continuous_effect_id,
+                    ) => {
+                        f(Operand::Id(
+                            Allocator::ContinuousEffect,
+                            continuous_effect_id,
+                        ));
+                    }
+                }
+            }
             Some(ExileSupplier::Granted) | None => {}
         }
     }
@@ -4523,6 +4539,8 @@ impl AdvanceOperands for SpellContext {
             triggering_spell,
             triggering_spell_target,
             source_ability_provenance: _,
+            self_granted_linked_pair,
+            acquired_exile_origin,
             announced_this_ability: _,
             copied_face: _,
             linked_exile_reader,
@@ -4549,6 +4567,22 @@ impl AdvanceOperands for SpellContext {
         triggering_spell.operands(f);
         triggering_spell_target.operands(f);
         linked_exile_reader.operands(f);
+        self_granted_linked_pair.operands(f);
+        if let Some(origin) = acquired_exile_origin {
+            match origin {
+                crate::game::game_object::GrantedExileOrigin::Provider(provider) => {
+                    provider.operands(f);
+                }
+                crate::game::game_object::GrantedExileOrigin::TransientEffect(
+                    continuous_effect_id,
+                ) => {
+                    f(Operand::Id(
+                        Allocator::ContinuousEffect,
+                        continuous_effect_id,
+                    ));
+                }
+            }
+        }
         pending_choice_member.operands(f);
         for tapped in cost_tapped_permanents.iter_mut().flatten() {
             tapped.operands(f);

@@ -3,15 +3,22 @@
 
 use engine::ai_support::legal_actions;
 use engine::game::scenario::{GameScenario, P0};
-use engine::types::ability::{ActivationRestriction, Effect};
+use engine::types::ability::{CastFromZoneDriver, Duration, Effect, LingeringCastBudget};
 use engine::types::actions::{DebugAction, GameAction};
 use engine::types::game_state::{ExileLinkKind, WaitingFor};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
+// Verbatim Oracle (matches the `serpent's soul-jar` card-data row): the
+// stated "Until end of turn" duration is load-bearing — it selects the
+// lingering driver, so the activation writes a silent standing grant instead
+// of opening a during-resolution offer. An earlier revision of this fixture
+// misquoted the text as "Once each turn, you may cast ..." (no duration),
+// which parses to a DuringResolution driver and IS offered during
+// resolution; that shape is a different, unprinted card, not Soul-Jar.
 const SOUL_JAR_ORACLE: &str = "\
 Whenever an Elf you control dies, exile it.\n\
-{T}, Pay 2 life: Once each turn, you may cast a creature spell from among cards exiled with this artifact.";
+{T}, Pay 2 life: Until end of turn, you may cast a creature spell from among cards exiled with this artifact.";
 
 #[test]
 fn issue_1524_soul_jar_exiles_elf_and_offers_cast_from_exile() {
@@ -38,20 +45,29 @@ fn issue_1524_soul_jar_exiles_elf_and_offers_cast_from_exile() {
         "activated ability must parse as CastFromZone, got {:?}",
         jar_ability.effect
     );
-    assert!(
-        jar_ability
-            .activation_restrictions
-            .contains(&ActivationRestriction::OnlyOnceEachTurn),
-        "Once each turn must be an activation restriction"
-    );
+    // CR 611.2a + CR 608.2g: the stated duration and the lingering driver it
+    // selects are what keep the merged during-resolution gate closed (it
+    // requires `duration.is_none()` and a DuringResolution driver), so the
+    // activation below finishes silently with a standing grant.
+    let Effect::CastFromZone {
+        duration, driver, ..
+    } = jar_ability.effect.as_ref()
+    else {
+        unreachable!("guarded by the CastFromZone assertion above");
+    };
     assert_eq!(
-        jar_ability
-            .activation_restrictions
-            .iter()
-            .filter(|restriction| matches!(restriction, ActivationRestriction::OnlyOnceEachTurn))
-            .count(),
-        1,
-        "Once each turn must be represented exactly once"
+        *duration,
+        Some(Duration::UntilEndOfTurn),
+        "Soul-Jar's stated duration must survive parsing"
+    );
+    assert!(
+        matches!(
+            driver,
+            CastFromZoneDriver::LingeringPermission {
+                budget: LingeringCastBudget::SharedSingleCast
+            }
+        ),
+        "the stated duration must select the lingering driver, got {driver:?}"
     );
     assert!(
         runner.state().objects[&jar]

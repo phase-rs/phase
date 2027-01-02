@@ -822,6 +822,148 @@ pub(crate) fn immediate_resolution_cast_is_possible(
     resolution_cast_is_possible(&projection, &stash, card)
 }
 
+/// CR 607.1c + CR 400.7 + CR 406.3b + CR 608.2d: the live source-linked exile
+/// pool a during-resolution cast — or a source-linked window ("the exiled
+/// card", CR 607.3) — offers from, PLUS the single stash behind it. Reads
+/// the pile's CURRENT membership — every link the source still holds,
+/// zone-filtered to exile — rather than any snapshot: a trigger whose own
+/// exile step ran earlier in the same resolution (Scarlet Witch's
+/// look-then-exile-then-cast chain) offers the cards it just exiled, and a
+/// card that already left exile is gone. Stages: live ledger
+/// zone-filtered → the clause's own legs with the exile anaphor discharged
+/// (link proven by ledger membership) and frozen, judged PER SPELL FACE
+/// (CR 709.3a: only the chosen half is evaluated to see if it can be cast — Jeleva offers
+/// Stomp, Kaho X=2 offers Fire // Ice — via the same face admission the
+/// resolve path uses) → lookable to the reader (a face-down card its
+/// controller never looked at cannot be chosen, let alone cast) →
+/// per-card `resolution_cast_is_possible` against the returned stash. The
+/// ONE place that builds the stash and filters the pool: the gate, the
+/// probe, and the opener all consume this triple, so their castability
+/// verdicts agree by construction (and no card pays the per-check state
+/// clone twice). No constraint parameter: the `CastFromZone` constraint is
+/// read from the ability's own effect and frozen internally. The third leg
+/// reports whether the pair-checked pile holds a face-down card still in
+/// exile: CR 406.3 hides such a card's identity from unauthorized viewers,
+/// so the pool-emptiness verdict over that pile is hidden information and
+/// neither the optional offer nor the cast selection may be skipped on it.
+fn linked_exile_cast_stash_and_pool(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_filter: &TargetFilter,
+) -> (ResolvedAbility, Vec<ObjectId>, bool) {
+    let residual = target_filter
+        .without_exile_anaphor()
+        .unwrap_or(TargetFilter::Any);
+    let frozen_residual =
+        freeze_resolution_cast_filter(state, ability, residual, None).normalized();
+    let mut stash = ability.clone();
+    snapshot_cast_from_zone_constraint_into_effect(state, ability, &mut stash);
+    if let Effect::CastFromZone { target, .. } = &mut stash.effect {
+        *target = frozen_residual.clone();
+    }
+    // CR 607.3: the source-linked window's offer set is judged as the
+    // immediate free casts the window performs, so the stash borrows the
+    // `DuringResolution` driver for the castability probe below (which only
+    // builds requests for that driver). Paid shapes keep their driver — the
+    // paid single-card offer probes the real paid path.
+    if let Effect::CastFromZone {
+        driver,
+        without_paying_mana_cost,
+        mode,
+        ..
+    } = &mut stash.effect
+    {
+        if *without_paying_mana_cost && matches!(mode, crate::types::ability::CardPlayMode::Cast) {
+            *driver = crate::types::ability::CastFromZoneDriver::DuringResolution;
+        }
+    }
+    stash.targets.clear();
+    let projection = crate::game::casting::ResolutionCastProjection::new(state);
+    let reader = ability.controller;
+    // CR 709.3a: the clause's legs are judged per spell face, exactly as the
+    // resolve path judges them — a split/adventure card whose half matches
+    // is offered (Jeleva offers Stomp, Kaho X=2 offers Fire // Ice). The
+    // constraint rides the same frozen value the opener freezes.
+    let face_constraint = match &ability.effect {
+        Effect::CastFromZone { constraint, .. } => constraint.clone(),
+        _ => None,
+    };
+    let spell_face_policy = crate::types::ability::ResolutionCastFacePolicy::new(
+        frozen_residual.clone(),
+        ability.source_id,
+        ability.controller,
+        freeze_cast_permission_constraint(state, ability, face_constraint),
+    );
+    // CR 607.2a: a trigger-bound read answers from the trigger's pair-checked
+    // pile, never the source's raw ledger — a card exiled by a granted
+    // ability (Cauldron of Souls' granted Jeleva activation) shares the
+    // ledger but not the pair, so Scarlet/Jeleva must not offer it. The
+    // pair check admits cards exiled after the trigger latched when the
+    // supplier pairs with the reader, so the trigger's own exile step
+    // (Scarlet's look-and-exile) still offers. An activated read carries
+    // no trigger source, so it screens the live ledger by the resolving
+    // ability's own provenance instead — Kaho's printed activation offers
+    // its ETB's exiles, never a granted activation's.
+    let pile: Vec<ObjectId> = match &ability.trigger_source {
+        Some(trigger) => crate::game::players::linked_exile_pile(state, trigger)
+            .into_iter()
+            // CR 400.7 + CR 607.2a: leaving exile and returning under the same
+            // ObjectId advances incarnation; only the snapshotted object stays linked.
+            .filter(|snap| snap.is_still_exiled(state))
+            .map(|snap| snap.exiled_id)
+            .collect(),
+        None => {
+            let reader =
+                crate::game::exile_links::resolving_exile_supplier(state, ability.source_id);
+            let effective_reader = match reader {
+                Some(crate::game::game_object::ExileSupplier::Granted) => ability
+                    .context
+                    .self_granted_linked_pair
+                    .map(|pair| crate::game::game_object::ExileSupplier::Paired(pair.into()))
+                    .or(reader),
+                other => other,
+            };
+            crate::game::players::linked_exile_cards_for_source(state, ability.source_id)
+                .into_iter()
+                .filter(|link| {
+                    link.is_still_exiled(state)
+                        && crate::game::players::activated_pair_compatible(
+                            link.supplier,
+                            effective_reader,
+                        )
+                })
+                .map(|link| link.exiled_id)
+                .collect()
+        }
+    };
+    // CR 406.3: a face-down pile member keeps its identity from
+    // unauthorized viewers, so whether the pool below is empty turns on
+    // hidden information. The pile is already pair-checked and still-exiled.
+    let pool_hidden = pile.iter().any(|id| {
+        state
+            .objects
+            .get(id)
+            .is_some_and(|obj| obj.zone == Zone::Exile && obj.face_down)
+    });
+    let pool: Vec<ObjectId> = pile
+        .into_iter()
+        .filter(|id| {
+            state
+                .objects
+                .get(id)
+                .is_some_and(|obj| obj.zone == Zone::Exile)
+        })
+        .filter(|id| {
+            crate::game::casting::resolution_spell_face_admission(state, *id, &spell_face_policy)
+                .count()
+                > 0
+        })
+        .filter(|id| crate::game::visibility::face_down_exile_visible_to_player(state, *id, reader))
+        .filter(|id| resolution_cast_is_possible(&projection, &stash, *id))
+        .collect();
+    (stash, pool, pool_hidden)
+}
+
 /// CR 608.2g: whether a free instruction bound to the single card `object` casts it (or,
 /// for a Play instruction, plays it) as the ability resolves: the `DuringResolution`
 /// driver, and any instruction with no duration for a card in a graveyard. The one
@@ -886,36 +1028,30 @@ pub(crate) fn self_ref_card(
 }
 
 /// CR 607.2a + CR 608.2g: Offer one card of the source's linked exile for a
-/// paid cast while the ability resolves. `pool` is already narrowed to the
-/// linked cards the clause's own filter admits, so the stashed cast keeps only
-/// that residual filter: the link is proven by the pool, and re-reading it at
-/// the later resume would consult a different linked-exile snapshot. An empty
-/// pick casts nothing and leaves the cards exiled. CR 608.2d: only cards that
-/// could be cast right now are offered; with none, the ability offers nothing.
+/// cast — paid or free — while the ability resolves. `stash` + `pool` arrive
+/// prebuilt from `linked_exile_cast_stash_and_pool` — the ONE place that
+/// builds the stash and filters the pool — so the opener re-freezes nothing
+/// and re-probes nothing: the pool was filtered against this exact stash
+/// against unchanged state. The stashed cast keeps only the residual filter:
+/// the link is proven by the pool, and re-reading it at the later resume
+/// would consult a different linked-exile snapshot. An empty pick casts
+/// nothing and leaves the cards exiled. CR 608.2d: only cards that could be
+/// cast right now are offered; with none over a public pile, the ability
+/// offers nothing. CR 406.3: over a hidden pile (`pool_hidden`) the prompt
+/// still opens with the empty pool — skipping it would disclose that no
+/// castable card exists — and the chooser's empty pick declines it.
 fn open_linked_exile_cast_selection(
     state: &mut GameState,
     ability: &ResolvedAbility,
-    target_filter: &TargetFilter,
+    stash: ResolvedAbility,
     pool: Vec<ObjectId>,
+    pool_hidden: bool,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let mut stash = ability.clone();
-    snapshot_cast_from_zone_constraint_into_effect(state, ability, &mut stash);
-    let residual = target_filter
-        .without_exile_anaphor()
-        .unwrap_or(TargetFilter::Any);
-    if let Effect::CastFromZone { target, .. } = &mut stash.effect {
-        *target = freeze_resolution_cast_filter(state, ability, residual, None).normalized();
-    }
-    stash.targets.clear();
-    let projection = crate::game::casting::ResolutionCastProjection::new(state);
-    let pool: Vec<ObjectId> = pool
-        .into_iter()
-        .filter(|id| resolution_cast_is_possible(&projection, &stash, *id))
-        .collect();
     // The instruction completes once, at its outcome: here when nothing is
-    // castable; otherwise the selected cast or the decline handler reports it.
-    if pool.is_empty() {
+    // castable over a public pile; otherwise the selected cast or the decline
+    // handler reports it.
+    if pool.is_empty() && !pool_hidden {
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::CastFromZone,
             source_id: ability.source_id,
@@ -1105,10 +1241,6 @@ pub fn resolve(
     // would drop every target not in `last_revealed_ids`. The remap therefore
     // only applies on the empty-target fallback below.
     let mut used_last_revealed_library_fallback = false;
-    // CR 607.2a: the pool below came from the source's linked exile, not from
-    // a declared target — an untargeted "a card exiled with ~" is chosen at
-    // resolution from that pool.
-    let mut pool_is_linked_exile = false;
     if target_filter.references_exiled_by_source()
         && matches!(
             driver,
@@ -1155,7 +1287,49 @@ pub fn resolve(
                     if let ExiledBySourceBinding::LinkedExile(ids) =
                         exiled_by_source_fallback_binding(state, ability, target_filter)
                     {
-                        target_ids = ids;
+                        // CR 607.2a + CR 607.1a + CR 607.5: a triggerless (activated)
+                        // SourceLinked read screens the live ledger by the resolving
+                        // ability's own provenance — the same screen the
+                        // during-resolution pool applies — so a foreign granted
+                        // activation reads nothing while a printed self-grant reads
+                        // its object's characteristic pair. Trigger reads arrive
+                        // pre-latched from the binding above; unknown readers stay
+                        // fail-open per `activated_pair_compatible`.
+                        target_ids = if ability.trigger_source.is_none() {
+                            let reader = crate::game::exile_links::resolving_exile_supplier(
+                                state,
+                                ability.source_id,
+                            );
+                            let effective_reader = match reader {
+                                Some(crate::game::game_object::ExileSupplier::Granted) => ability
+                                    .context
+                                    .self_granted_linked_pair
+                                    .map(|pair| {
+                                        crate::game::game_object::ExileSupplier::Paired(pair.into())
+                                    })
+                                    .or(reader),
+                                other => other,
+                            };
+                            let live = crate::game::players::linked_exile_cards_for_source(
+                                state,
+                                ability.source_id,
+                            );
+                            ids.into_iter()
+                                .filter(|id| {
+                                    live.iter().find(|link| link.exiled_id == *id).is_none_or(
+                                        |link| {
+                                            link.is_still_exiled(state)
+                                                && crate::game::players::activated_pair_compatible(
+                                                    link.supplier,
+                                                    effective_reader,
+                                                )
+                                        },
+                                    )
+                                })
+                                .collect()
+                        } else {
+                            ids
+                        };
                     }
                 }
                 None => {}
@@ -1171,7 +1345,6 @@ pub fn resolve(
     {
         match exiled_by_source_fallback_binding(state, ability, target_filter) {
             ExiledBySourceBinding::LinkedExile(ids) => {
-                pool_is_linked_exile = !ids.is_empty();
                 target_ids = ids;
             }
             ExiledBySourceBinding::LookedAtLibrary(ids) => {
@@ -1214,13 +1387,6 @@ pub fn resolve(
         // CR 607.2a + CR 608.2g: this filter denotes a source-linked pool,
         // including the exact batch forwarded by an earlier exile instruction.
         // Explicit chosen targets use their own target filter instead.
-        pool_is_linked_exile = !used_last_revealed_library_fallback
-            && target_ids.iter().all(|id| {
-                state
-                    .objects
-                    .get(id)
-                    .is_some_and(|object| object.zone == Zone::Exile)
-            });
         // Apply the clause's OWN legs only. `without_exile_anaphor`
         // discharges the `ExiledBySource` leg the seam already satisfied and
         // returns what is left of the tree, preserving its `And`/`Or` structure
@@ -1316,6 +1482,31 @@ pub fn resolve(
             Zone::Library,
             events,
         );
+    }
+
+    // CR 608.2g + CR 607.1c: a during-resolution CAST from the source's linked
+    // exile ("you may cast … from among cards exiled with ~", paid or free)
+    // rebinds its offer from the pile's live membership rather than consuming
+    // the `target_ids` computed above: for a free grant of a triggered ability,
+    // `exiled_by_source_fallback_binding` keeps only the pile the trigger
+    // latched (`linked_exile_pile_as_latched`), captured before this
+    // resolution's own exile step. Cost is a resume branch, not a route:
+    // free and paid ride this same offer, and the stashed cast reads
+    // `without_paying` when the pick resolves. Placed after the library arm
+    // (look-then-cast chains that never leave the library keep their private
+    // window) and before the window arm (plural ResolutionWindow tails keep
+    // their running-total channel); Play mode, alt costs, stated durations,
+    // and library-window shapes all fall through untouched.
+    if driver.is_during_resolution()
+        && mode == crate::types::ability::CardPlayMode::Cast
+        && target_filter.references_exiled_by_source()
+        && alt_ability_cost.is_none()
+        && duration.is_none()
+        && !library_candidates_from_last_revealed
+    {
+        let (stash, pool, pool_hidden) =
+            linked_exile_cast_stash_and_pool(state, ability, target_filter);
+        return open_linked_exile_cast_selection(state, ability, stash, pool, pool_hidden, events);
     }
 
     // CR 608.2g + CR 202.3: the "… from among them" BATCH form. The
@@ -1534,22 +1725,6 @@ pub fn resolve(
     // the card from whichever zone it currently occupies. Emry's "you may cast
     // that card THIS TURN" carries `duration: Some(_)` and is lowered to
     // `LingeringPermission` by the parser, so it never reaches this branch.
-    // CR 607.2a + CR 608.2g: a PAID during-resolution cast of one card of the
-    // source's linked exile ("you may cast an instant or sorcery card exiled
-    // with this Saga, and mana of any type can be spent to cast that spell" —
-    // Summon: Esper Valigarmanda). Nothing was targeted, so the caster picks
-    // the card from that pool as the ability resolves (or picks none), then
-    // pays its printed cost; it is never a lingering permission over the pool.
-    if pool_is_linked_exile
-        && !without_paying
-        && driver.is_during_resolution()
-        && alt_ability_cost.is_none()
-        && duration.is_none()
-        && !target_ids.is_empty()
-    {
-        return open_linked_exile_cast_selection(state, ability, target_filter, target_ids, events);
-    }
-
     // CR 118.9: the paid offer also carries a non-mana alternative cost paid
     // instead of the printed cost (Amped Raptor, The Infamous Cruelclaw,
     // Bismuth Mindrender); a keyword-borrowed cost (The Face of Boe) is the
@@ -1878,6 +2053,7 @@ pub(crate) fn exiled_by_source_fallback_binding(
             let latched: HashSet<_> =
                 crate::game::players::linked_exile_pile_as_latched(state, source)
                     .into_iter()
+                    .filter(|snap| snap.is_still_exiled(state))
                     .map(|snap| snap.exiled_id)
                     .collect();
             linked_ids
@@ -1899,28 +2075,63 @@ pub(crate) fn exiled_by_source_fallback_binding(
     ExiledBySourceBinding::LinkedExile(linked_ids)
 }
 
-/// CR 406.6 + CR 607.2a + CR 400.7 + CR 608.2d + CR 609.3: an unbound singular
-/// "the exiled card" instruction that resolves now (Hideaway: Mosswort Bridge,
-/// Shelldock Isle, Fight Rigging; Smuggler's Buggy's cast) refers only to the
-/// card its linked ability exiled that is still in exile. When the source's
-/// linked exile binds no such card (Hideaway exiled nothing, or the hidden card
-/// was already played and left exile), the instruction names nothing, so
-/// `resolve` reaches its "nothing to cast" tail; choosing it is choosing an
-/// impossible option. Mirrors exactly the guards under which `resolve` takes
-/// the `ExiledBySource` fallback and reaches that tail: no object target, no
-/// multi-slot group, a `DuringResolution` driver (never `ResolutionWindow`,
-/// whose batch authority differs), and an exile-scoped filter (a hand/graveyard
-/// scoped tail would open a pick instead). A looked-at-library binding (Kiora,
-/// CR 701.20e) is a real private selection and is never empty-linked here.
+/// CR 406.6 + CR 607.2a + CR 400.7 + CR 608.2d + CR 609.3: an unbound
+/// "the exiled card" / "from among cards exiled with ~" instruction that
+/// resolves now (Hideaway: Mosswort Bridge, Shelldock Isle, Fight Rigging;
+/// Smuggler's Buggy's cast; Scarlet Witch's cast) refers only to the cards
+/// its linked ability exiled that are still in exile and castable now. When
+/// the source's linked exile binds no such card (Hideaway exiled nothing, or
+/// the hidden card was already played and left exile), the instruction names
+/// nothing, so `resolve` reaches its "nothing to cast" tail; choosing it is
+/// choosing an impossible option. Mirrors exactly the guards under which
+/// `resolve` takes the merged during-resolution gate and reaches that tail:
+/// no object target, no multi-slot group, a `DuringResolution` driver — or,
+/// CR 607.3, the free `ResolutionWindow` over the `SourceLinked` pool ("the
+/// exiled card": Queller, Spelljacker, Buggy, Lore), which reads the same
+/// ledger the gate does, so it gets the same pool verdict — and an
+/// exile-scoped filter (a hand/graveyard scoped tail would open a pick
+/// instead). A `CurrentResolution` window reads the active batch instead and
+/// stays outside this predicate, as before. A looked-at-library binding
+/// (Kiora, CR 701.20e) is a real private selection and is never empty-linked
+/// here. A Cast judges the same live pool `resolve` offers, except a
+/// hidden (face-down) pile is never empty-linked: CR 406.3 requires the
+/// offer to open so its existence cannot disclose the pool verdict. A Play
+/// sibling (Mosswort, Windbrisk — cast-or-play) keeps the
+/// binding-emptiness verdict, since the gate below admits Cast only.
 /// `None` when this ability is not that shape.
 pub(crate) fn exiled_card_link_is_empty(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> Option<bool> {
-    let Effect::CastFromZone { target, driver, .. } = &ability.effect else {
+    let Effect::CastFromZone {
+        target,
+        driver,
+        mode,
+        without_paying_mana_cost,
+        alt_ability_cost,
+        duration,
+        ..
+    } = &ability.effect
+    else {
         return None;
     };
-    if !driver.is_during_resolution()
+    // CR 607.3: the unbound source-linked window reads the ledger, not a
+    // batch, so the pool verdict below judges its offer set too. Scoped to
+    // the free Cast shapes the parser stamps (Queller, Spelljacker, Buggy,
+    // Lore): a paid window has no cost channel and Play keeps its own route.
+    let source_linked_window = matches!(
+        driver,
+        crate::types::ability::CastFromZoneDriver::ResolutionWindow {
+            bounds: crate::types::ability::ResolutionCastWindow {
+                pool: crate::types::ability::ResolutionCastPool::SourceLinked,
+                ..
+            },
+        }
+    ) && *without_paying_mana_cost
+        && alt_ability_cost.is_none()
+        && duration.is_none()
+        && matches!(mode, crate::types::ability::CardPlayMode::Cast);
+    if !(driver.is_during_resolution() || source_linked_window)
         || !target.references_exiled_by_source()
         || target.extract_in_zone() != Some(Zone::Exile)
         || ability
@@ -1931,19 +2142,33 @@ pub(crate) fn exiled_card_link_is_empty(
     {
         return None;
     }
-    Some(matches!(
-        exiled_by_source_fallback_binding(state, ability, target),
-        ExiledBySourceBinding::LinkedExile(ids) if ids.is_empty()
-    ))
+    Some(
+        match exiled_by_source_fallback_binding(state, ability, target) {
+            ExiledBySourceBinding::LookedAtLibrary(_) => false,
+            ExiledBySourceBinding::LinkedExile(ids) => match mode {
+                crate::types::ability::CardPlayMode::Play => ids.is_empty(),
+                crate::types::ability::CardPlayMode::Cast => {
+                    // CR 406.3: a hidden pile's empty pool still opens the
+                    // optional offer — skipping it would disclose that no
+                    // castable card exists. A public pile keeps the skip.
+                    let (_, pool, pool_hidden) =
+                        linked_exile_cast_stash_and_pool(state, ability, target);
+                    pool.is_empty() && !pool_hidden
+                }
+            },
+        },
+    )
 }
 
 /// CR 608.2g + CR 701.18b: the cardinality authority for a free
-/// `DuringResolution` instruction. It executes as the ability resolves only for
-/// exactly one bound card; any other binding of a free instruction (e.g. a
-/// plural "them", or a linked exile holding several cards) takes
-/// [`grant_lingering_permissions`]. Read by
-/// both [`resolve`] and the optional-effect feasibility probe so they cannot
-/// disagree about which route a binding takes.
+/// `DuringResolution` instruction over hand, graveyard, and other non-linked
+/// pools. It executes as the ability resolves only for exactly one bound
+/// card; any other binding of a free instruction (e.g. a plural "them")
+/// takes [`grant_lingering_permissions`]. Linked-exile pools rebind through
+/// the merged during-resolution gate instead, which offers every bound card
+/// and enforces exactly-one at the pick. Read by both [`resolve`] and the
+/// optional-effect feasibility probe so they cannot disagree about which
+/// route a binding takes.
 pub(crate) fn single_resolution_card(target_ids: &[ObjectId]) -> Option<ObjectId> {
     match target_ids {
         [id] => Some(*id),
@@ -2265,28 +2490,39 @@ fn open_resolution_cast_window(
         frozen,
     )
     .with_play_mode(play_mode);
+    // CR 406.3: a face-down exiled batch member is retained even when no
+    // face admits it. Dropping it would let the admission verdict — hidden
+    // information — empty the member pool and the window's zones, so the
+    // window's existence (and its projected zones) would disclose that no
+    // castable card exists. Retention is correctness-neutral: `eligible_candidates`
+    // re-probes every member through the same admission, so an unadmitted
+    // member still never becomes a candidate.
     let mut pool: Vec<ObjectId> = pool
         .into_iter()
         .filter(|id| {
-            state
-                .objects
-                .get(id)
-                .is_some_and(|obj| RESOLUTION_WINDOW_ORIGIN_ZONES.contains(&obj.zone))
-                && (crate::game::casting::resolution_spell_face_admission(state, *id, &face_policy)
-                    .count()
-                    != 0
-                    || crate::game::casting::resolution_land_front_admission(
-                        state,
-                        ability.controller,
-                        *id,
-                        &face_policy,
-                    )
-                    || crate::game::casting::resolution_land_face_admission(
-                        state,
-                        ability.controller,
-                        *id,
-                        &face_policy,
-                    ))
+            state.objects.get(id).is_some_and(|obj| {
+                RESOLUTION_WINDOW_ORIGIN_ZONES.contains(&obj.zone)
+                    && ((obj.zone == Zone::Exile && obj.face_down)
+                        || crate::game::casting::resolution_spell_face_admission(
+                            state,
+                            *id,
+                            &face_policy,
+                        )
+                        .count()
+                            != 0
+                        || crate::game::casting::resolution_land_front_admission(
+                            state,
+                            ability.controller,
+                            *id,
+                            &face_policy,
+                        )
+                        || crate::game::casting::resolution_land_face_admission(
+                            state,
+                            ability.controller,
+                            *id,
+                            &face_policy,
+                        ))
+            })
         })
         .collect();
     // CR 607.2a: `publish`-style forwarding can repeat an id; a duplicated pool
@@ -8107,11 +8343,20 @@ mod tests {
             driver: CastFromZoneDriver,
             targets: Vec<TargetRef>,
         ) -> ResolvedAbility {
+            instruction_with_mode(source, target, driver, targets, CardPlayMode::Play)
+        }
+        fn instruction_with_mode(
+            source: ObjectId,
+            target: TargetFilter,
+            driver: CastFromZoneDriver,
+            targets: Vec<TargetRef>,
+            mode: CardPlayMode,
+        ) -> ResolvedAbility {
             ResolvedAbility::new(
                 Effect::CastFromZone {
                     target,
                     without_paying_mana_cost: true,
-                    mode: CardPlayMode::Play,
+                    mode,
                     cast_transformed: false,
                     alt_ability_cost: None,
                     constraint: None,
@@ -8187,6 +8432,31 @@ mod tests {
         );
         state.last_revealed_ids.clear();
 
+        // CR 607.3: the free Cast source-linked window ("the exiled card")
+        // reads the ledger, so it answers with the pool verdict — while the
+        // CurrentResolution window keeps answering nothing.
+        let source_linked = CastFromZoneDriver::ResolutionWindow {
+            bounds: ResolutionCastWindow {
+                pool: crate::types::ability::ResolutionCastPool::SourceLinked,
+                max_casts: None,
+                max_total_mv: None,
+            },
+        };
+        assert_eq!(
+            exiled_card_link_is_empty(
+                &state,
+                &instruction_with_mode(
+                    source,
+                    TargetFilter::ExiledBySource,
+                    source_linked,
+                    vec![],
+                    CardPlayMode::Cast,
+                ),
+            ),
+            Some(true),
+            "a source-linked window over an empty ledger binds nothing"
+        );
+
         for (shape, ability) in [
             (
                 "a lingering grant",
@@ -8198,7 +8468,7 @@ mod tests {
                 ),
             ),
             (
-                "a resolution window",
+                "a current-resolution window",
                 instruction(
                     source,
                     TargetFilter::ExiledBySource,
@@ -8206,6 +8476,16 @@ mod tests {
                         bounds: ResolutionCastWindow::default(),
                     },
                     vec![],
+                ),
+            ),
+            (
+                "a source-linked Play window",
+                instruction_with_mode(
+                    source,
+                    TargetFilter::ExiledBySource,
+                    source_linked,
+                    vec![],
+                    CardPlayMode::Play,
                 ),
             ),
             (

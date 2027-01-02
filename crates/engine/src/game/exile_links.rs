@@ -713,8 +713,9 @@ fn printed_exile_supplier(
 }
 
 /// CR 607.1 + CR 607.2a + CR 607.5 + CR 113.7a: attribution of a resolving
-/// ability of `source_id`. A characteristic ability carries the incarnation
-/// that put it on the stack and its copiable set; a granted ability is foreign
+/// ability of `source_id`. A characteristic ability carries its acting
+/// incarnation — an activation's announcement epoch (pre-costs), a trigger's
+/// push-time one — and its copiable set; a granted ability is foreign
 /// to that pair, but its granting effect is unknown. `None` when no activated
 /// or triggered ability of `source_id` is resolving or its provenance is unknown.
 pub(crate) fn resolving_exile_supplier(
@@ -738,16 +739,40 @@ pub(crate) fn resolving_exile_supplier(
         }
     }
     match ability.source_ability_provenance()? {
-        // CR 400.7 + CR 113.7a: the push-time capture names the object that
-        // put the ability on the stack even after it changed zones.
-        AbilityProvenance::Characteristic(characteristic_set) => Some(ExileSupplier::Paired(
-            LinkedAbilitySource {
-                creator: ability.source_ref(state)?,
-                characteristic_set,
+        AbilityProvenance::Characteristic(characteristic_set) => {
+            let mut creator = ability.source_ref(state)?;
+            // CR 602.2a: an activated ability is the act of its announcer —
+            // name the announcement epoch (pre-costs), not the push-time
+            // one, so a self-sacrifice cost doesn't unpair the ability from
+            // the exiles its own incarnation made (or misattribute exiles it
+            // makes itself). Unannounced abilities (fixtures, legacy saves)
+            // keep the push-time read: CR 400.7 + CR 113.7a name the object
+            // that put the ability on the stack even after it changed zones.
+            if matches!(entry.kind, StackEntryKind::ActivatedAbility { .. }) {
+                if let Some(announced) = ability.announced_source_incarnation {
+                    creator.incarnation = announced;
+                }
             }
-            .into(),
-        )),
-        AbilityProvenance::Granted => Some(ExileSupplier::Granted),
+            Some(ExileSupplier::Paired(
+                LinkedAbilitySource {
+                    creator,
+                    characteristic_set,
+                }
+                .into(),
+            ))
+        }
+        AbilityProvenance::Granted => match ability.context.acquired_exile_origin {
+            Some(origin) => {
+                let mut recipient = ability.source_ref(state)?;
+                if matches!(entry.kind, StackEntryKind::ActivatedAbility { .. }) {
+                    if let Some(announced) = ability.announced_source_incarnation {
+                        recipient.incarnation = announced;
+                    }
+                }
+                Some(ExileSupplier::GrantedFrom { recipient, origin })
+            }
+            None => Some(ExileSupplier::Granted),
+        },
     }
 }
 
@@ -2566,6 +2591,28 @@ mod tests {
                 Some(serde_json::json!({ "type": "Paired", "data": pair })),
             ),
             (
+                Some(ExileSupplier::GrantedFrom {
+                    recipient: ObjectIncarnationRef::of(source, 2),
+                    origin: crate::game::game_object::GrantedExileOrigin::Provider(
+                        ObjectIncarnationRef::of(card, 5),
+                    ),
+                }),
+                Some(serde_json::json!({ "type": "GrantedFrom", "data": {
+                    "recipient": ObjectIncarnationRef::of(source, 2),
+                    "origin": { "type": "Provider", "data": ObjectIncarnationRef::of(card, 5) },
+                } })),
+            ),
+            (
+                Some(ExileSupplier::GrantedFrom {
+                    recipient: ObjectIncarnationRef::of(source, 2),
+                    origin: crate::game::game_object::GrantedExileOrigin::TransientEffect(19),
+                }),
+                Some(serde_json::json!({ "type": "GrantedFrom", "data": {
+                    "recipient": ObjectIncarnationRef::of(source, 2),
+                    "origin": { "type": "TransientEffect", "data": 19 },
+                } })),
+            ),
+            (
                 Some(ExileSupplier::Paired(PairedExileSupplier {
                     pair,
                     slot: Some(CharacteristicTriggerSlot::Printed {
@@ -2600,6 +2647,12 @@ mod tests {
                     None => assert!(decoded.is_none()),
                     Some(ExileSupplier::Granted) => {
                         assert!(matches!(decoded, Some(ExileSupplier::Granted)));
+                    }
+                    Some(ExileSupplier::GrantedFrom { recipient, origin }) => {
+                        assert_eq!(
+                            decoded,
+                            Some(ExileSupplier::GrantedFrom { recipient, origin })
+                        );
                     }
                     Some(ExileSupplier::Paired(pair)) => assert!(matches!(
                         decoded,

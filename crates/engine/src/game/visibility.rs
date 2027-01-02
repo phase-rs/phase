@@ -4518,6 +4518,23 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         }
     }
 
+    // CR 406.3 + CR 406.3a + CR 400.2: A pending `ModalFaceChoice` discloses
+    // that the hidden card has two legal faces before announcement turns it
+    // face up. Mirror CR 708.5's face-down announcement masking above: show
+    // unauthorized viewers (seated opponents and unseated observers) ordinary
+    // priority for the chooser with no private identifiers and no
+    // face-dependent prompt variant. The authorized chooser/looker keeps the
+    // full face-choice prompt.
+    if let WaitingFor::ModalFaceChoice {
+        player, object_id, ..
+    } = state.waiting_for
+    {
+        if !interaction_object_identity_is_visible(&filtered, object_id) {
+            filtered.waiting_for = WaitingFor::Priority { player };
+            filtered.allows_cancel_cast = false;
+        }
+    }
+
     // CR 400.2 + CR 701.4a: A pending `BeholdChoice` carries the choosing player's
     // mixed-zone candidate set (battlefield-you-control ∪ HAND). The hand leg is a
     // hidden zone — exposing the raw candidate ids to an opponent would leak which
@@ -4562,10 +4579,37 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     } = state.waiting_for
     {
         if !can_view_private_for_player(player) {
+            // CR 406.3: a window offering face-down exiled cards leaks
+            // eligibility through the offered ids AND the count — a viewer
+            // who can't look at those cards would learn which face-down
+            // cards are castable and how many. Suppress both vectors
+            // entirely for such a viewer, mirroring the `EffectZoneChoice`
+            // cast prompt below; the chooser (and any looker) keeps the
+            // full window, and a fully face-up pile keeps the placeholder
+            // redaction. `remaining_casts`/`remaining_mv_budget` stay public
+            // (CR 601.2 + CR 400.2 — the window's bounds are public routing
+            // metadata, not eligibility).
+            let window_hides_face_down = candidates.iter().chain(member_pool.iter()).any(|id| {
+                state.objects.get(id).is_some_and(|obj| {
+                    obj.zone == Zone::Exile
+                        && obj.face_down
+                        && !viewer.is_some_and(|viewer| {
+                            face_down_exile_visible_to_player(state, *id, viewer)
+                        })
+                })
+            });
+            let (candidates, member_pool) = if window_hides_face_down {
+                (Vec::new(), Vec::new())
+            } else {
+                (
+                    candidates.iter().map(|_| ObjectId(0)).collect(),
+                    member_pool.iter().map(|_| ObjectId(0)).collect(),
+                )
+            };
             filtered.waiting_for = WaitingFor::CastOffer {
                 player,
                 kind: CastOfferKind::FreeCastWindow {
-                    candidates: candidates.iter().map(|_| ObjectId(0)).collect(),
+                    candidates,
                     remaining_casts,
                     remaining_mv_budget,
                     face_policy: face_policy.clone(),
@@ -4581,7 +4625,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     // `candidates`. For Plargg's exile batch the ids are
                     // public-zone cards, but the redaction is uniform — the
                     // opponent-facing view never needs the pool.
-                    member_pool: member_pool.iter().map(|_| ObjectId(0)).collect(),
+                    member_pool,
                 },
             };
         }
@@ -4867,6 +4911,73 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 // only the viewer-visible members are replaced.
                 privacy_zones: privacy_zones.clone(),
                 // CR 402.3: withheld candidates are as private as the offered ones.
+                entry_withheld: None,
+            };
+        }
+        // CR 406.3: a during-resolution cast prompt offering face-down
+        // exiled cards leaks eligibility through the offered ids AND the
+        // count — a viewer who can't look at those cards would learn which
+        // face-down cards are castable and how many. Clear both for any
+        // viewer who can't look at one of the face-down candidates; the
+        // chooser (and any looker) keeps the full prompt, and a fully
+        // face-up pile stays visible to everyone. An EMPTY offer over a
+        // hidden linked pile (the opener keeps the prompt so its existence
+        // cannot disclose the pool verdict) masks the same way: the linked
+        // pile, not the empty offer, proves the hidden batch.
+        let offered_hides_face_down = cards.iter().any(|id| {
+            state.objects.get(id).is_some_and(|obj| {
+                obj.zone == Zone::Exile
+                    && obj.face_down
+                    && !viewer
+                        .is_some_and(|viewer| face_down_exile_visible_to_player(state, *id, viewer))
+            })
+        });
+        let empty_hides_linked_pile = cards.is_empty()
+            && matches!(zone, Zone::Exile)
+            && state.exile_links.iter().any(|link| {
+                link.source_id == source_id
+                    && state.objects.get(&link.exiled_id).is_some_and(|obj| {
+                        obj.zone == Zone::Exile
+                            && obj.face_down
+                            && !viewer.is_some_and(|viewer| {
+                                face_down_exile_visible_to_player(state, link.exiled_id, viewer)
+                            })
+                    })
+            });
+        let cast_hides_face_down = matches!(effect_kind, EffectKind::CastFromZone)
+            && (offered_hides_face_down || empty_hides_linked_pile);
+        if !can_view_private_for_player(player) && cast_hides_face_down {
+            filtered.waiting_for = WaitingFor::EffectZoneChoice {
+                player,
+                cards: Vec::new(),
+                prior_choices: prior_choices.clone(),
+                count: 0,
+                min_count: 0,
+                up_to: true,
+                source_id,
+                effect_kind,
+                zone,
+                destination,
+                enter_tapped,
+                enter_transformed,
+                enters_under_player,
+                enters_attacking,
+                owner_library,
+                track_exiled_by_source,
+                face_down_in_exile,
+                face_down_profile: face_down_profile.clone(),
+                with_entry_effect: with_entry_effect.clone(),
+                enter_with_counters: enter_with_counters.clone(),
+                conditional_enter_with_counters: conditional_enter_with_counters.clone(),
+                count_param,
+                library_position: library_position.clone(),
+                library_shuffle,
+                mass_library_order: None,
+                is_cost_payment: false,
+                enters_modified_if: None,
+                duration: duration.clone(),
+                performed_by,
+                privacy_zones: privacy_zones.clone(),
                 entry_withheld: None,
             };
         }
@@ -6002,6 +6113,26 @@ fn face_down_exile_visible_to_viewer(
 ) -> bool {
     let foretell_ok = obj.foretold && can_view_private_for_player(obj.owner);
     foretell_ok || look_link_lets_view(state, object_id, can_view_private_for_player)
+}
+
+/// CR 406.3b + CR 701.20e: whether `player` may choose the exiled `object_id`
+/// for a during-resolution cast. A face-up card is visible to every player;
+/// a face-down one only to a player its look link admits (live rule or
+/// latched) — the offer-side twin of the `filter_state_for_viewer`
+/// redaction, so the pool the gate offers is exactly the pool the reader can
+/// see. A card outside exile is never offered from an exile pool.
+pub(crate) fn face_down_exile_visible_to_player(
+    state: &GameState,
+    object_id: ObjectId,
+    player: PlayerId,
+) -> bool {
+    let Some(obj) = state.objects.get(&object_id) else {
+        return false;
+    };
+    if obj.zone != Zone::Exile || !obj.face_down {
+        return obj.zone == Zone::Exile;
+    }
+    look_link_lets_view(state, object_id, &|viewer| viewer == player)
 }
 
 /// CR 406.3 + CR 702.75a: a look link lets the viewer look at face-down exiled

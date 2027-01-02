@@ -8819,6 +8819,16 @@ mod tests {
             (Some(ExileSupplier::Paired(actual)), Some(ExileSupplier::Paired(expected))) => {
                 actual == expected
             }
+            (
+                Some(ExileSupplier::GrantedFrom {
+                    recipient: a_rec,
+                    origin: a_origin,
+                }),
+                Some(ExileSupplier::GrantedFrom {
+                    recipient: e_rec,
+                    origin: e_origin,
+                }),
+            ) => a_rec == e_rec && a_origin == e_origin,
             _ => false,
         };
 

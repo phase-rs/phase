@@ -42888,6 +42888,15 @@ fn from_among_batch_bounds(rest: &str) -> Option<ResolutionCastWindow> {
 /// engine cannot carry. A single constant so the parser, the regression suite,
 /// and any later coverage audit all name the same gap.
 const UNREPRESENTABLE_CAST_CAP_GAP: &str = "unrepresentable_cast_cap";
+/// CR 608.2g + CR 118.9: the parser gap name for a paid plural or budgeted
+/// "from among cards exiled with ~" cast clause. The free-cast window
+/// primitive models no mana payment (`window_bounds` is filtered by
+/// `without_paying`), so stamping a window would silently fall through to a
+/// lingering grant; the clause is refused instead until a window cost channel
+/// exists. No printed card prints this shape; the nearest printed cards each
+/// carry one axis (Rod of Absorption the plural-plus-budget axis, free;
+/// Kylox's Voltstrider the paid axis, singular).
+const PAID_RESOLUTION_WINDOW_GAP: &str = "paid_resolution_window";
 
 /// CR 115.1 + CR 601.2c: The parser gap name for a cast clause that names a
 /// declared target ("cast up to one target instant card and up to one target
@@ -43326,6 +43335,25 @@ fn from_among_head(rest: &str) -> Option<&str> {
         .parse(rest)
         .ok()
         .map(|(_, head)| head)
+}
+
+/// The clause remainder following the `from among` anchor.
+///
+/// The suffix-side complement of [`from_among_head`]: a total-mana-value
+/// budget printed AFTER the anchor ("… from among cards exiled with ~ with
+/// total mana value N or less" — the numeric suffix-value form) is read from
+/// here, so a pre-anchor phrase belonging to a different instruction cannot
+/// trigger the cast-tail deferral. Consumes the anchor with the file's
+/// established `take_until` + `tag` anchor readers; the pair's remainder IS
+/// the suffix.
+fn from_among_suffix(rest: &str) -> Option<&str> {
+    pair(
+        take_until::<_, _, OracleError<'_>>("from among"),
+        tag::<_, _, OracleError<'_>>("from among"),
+    )
+    .parse(rest)
+    .ok()
+    .map(|(suffix, _)| suffix)
 }
 
 /// CR 202.3: The cross-selection running-total budget ("with total mana value 10
@@ -44651,8 +44679,8 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         // THIS chain exiled (Chandra, Torch of Defiance; Vaan, Street Thief;
         // Evolving Door) — is also cast as the granting ability resolves. The
         // typed anaphor gate below keeps copy, spell, and plural-pronoun forms
-        // out (P3/P4 pin the pre-existing linked-exile/copy-cast lowerings
-        // unchanged; see Out of scope).
+        // out; `copy_spell_cast_anaphor_stays_lingering_in_same_chain_exile` pins
+        // the copy form's lingering lowering.
         //
         // CR 608.2g + CR 608.2c: "one of those [N] cards" picks ONE card from the
         // batch an earlier instruction of this resolution produced (Invasion of
@@ -44676,8 +44704,8 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         // remains exiled", "this turn"), a qualifier, a copy anaphor, a plural
         // pronoun, or a cast of a spell/copy is not this shape and keeps its
         // existing lowering (only stated-lifetime grants derive lingering from
-        // CR 611.2a; linked-exile and copy-cast routes are pre-existing engine
-        // behavior, out of scope, pinned unchanged by P3/P4).
+        // CR 611.2a; the copy-cast route is pre-existing engine behavior). A cast
+        // "from among cards exiled with ~" has its own arm below.
         let bare_anaphor_end = all_consuming((multispace0, opt(tag::<_, _, E>("."))))
             .parse(after_anaphor)
             .is_ok();
@@ -44846,6 +44874,36 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             exiled_caused_tracked_set()
         } else {
             TargetFilter::ParentTarget
+        };
+        // CR 607.3: a "the exiled card" cast bound to the source's durable
+        // exile ledger (no earlier clause of this chain exiled it — Spell
+        // Queller's owner-cast aside, which the player-scope post-pass
+        // rewrites below) acts on EACH exiled card, not one: "If that
+        // ability performs any actions on 'the' card, it performs that action
+        // on each exiled card." A Panharmonicon-doubled trigger exiles two,
+        // and both are castable during this resolution — so this shape rides
+        // the source-linked resolution window with no cast cap, never the
+        // single-card during-resolution pick. The single pick stays with the
+        // "a … spell from among cards exiled with" grammar (its own arm) and
+        // the "a … card exiled with" grammar, whose singular "a" chooses one
+        // card. Scoped to free Casts: a paid window has no cost channel, and
+        // Play ("play the exiled card" — Hideaway) keeps its immediate-play
+        // route, which the single-card gate never claimed.
+        let driver = if driver == CastFromZoneDriver::DuringResolution
+            && mode == CardPlayMode::Cast
+            && without_paying
+            && alt_ability_cost.is_none()
+            && target.references_exiled_by_source()
+        {
+            CastFromZoneDriver::ResolutionWindow {
+                bounds: ResolutionCastWindow {
+                    pool: crate::types::ability::ResolutionCastPool::SourceLinked,
+                    max_casts: None,
+                    max_total_mv: None,
+                },
+            }
+        } else {
+            driver
         };
         return Some(Effect::CastFromZone {
             target,
@@ -45155,13 +45213,15 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
     // the printed cap therefore stays unenforced, a known rules deviation
     // from CR 608.2c's "a spell" = one cast, exactly as on the base.
     //
-    // KNOWN RESIDUAL (pre-existing, deliberately NOT closed here): the singular
-    // members that state NO duration (Jeleva, Kylox's Voltstrider, Kaho, Tasha,
-    // Shell of the Last Kappa, Skyway Robber, Scarlet Witch) and any cap other than
-    // one still receive a per-object permission over the whole accumulated exile
-    // link with no shared budget. Their permission has no lifetime either, which is
-    // a separate defect from the cap; refusing them here would trade one silent rules
-    // error for a large coverage loss on a class this change does not touch.
+    // KNOWN RESIDUAL (narrowed): a Cast clause of this arm with no stated
+    // duration takes a during-resolution driver below: one card for a singular
+    // head, a source-linked window for a free plural or budgeted one. The X-form
+    // budget (Rod of Absorption: activation-chosen, unrepresentable in the
+    // static window) still lingers. "Cast a … card exiled with ~ without paying
+    // its mana cost" (Krang & Shredder, Sandbox Black Market) has no "from
+    // among", so it reaches Branch 2 and also still lingers. Paid
+    // plural/budgeted is refused with `paid_resolution_window`, never
+    // downgraded to an uncapped permission.
     if has_from_among_cards_exiled_with_self(rest) {
         // First try the composed type-list form ("an instant or sorcery
         // spell ...") since `parse_type_phrase_folding` doesn't handle connectors
@@ -45197,12 +45257,12 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         // ("without paying its mana cost" — Idol of Endurance, Court of Locthwain)
         // stays per-object, unchanged from the base: the engine cannot elect
         // between it and a pile card's own cast-from-exile permission,
-        // and a shared group would strip the rest of the pile. Every other shape
+        // and a shared group would strip the rest of the pile. Cast shapes with
+        // NO stated duration resolve during resolution below; every other shape
         // keeps the per-object permission; see the residual above.
-        let driver = if mode == CardPlayMode::Cast
-            && !without_paying
-            && (ctx.stated_clause_duration.is_some() || clause_states_a_duration(rest))
-        {
+        let stated_duration =
+            ctx.stated_clause_duration.is_some() || clause_states_a_duration(rest);
+        let driver = if mode == CardPlayMode::Cast && !without_paying && stated_duration {
             from_among_batch_bounds(rest)
                 .and_then(|bounds| {
                     CastFromZoneDriver::for_batch_bounds(
@@ -45213,6 +45273,124 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
                     )
                 })
                 .unwrap_or(CastFromZoneDriver::PER_OBJECT_LINGERING)
+        } else if mode == CardPlayMode::Cast && !stated_duration {
+            // CR 608.2g: a Cast with NO stated duration casts during resolution —
+            // exactly one card for the singular head ("a … spell" — Scarlet
+            // Witch, Jeleva, Kaho, Skyway Robber, Shell of the Last Kappa,
+            // Kylox's Voltstrider), or a source-linked window for the plural or
+            // budgeted ("any number of spells" — Forger's Foundry). Paid or free
+            // is not a mechanism split: cost branches in the resume, so Kylox
+            // rides the same single-card mechanism with
+            // `without_paying_mana_cost: false`.
+            let bounds = match from_among_batch_bounds(rest) {
+                // (a) a cap this representation cannot express at all is
+                // refused, never downgraded to an uncapped permission.
+                None => return Some(Effect::unimplemented(UNREPRESENTABLE_CAST_CAP_GAP, rest)),
+                Some(bounds) => bounds,
+            };
+            let suffix = from_among_suffix(rest);
+            let suffix_budget_anchor = suffix.is_some_and(|suffix| {
+                nom_primitives::scan_at_word_boundaries(suffix, |input| {
+                    tag::<_, _, OracleError<'_>>("with total mana value").parse(input)
+                })
+                .is_some()
+            });
+            if bounds.max_total_mv.is_some() {
+                // (b) a head-numeric total budget ("… with total mana value N
+                // or less from among …") rides the window's running-total
+                // channel — never lingering, which has no total-budget
+                // channel. A paid head budget has no window cost channel, so
+                // it is refused rather than mis-stamped.
+                if !without_paying {
+                    return Some(Effect::unimplemented(PAID_RESOLUTION_WINDOW_GAP, rest));
+                }
+                match CastFromZoneDriver::for_batch_bounds(
+                    CastMechanism::ResolutionWindow,
+                    ResolutionCastWindow {
+                        pool: crate::types::ability::ResolutionCastPool::SourceLinked,
+                        ..bounds
+                    },
+                ) {
+                    Some(driver) => driver,
+                    None => return Some(Effect::unimplemented(UNREPRESENTABLE_CAST_CAP_GAP, rest)),
+                }
+            } else if suffix_budget_anchor {
+                // (c) a suffix total budget ("… from among cards exiled with ~
+                // with total mana value N or less") is likewise window-carried
+                // when representable; an X-form (Rod of Absorption —
+                // activation-chosen, unrepresentable in the static window)
+                // keeps the lingering permission by explicit naming below.
+                //
+                // The value reader delegates to a comparator that folds X to
+                // 0 (`parse_number_or_x`), so the X-form must be detected
+                // BEFORE value-parsing: only a literal digit at the value
+                // position routes to the window. The numeric lookahead mirrors
+                // `search::parse_fixed_total_mana_value_budget`'s
+                // `peek(parse_number)` guard; the anchor scan reuses this
+                // arm's `many_till` + `tag` form.
+                let numeric_suffix_budget = suffix.and_then(|suffix| {
+                    let (after_anchor, _) = many_till(
+                        anychar,
+                        tag::<_, _, OracleError<'_>>("with total mana value "),
+                    )
+                    .parse(suffix)
+                    .ok()?;
+                    peek(nom_primitives::parse_number)
+                        .parse(after_anchor)
+                        .ok()?;
+                    parse_from_among_total_mv_budget(suffix)
+                });
+                match numeric_suffix_budget {
+                    Some(_) if !without_paying => {
+                        return Some(Effect::unimplemented(PAID_RESOLUTION_WINDOW_GAP, rest))
+                    }
+                    Some(budget) => {
+                        match CastFromZoneDriver::for_batch_bounds(
+                            CastMechanism::ResolutionWindow,
+                            ResolutionCastWindow {
+                                pool: crate::types::ability::ResolutionCastPool::SourceLinked,
+                                max_total_mv: Some(budget),
+                                ..bounds
+                            },
+                        ) {
+                            Some(driver) => driver,
+                            None => {
+                                return Some(Effect::unimplemented(
+                                    UNREPRESENTABLE_CAST_CAP_GAP,
+                                    rest,
+                                ))
+                            }
+                        }
+                    }
+                    None => CastFromZoneDriver::PER_OBJECT_LINGERING,
+                }
+            } else if bounds.is_exactly_one_cast() {
+                // (d) no budget anywhere and a singular head: cast exactly one
+                // card as the granting ability resolves.
+                match CastFromZoneDriver::for_batch_bounds(
+                    CastMechanism::SingleCardDuringResolution,
+                    bounds,
+                ) {
+                    Some(driver) => driver,
+                    None => return Some(Effect::unimplemented(UNREPRESENTABLE_CAST_CAP_GAP, rest)),
+                }
+            } else if !without_paying {
+                // (d) plural or unbounded, paid: no window cost channel exists,
+                // so refuse rather than mis-stamp.
+                return Some(Effect::unimplemented(PAID_RESOLUTION_WINDOW_GAP, rest));
+            } else {
+                // (d) plural or unbounded, free: open a source-linked window.
+                match CastFromZoneDriver::for_batch_bounds(
+                    CastMechanism::ResolutionWindow,
+                    ResolutionCastWindow {
+                        pool: crate::types::ability::ResolutionCastPool::SourceLinked,
+                        ..bounds
+                    },
+                ) {
+                    Some(driver) => driver,
+                    None => return Some(Effect::unimplemented(UNREPRESENTABLE_CAST_CAP_GAP, rest)),
+                }
+            }
         } else {
             CastFromZoneDriver::PER_OBJECT_LINGERING
         };
@@ -50882,16 +51060,41 @@ fn rewrite_player_scope_refs(def: &mut AbilityDefinition) {
             {
                 *target = TargetFilter::ExiledBySource;
             }
-            // CR 607.2a + CR 108.3 + CR 608.2g: "the exiled card's owner may cast
-            // that card without paying its mana cost" (Spell Queller). Each owner
-            // iteration casts only the linked card that owner owns: the
-            // `Owned { You }` leg rebinds to the iterating owner once the fan-out
-            // makes them the ability's controller, so one owner can never cast
-            // another owner's exiled card. The cast itself stays the
-            // during-resolution driver the body parsed to, so declining leaves no
-            // standing permission.
-            Effect::CastFromZone { target, .. } if matches!(target, TargetFilter::ParentTarget) => {
+            // CR 607.2a + CR 108.3 + CR 608.2g + CR 607.3: "the exiled card's
+            // owner may cast that card without paying its mana cost" (Spell
+            // Queller). Each owner iteration casts only the linked cards that
+            // owner owns: the `Owned { You }` leg rebinds to the iterating
+            // owner once the fan-out makes them the ability's controller, so
+            // one owner can never cast another owner's exiled card. CR 607.3
+            // reads "the exiled card" as EACH exiled card, so a doubled
+            // trigger's two cards are both castable during that resolution:
+            // the cast rides the source-linked window with no cap (whose own
+            // decline still leaves no standing permission), never the
+            // single-card during-resolution pick.
+            Effect::CastFromZone {
+                target,
+                driver,
+                without_paying_mana_cost,
+                mode,
+                duration,
+                alt_ability_cost,
+                ..
+            } if matches!(target, TargetFilter::ParentTarget) => {
                 *target = nom_quantity::linked_exile_owned_filter();
+                if *driver == CastFromZoneDriver::DuringResolution
+                    && *mode == CardPlayMode::Cast
+                    && *without_paying_mana_cost
+                    && duration.is_none()
+                    && alt_ability_cost.is_none()
+                {
+                    *driver = CastFromZoneDriver::ResolutionWindow {
+                        bounds: ResolutionCastWindow {
+                            pool: crate::types::ability::ResolutionCastPool::SourceLinked,
+                            max_casts: None,
+                            max_total_mv: None,
+                        },
+                    };
+                }
             }
             _ => {}
         }

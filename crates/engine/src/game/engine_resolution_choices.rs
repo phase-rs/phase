@@ -4920,6 +4920,42 @@ fn finish_damage_rider_choices(
     ))
 }
 
+/// CR 608.2c + CR 607.3: finishing a free-cast window without casting is NOT
+/// performing the "you may cast" (Smuggler's Buggy's "If you do, return ~
+/// to its owner's hand"). The outer Accept latched `optional_effect_performed`
+/// true; a castless close resets it on the pending continuation — the
+/// window's mirror of the up-to `EffectZoneChoice` stamp (the pick path
+/// instead parks its rider unperformed and lets the cast's commit latch mark
+/// it). A committed cast's latch survives: the reset fires only when a
+/// non-empty member pool sits entirely in exile, which proves zero casts
+/// for an exile-only window with no graveyard replacement (a cast needs a
+/// member and moves it stack-ward, never back to exile). Any other window
+/// keeps its behavior.
+fn reset_unperformed_cast_window_gate(
+    state: &mut GameState,
+    member_pool: &[ObjectId],
+    zones: &[crate::types::zones::Zone],
+    graveyard_replacement: &Option<crate::types::ability::SpellStackToGraveyardReplacement>,
+) {
+    use crate::types::zones::Zone;
+    let exile_only = !zones.is_empty() && zones.iter().all(|zone| *zone == Zone::Exile);
+    let none_cast = !member_pool.is_empty()
+        && member_pool.iter().all(|id| {
+            state
+                .objects
+                .get(id)
+                .is_some_and(|object| object.zone == Zone::Exile)
+        });
+    if graveyard_replacement.is_none() && exile_only && none_cast {
+        if let Some(frame) = state.active_ability_continuation_frame_mut() {
+            frame
+                .pending
+                .chain
+                .set_optional_effect_performed_recursive(false);
+        }
+    }
+}
+
 fn advance_auction(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -6380,6 +6416,12 @@ pub(super) fn handle_resolution_choice(
             let Some(chosen) = selection else {
                 // CR 601.2: "Up to N" — the controller may stop early. Finish the
                 // window and run the continuation (Exile ~).
+                reset_unperformed_cast_window_gate(
+                    state,
+                    &member_pool,
+                    &zones,
+                    &graveyard_replacement,
+                );
                 return Ok(ResolutionChoiceOutcome::WaitingFor(
                     finish_with_continuation(state, player, events),
                 ));
@@ -14319,6 +14361,12 @@ impl FreeCastWindowResume {
     /// remaining instructions.
     fn reoffer_or_finish(self, state: &mut GameState, events: &mut Vec<GameEvent>) -> WaitingFor {
         let controller = self.controller;
+        // CR 608.2c: a rejected cast that leaves no further offer finishes
+        // the window — the same castless-close reset as an explicit
+        // decline (the reoffer consumes the resume carrier).
+        let resume_pool = self.member_pool.clone();
+        let resume_zones = self.zones.clone();
+        let resume_replacement = self.graveyard_replacement.clone();
         match self.reoffer(state) {
             Some(offer) => {
                 if let WaitingFor::CastOffer {
@@ -14331,7 +14379,15 @@ impl FreeCastWindowResume {
                 state.set_waiting_for(offer);
                 state.waiting_for.clone()
             }
-            None => finish_with_continuation(state, controller, events),
+            None => {
+                reset_unperformed_cast_window_gate(
+                    state,
+                    &resume_pool,
+                    &resume_zones,
+                    &resume_replacement,
+                );
+                finish_with_continuation(state, controller, events)
+            }
         }
     }
 
@@ -14349,17 +14405,26 @@ impl FreeCastWindowResume {
     }
 
     /// The window's offer over the candidates still eligible now, or `None`
-    /// when none remain.
+    /// when none remain over a public batch. CR 406.3: over a hidden batch
+    /// the window re-opens with zero candidates — closing it would disclose
+    /// that no castable card remains — and the chooser's decline closes it.
+    /// Consumes the window's single offer decision, shared with the entry
+    /// open and the success re-offer; exhaustion closes here too, before
+    /// projecting any candidate.
     fn reoffer(self, state: &GameState) -> Option<WaitingFor> {
-        let candidates = effects::free_cast_from_zones::eligible_candidates(
+        let candidates = effects::free_cast_from_zones::free_cast_window_offer(
             state,
-            &self.zones,
             &self.member_pool,
-            &self.resolution_request(),
-        );
-        if candidates.is_empty() {
-            return None;
-        }
+            self.remaining_casts,
+            || {
+                effects::free_cast_from_zones::eligible_candidates(
+                    state,
+                    &self.zones,
+                    &self.member_pool,
+                    &self.resolution_request(),
+                )
+            },
+        )?;
         Some(WaitingFor::CastOffer {
             player: self.controller,
             kind: CastOfferKind::FreeCastWindow {
@@ -17675,6 +17740,105 @@ mod tests {
                     && effect.modifications == rider)
             }),
             "an empty-rider window must apply no rider"
+        );
+    }
+
+    /// F1 (round 7): CR 406.3 — the cancelled-cast/land-play resume honors
+    /// the entry's private-offer rule. Over a hidden batch (a face-down
+    /// member still in exile) it re-opens with zero candidates instead of
+    /// closing, since closing would disclose that no castable card remains;
+    /// over a public batch it still closes. Round 9: exhaustion closes the
+    /// resume too, even over a hidden batch — the single offer decision's
+    /// verdict, shared with the entry open and the success re-offer.
+    #[test]
+    fn window_resume_reoffers_empty_over_hidden_batch() {
+        fn hidden_batch_resume(
+            hidden: ObjectId,
+            source: ObjectId,
+            remaining_casts: Option<u8>,
+        ) -> FreeCastWindowResume {
+            FreeCastWindowResume {
+                controller: PlayerId(0),
+                remaining_casts,
+                remaining_mv_budget: None,
+                face_policy: ResolutionCastFacePolicy::new(
+                    TargetFilter::Any,
+                    source,
+                    PlayerId(0),
+                    None,
+                ),
+                zones: vec![Zone::Exile],
+                graveyard_replacement: None,
+                enters_with_modifications: Default::default(),
+                member_pool: vec![hidden],
+            }
+        }
+
+        let mut state = GameState::new_two_player(44);
+        let source = create_object(
+            &mut state,
+            CardId(91_100),
+            PlayerId(0),
+            "Window source".to_string(),
+            Zone::Battlefield,
+        );
+        let hidden = create_object(
+            &mut state,
+            CardId(91_101),
+            PlayerId(0),
+            "Hidden land".to_string(),
+            Zone::Exile,
+        );
+        let object = state.objects.get_mut(&hidden).expect("created card exists");
+        object.card_types.core_types.push(CoreType::Land);
+        object.base_card_types = object.card_types.clone();
+        object.mana_cost = crate::types::mana::ManaCost::zero();
+        object.face_down = true;
+
+        let WaitingFor::CastOffer {
+            kind:
+                CastOfferKind::FreeCastWindow {
+                    candidates,
+                    member_pool,
+                    ..
+                },
+            ..
+        } = hidden_batch_resume(hidden, source, None)
+            .reoffer(&state)
+            .expect("the hidden batch re-opens")
+        else {
+            panic!("the resume must re-offer a free-cast window");
+        };
+        assert!(
+            candidates.is_empty(),
+            "the land is no candidate, got {candidates:?}"
+        );
+        assert_eq!(
+            member_pool,
+            vec![hidden],
+            "the hidden batch member is retained"
+        );
+
+        // Exhaustion closes the resume even over the hidden batch.
+        assert!(
+            hidden_batch_resume(hidden, source, Some(0))
+                .reoffer(&state)
+                .is_none(),
+            "an exhausted window closes despite the hidden member"
+        );
+
+        // Paired negative: the same batch face up is a public empty verdict,
+        // so the resume closes.
+        state
+            .objects
+            .get_mut(&hidden)
+            .expect("created card exists")
+            .face_down = false;
+        assert!(
+            hidden_batch_resume(hidden, source, None)
+                .reoffer(&state)
+                .is_none(),
+            "a public empty batch still closes the window"
         );
     }
 

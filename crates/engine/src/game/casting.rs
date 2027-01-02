@@ -43367,6 +43367,37 @@ fn bind_activation_provenance(
     let source = state.objects.get(&source_id);
     let provenance = source.map(|source| source.activated_ability_provenance(ability_index));
     ability.set_source_ability_provenance_recursive(provenance);
+    // CR 607.1a + CR 602.2a: capture a printed self-grant's own linked pair
+    // before costs can change the source's zone or characteristics.
+    let self_grant_pair = source.and_then(|source| {
+        source
+            .is_printed_self_granted_ability(ability_index)
+            .then(|| crate::game::game_object::LinkedAbilitySource {
+                creator: ObjectIncarnationRef::of(source.id, source.incarnation),
+                characteristic_set: source.characteristic_set(),
+            })
+    });
+    ability.set_self_granted_linked_pair_recursive(self_grant_pair);
+    // CR 607.5 + CR 201.5b: capture the same-effect or donor origin for a
+    // foreign acquired ability before costs can change or remove the source.
+    let acquired_origin = (provenance == Some(crate::types::ability::AbilityProvenance::Granted)
+        && self_grant_pair.is_none())
+    .then(|| {
+        source.and_then(|source| {
+            source
+                .transient_granted_ability_effect(ability_index)
+                .map(crate::game::game_object::GrantedExileOrigin::TransientEffect)
+                .or_else(|| {
+                    source
+                        .abilities
+                        .get(ability_index)
+                        .and_then(|def| def.granting_object)
+                        .map(crate::game::game_object::GrantedExileOrigin::Provider)
+                })
+        })
+    })
+    .flatten();
+    ability.set_acquired_exile_origin_recursive(acquired_origin);
     // CR 113.7a: a copy may show another card once this ability resolves.
     if state.copied_card_data == CopiedCardData::BroughtByAbility && copied_from(ability).is_some()
     {

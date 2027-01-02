@@ -10934,8 +10934,14 @@ pub(crate) fn feasible_behold_creature_types(
 
 /// CR 406.3a: a card exiled face down has no characteristics, so the type and
 /// keyword filters can't read its stored ones.
+/// CR 406.3b: a face-committed prospective read judges the resulting spell,
+/// not the exiled card — the spell is cast face up (the stack move clears
+/// `face_down`), so its actual characteristics answer even while the zone
+/// state is still face down. Only the prospective cast projections (and a
+/// live mid-cast object, already bound for the stack face up) carry the
+/// marker; every settled face-down exile still reads characteristic-free.
 fn is_exiled_face_down(obj: &GameObject) -> bool {
-    obj.zone == Zone::Exile && obj.face_down
+    obj.zone == Zone::Exile && obj.face_down && !obj.cast_face_committed
 }
 
 /// Check if an object matches a TypeFilter variant.
@@ -14123,7 +14129,17 @@ fn matches_filter_prop(
             // CR 202.3d + CR 709.4b: a split card off the stack matches on its
             // combined mana value; on the stack it matches the chosen half (X
             // included per CR 202.3e). `effective_mana_value` no-ops single-face.
-            let cmc = obj.effective_mana_value() as i32;
+            // CR 709.3a: an elected face (mid-cast, or a resolution-cast
+            // face projection judging the spell it would cast) matches its
+            // OWN mana value even while still off the stack — Kaho X=2
+            // offers Fire // Ice off its MV-2 halves. The committed marker
+            // resets on any zone move but onto the stack, so settled
+            // objects keep the combined read.
+            let cmc = if obj.cast_face_committed {
+                obj.spell_mana_value()
+            } else {
+                obj.effective_mana_value()
+            } as i32;
             comparator.evaluate(
                 cmc,
                 resolve_filter_threshold(state, value, source, Some(object_id)),
@@ -14132,7 +14148,13 @@ fn matches_filter_prop(
         FilterProp::ManaValueParity { parity } => {
             // CR 202.3d + CR 709.4b: combined mana value off the stack (a split
             // card's parity is that of both halves), chosen half on the stack.
-            let mana_value = obj.effective_mana_value();
+            // CR 709.3a: an elected face matches its OWN parity off the
+            // stack, mirroring the `Cmc` leg above.
+            let mana_value = if obj.cast_face_committed {
+                obj.spell_mana_value()
+            } else {
+                obj.effective_mana_value()
+            };
             mana_value_matches_parity_source(
                 mana_value,
                 parity,
@@ -19739,8 +19761,19 @@ mod tests {
         ));
         assert!(matches_target_filter(&state, hidden, &exiled, source));
 
+        // CR 406.3b: a face-committed prospective read judges the resulting
+        // spell's actual characteristics even while the zone state is still
+        // face down — the committed Bear is a creature (and a Bear), not a
+        // "noncreature".
+        state.objects.get_mut(&hidden).unwrap().cast_face_committed = true;
+        assert!(matches_target_filter(&state, hidden, &creature, source));
+        assert!(matches_target_filter(&state, hidden, &bear, source));
+        assert!(!matches_target_filter(&state, hidden, &noncreature, source));
+
         // Face-up control.
-        state.objects.get_mut(&hidden).unwrap().face_down = false;
+        let obj = state.objects.get_mut(&hidden).unwrap();
+        obj.face_down = false;
+        obj.cast_face_committed = false;
         assert!(matches_target_filter(&state, hidden, &creature, source));
     }
 

@@ -29597,11 +29597,13 @@ pub(super) fn bind_resolution_exile_batch_paths(
     // CR 406.3 + CR 608.2c: a concealment visibility step moves no cards, so
     // the exile batch passes through it to a source-linked lingering cast
     // tail. Without the carry-through the tail takes the no-target fallback,
-    // which intersects the pile with the trigger-time snapshot — empty on
-    // Scarlet Witch's first hit — and both eligible spells lose their
-    // grants. Lingering casts take pinned targets on the bound path, the
-    // same channel the conceal-less base inherits; earlier hits keep their
-    // access through their own durable grants.
+    // which intersects the pile with the trigger-time snapshot — empty on a
+    // first hit — and the eligible spells lose their grants. Lingering casts
+    // take pinned targets on the bound path, the same channel the
+    // conceal-less base inherits. DuringResolution single-card tails (Scarlet
+    // Witch and its siblings) pass through unpinned instead: their "cards
+    // exiled with" pool spans every resolution, not one predecessor batch,
+    // so the merged during-resolution gate rebinds them from the live pile.
     if matches!(ability.effect, Effect::HideawayConceal { .. }) {
         if let Some(sub) = ability.sub_ability.as_mut() {
             if matches!(

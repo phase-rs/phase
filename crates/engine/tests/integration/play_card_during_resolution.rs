@@ -35,7 +35,7 @@ use engine::types::actions::GameAction;
 use engine::types::card::LayoutKind;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{ExileLink, ExileLinkKind, LookGrant, WaitingFor};
+use engine::types::game_state::{CastOfferKind, ExileLink, ExileLinkKind, LookGrant, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
@@ -147,6 +147,18 @@ struct Drive {
     /// The source of the stack entry being resolved (popped off the stack into
     /// `resolving_stack_entry`) when the target prompt was answered.
     resolving_source_at_target: Option<ObjectId>,
+    /// An `EffectZoneChoice` pick opened during the drive (the migrated
+    /// during-resolution offer: the optional accept is followed by a pick
+    /// from the linked-exile pool, CR 608.2c offer-with-decline).
+    zone_pick_seen: bool,
+    /// The offered cards at that pick.
+    zone_pick_cards: Vec<ObjectId>,
+    /// A `CastOffer` free-cast window opened during the drive (the CR 607.3
+    /// "the exiled card" shape: the optional accept is followed by a
+    /// source-linked window, each card castable in turn).
+    window_seen: bool,
+    /// The candidates at that window's first offer.
+    window_candidates: Vec<ObjectId>,
     /// A `ModalFaceChoice` prompt opened during the drive.
     face_choice_seen: bool,
     /// The face-election actions (`ChooseModalFace` / `CancelCast`) the engine
@@ -166,9 +178,10 @@ enum FaceAnswer {
 }
 
 /// Pass priority until the stack is empty, answering the optional offer with
-/// `accept`, a target prompt with `target`, a replacement choice with its
-/// non-decline candidate, and a named choice with its first option. A face
-/// prompt is unexpected.
+/// `accept`, a zone pick with the watched card (or no pick when declining),
+/// a target prompt with `target`, a replacement choice with its non-decline
+/// candidate, and a named choice with its first option. A face prompt is
+/// unexpected.
 fn settle(
     runner: &mut GameRunner,
     watched: ObjectId,
@@ -214,6 +227,45 @@ fn settle_answering_face(
                     .expect("answering the offer");
                 drive.zone_after_decision = runner.state().objects.get(&watched).map(|o| o.zone);
                 result
+            }
+            WaitingFor::EffectZoneChoice { cards, .. } => {
+                drive.zone_pick_seen = true;
+                drive.zone_pick_cards = cards.clone();
+                let pick = if accept {
+                    assert!(
+                        cards.contains(&watched),
+                        "the watched card must be among the offered cards, got {cards:?}"
+                    );
+                    vec![watched]
+                } else {
+                    vec![]
+                };
+                runner
+                    .act(GameAction::SelectCards { cards: pick })
+                    .expect("answering the zone pick")
+            }
+            WaitingFor::CastOffer { kind, .. } => {
+                let CastOfferKind::FreeCastWindow { candidates, .. } = kind else {
+                    panic!("unexpected cast-offer kind while settling: {kind:?}");
+                };
+                // First offer only: re-offers after a cast carry fewer
+                // candidates and must not overwrite the opening set.
+                if !drive.window_seen {
+                    drive.window_seen = true;
+                    drive.window_candidates = candidates.clone();
+                }
+                let selection = if accept {
+                    assert!(
+                        candidates.contains(&watched),
+                        "the watched card must be among the window candidates, got {candidates:?}"
+                    );
+                    Some(watched)
+                } else {
+                    None
+                };
+                runner
+                    .act(GameAction::FreeCastWindowChoice { selection })
+                    .expect("answering the cast window")
             }
             WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. } => {
                 drive.target_prompt_seen = true;
@@ -1832,11 +1884,17 @@ fn smugglers_buggy_with_nothing_hidden_offers_no_cast_and_stays() {
             Effect::CastFromZone {
                 target: TargetFilter::ExiledBySource,
                 mode: CardPlayMode::Cast,
-                driver: CastFromZoneDriver::DuringResolution,
+                driver: CastFromZoneDriver::ResolutionWindow {
+                    bounds: engine::types::ability::ResolutionCastWindow {
+                        pool: engine::types::ability::ResolutionCastPool::SourceLinked,
+                        max_casts: None,
+                        max_total_mv: None,
+                    },
+                },
                 ..
             }
         ),
-        "reach-guard: an unbound resolve-now cast of the exiled card"
+        "reach-guard: an unbound CR 607.3 source-linked window over the exiled card"
     );
     let performed_gate = Some(AbilityCondition::EffectOutcome {
         signal: EffectOutcomeSignal::OptionalEffectPerformed,
@@ -1872,10 +1930,10 @@ fn smugglers_buggy_with_nothing_hidden_offers_no_cast_and_stays() {
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
 }
 
-/// R23 — CR 607.2a + CR 608.2g + CR 608.2c: with a card hidden under its
-/// Hideaway link, Smuggler's Buggy's combat-damage trigger offers the cast;
-/// accepting casts the hidden spell during the resolution and the "If you do"
-/// rider returns the Buggy to its owner's hand.
+/// R23 — CR 607.2a + CR 607.3 + CR 608.2g + CR 608.2c: with a card hidden
+/// under its Hideaway link, Smuggler's Buggy's combat-damage trigger offers
+/// the cast; accept+window-cast casts the hidden spell during the resolution
+/// and the "If you do" rider returns the Buggy to its owner's hand.
 #[test]
 fn smugglers_buggy_casts_its_hidden_card_and_returns() {
     let (mut runner, buggy, hidden) = buggy_board(true);
@@ -1888,6 +1946,19 @@ fn smugglers_buggy_casts_its_hidden_card_and_returns() {
     );
     let drive = settle(&mut runner, hidden, true, None);
     assert!(drive.offered, "the live linked card is offered");
+    assert!(
+        drive.window_seen,
+        "CR 607.3: the accept opens the source-linked window"
+    );
+    assert!(
+        !drive.zone_pick_seen,
+        "the window replaces the single-card pick"
+    );
+    assert_eq!(
+        drive.window_candidates,
+        vec![hidden],
+        "the window names exactly the hidden card"
+    );
     let state = runner.state();
     assert_eq!(
         state.objects[&hidden].zone,

@@ -200,8 +200,11 @@ fn declining_the_owner_cast_leaves_no_standing_permission() {
     assert_eq!(runner.state().objects[&quelled].zone, Zone::Exile);
 }
 
-/// CR 608.2g + CR 118.9: accepting casts the card during the trigger's
-/// resolution, under its owner's control, without paying its mana cost.
+/// CR 608.2g + CR 118.9 + CR 607.3: accept+window-cast casts the card
+/// during the trigger's resolution, under its owner's control, without
+/// paying its mana cost. The owner's "may" opens the source-linked window
+/// (the window's own decline is a second, redundant way to cast nothing);
+/// the pre-window auto-cast is an offer-with-decline, CR 608.2c.
 ///
 /// DISCRIMINATING: reverting the `rewrite_player_scope_refs` CastFromZone
 /// rebind leaves the cast targeting `ParentTarget`, which binds no card on a
@@ -220,6 +223,29 @@ fn the_owner_casts_the_exiled_card_free_during_resolution() {
     runner
         .act(GameAction::DecideOptionalEffect { accept: true })
         .expect("accepting the offered cast must be accepted");
+
+    // CR 608.2c: the accept opens the owner's window, still owned by the
+    // exiled card's owner (P1) and naming exactly the quelled card.
+    let WaitingFor::CastOffer { player, kind } = runner.state().waiting_for.clone() else {
+        panic!(
+            "the accept must open the owner's window, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P1, "the window goes to the card's owner");
+    let engine::types::game_state::CastOfferKind::FreeCastWindow { candidates, .. } = kind else {
+        panic!("expected a free-cast window, got {kind:?}");
+    };
+    assert_eq!(
+        candidates,
+        vec![quelled],
+        "the window names exactly the quelled card"
+    );
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(quelled),
+        })
+        .expect("casting the quelled card must be accepted");
 
     assert!(
         runner
