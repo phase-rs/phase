@@ -133,6 +133,7 @@ pub fn resolve(
         constraint: None,
         source_id,
         reciprocal_role: None,
+        entry_withheld: None,
     });
 
     events.push(GameEvent::EffectResolved {

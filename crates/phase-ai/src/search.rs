@@ -5920,48 +5920,66 @@ fn score_battlefield_entries(
     scored
 }
 
+/// The instruction that acts on the open zone choice's pick.
+fn zone_pick_consumer(state: &GameState) -> Option<&engine::types::ability::ResolvedAbility> {
+    let WaitingFor::ChooseFromZoneChoice { source_id, .. } = &state.waiting_for else {
+        return None;
+    };
+    let pending = state.active_ability_continuation()?;
+    if pending.chain.source_id != *source_id {
+        return None;
+    }
+    // CR 701.20b: revealing the picked card moves nothing, so look past it
+    // to the instruction that does.
+    let mut node = pending.chain.as_ref();
+    while matches!(
+        node.effect,
+        Effect::Reveal {
+            target: TargetFilter::ParentTarget
+        }
+    ) {
+        let Some(next) = node.sub_ability.as_deref() else {
+            break;
+        };
+        node = next;
+    }
+    Some(node)
+}
+
 /// CR 608.2d: whether the open zone choice picks the object its continuation puts
 /// onto, or takes off, the battlefield. Such a pick is ranked by playing out each
 /// answer, so removal takes the opponent's best permanent.
 fn choice_moves_permanents(state: &GameState) -> bool {
-    use engine::types::ability::{Effect, TargetFilter};
-    use engine::types::zones::Zone;
-
-    let WaitingFor::ChooseFromZoneChoice {
-        source_id, cards, ..
-    } = &state.waiting_for
-    else {
+    let WaitingFor::ChooseFromZoneChoice { cards, .. } = &state.waiting_for else {
         return false;
     };
-    state.active_ability_continuation().is_some_and(|pending| {
-        // CR 701.20b: revealing the picked card moves nothing, so look past it
-        // to the instruction that does.
-        let mut node = pending.chain.as_ref();
-        while matches!(
-            node.effect,
-            engine::types::ability::Effect::Reveal {
-                target: engine::types::ability::TargetFilter::ParentTarget
-            }
-        ) {
-            let Some(next) = node.sub_ability.as_deref() else {
-                break;
-            };
-            node = next;
-        }
-        pending.chain.source_id == *source_id
-            && match &node.effect {
+    zone_pick_consumer(state).is_some_and(|node| match &node.effect {
+        Effect::ChangeZone {
+            origin,
+            destination,
+            target: TargetFilter::ParentTarget,
+            ..
+        } => *destination == Zone::Battlefield || *origin == Some(Zone::Battlefield),
+        Effect::Bounce {
+            target: TargetFilter::ParentTarget,
+            ..
+        } => cards.iter().all(|id| state.battlefield.contains(id)),
+        _ => false,
+    })
+}
+
+/// Whether `chooser` picks the cards its own ability puts into a hand.
+fn choice_fills_own_hand(state: &GameState, chooser: PlayerId) -> bool {
+    zone_pick_consumer(state).is_some_and(|node| {
+        node.controller == chooser
+            && matches!(
+                node.effect,
                 Effect::ChangeZone {
-                    origin,
-                    destination,
+                    destination: Zone::Hand,
                     target: TargetFilter::ParentTarget,
                     ..
-                } => *destination == Zone::Battlefield || *origin == Some(Zone::Battlefield),
-                Effect::Bounce {
-                    target: TargetFilter::ParentTarget,
-                    ..
-                } => cards.iter().all(|id| state.battlefield.contains(id)),
-                _ => false,
-            }
+                }
+            )
     })
 }
 
@@ -6473,12 +6491,13 @@ pub(crate) fn deterministic_choice_with_deadline(
 
         // The search optimizes for `ai_player`, so a choice made by any other
         // player is an opponent's (they pick the highest-value cards for
-        // themselves; the AI picks the lowest when choosing for itself).
+        // themselves; the AI picks the lowest when choosing for itself, unless
+        // the picked cards go to its own hand).
         // Compare against `ai_player`, not `state.priority_player` — under a
         // turn-control effect (CR 724, e.g. Mindslaver) the latter is the
         // controller (the authorized submitter), not the chooser, which would
         // misclassify the controlled player's choice.
-        let is_opponent_chooser = *player != ai_player;
+        let highest_first = *player != ai_player || choice_fills_own_hand(state, *player);
 
         // Rank the engine-issued domain instead of rebuilding a selection from
         // the prompt's raw card pool. The latter can violate a tracked-set
@@ -6497,7 +6516,7 @@ pub(crate) fn deterministic_choice_with_deadline(
             .collect();
         scored.sort_by(|(left_cards, left_value), (right_cards, right_value)| {
             right_cards.len().cmp(&left_cards.len()).then_with(|| {
-                if is_opponent_chooser {
+                if highest_first {
                     right_value
                         .partial_cmp(left_value)
                         .unwrap_or(std::cmp::Ordering::Equal)
@@ -13626,6 +13645,54 @@ mod tests {
                 })
             );
         }
+    }
+
+    /// Sludge Titan puts one creature card and one land card into the AI's own
+    /// hand, so it takes the better creature.
+    #[test]
+    fn a_pick_for_the_ais_own_hand_takes_the_better_card() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let titan = scenario
+            .add_creature_to_hand_from_oracle(
+                P0,
+                "Sludge Titan",
+                6,
+                6,
+                "Trample\nWhenever this creature enters or attacks, mill five cards. You may put a creature card and/or a land card from among them into your hand.",
+            )
+            .id();
+        let weak = scenario
+            .add_creature_to_library_top(P0, "Grizzly Bears", 2, 2)
+            .id();
+        let strong = scenario
+            .add_creature_to_library_top(P0, "Colossal Dreadmaw", 6, 6)
+            .id();
+        let land = scenario.add_land_to_library_top(P0, "Forest").id();
+        let mut runner = scenario.build();
+        runner.cast(titan).resolve();
+        let WaitingFor::ChooseFromZoneChoice {
+            player: P0, cards, ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("expected P0's pick, got {:?}", runner.state().waiting_for);
+        };
+        assert!([weak, strong, land].iter().all(|id| cards.contains(id)));
+
+        let mut config = create_config(AiDifficulty::Hard, Platform::Native);
+        config.search.time_budget_ms = None;
+        config.temperature = 0.0;
+        let chosen = choose_action(
+            runner.state(),
+            P0,
+            &config,
+            &mut SmallRng::seed_from_u64(42),
+        );
+        let Some(GameAction::SelectCards { cards }) = chosen else {
+            panic!("the AI must answer the pick, got {chosen:?}");
+        };
+        assert_eq!(cards.len(), 2);
+        assert!(cards.contains(&strong) && cards.contains(&land));
     }
 
     #[test]
@@ -24712,6 +24779,7 @@ mod tests {
                 constraint: None,
                 source_id: source,
                 reciprocal_role: None,
+                entry_withheld: None,
             }
         });
         push("DiscardChoice", &|state| {
@@ -25327,6 +25395,7 @@ mod tests {
             constraint: None,
             source_id: source,
             reciprocal_role: None,
+            entry_withheld: None,
         };
 
         assert_eq!(

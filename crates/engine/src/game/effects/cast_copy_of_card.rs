@@ -378,6 +378,7 @@ fn offer_copies(state: &mut GameState, ability: &ResolvedAbility, copies: Vec<Ob
         constraint: constraint.clone(),
         source_id: ability.source_id,
         reciprocal_role: None,
+        entry_withheld: None,
     });
 }
 

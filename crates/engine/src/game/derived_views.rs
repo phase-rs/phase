@@ -2836,6 +2836,15 @@ pub struct OwnTouchView {
     pub from_revision: u64,
 }
 
+/// CR 608.2d: the legal answers to a choice of one card per description.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegalDescriptionPicks {
+    /// The offered cards, grouped by the descriptions they fit.
+    pub groups: Vec<Vec<ObjectId>>,
+    /// The legal selections, each as the number of cards taken from every group.
+    pub picks: Vec<Vec<usize>>,
+}
+
 /// Engine-authored projections used by the display layer. Keep this struct
 /// small — every field becomes mandatory payload on every state snapshot
 /// the client receives. Add a new field only when the frontend would
@@ -2846,6 +2855,10 @@ pub struct DerivedViews {
     pub choice_presentation: Option<ChoicePresentation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choice_source: Option<ChoiceSourceView>,
+    /// The rules text that lists the descriptions of an open choice of one card per
+    /// description; `~` in it stands for the name in `choice_source`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice_source_rules: Option<String>,
     /// Where the viewer's next pass leads. Serialized as an explicit `null` when
     /// the engine withholds it, so a display can tell "withheld" apart from an
     /// older writer that never carried the field.
@@ -2878,6 +2891,10 @@ pub struct DerivedViews {
     /// Chooser-private ranking for an unrestricted creature-type prompt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub named_choice_suggestions: Vec<String>,
+    /// CR 608.2d: for the player answering a choice that takes one card per description,
+    /// every selection the engine accepts. Omitted on other prompts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legal_description_picks: Option<LegalDescriptionPicks>,
     /// The sole player currently authorized to answer the live prompt. Omitted
     /// when there is no actor or multiple distinct authorized submitters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5672,6 +5689,9 @@ pub fn derive_filtered_views(
     if let Some(seat) = viewer.filter(|seat| Some(*seat) == views.unique_authorized_submitter) {
         views.choice_presentation = choice_presentation(authoritative_state, filtered_state, seat);
         views.choice_source = choice_source(authoritative_state, filtered_state);
+        views.choice_source_rules = choice_source_rules(filtered_state);
+        views.legal_description_picks =
+            crate::game::effects::choose_from_zone::legal_description_picks(authoritative_state);
     }
     views.departed_copy_order_details =
         departed_copy_order_details(authoritative_state, filtered_state, viewer);
@@ -6591,6 +6611,29 @@ fn departed_copy_order_details(
             (id, row)
         })
         .collect()
+}
+
+/// CR 113.7a + CR 608.2d: the rules text of the ability that asks for the open choice of one
+/// card per description, as its stack row showed it.
+fn choice_source_rules(filtered: &GameState) -> Option<String> {
+    use crate::types::ability::ChooseFromZoneConstraint::MatchEachFilter;
+    let asking = match &filtered.waiting_for {
+        WaitingFor::ChooseFromZoneChoice {
+            source_id,
+            constraint: Some(MatchEachFilter { .. }),
+            ..
+        } => *source_id,
+        WaitingFor::DigChoice {
+            source_id,
+            constraint: Some(MatchEachFilter { .. }),
+            ..
+        } => (*source_id)?,
+        _ => return None,
+    };
+    let entry = filtered.resolving_stack_entry.as_ref()?;
+    (entry.source_id == asking)
+        .then(|| stack_entry_detail(filtered, entry).ability_description)
+        .flatten()
 }
 
 fn stack_entry_details(state: &GameState) -> HashMap<ObjectId, StackEntryDisplay> {

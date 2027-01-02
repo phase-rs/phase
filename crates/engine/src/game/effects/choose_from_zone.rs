@@ -3,10 +3,13 @@ use std::collections::BTreeMap;
 use crate::types::game_state::RandomDraw;
 use rand::seq::IndexedRandom; // rand 0.9: `choose_multiple` on `[T]` lives here.
 
+use super::change_zone::battlefield_pick_gate;
+use crate::game::derived_views::LegalDescriptionPicks;
 use crate::game::filter::{matches_target_filter, scan_linked_pile, FilterContext};
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::players;
 use crate::game::topology;
+use crate::game::zone_pipeline::BattlefieldPickGate;
 use crate::types::ability::{
     effect_refs_parent_target, keyed_target_pin_is_current, CardSelectionMode, ChoiceRepetition,
     ChooseFromZoneConstraint, Effect, EffectError, EffectKind, ForEachCategoryAction,
@@ -17,7 +20,7 @@ use crate::types::ability::{
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    ChoiceResultBinding, GameState, InstructionResult, PendingChoiceResult,
+    ChoiceResultBinding, EntryWithheldPick, GameState, InstructionResult, PendingChoiceResult,
     PendingPerPlayerZoneChoice, ResolvingTriggerContext, StackEntryKind, WaitingFor,
     ZoneOpponentChooserPurpose,
 };
@@ -245,7 +248,7 @@ pub fn resolve(
         return advance_per_player_iteration(state, ability, cursor, events);
     }
 
-    let cards = resolve_candidate_cards(
+    let (cards, withheld) = resolve_candidate_cards(
         state,
         ability,
         zone,
@@ -273,6 +276,7 @@ pub fn resolve(
     }
 
     let clamped_count = count.min(cards.len());
+    let entry_withheld = entry_withheld_pick(withheld, cards.len(), count);
 
     // CR 608.2d: Determine who makes the choice. For `Chooser::Opponent` in a
     // multiplayer game with two or more live opponents (and no pre-targeted
@@ -331,6 +335,7 @@ pub fn resolve(
         constraint,
         choosing_player,
         reciprocal_role,
+        entry_withheld,
         events,
     )
 }
@@ -558,6 +563,7 @@ pub(crate) fn zone_choice_candidates(
         *candidate_source,
     )
     .unwrap_or_default()
+    .0
 }
 
 /// CR 608.2d: Re-entry point for the `ChooseFromZoneOpponentChooser` handler —
@@ -607,7 +613,7 @@ pub(crate) fn resolve_with_choosing_player(
             ),
             _ => return Err(EffectError::MissingParam("ChooseFromZone".to_string())),
         };
-    let cards = resolve_candidate_cards(
+    let (cards, withheld) = resolve_candidate_cards(
         state,
         ability,
         zone,
@@ -637,6 +643,7 @@ pub(crate) fn resolve_with_choosing_player(
         return Ok(());
     }
     let clamped_count = count.min(cards.len());
+    let entry_withheld = entry_withheld_pick(withheld, cards.len(), count);
     present_zone_choice(
         state,
         ability,
@@ -651,6 +658,7 @@ pub(crate) fn resolve_with_choosing_player(
             } => *reciprocal_role,
             _ => None,
         },
+        entry_withheld,
         events,
     )
 }
@@ -705,8 +713,23 @@ pub(crate) fn present_bound_reciprocal_consumer(
         constraint,
         choosing_player,
         Some(ReciprocalZoneChoiceRole::Consume),
+        None,
         events,
     )
+}
+
+/// CR 608.2d + CR 800.4a: the cards [`pick_entry_gate`] withheld, with the bounds
+/// of an optional pick of up to `count` that also offered them.
+fn entry_withheld_pick(
+    withheld: Vec<ObjectId>,
+    offered: usize,
+    count: usize,
+) -> Option<EntryWithheldPick> {
+    (!withheld.is_empty()).then(|| EntryWithheldPick {
+        count: count.min(offered + withheld.len()),
+        min_count: 0,
+        cards: withheld,
+    })
 }
 
 /// CR 608.2: Park the interactive `ChooseFromZoneChoice` prompt for
@@ -722,6 +745,7 @@ fn present_zone_choice(
     constraint: Option<ChooseFromZoneConstraint>,
     choosing_player: PlayerId,
     reciprocal_role: Option<ReciprocalZoneChoiceRole>,
+    entry_withheld: Option<EntryWithheldPick>,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     // CR 608.2: An ability's resolution is a single ongoing process. This
@@ -748,6 +772,7 @@ fn present_zone_choice(
         constraint,
         source_id: ability.source_id,
         reciprocal_role,
+        entry_withheld,
     });
 
     events.push(GameEvent::EffectResolved {
@@ -884,6 +909,7 @@ fn prompt_next_category_member(
             constraint: None,
             source_id: ability.source_id,
             reciprocal_role: None,
+            entry_withheld: None,
         });
         state.push_per_category_zone_choice(
             crate::types::game_state::PendingPerCategoryZoneChoice {
@@ -1222,7 +1248,7 @@ pub(crate) fn resolve_random_in_chain(
         return true;
     }
 
-    let cards = resolve_candidate_cards(
+    let (cards, _) = resolve_candidate_cards(
         state,
         ability,
         zone,
@@ -1889,6 +1915,7 @@ fn advance_per_player_iteration(
                 constraint: spec.constraint.clone(),
                 source_id: ability.source_id,
                 reciprocal_role: None,
+                entry_withheld: None,
             });
         }
         None => {
@@ -2576,7 +2603,68 @@ fn collect_player_zone_cards(
 /// the arm exists to keep an unsupported combination loud instead of silently
 /// answered. Each player's pool reads the source-bound candidates through
 /// `source_bound_candidates`, narrowed to that player's zone(s).
+///
+/// Returns the pool and the cards [`pick_entry_gate`] withholds from it.
 fn resolve_candidate_cards(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    zone: Zone,
+    additional_zones: &[Zone],
+    zone_owner: ZoneOwner,
+    filter: Option<&TargetFilter>,
+    candidate_source: ZoneChoiceCandidateSource,
+) -> Result<(Vec<ObjectId>, Vec<ObjectId>), EffectError> {
+    let cards = ungated_candidate_cards(
+        state,
+        ability,
+        zone,
+        additional_zones,
+        zone_owner,
+        filter,
+        candidate_source,
+    )?;
+    Ok(match pick_entry_gate(state, ability) {
+        Some(mut gate) => gate.partition(cards),
+        None => (cards, Vec::new()),
+    })
+}
+
+/// CR 608.2d + CR 614.17d + CR 303.4g: the battlefield-entry gate of an optional pick that is
+/// itself the put ("you may put a <card> onto the battlefield"), where a card that can't enter
+/// is not an option.
+fn pick_entry_gate<'a>(
+    state: &'a GameState,
+    ability: &'a ResolvedAbility,
+) -> Option<BattlefieldPickGate<'a>> {
+    let Effect::ChooseFromZone {
+        up_to: true,
+        selection: CardSelectionMode::Chosen,
+        ..
+    } = &ability.effect
+    else {
+        return None;
+    };
+    put_entry_gate(state, ability.sub_ability.as_deref()?)
+}
+
+/// The gate of [`pick_entry_gate`], read from the put that moves the pick.
+pub(crate) fn put_entry_gate<'a>(
+    state: &'a GameState,
+    put: &'a ResolvedAbility,
+) -> Option<BattlefieldPickGate<'a>> {
+    let Effect::ChangeZone {
+        destination,
+        target: TargetFilter::ParentTarget,
+        ..
+    } = &put.effect
+    else {
+        return None;
+    };
+    battlefield_pick_gate(state, put, *destination)
+}
+
+/// The pool of [`resolve_candidate_cards`], before the battlefield-entry gate.
+fn ungated_candidate_cards(
     state: &GameState,
     ability: &ResolvedAbility,
     zone: Zone,
@@ -3291,6 +3379,81 @@ pub fn selection_satisfies_constraint(
         constraint,
         TotalManaValueReading::OffStackCard,
     )
+}
+
+/// CR 608.2d: every selection the open prompt accepts when each picked card must fill a
+/// description of its own, so that a client can tell a legal selection without judging the
+/// cards. Cards that fit the same descriptions are interchangeable, so the list is bounded by
+/// the number of printed descriptions, not by the number of cards. `None` for any other prompt.
+pub(crate) fn legal_description_picks(state: &GameState) -> Option<LegalDescriptionPicks> {
+    let (cards, count, up_to, constraint) = match &state.waiting_for {
+        WaitingFor::ChooseFromZoneChoice {
+            cards,
+            count,
+            up_to,
+            constraint: Some(constraint @ ChooseFromZoneConstraint::MatchEachFilter { .. }),
+            ..
+        } => (cards, *count, *up_to, constraint),
+        WaitingFor::DigChoice {
+            selectable_cards,
+            keep_count,
+            up_to,
+            constraint: Some(constraint @ ChooseFromZoneConstraint::MatchEachFilter { .. }),
+            ..
+        } => (
+            selectable_cards,
+            (*keep_count).min(selectable_cards.len()),
+            *up_to,
+            constraint,
+        ),
+        _ => return None,
+    };
+    let ChooseFromZoneConstraint::MatchEachFilter { filters } = constraint else {
+        return None;
+    };
+    let mut by_fit: BTreeMap<Vec<bool>, Vec<ObjectId>> = BTreeMap::new();
+    for &card in cards {
+        let fits: Vec<bool> = filters
+            .iter()
+            .map(|filter| matches_target_filter(state, card, filter, &FilterContext::neutral()))
+            .collect();
+        if fits.contains(&true) {
+            by_fit.entry(fits).or_default().push(card);
+        }
+    }
+    let groups: Vec<Vec<ObjectId>> = by_fit.into_values().collect();
+    // Each entry carries the first group it can still grow by. Leaving a card out of a legal
+    // selection keeps it legal, so growing the legal ones finds them all.
+    let mut picks: Vec<(Vec<usize>, usize)> = vec![(vec![0; groups.len()], 0)];
+    let mut grown = 0;
+    while let Some((base, next)) = picks.get(grown).cloned() {
+        grown += 1;
+        if base.iter().sum::<usize>() == count {
+            continue;
+        }
+        for (index, group) in groups.iter().enumerate().skip(next) {
+            if base[index] == group.len() {
+                continue;
+            }
+            let mut pick = base.clone();
+            pick[index] += 1;
+            let sample: Vec<ObjectId> = groups
+                .iter()
+                .zip(&pick)
+                .flat_map(|(group, &taken)| &group[..taken])
+                .copied()
+                .collect();
+            if selection_satisfies_constraint(state, &sample, Some(constraint)) {
+                picks.push((pick, index));
+            }
+        }
+    }
+    let picks = picks
+        .into_iter()
+        .map(|(pick, _)| pick)
+        .filter(|pick| up_to || pick.iter().sum::<usize>() == count)
+        .collect();
+    Some(LegalDescriptionPicks { groups, picks })
 }
 
 pub(crate) fn selection_satisfies_constraint_with_mv_reading(
@@ -5569,6 +5732,7 @@ mod tests {
             filter.as_ref(),
             *candidate_source,
         )
+        .map(|(cards, _)| cards)
     }
 
     /// R10b. CR 401.2: the `LibraryTop` pool is the top `count` cards of the

@@ -4472,6 +4472,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         ref constraint,
         source_id,
         reciprocal_role,
+        entry_withheld: _,
     } = state.waiting_for
     {
         if !can_view_private_for_player(player) {
@@ -4484,6 +4485,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 constraint: constraint.clone(),
                 source_id,
                 reciprocal_role,
+                entry_withheld: None,
             };
         }
     }
@@ -16058,6 +16060,13 @@ mod tests {
             "Tracked Card".to_string(),
             Zone::Exile,
         );
+        let withheld = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(1),
+            "Withheld Card".to_string(),
+            Zone::Exile,
+        );
         state.active_player = PlayerId(1);
         state.turn_decision_controller = Some(PlayerId(0));
         state.waiting_for = WaitingFor::ChooseFromZoneChoice {
@@ -16069,13 +16078,23 @@ mod tests {
             constraint: None,
             source_id: ObjectId(99),
             reciprocal_role: None,
+            entry_withheld: Some(crate::types::game_state::EntryWithheldPick {
+                cards: vec![withheld],
+                count: 1,
+                min_count: 0,
+            }),
         };
 
         let filtered = filter_state_for_viewer(&state, PlayerId(2));
 
         match filtered.waiting_for {
-            WaitingFor::ChooseFromZoneChoice { cards, .. } => {
-                assert_eq!(cards, vec![ObjectId(0)])
+            WaitingFor::ChooseFromZoneChoice {
+                cards,
+                entry_withheld,
+                ..
+            } => {
+                assert_eq!(cards, vec![ObjectId(0)]);
+                assert_eq!(entry_withheld, None);
             }
             other => panic!("expected ChooseFromZoneChoice, got {other:?}"),
         }
@@ -16123,6 +16142,7 @@ mod tests {
             constraint: None,
             source_id: ObjectId(99),
             reciprocal_role: None,
+            entry_withheld: None,
         };
 
         // The prompt player must see the real card identity.

@@ -5792,6 +5792,7 @@ mod tests {
                         constraint: None,
                         source_id: ObjectId(100),
                         reciprocal_role: None,
+                        entry_withheld: None,
                     };
                     for chosen in [
                         vec![],

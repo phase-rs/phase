@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useState } from "react";
+import { useCallback, useState } from "react";
 import { motion, Reorder } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import { create } from "zustand";
@@ -6,7 +6,6 @@ import { create } from "zustand";
 import type { ObjectId, WaitingFor } from "../../../adapter/types";
 import { CardImage } from "../../card/CardImage";
 import { objectImageProps } from "../../../services/cardImageLookup";
-import { stackEntryDescription } from "../../../utils/stackEntryDescription.ts";
 import { useGameStore } from "../../../stores/gameStore";
 import { dispatchInteraction } from "../../../game/dispatch";
 import { getOpponentDisplayName } from "../../../stores/multiplayerStore";
@@ -20,7 +19,9 @@ import { PlacementOrderStrip } from "../reorder/PlacementOrderStrip";
 import { ReorderCardItem } from "../reorder/ReorderCardItem";
 import { ReorderableCardStrip } from "../reorder/ReorderableCardStrip";
 import { isReorderOf, useReorderList } from "../reorder/useReorderList";
+import { ChoiceSourceRules } from "./ChoiceSourceRules.tsx";
 import { CHOICE_CARD_IMAGE_CLASS } from "./shared";
+import { useLegalDescriptionPick } from "./useLegalDescriptionPick.ts";
 
 type ScryChoice = Extract<WaitingFor, { type: "ScryChoice" }>;
 type ArrangePlanarDeckTopChoice = Extract<
@@ -738,19 +739,12 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
-  const resolvingEntry = useGameStore((s) => s.gameState?.resolving_stack_entry);
   const hoverProps = useInspectHoverProps();
   const [selected, setSelected] = useState<ObjectId[]>([]);
 
   const matchEachDescription = data.constraint?.type === "MatchEachFilter";
   const source = useGameStore((s) => s.gameState?.derived?.choice_source);
-  let sourceRules: string | undefined;
-  if (matchEachDescription && resolvingEntry && resolvingEntry.source_id === data.source_id) {
-    sourceRules = stackEntryDescription(resolvingEntry, undefined, "~");
-    if (!sourceRules && "ability" in resolvingEntry.kind.data) {
-      sourceRules = resolvingEntry.kind.data.ability?.description ?? undefined;
-    }
-  }
+  const legalDescriptionPick = useLegalDescriptionPick(selected);
   const isUpTo = data.up_to ?? false;
   const selectableSet = new Set(data.selectable_cards ?? data.cards);
 
@@ -779,9 +773,10 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
     return <DigTopOrderModal data={data} />;
   }
 
-  const isReady = isUpTo
+  const countReady = isUpTo
     ? selected.length <= data.keep_count
     : selected.length === data.keep_count;
+  const isReady = countReady && (!matchEachDescription || legalDescriptionPick);
 
   const destLabel =
     placesOnTop
@@ -822,13 +817,7 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
         <ConfirmButton onClick={handleConfirm} disabled={!isReady} label={confirmLabel} />
       }
     >
-      {sourceRules && (
-        <p className="mx-auto mb-3 max-w-xl whitespace-pre-line px-4 text-sm text-gray-300">
-          {sourceRules.split("~").map((part, i) => (
-            <Fragment key={i}>{i > 0 && <bdi>{source?.name ?? t("cipher.cardFallback")}</bdi>}{part}</Fragment>
-          ))}
-        </p>
-      )}
+      <ChoiceSourceRules />
       <ScrollableCardStrip>
         {data.cards.map((id, index) => {
           const obj = objects[id];

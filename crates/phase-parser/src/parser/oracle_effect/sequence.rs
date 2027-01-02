@@ -7754,22 +7754,20 @@ pub(super) fn apply_clause_continuation(
                 // `resolve_all` would default to scanning the battlefield and move
                 // nothing.
                 let mill_destination = *mill_destination;
-                // Known gap: the mill form has no carrier for card slots, so it
-                // still picks a single card.
-                let (quantity, budget) = match budget {
-                    Some(ChooseFromZoneConstraint::MatchEachFilter { .. }) => {
-                        (PutCount::up(1), None)
+                // CR 608.2d: "a X card and/or a Y card" is one optional pick per
+                // listed description. The milled-set selection carries no other
+                // whole-set constraint.
+                let slots = match budget {
+                    Some(ChooseFromZoneConstraint::MatchEachFilter { filters }) => Some(filters),
+                    Some(_) => {
+                        defs.push(AbilityDefinition::new(
+                            kind,
+                            unsupported_budgeted_keep_effect(),
+                        ));
+                        return;
                     }
-                    other => (quantity, other),
+                    None => None,
                 };
-                // CR 608.2d: the milled-set selection has no budget carrier.
-                if budget.is_some() {
-                    defs.push(AbilityDefinition::new(
-                        kind,
-                        unsupported_budgeted_keep_effect(),
-                    ));
-                    return;
-                }
                 match quantity {
                     PutCount::All => {
                         // CR 701.17c: "put ALL <filter> milled this way ..." moves
@@ -7807,6 +7805,45 @@ pub(super) fn apply_clause_continuation(
                     PutCount::AnyNumber | PutCount::Up(_) | PutCount::Exactly(_) => {
                         let is_any_number = matches!(quantity, PutCount::AnyNumber);
                         let is_up_to = matches!(quantity, PutCount::AnyNumber | PutCount::Up(_));
+                        let (target, up_to) = match slots {
+                            // CR 608.2c: the slots are filled by one choice, and
+                            // the move acts on what was chosen. CR 701.17c: the
+                            // move names no origin, because a milled card is
+                            // found in the public zone it went to.
+                            Some(filters) => {
+                                defs.push(AbilityDefinition::new(
+                                    kind,
+                                    Effect::ChooseFromZone {
+                                        count: filters.len() as u32,
+                                        zone: mill_destination,
+                                        additional_zones: Vec::new(),
+                                        zone_owner: crate::types::ability::ZoneOwner::Controller,
+                                        filter: Some(card_filter),
+                                        chooser: Chooser::Controller.into(),
+                                        candidate_source:
+                                            crate::types::ability::ZoneChoiceCandidateSource::Tracked,
+                                        reciprocal_role: None,
+                                        gather_role: None,
+                                        up_to: is_up_to,
+                                        selection: crate::types::ability::CardSelectionMode::Chosen,
+                                        constraint: Some(
+                                            ChooseFromZoneConstraint::MatchEachFilter { filters },
+                                        ),
+                                    },
+                                ));
+                                (TargetFilter::ParentTarget, false)
+                            }
+                            None => (
+                                TargetFilter::TrackedSetFiltered {
+                                    id: crate::types::identifiers::TrackedSetId(0),
+                                    filter: Box::new(card_filter),
+                                    // Selection anaphor over the single milled
+                                    // set — zone-agnostic (see the `All` arm).
+                                    caused_by,
+                                },
+                                is_up_to,
+                            ),
+                        };
                         let mut def = AbilityDefinition::new(
                             kind,
                             Effect::ChangeZone {
@@ -7822,13 +7859,7 @@ pub(super) fn apply_clause_continuation(
                                 // derives the zone via `tracked_set_member_zone`.
                                 origin: face_down_profile.as_ref().map(|_| mill_destination),
                                 destination: kept_dest.unwrap_or(Zone::Hand),
-                                target: TargetFilter::TrackedSetFiltered {
-                                    id: crate::types::identifiers::TrackedSetId(0),
-                                    filter: Box::new(card_filter),
-                                    // Selection anaphor over the single milled
-                                    // set — zone-agnostic (see the `All` arm).
-                                    caused_by,
-                                },
+                                target,
                                 owner_library: false,
                                 enter_transformed: false,
                                 enters_under,
@@ -7836,7 +7867,7 @@ pub(super) fn apply_clause_continuation(
                                     enter_tapped,
                                 ),
                                 enters_attacking,
-                                up_to: is_up_to,
+                                up_to,
                                 enter_with_counters,
                                 conditional_enter_with_counters: vec![],
                                 face_down_profile,

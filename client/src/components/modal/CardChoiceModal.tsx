@@ -92,6 +92,8 @@ import {
   searchChoiceSubtitle,
   type EffectZoneMode,
 } from "./cardChoice/shared.tsx";
+import { ChoiceSourceRules } from "./cardChoice/ChoiceSourceRules.tsx";
+import { useLegalDescriptionPick } from "./cardChoice/useLegalDescriptionPick.ts";
 import { useManaValues } from "./cardChoice/useManaValues.ts";
 import SelectableCardGrid from "./cardChoice/SelectableCardGrid.tsx";
 import { PlacementOrderStrip } from "./reorder/PlacementOrderStrip";
@@ -1261,6 +1263,8 @@ function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
   const [selectedSet, setSelectedSet] = useState<Set<ObjectId>>(new Set());
   const selectedIds = useMemo(() => Array.from(selectedSet), [selectedSet]);
   const selectionRule = data.constraint;
+  const matchEachDescription = selectionRule?.type === "MatchEachFilter";
+  const legalDescriptionPick = useLegalDescriptionPick(selectedIds);
   const selectionValid =
     !!objects &&
     (() => {
@@ -1274,9 +1278,10 @@ function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
           );
         case "TotalManaValue":
         case "SharesQualities":
-        case "MatchEachFilter":
           // The engine validates the selected set on submission.
           return true;
+        case "MatchEachFilter":
+          return legalDescriptionPick;
         default: {
           const exhaustive: never = selectionRule;
           return exhaustive;
@@ -1319,9 +1324,11 @@ function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
       ? t("cardChoice.chooseFromZone.subtitleDistinctCardTypes", {
           count: data.count,
         })
-      : data.up_to
-        ? t("cardChoice.chooseFromZone.subtitleUpTo", { count: data.count })
-        : t("cardChoice.chooseFromZone.subtitleExact", { count: data.count });
+      : matchEachDescription
+        ? t("cardChoice.dig.subtitleMatchUpTo", { count: data.count })
+        : data.up_to
+          ? t("cardChoice.chooseFromZone.subtitleUpTo", { count: data.count })
+          : t("cardChoice.chooseFromZone.subtitleExact", { count: data.count });
 
   return (
     <ChoiceOverlay
@@ -1331,6 +1338,7 @@ function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
       footer={<ConfirmButton onClick={handleConfirm} disabled={!canConfirm} />}
     >
       <PriorZoneChoices choices={data.prior_choices} />
+      <ChoiceSourceRules />
       <ScrollableCardStrip>
         {data.cards.map((id, index) => {
           const obj = objects[id];

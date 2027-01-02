@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ChooseFromZoneConstraint, GameObject, PublicZoneChoice } from "../../../adapter/types.ts";
+import type { ChooseFromZoneConstraint, DerivedViews, GameObject, PublicZoneChoice } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
@@ -26,16 +26,24 @@ function artifactCreature(id: number, manaValue: number) {
 
 function seed(cards: GameObject[], {
   count = cards.length, upTo = true, constraint = budget, player = 0, sourceId = 1, priorChoices,
+  derived,
 }: {
   count?: number; upTo?: boolean; constraint?: ChooseFromZoneConstraint | null;
   player?: number; sourceId?: number; priorChoices?: PublicZoneChoice[];
+  derived?: Partial<DerivedViews>;
 } = {}) {
   const gameState = gameStateFactory.withPlayers(0, 1).withObjects(...cards)
     .chooseFromZoneChoice({
       player, source_id: sourceId, cards: cards.map((card) => card.id),
       count, up_to: upTo, constraint, prior_choices: priorChoices,
     }).build();
-  setGameStoreForTest({ gameState, gameMode: "online" });
+  setGameStoreForTest({
+    gameState: {
+      ...gameState,
+      derived: { ...gameState.derived, ...derived },
+    },
+    gameMode: "online",
+  });
 }
 
 function select(card: GameObject) {
@@ -159,6 +167,72 @@ describe("ChooseFromZone modal", () => {
     select(second);
     select(artifact);
     confirm([42, 44]);
+  });
+
+  it.each([true, false])("names one pick per description with the source's text (slots: %s)", (slots) => {
+    const creature = gameObjectFactory.creature().inGraveyard().withId(42).named("Grizzly Bears").build();
+    const land = gameObjectFactory.land().inGraveyard().withId(43).named("Forest").build();
+    seed([creature, land], {
+      constraint: slots ? {
+        type: "MatchEachFilter",
+        filters: [
+          { type: "Typed", type_filters: ["Creature"] },
+          { type: "Typed", type_filters: ["Land"] },
+        ],
+      } : null,
+      derived: {
+        legal_description_picks: { groups: [[42], [43]], picks: [[0, 0], [1, 0], [0, 1], [1, 1]] },
+        choice_source: { name: "Sludge Titan", object_id: 1 },
+        choice_source_rules: slots
+          ? "Whenever ~ enters or attacks, mill five cards. You may put a creature card and/or a land card from among them into your hand."
+          : undefined,
+      },
+    });
+    render(<CardChoiceModal />);
+    const perDescription = "Choose up to 2 cards, one for each listed description";
+    const rules = /a creature card and\/or a land card/;
+    if (slots) {
+      expect(screen.getByText(perDescription)).toBeInTheDocument();
+      expect(screen.getByText(rules)).toHaveTextContent("Whenever Sludge Titan enters or attacks");
+    } else {
+      expect(screen.getByText("Choose up to 2 cards")).toBeInTheDocument();
+      expect(screen.queryByText(perDescription)).not.toBeInTheDocument();
+      expect(screen.queryByText(rules)).not.toBeInTheDocument();
+    }
+    select(creature);
+    select(land);
+    confirm([42, 43]);
+  });
+
+  const oneCreatureOneLand: ChooseFromZoneConstraint = {
+    type: "MatchEachFilter",
+    filters: [
+      { type: "Typed", type_filters: ["Creature"] },
+      { type: "Typed", type_filters: ["Land"] },
+    ],
+  };
+
+  it("confirms only the selections the engine lists for one pick per description", () => {
+    const bears = gameObjectFactory.creature().inGraveyard().withId(42).named("Grizzly Bears").build();
+    const dreadmaw = gameObjectFactory.creature().inGraveyard().withId(43).named("Colossal Dreadmaw").build();
+    const forest = gameObjectFactory.land().inGraveyard().withId(44).named("Forest").build();
+    seed([bears, dreadmaw, forest], {
+      count: 2,
+      constraint: oneCreatureOneLand,
+      derived: {
+        legal_description_picks: {
+          groups: [[42, 43], [44]], picks: [[0, 0], [1, 0], [0, 1], [1, 1]],
+        },
+      },
+    });
+    render(<CardChoiceModal />);
+    confirm([]);
+    select(bears);
+    select(dreadmaw);
+    expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
+    select(bears);
+    select(forest);
+    confirm([43, 44]);
   });
 
   it("requires one public recipient and submits the reselected card", () => {

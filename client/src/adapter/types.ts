@@ -5414,6 +5414,9 @@ export interface DerivedViews {
   shown_result?: number;
   choice_presentation?: ChoicePresentation;
   choice_source?: ChoiceSourceView;
+  /** The rules text that lists the descriptions of an open choice of one card
+   *  per description; `~` in it stands for the name in `choice_source`. */
+  choice_source_rules?: string;
   /** Where the viewer's next pass leads. `null` is the engine withholding it
    *  (an explicit null on the wire); absent means a writer that predates it. */
   pass_destination?: PassDestination | null;
@@ -5431,6 +5434,10 @@ export interface DerivedViews {
   stack_library_pile_seats?: Record<ObjectId, PlayerId>;
   /** Chooser-private printed creature types, ranked by deck frequency. */
   named_choice_suggestions?: string[];
+  /** CR 608.2d: every selection the engine accepts for a choice of one card per
+   *  description: how many cards each pick takes from every group. Absent on
+   *  other prompts. */
+  legal_description_picks?: { groups: ObjectId[][]; picks: number[][] };
   unique_authorized_submitter?: PlayerId;
   /**
    * CR 805.5a + CR 724.5: each living seat entitled to answer the live

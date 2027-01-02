@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Publish the legal selections and the rules text of a one-card-per-description choice in derived views, and keep the cards withheld from a zone choice on its prompt"
+}

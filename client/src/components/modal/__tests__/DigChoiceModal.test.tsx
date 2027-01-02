@@ -1,11 +1,11 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameObject, StackEntry, WaitingFor } from "../../../adapter/types.ts";
+import type { DerivedViews, GameObject, WaitingFor } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { buildGameObject } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildPlayer, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameState, buildPlayer } from "../../../test/factories/gameStateFactory.ts";
 import { CardChoiceModal } from "../CardChoiceModal.tsx";
 
 const dispatchMock = vi.fn();
@@ -30,20 +30,17 @@ function makeObject(id: number, name: string, generic = 1): GameObject {
 function setWaitingFor(
   waitingFor: WaitingFor,
   objects: Record<string, GameObject>,
-  resolvingEntry?: StackEntry,
-  capturedName?: string,
+  derived?: Partial<DerivedViews>,
 ) {
   const state = buildGameState({
     players: [buildPlayer({ id: 0, library: [42] }), buildPlayer({ id: 1 })],
     objects,
     waiting_for: waitingFor,
-    resolving_stack_entry: resolvingEntry,
-    derived: capturedName ? { choice_source: { name: capturedName, object_id: null } } : {},
     next_object_id: 100,
   });
   useGameStore.setState({
     gameMode: "online",
-    gameState: state,
+    gameState: { ...state, derived: { ...state.derived, ...derived } },
     waitingFor,
   });
 }
@@ -87,8 +84,7 @@ describe("DigChoice modal", () => {
       | { type: "TotalManaValue"; comparator: string; value: number }
       | { type: "MatchEachFilter"; filters: Record<string, unknown>[] },
     keepCount = 3,
-    description?: string,
-    capturedName?: string,
+    derived?: Partial<DerivedViews>,
   ) {
     setWaitingFor(
       {
@@ -102,7 +98,7 @@ describe("DigChoice modal", () => {
           selectable_cards: [42, 43, 44],
           kept_destination: "Battlefield",
           rest_destination: "Library",
-          source_id: description ? 45 : null,
+          source_id: null,
           constraint,
         },
       },
@@ -110,26 +106,8 @@ describe("DigChoice modal", () => {
         42: makeObject(42, "Mox A", 2),
         43: makeObject(43, "Mox B", 2),
         44: makeObject(44, "Mox C", 2),
-        45: buildGameObject({
-          id: 45,
-          name: "Lazav, the Multifarious",
-          zone: "Battlefield",
-          display_visible_to_viewer: true,
-        }),
       },
-      description ? buildStackEntry({
-        id: 46,
-        source_id: 45,
-        kind: {
-          type: "TriggeredAbility",
-          data: {
-            source_id: 45,
-            description,
-            ability: { targets: [] },
-          },
-        },
-      }) : undefined,
-      capturedName,
+      derived,
     );
   }
 
@@ -156,6 +134,34 @@ describe("DigChoice modal", () => {
     });
   });
 
+  it("confirms only the selections the engine lists for one pick per description", () => {
+    setBattlefieldDig({
+      type: "MatchEachFilter",
+      filters: [
+        { type: "Typed", type_filters: ["Creature"] },
+        { type: "Typed", type_filters: ["Land"] },
+      ],
+    }, 2, {
+      legal_description_picks: { groups: [[42, 43], [44]], picks: [[0, 0], [1, 0], [0, 1], [1, 1]] },
+    });
+
+    render(<CardChoiceModal />);
+
+    const confirm = screen.getByRole("button", { name: /confirm/i });
+    const cards = screen.getAllByRole("button").filter((button) => button !== confirm);
+    expect(confirm).toBeEnabled();
+    fireEvent.click(cards[0]);
+    fireEvent.click(cards[1]);
+    expect(confirm).toBeDisabled();
+    fireEvent.click(cards[0]);
+    fireEvent.click(cards[2]);
+    fireEvent.click(confirm);
+    expect(dispatchMock).toHaveBeenCalledWith({
+      type: "SelectCards",
+      data: { cards: [43, 44] },
+    });
+  });
+
   it("shows the source's descriptions and submits one pick for each", () => {
     setBattlefieldDig({
       type: "MatchEachFilter",
@@ -163,7 +169,11 @@ describe("DigChoice modal", () => {
         { type: "Typed", type_filters: ["Creature"] },
         { type: "Typed", type_filters: ["Land"] },
       ],
-    }, 2, ojerKaslemTrigger, "Ojer Kaslem");
+    }, 2, {
+      legal_description_picks: { groups: [[42], [43]], picks: [[0, 0], [1, 0], [0, 1], [1, 1]] },
+      choice_source: { name: "Ojer Kaslem", object_id: null },
+      choice_source_rules: ojerKaslemTrigger,
+    });
 
     render(<CardChoiceModal />);
 
@@ -179,7 +189,6 @@ describe("DigChoice modal", () => {
     fireEvent.click(cards[0]);
     fireEvent.click(cards[1]);
 
-    // Which cards fit which description is the engine's call.
     fireEvent.click(confirm);
     expect(dispatchMock).toHaveBeenCalledWith({
       type: "SelectCards",
@@ -193,7 +202,10 @@ describe("DigChoice modal", () => {
       filters: ["Cleric", "Rogue", "Warrior", "Wizard"].map((Subtype) => ({
         type: "Typed", type_filters: [{ Subtype }],
       })),
-    }, 4, "Whenever ~ attacks, look at the top four cards of your library. You may reveal a Cleric card, a Rogue card, a Warrior card, and/or a Wizard card from among them and put those cards into your hand.", name);
+    }, 4, {
+      choice_source: name ? { name, object_id: null } : undefined,
+      choice_source_rules: "Whenever ~ attacks, look at the top four cards of your library. You may reveal a Cleric card, a Rogue card, a Warrior card, and/or a Wizard card from among them and put those cards into your hand.",
+    });
     render(<CardChoiceModal />);
     expect(screen.getByText(/a Cleric card, a Rogue card, a Warrior card, and\/or a Wizard card/))
       .toHaveTextContent(`Whenever ${name ?? "this card"} attacks`);

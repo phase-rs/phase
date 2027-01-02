@@ -6593,6 +6593,7 @@ fn try_begin_deferred_else_branch_target_selection(
                 constraint: None,
                 source_id: else_resolved.source_id,
                 reciprocal_role: None,
+                entry_withheld: None,
             });
             return Ok(true);
         }
@@ -19832,6 +19833,7 @@ fn park_resolution_object_choice(
         constraint: None,
         source_id: ability.source_id,
         reciprocal_role: None,
+        entry_withheld: None,
     });
     ResolutionProgress::Waiting
 }
@@ -35806,6 +35808,7 @@ fn resolve_chain_body(
                                     constraint: None,
                                     source_id: ability.source_id,
                                     reciprocal_role: None,
+                                    entry_withheld: None,
                                 });
                                 return Ok(ResolutionProgress::Waiting);
                             }
@@ -36891,6 +36894,7 @@ fn resolve_chain_body(
                         constraint: None,
                         source_id: ability.source_id,
                         reciprocal_role: None,
+                        entry_withheld: None,
                     });
                     return Ok(ResolutionProgress::Waiting);
                 }
