@@ -3122,7 +3122,7 @@
   },
   "proliferate": {
     "proliferateTitle": "Proliferare",
-    "proliferateSubtitle": "Scegli un numero qualsiasi di permanenti e giocatori con segnalini. Ogni bersaglio scelto riceve un altro segnalino di ciascun tipo già presente.",
+    "proliferateSubtitle": "Scegli un numero qualsiasi di permanenti e giocatori con segnalini. Ogni bersaglio scelto riceve un altro segnalino di ciascun tipo già presente. I compagni di squadra che condividono i segnalini veleno ne ricevono uno solo: va a quello che hai selezionato per primo.",
     "timeTravelTitle": "Viaggio Temporale",
     "timeTravelRemoveSubtitle": "Scegli un numero qualsiasi di oggetti idonei da cui rimuovere un segnalino tempo.",
     "timeTravelAddSubtitle": "Scegli un numero qualsiasi di oggetti idonei rimanenti a cui aggiungere un segnalino tempo.",

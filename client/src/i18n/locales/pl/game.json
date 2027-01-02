@@ -3122,7 +3122,7 @@
   },
   "proliferate": {
     "proliferateTitle": "Proliferate",
-    "proliferateSubtitle": "Wybierz dowolną liczbę trwałych i graczy ze znacznikami. Każdy wybrany cel otrzymuje po jednym dodatkowym znaczniku każdego rodzaju, który już tam jest.",
+    "proliferateSubtitle": "Wybierz dowolną liczbę trwałych i graczy ze znacznikami. Każdy wybrany cel otrzymuje po jednym dodatkowym znaczniku każdego rodzaju, który już tam jest. Gracze z jednej drużyny dzielący znaczniki trucizny otrzymują tylko jeden: trafia on do wybranego jako pierwszy.",
     "timeTravelTitle": "Podróż w czasie",
     "timeTravelRemoveSubtitle": "Wybierz dowolną liczbę kwalifikujących się obiektów, z których usunąć znacznik czasu.",
     "timeTravelAddSubtitle": "Wybierz dowolną liczbę pozostałych kwalifikujących się obiektów, na które dodać znacznik czasu.",
