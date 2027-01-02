@@ -27,7 +27,7 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    AutoPassMode, AutoPassRequest, CastPaymentMode, GameState, TurnBoundary, WaitingFor,
+    AutoPassMode, CastPaymentMode, GameState, PriorityPassingMode, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
@@ -633,23 +633,22 @@ fn assert_refused_for_its_sweep(log: ReplayLog, initial: GameState) {
     replay_as(REPLAY_FORMAT_VERSION, log, initial).expect("a current recording");
 }
 
-/// Everyone passes automatically from here on, `until` the given point.
-fn pass_automatically(runner: &mut GameRunner, until: AutoPassMode) {
-    let state = runner.state_mut();
-    for player in state
+/// Everyone passes automatically until their next turn begins.
+fn pick_auto_pass(state: &GameState) -> Vec<(PlayerId, GameAction)> {
+    state
         .players
         .iter()
-        .map(|player| player.id)
-        .collect::<Vec<_>>()
-    {
-        state.auto_pass.insert(player, until);
-    }
+        .map(|player| {
+            let mode = PriorityPassingMode::AutoPass;
+            let pick = GameAction::pick_priority_passing_mode(state, player.id, mode);
+            (player.id, pick)
+        })
+        .collect()
 }
 
-fn until_stack_empty(initial_stack_len: usize) -> AutoPassMode {
-    AutoPassMode::UntilStackEmpty {
-        initial_stack_len,
-        policy: Default::default(),
+fn pass_automatically(runner: &mut GameRunner) {
+    for (player, pick) in pick_auto_pass(runner.state()) {
+        apply(runner.state_mut(), player, pick).expect("a preference");
     }
 }
 
@@ -788,12 +787,12 @@ fn older_recordings_of_a_departed_copys_loyalty_ability_are_refused() {
             "Liquimetal Coating",
             "Karn, Silver Golem",
         ],
-        &["Chandra Nalaar"],
+        &["Nicol Bolas, Planeswalker"],
     ]);
     let pyrogenius = game.put("Chandra, Pyrogenius", Zone::Battlefield);
     let coating = game.put("Liquimetal Coating", Zone::Battlefield);
     let karn = game.put("Karn, Silver Golem", Zone::Battlefield);
-    let nalaar = game.put("Chandra Nalaar", Zone::Battlefield);
+    let bolas = game.put("Nicol Bolas, Planeswalker", Zone::Battlefield);
     let spark = game.put("Spark Double", Zone::Hand);
     game.debug(DebugAction::AddMana {
         player_id: P0,
@@ -806,8 +805,8 @@ fn older_recordings_of_a_departed_copys_loyalty_ability_are_refused() {
     game.act(GameAction::ChooseReplacement { index: 0 });
     game.aim(TargetRef::Object(pyrogenius));
     assert_eq!(loyalty(&game.live, spark), Some(6));
-    // As if Chandra's "+2" had been used twice, and Chandra Nalaar's "+1" once.
-    for (object_id, delta) in [(spark, 4), (nalaar, 1)] {
+    // The 8/8 Nicol Bolas survives one event of 6 damage and not two.
+    for (object_id, delta) in [(spark, 4), (bolas, 2)] {
         game.debug(DebugAction::ModifyCounters {
             object_id,
             counter_type: CounterType::Loyalty,
@@ -816,26 +815,21 @@ fn older_recordings_of_a_departed_copys_loyalty_ability_are_refused() {
     }
     for source in [coating, karn] {
         game.activate(source, 0);
-        game.aim(TargetRef::Object(nalaar));
+        game.aim(TargetRef::Object(bolas));
         game.empty_the_stack();
     }
     game.activate(spark, 2);
-    for player in [P0, P1] {
-        game.act_as(
-            player,
-            GameAction::SetAutoPass {
-                mode: AutoPassRequest::UntilStackEmpty,
-            },
-        );
+    for (player, pick) in pick_auto_pass(&game.live) {
+        game.act_as(player, pick);
     }
     let aimed_at = game.log.actions.len() as u32;
-    game.aim(TargetRef::Object(nalaar));
+    game.aim(TargetRef::Object(bolas));
 
     let state = &game.live;
     assert!(state.stack.is_empty());
     assert_eq!(state.objects[&spark].zone, Zone::Graveyard);
     assert_eq!(state.objects[&spark].name, "Spark Double");
-    assert_eq!(loyalty(state, nalaar), Some(1));
+    assert_eq!(loyalty(state, bolas), Some(1));
 
     let mut older = game.load(STACK_EXIT_EXILE_FORMAT_VERSION);
     older.seek(aimed_at).expect("the actions before the sweep");
@@ -851,12 +845,12 @@ fn older_recordings_of_a_departed_copys_loyalty_ability_are_refused() {
     }
     let mut current = game.load(REPLAY_FORMAT_VERSION);
     let replayed = current.seek(aimed_at + 1).expect("a current recording");
-    assert_eq!(loyalty(replayed, nalaar), Some(1));
+    assert_eq!(loyalty(replayed, bolas), Some(1));
 }
 
 /// CR 707.10a: a Twincast copy of Pyroclasm is made, resolves and ceases to exist in the action
-/// that chose Twincast's target, and an older recording of that replays. A copy of Flame Wave is
-/// refused in the same step.
+/// that cast Twincast, and an older recording of that replays. A copy of Flame Wave is refused in
+/// the same step.
 #[test]
 fn a_copy_that_comes_and_goes_in_one_action_is_judged_by_its_own_ability() {
     let db = shared_card_db().expect("integration card fixture");
@@ -866,6 +860,9 @@ fn a_copy_that_comes_and_goes_in_one_action_is_judged_by_its_own_ability() {
         let sweep = scenario.add_real_card(P0, name, Zone::Hand, db);
         let twincast = scenario.add_real_card(P0, "Twincast", Zone::Hand, db);
         let bear = scenario.add_vanilla(P1, 2, 4);
+        for player in [P0, P1] {
+            scenario.with_library_top(player, &["Mountain", "Mountain"]);
+        }
         let mut pool = mana(ManaType::Red, 7);
         pool.extend(mana(ManaType::Blue, 2));
         scenario.with_mana_pool(P0, pool);
@@ -879,16 +876,12 @@ fn a_copy_that_comes_and_goes_in_one_action_is_judged_by_its_own_ability() {
                 })
                 .expect("aim Flame Wave");
         }
-        let cast = cast_action(runner.state(), twincast);
-        runner.act(cast).expect("cast Twincast");
-        pass_automatically(&mut runner, until_stack_empty(2));
+        pass_automatically(&mut runner);
         let initial = runner.state().clone();
-        let chosen = GameAction::ChooseTarget {
-            target: Some(TargetRef::Object(sweep)),
-        };
-        let result = runner.act(chosen.clone()).expect("aim Twincast");
+        let cast = cast_action(&initial, twincast);
+        let result = runner.act(cast.clone()).expect("cast Twincast");
         let mut log = ReplayLog::new(header(&initial));
-        log.push_action_with_events(P0, chosen, &result.events);
+        log.push_action_with_events(P0, cast, &result.events);
 
         if name == "Flame Wave" {
             assert_refused_for_its_sweep(log, initial);
@@ -915,12 +908,7 @@ fn a_sweep_before_a_turn_change_in_its_own_action_is_refused() {
         }
         scenario.with_mana_pool(P0, mana(ManaType::Red, 7));
         let mut runner = scenario.build();
-        pass_automatically(
-            &mut runner,
-            AutoPassMode::UntilTurnBoundary {
-                until: TurnBoundary::MyNextTurnStart,
-            },
-        );
+        pass_automatically(&mut runner);
         let initial = runner.state().clone();
         let cast = cast_action(&initial, sweep);
         let (log, _) = record(&mut runner, cast, |state| {
