@@ -622,7 +622,7 @@ fn a_save_whose_shares_overflow_is_refused() {
     }
 }
 
-/// The place of every division in `value`, as JSON pointers.
+/// The place of every ability's division in `value`, as JSON pointers.
 fn division_paths(value: &serde_json::Value, path: &str) -> Vec<String> {
     let children: Vec<(String, &serde_json::Value)> = match value {
         serde_json::Value::Object(fields) => fields
@@ -636,8 +636,9 @@ fn division_paths(value: &serde_json::Value, path: &str) -> Vec<String> {
             .collect(),
         _ => Vec::new(),
     };
-    let own = path.ends_with("/distribution") && value.is_array();
-    own.then(|| path.to_string())
+    // The journal's record of the player's answer has shares too, but no effect reads them.
+    let own = value.get("effect").is_some() && value["distribution"].is_array();
+    own.then(|| format!("{path}/distribution"))
         .into_iter()
         .chain(
             children
