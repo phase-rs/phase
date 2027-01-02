@@ -2800,6 +2800,7 @@ fn standalone_batch_record(state: &mut GameState, destination: Zone) -> PendingB
             | ProposedEvent::RollDice { .. }
             | ProposedEvent::Explore { .. }
             | ProposedEvent::Connive { .. }
+            | ProposedEvent::CounterSpell { .. }
             | ProposedEvent::Proliferate { .. }
             | ProposedEvent::LifeGain { .. }
             | ProposedEvent::LifeLoss { .. }

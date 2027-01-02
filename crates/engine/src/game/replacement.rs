@@ -2733,7 +2733,8 @@ pub(crate) fn replacement_event_survives(state: &GameState, proposed: &ProposedE
         // from that object's last known information, so survival is judged on
         // the captured subject's controller, not on a live battlefield object.
         ProposedEvent::Connive { subject, .. } => alive(subject.controller),
-        ProposedEvent::RemoveCounter { object_id, .. } => object_survives(*object_id),
+        ProposedEvent::RemoveCounter { object_id, .. }
+        | ProposedEvent::CounterSpell { object_id, .. } => object_survives(*object_id),
         ProposedEvent::AddCounter { placement, .. } => match placement {
             CounterPlacement::Object { object_id, .. } => object_survives(*object_id),
             CounterPlacement::Player { player_id, .. }
@@ -11115,22 +11116,52 @@ fn turn_face_up_applier(
 
 // --- 14. Counter (spell countering) ---
 
+/// CR 701.6a: a spell or ability would counter a spell. A counter that was already
+/// replaced isn't one any more (CR 614.6 + CR 616.1f).
 fn counter_matcher(event: &ProposedEvent, _source: ObjectId, _state: &GameState) -> bool {
     matches!(
         event,
-        ProposedEvent::ZoneChange {
-            from: Zone::Stack,
+        ProposedEvent::CounterSpell {
+            substitute: None,
             ..
         }
     )
 }
 
+/// CR 614.1a + CR 614.6: record what happens to the spell instead of it being
+/// countered (Guile). The counter instruction carries it out
+/// (`effects::counter`), because CR 608.2f moves every spell the instruction
+/// affects at once and the follow-up comes after that.
 fn counter_applier(
     event: ProposedEvent,
-    _rid: ReplacementId,
-    _state: &mut GameState,
+    rid: ReplacementId,
+    state: &mut GameState,
     _events: &mut Vec<GameEvent>,
 ) -> ApplyResult {
+    let mut event = event;
+    let ProposedEvent::CounterSpell { substitute, .. } = &mut event else {
+        return ApplyResult::Modified(event);
+    };
+    if let Some(source) = state.objects.get(&rid.source) {
+        if let Some((destination, follow_up)) = source
+            .replacement_definitions
+            .get_by_rid(rid)
+            .and_then(|def| def.execute.as_deref())
+            .and_then(|execute| match &*execute.effect {
+                Effect::ChangeZone { destination, .. } => {
+                    Some((*destination, execute.sub_ability.clone()))
+                }
+                _ => None,
+            })
+        {
+            *substitute = Some(Box::new(crate::types::proposed_event::CounterSubstitute {
+                source_id: rid.source,
+                controller: source.controller,
+                destination,
+                follow_up,
+            }));
+        }
+    }
     ApplyResult::Modified(event)
 }
 
@@ -13636,22 +13667,25 @@ fn evaluate_replacement_condition_on(
         ReplacementCondition::EventSourceControlledBy {
             controller: ctrl_ref,
         } => {
-            let ProposedEvent::Discard {
-                source_id: Some(source_id),
-                source_controller,
-                ..
-            } = event
-            else {
-                return false;
+            let event_source_controller = match event {
+                // CR 603.3a: Prefer the resolving ability's controller to its source's.
+                ProposedEvent::Discard {
+                    source_id: Some(source_id),
+                    source_controller,
+                    ..
+                } => source_controller.or_else(|| {
+                    state
+                        .objects
+                        .get(source_id)
+                        .map(|o| o.controller)
+                        .or_else(|| state.lki_cache.get(source_id).map(|lki| lki.controller))
+                }),
+                // CR 109.5: "a spell or ability you control would counter a spell".
+                ProposedEvent::CounterSpell {
+                    source_controller, ..
+                } => Some(*source_controller),
+                _ => None,
             };
-            // CR 603.3a: Prefer the resolving ability's controller to its source's.
-            let event_source_controller = source_controller.or_else(|| {
-                state
-                    .objects
-                    .get(source_id)
-                    .map(|o| o.controller)
-                    .or_else(|| state.lki_cache.get(source_id).map(|lki| lki.controller))
-            });
             let Some(event_source_controller) = event_source_controller else {
                 return false;
             };
@@ -14011,7 +14045,6 @@ fn replacement_event_keys_for_event(event: &ProposedEvent) -> Vec<ReplacementEve
         ProposedEvent::ZoneChange { .. } => {
             push_replacement_event_key(&mut keys, ReplacementEvent::ChangeZone);
             push_replacement_event_key(&mut keys, ReplacementEvent::Moved);
-            push_replacement_event_key(&mut keys, ReplacementEvent::Counter);
             push_replacement_event_key(&mut keys, ReplacementEvent::Attached);
         }
         ProposedEvent::Damage { .. } => {
@@ -14032,6 +14065,9 @@ fn replacement_event_keys_for_event(event: &ProposedEvent) -> Vec<ReplacementEve
         }
         ProposedEvent::Explore { .. } => {
             push_replacement_event_key(&mut keys, ReplacementEvent::Explore);
+        }
+        ProposedEvent::CounterSpell { .. } => {
+            push_replacement_event_key(&mut keys, ReplacementEvent::Counter);
         }
         ProposedEvent::Connive { .. } => {
             push_replacement_event_key(&mut keys, ReplacementEvent::Connive);
@@ -17033,7 +17069,7 @@ fn plain_life_gain_draw(
 /// completeness witness can observe — life, poison, counters, battlefield
 /// cardinality, the CR 121.1 draw ledger or the CR 120.3a damage ledger?
 ///
-/// EXHAUSTIVE over all 29 `ProposedEvent` variants with NO wildcard: a new
+/// EXHAUSTIVE over every `ProposedEvent` variant with NO wildcard: a new
 /// variant fails to compile until it is classified, and an unclassified variant
 /// costs COVERAGE (the probe refuses) rather than soundness. This is the single
 /// partition — `probe_resolution`'s fourth `Prompted` arm and the R10′ witness's
@@ -17053,6 +17089,9 @@ pub(crate) fn event_is_accounted(event: &ProposedEvent) -> bool {
         ProposedEvent::LifeGain { .. } | ProposedEvent::LifeLoss { .. } => true,
         // Zone cardinalities.
         ProposedEvent::ZoneChange { .. } => true,
+        // CR 701.6a + CR 616.1g: writes nothing itself. Its move is a `ZoneChange`
+        // proposed after it.
+        ProposedEvent::CounterSpell { .. } => true,
         // Object / player counters. Zero-payload guard: the CR 702.150a
         // Compleated virtual candidate is drawn under `count > 0`.
         ProposedEvent::AddCounter { count, .. } => *count > 0,
@@ -18161,6 +18200,7 @@ fn entry_group_payment_entrant(proposed: &ProposedEvent) -> Option<ObjectId> {
         | ProposedEvent::RollDice { .. }
         | ProposedEvent::Explore { .. }
         | ProposedEvent::Connive { .. }
+        | ProposedEvent::CounterSpell { .. }
         | ProposedEvent::Proliferate { .. }
         | ProposedEvent::LifeGain { .. }
         | ProposedEvent::LifeLoss { .. }
@@ -19090,6 +19130,10 @@ fn apply_replacement_with(
                 // single authority for this event, so suppress the generic stash.
                 let post_effect =
                     post_effect.filter(|_| !matches!(proposed, ProposedEvent::Explore { .. }));
+                // CR 614.6 + CR 608.2f: the counter instruction carries out what
+                // `counter_applier` recorded on the event, so it isn't stashed here too.
+                let post_effect =
+                    post_effect.filter(|_| !matches!(proposed, ProposedEvent::CounterSpell { .. }));
                 // CR 614.12a: an as-enters choice was made before the permanent
                 // enters (`as_enters_named_choice` parks every apply site first);
                 // its answer rides the event's `enter_with_choices`, so there is
@@ -21707,6 +21751,13 @@ fn candidate_materiality(
         ProposedEvent::ZoneChange { to, .. } => Some(*to),
         _ => None,
     };
+    // CR 616.1f: whichever counter replacement applies first, the spell is no
+    // longer being countered, so none is left to order. The candidates are the
+    // countering player's own copies of one printed ability (Guile), so which of
+    // them applied makes no difference either.
+    if matches!(proposed, ProposedEvent::CounterSpell { .. }) {
+        return CandidateMateriality::Disjoint;
+    }
     if is_compleated_replacement(rid) {
         return CandidateMateriality::Writes {
             field: EventField::Count,
@@ -22901,6 +22952,7 @@ fn as_enters_payment_for_entry<'a>(
         | ProposedEvent::RollDice { .. }
         | ProposedEvent::Explore { .. }
         | ProposedEvent::Connive { .. }
+        | ProposedEvent::CounterSpell { .. }
         | ProposedEvent::Proliferate { .. }
         | ProposedEvent::LifeGain { .. }
         | ProposedEvent::LifeLoss { .. }
@@ -22981,6 +23033,7 @@ fn as_enters_pay_terms_on_entry_board(
         | ProposedEvent::RollDice { .. }
         | ProposedEvent::Explore { .. }
         | ProposedEvent::Connive { .. }
+        | ProposedEvent::CounterSpell { .. }
         | ProposedEvent::Proliferate { .. }
         | ProposedEvent::LifeGain { .. }
         | ProposedEvent::LifeLoss { .. }
@@ -23022,6 +23075,7 @@ fn as_enters_pay_terms_on_entry_board(
         | ProposedEvent::RollDice { .. }
         | ProposedEvent::Explore { .. }
         | ProposedEvent::Connive { .. }
+        | ProposedEvent::CounterSpell { .. }
         | ProposedEvent::Proliferate { .. }
         | ProposedEvent::LifeGain { .. }
         | ProposedEvent::LifeLoss { .. }
@@ -23062,6 +23116,7 @@ fn as_enters_pay_terms_on_entry_board(
         | ProposedEvent::RollDice { .. }
         | ProposedEvent::Explore { .. }
         | ProposedEvent::Connive { .. }
+        | ProposedEvent::CounterSpell { .. }
         | ProposedEvent::Proliferate { .. }
         | ProposedEvent::LifeGain { .. }
         | ProposedEvent::LifeLoss { .. }
@@ -29616,9 +29671,18 @@ mod tests {
                 vec![
                     ReplacementEvent::ChangeZone,
                     ReplacementEvent::Moved,
-                    ReplacementEvent::Counter,
                     ReplacementEvent::Attached,
                 ],
+            ),
+            (
+                ProposedEvent::CounterSpell {
+                    object_id: ObjectId(1),
+                    source_id: ObjectId(2),
+                    source_controller: PlayerId(0),
+                    substitute: None,
+                    applied: HashSet::new(),
+                },
+                vec![ReplacementEvent::Counter],
             ),
             (
                 ProposedEvent::Damage {

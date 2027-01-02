@@ -1126,6 +1126,7 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         "RollDice",
         "Explore",
         "Connive",
+        "CounterSpell",
         "Proliferate",
         "LifeGain",
         "LifeLoss",

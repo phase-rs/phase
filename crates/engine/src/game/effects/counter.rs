@@ -1,15 +1,20 @@
-use crate::game::ability_utils::declared_targets_in_chain;
+use std::collections::HashSet;
+
+use crate::game::ability_utils::{build_resolved_from_def, declared_targets_in_chain};
 use crate::game::effects::destroy::{self, DestroyOutcome};
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::replacement::{self, ReplacementResult};
 use crate::game::stack::{self, CounteredSpell};
 use crate::game::static_abilities::{check_static_ability, StaticCheckContext};
 use crate::game::targeting::{self, TriggeringSpell};
 use crate::game::zone_pipeline::{
-    self, BatchDeliveryResult, BatchMoveResult, PausedMoveOwner, ZoneMoveRequest,
+    self, BatchDeliveryResult, BatchMoveResult, MoveActors, PausedMoveOwner,
+    SimultaneousMoveResult, ZoneMoveRequest,
 };
 use crate::types::ability::{
-    CounterSourceRider, Duration, Effect, EffectError, EffectKind, ResolvedAbility,
-    SpellStackToGraveyardReplacement, StaticDefinition, TargetFilter, TargetRef,
+    CastFromZoneDriver, CounterSourceRider, Duration, Effect, EffectError, EffectKind,
+    ResolutionCastWindow, ResolvedAbility, SpellStackToGraveyardReplacement, StaticDefinition,
+    TargetFilter, TargetRef,
 };
 use crate::types::events::{GameEvent, Targeter};
 use crate::types::game_state::{
@@ -17,6 +22,7 @@ use crate::types::game_state::{
     StackEntry, StackEntryKind,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use crate::types::proposed_event::{CounterSubstitute, ProposedEvent};
 use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
 
@@ -67,7 +73,7 @@ pub fn resolve(
 
     // CR 614.1a: an exile rider only names cards countered by this instruction.
     state.exile_rider_countered_ids.clear();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let targets = countered_targets(state, ability)
         .into_iter()
         .filter_map(|target| {
@@ -373,8 +379,168 @@ fn admit_counter(
     })
 }
 
+/// A spell another effect moves instead of letting it be countered (CR 614.6).
+struct SubstitutedSpell {
+    entry: ObjectId,
+    casting_variant: CastingVariant,
+    substitute: CounterSubstitute,
+}
+
+/// CR 614.1a + CR 616.1g: ask, for each spell about to be countered, whether another
+/// effect replaces that. This precedes everything the counter would do: a replaced
+/// spell "was never actually countered" (Guile ruling 2007-10-01), so the counter's
+/// own destination and its "countered this way" riders never reach it.
+///
+/// Every spell of one instruction would be countered by the same player's spell or
+/// ability, and "you control" is the only thing a printed replacement asks (Guile),
+/// so either all of them are replaced or none is.
+fn replace_counters(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    targets: Vec<AdmittedCounter>,
+    events: &mut Vec<GameEvent>,
+) -> (Vec<AdmittedCounter>, Vec<SubstitutedSpell>) {
+    let mut countered = Vec::with_capacity(targets.len());
+    let mut substituted = Vec::new();
+    for target in targets {
+        let substitute = target.spell.as_ref().and_then(|spell| {
+            counter_substitute(state, ability, target.entry, events)
+                .map(|substitute| (spell.casting_variant, substitute))
+        });
+        match substitute {
+            Some((casting_variant, substitute)) => substituted.push(SubstitutedSpell {
+                entry: target.entry,
+                casting_variant,
+                substitute: *substitute,
+            }),
+            None => countered.push(target),
+        }
+    }
+    (countered, substituted)
+}
+
+fn counter_substitute(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    spell: ObjectId,
+    events: &mut Vec<GameEvent>,
+) -> Option<Box<CounterSubstitute>> {
+    let proposed = ProposedEvent::CounterSpell {
+        object_id: spell,
+        source_id: ability.source_id,
+        source_controller: ability.controller,
+        substitute: None,
+        applied: HashSet::new(),
+    };
+    match replacement::replace_event(state, proposed, events) {
+        ReplacementResult::Execute(ProposedEvent::CounterSpell { substitute, .. }) => substitute,
+        // `counter_applier` always hands the event back, and a mandatory
+        // replacement with nothing left to order raises no choice (CR 616.1f).
+        ReplacementResult::Execute(_)
+        | ReplacementResult::Prevented
+        | ReplacementResult::NeedsChoice(_) => {
+            debug_assert!(false, "a counter replacement neither prevents nor prompts");
+            state.pending_replacement = None;
+            None
+        }
+    }
+}
+
+/// CR 614.6 + CR 608.2f: move the replaced spells, all at once, and hand back the
+/// instructions printed after that move.
+fn move_substituted_spells(
+    state: &mut GameState,
+    spells: Vec<SubstitutedSpell>,
+    events: &mut Vec<GameEvent>,
+) -> Option<ResolvedAbility> {
+    if spells.is_empty() {
+        return None;
+    }
+    let follow_up = substitute_follow_up(state, &spells);
+    let mut requests = Vec::with_capacity(spells.len());
+    for spell in spells {
+        // Off the stack before its face is restored, so it is remembered as the spell
+        // it was (CR 608.2h), as a countered spell is.
+        let index = state
+            .stack
+            .iter()
+            .position(|entry| entry.id == spell.entry)
+            .expect("admitted stack entry must remain until it is moved");
+        stack::remove_nonresolving_stack_entry_at(
+            state,
+            index,
+            crate::game::lifecycle::DelayedTerminalDisposition::Removed,
+        )
+        .expect("matched entry is on the stack");
+        if spell.casting_variant.restores_front_face_after_stack_exit() {
+            stack::restore_alternative_spell_face_before_zone_delivery(
+                state,
+                spell.entry,
+                spell.casting_variant,
+            );
+        }
+        requests.push(
+            ZoneMoveRequest::effect(
+                spell.entry,
+                spell.substitute.destination,
+                spell.substitute.source_id,
+            )
+            .actors(MoveActors {
+                performed_by: Some(spell.substitute.controller),
+                ownership_actor: None,
+            }),
+        );
+    }
+    match zone_pipeline::move_objects_simultaneously(state, requests, events) {
+        SimultaneousMoveResult::Done => follow_up,
+        // CR 616.1: the follow-up waits for the moves to settle.
+        SimultaneousMoveResult::NeedsChoice(_) => {
+            super::append_to_pending_continuation(state, follow_up.map(Box::new));
+            None
+        }
+    }
+}
+
+/// The instructions that follow the moves, about the cards they move. CR 108.2 +
+/// CR 707.10: a copy of a spell isn't a card, so "that card" names nothing for it.
+///
+/// CR 608.2g: a player allowed to cast several spells during a resolution casts them
+/// in the order they choose, so several free plays are one window over those cards.
+fn substitute_follow_up(state: &GameState, spells: &[SubstitutedSpell]) -> Option<ResolvedAbility> {
+    let mut plays = spells
+        .iter()
+        .filter(|spell| {
+            state
+                .objects
+                .get(&spell.entry)
+                .is_some_and(|object| object.is_represented_by_a_card())
+        })
+        .filter_map(|spell| {
+            let follow_up = spell.substitute.follow_up.as_deref()?;
+            Some((TargetRef::Object(spell.entry), follow_up, &spell.substitute))
+        });
+    let (card, follow_up, substitute) = plays.next()?;
+    let mut play = build_resolved_from_def(follow_up, substitute.source_id, substitute.controller);
+    let mut cards = vec![card];
+    cards.extend(plays.map(|(card, ..)| card));
+    if cards.len() > 1 {
+        if let Effect::CastFromZone { driver, .. } = &mut play.effect {
+            *driver = CastFromZoneDriver::ResolutionWindow {
+                bounds: ResolutionCastWindow::UNBOUNDED,
+            };
+        }
+        // The window is itself the "may".
+        play.optional = false;
+    }
+    play.set_unpinned_targets(cards);
+    Some(play)
+}
+
 /// CR 701.6a + CR 608.2f: cancel the entire admitted population as one action.
 /// Its physical cards are a single batch, including cards with different destinations.
+/// Spells whose counter is replaced (CR 614.6) are moved instead, and what follows
+/// that move happens before the rest of the countering spell or ability (CR 608.2c +
+/// CR 608.2g; Guile ruling 2007-10-01: "it then continues to resolve").
 fn drive_counters(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -382,6 +548,8 @@ fn drive_counters(
     countered_ability_source: &mut Option<ObjectId>,
     events: &mut Vec<GameEvent>,
 ) -> BatchMoveResult {
+    let (targets, substituted) = replace_counters(state, ability, targets, events);
+    let follow_up = move_substituted_spells(state, substituted, events);
     let mut population = CounterPopulation {
         source_id: ability.source_id,
         parent_entry: state.resolving_stack_entry.as_ref().map(|entry| entry.id),
@@ -454,6 +622,7 @@ fn drive_counters(
                 PausedMoveOwner::Batch(parked),
                 completion,
             );
+            super::append_to_pending_continuation(state, follow_up.map(Box::new));
             return BatchMoveResult::NeedsChoice;
         }
     }
@@ -465,6 +634,12 @@ fn drive_counters(
         source_id: population.source_id,
         subject: None,
     });
+    if let Some(follow_up) = follow_up {
+        let _ = super::resolve_ability_chain(state, &follow_up, events, 1);
+        if super::waits_for_resolution_choice(&state.waiting_for) {
+            return BatchMoveResult::NeedsChoice;
+        }
+    }
     BatchMoveResult::Done
 }
 

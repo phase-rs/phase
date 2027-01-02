@@ -60,9 +60,9 @@ use super::oracle_util::{
 use crate::types::ability::filter_contains_filter_prop;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
-    AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag, CastVariantPaid,
-    ChoiceType, ChooseOneOfKind, CoinFlipCall, CoinFlipRun, CombatDamageScope, Comparator,
-    ContinuousModification, ControllerRef, CopyManaValueLimit, CountScope,
+    AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag, CastFromZoneDriver,
+    CastVariantPaid, ChoiceType, ChooseOneOfKind, CoinFlipCall, CoinFlipRun, CombatDamageScope,
+    Comparator, ContinuousModification, ControllerRef, CopyManaValueLimit, CountScope,
     CounterReplacementSubject, DamageModification, DamageRedirectTarget, DamageTargetFilter,
     DamageTargetPlayerScope, DieRollIgnoreRule, DrawReplacementScope, Duration, Effect,
     EffectScope, FilterProp, LibraryInstructionActor, LibraryPosition, ManaModification,
@@ -576,6 +576,13 @@ fn parse_replacement_line_inner(
             let def = def.value;
             return Some(def);
         }
+    }
+
+    // --- Counter replacement: "If a spell or ability you control would counter a
+    // spell, instead …" (Guile). CR 701.6a + CR 614.1a.
+    if let Some(def) = parse_counter_spell_replacement_with_provenance(&text, &lower) {
+        *history = def.history;
+        return Some(def.value);
     }
 
     // --- Untap-step replacement: "If [filter] would untap during [its
@@ -13438,6 +13445,64 @@ fn parse_connive_replacement_with_provenance(
             .valid_card(TargetFilter::Typed(
                 TypedFilter::creature().controller(ControllerRef::You),
             ))
+            .execute(lowered.value)
+            .description(original_text.to_string()),
+        history: lowered.history,
+    })
+}
+
+/// CR 701.6a + CR 614.1a: "If a spell or ability you control would counter a spell,
+/// instead exile that spell and you may play that card without paying its mana cost."
+/// (Guile, the only printed counter replacement).
+///
+/// The `execute` head is where the spell goes instead, which is how the engine reads
+/// it, and its sub is the play offered as the counter resolves (CR 608.2g). Any other
+/// substitute stays a gap.
+fn parse_counter_spell_replacement_with_provenance(
+    original_text: &str,
+    lower: &str,
+) -> Option<Lowered<ReplacementDefinition>> {
+    let ((), instructions) = nom_on_lower(original_text, lower, |i| {
+        value(
+            (),
+            tag("if a spell or ability you control would counter a spell, instead "),
+        )
+        .parse(i)
+    })?;
+    let lowered = super::oracle_effect::parse_effect_chain_with_provenance(
+        instructions.trim().trim_end_matches('.'),
+        AbilityKind::Spell,
+    );
+    // CR 614.1a: "that spell" is the spell the replaced event would counter.
+    let exiles_the_spell = matches!(
+        &*lowered.value.effect,
+        Effect::ChangeZone {
+            destination: Zone::Exile,
+            target: TargetFilter::TriggeringSource,
+            ..
+        }
+    );
+    let offers_the_card = lowered.value.sub_ability.as_deref().is_none_or(|play| {
+        play.optional
+            && play.sub_ability.is_none()
+            && matches!(
+                &*play.effect,
+                Effect::CastFromZone {
+                    target: TargetFilter::ParentTarget,
+                    without_paying_mana_cost: true,
+                    driver: CastFromZoneDriver::DuringResolution,
+                    ..
+                }
+            )
+    });
+    if !exiles_the_spell || !offers_the_card {
+        return None;
+    }
+    Some(Lowered {
+        value: ReplacementDefinition::new(ReplacementEvent::Counter)
+            .condition(ReplacementCondition::EventSourceControlledBy {
+                controller: ControllerRef::You,
+            })
             .execute(lowered.value)
             .description(original_text.to_string()),
         history: lowered.history,
@@ -28446,6 +28511,80 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             "expected Token, got {:?}",
             sub.effect
         );
+    }
+
+    /// CR 701.6a + CR 614.1a: Guile. The head is where the spell goes, the sub is the
+    /// optional play as the counter resolves (CR 608.2g), and the condition is whose
+    /// spell or ability would counter.
+    #[test]
+    fn counter_replacement_exiles_then_offers_the_card_during_resolution() {
+        let def = parse_replacement_line(
+            "If a spell or ability you control would counter a spell, instead exile that spell and you may play that card without paying its mana cost.",
+            "Guile",
+        )
+        .expect("Guile's counter replacement parses");
+        assert_eq!(def.event, ReplacementEvent::Counter);
+        assert_eq!(def.mode, ReplacementMode::Mandatory);
+        assert_eq!(
+            def.condition,
+            Some(ReplacementCondition::EventSourceControlledBy {
+                controller: ControllerRef::You,
+            })
+        );
+        let execute = def.execute.as_deref().expect("the substitute event");
+        assert!(
+            matches!(
+                *execute.effect,
+                Effect::ChangeZone {
+                    destination: Zone::Exile,
+                    target: TargetFilter::TriggeringSource,
+                    ..
+                }
+            ),
+            "{:?}",
+            execute.effect
+        );
+        assert!(!execute.optional, "exiling is mandatory");
+        let play = execute.sub_ability.as_deref().expect("the free play");
+        assert!(play.optional, "playing it is not");
+        assert!(
+            matches!(
+                &*play.effect,
+                Effect::CastFromZone {
+                    target: TargetFilter::ParentTarget,
+                    without_paying_mana_cost: true,
+                    mode: CardPlayMode::Play,
+                    driver: CastFromZoneDriver::DuringResolution,
+                    duration: None,
+                    ..
+                }
+            ),
+            "{:?}",
+            play.effect
+        );
+    }
+
+    /// Another player's counter, or a substitute the engine can't carry out, leaves the
+    /// line a gap. No printed card has these; the nearest is Guile's own line.
+    #[test]
+    fn counter_replacement_other_than_guiles_stays_a_gap() {
+        for (whose, substitute) in [
+            ("an opponent controls", "exile that spell"),
+            ("you control", "you draw a card"),
+            ("you control", "exile that spell and draw a card"),
+            ("you control", "exile that spell and frobnicate the zonkey"),
+        ] {
+            assert_eq!(
+                parse_replacement_line(
+                    &format!(
+                        "If a spell or ability {whose} would counter a spell, instead {substitute}."
+                    ),
+                    "Guile",
+                ),
+                None,
+                "{whose}: {substitute}"
+            );
+        }
     }
 
     /// CR 614.1a — bare prefix-form (no `and` continuation). Confirms the

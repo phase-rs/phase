@@ -1084,7 +1084,29 @@ fn proposed_events(
                 .unwrap_or_default()
         }
         Effect::Bounce { destination, .. } => moves(&[destination.unwrap_or(Zone::Hand)]),
-        Effect::Counter { .. } => moves(&[Zone::Graveyard, Zone::Exile, Zone::Hand, Zone::Library]),
+        // CR 614.1a: another effect can replace the countering of a spell (Guile)
+        // before any move is proposed.
+        Effect::Counter { .. } => objects
+            .iter()
+            .filter(|id| {
+                board.stack.iter().any(|entry| {
+                    entry.id == **id && matches!(entry.kind, StackEntryKind::Spell { .. })
+                })
+            })
+            .map(|id| ProposedEvent::CounterSpell {
+                object_id: *id,
+                source_id: bound.source_id,
+                source_controller: bound.controller,
+                substitute: None,
+                applied: Default::default(),
+            })
+            .chain(moves(&[
+                Zone::Graveyard,
+                Zone::Exile,
+                Zone::Hand,
+                Zone::Library,
+            ]))
+            .collect(),
         Effect::DiscardCard { .. } => objects
             .iter()
             .filter_map(|id| board.objects.get(id))

@@ -10,8 +10,8 @@ use super::counter::CounterType;
 use super::definitions::ReplacementIdentity;
 
 use super::ability::{
-    AbilityTag, ContinuousModification, CopiableValues, DieRollIgnoreRule, Duration,
-    FaceDownProfile, LibraryPosition, TargetFilter, TargetRef,
+    AbilityDefinition, AbilityTag, ContinuousModification, CopiableValues, DieRollIgnoreRule,
+    Duration, FaceDownProfile, LibraryPosition, TargetFilter, TargetRef,
 };
 use super::events::{DamageResultSource, EventObjectSnapshot};
 use super::identifiers::{
@@ -738,6 +738,22 @@ impl From<Option<PlayerId>> for EntryOwnershipActor {
     }
 }
 
+/// CR 614.1a + CR 614.6: the event that happens to a spell instead of it being
+/// countered: it moves to `destination`, then the rest of the replacement's
+/// instructions happen (Guile: "instead exile that spell and you may play that
+/// card without paying its mana cost").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CounterSubstitute {
+    /// The object with the replacement effect.
+    pub source_id: ObjectId,
+    /// CR 109.5: the "you" of the replacement effect, as it applied.
+    pub controller: PlayerId,
+    pub destination: Zone,
+    /// The instructions printed after the move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_up: Option<Box<AbilityDefinition>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ProposedEvent {
     ZoneChange {
@@ -1024,6 +1040,24 @@ pub enum ProposedEvent {
         /// a legacy raw-id-only parked event cannot reconstruct this authority.
         subject: Box<EventObjectSnapshot>,
         count: u32,
+        #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
+        applied: HashSet<AppliedReplacementKey>,
+    },
+    /// CR 701.6a + CR 614.1a: a spell or ability is about to counter a spell.
+    /// CR 616.1g: this is the outer event. The countered spell's move to its
+    /// owner's graveyard is contained in it, so it is proposed only once no
+    /// replacement took the counter's place (Guile).
+    CounterSpell {
+        object_id: ObjectId,
+        /// The source of the countering spell or ability.
+        source_id: ObjectId,
+        /// CR 109.5: the controller of the countering spell or ability, which may
+        /// not be its source's current controller.
+        source_controller: PlayerId,
+        /// CR 614.6: what happens instead. Once set, this is no longer a counter,
+        /// so no further counter replacement applies (CR 616.1f).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        substitute: Option<Box<CounterSubstitute>>,
         #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
         applied: HashSet<AppliedReplacementKey>,
     },
@@ -1676,6 +1710,7 @@ impl ProposedEvent {
             | ProposedEvent::RollDice { .. }
             | ProposedEvent::Explore { .. }
             | ProposedEvent::Connive { .. }
+            | ProposedEvent::CounterSpell { .. }
             | ProposedEvent::Proliferate { .. }
             | ProposedEvent::LifeGain { .. }
             | ProposedEvent::LifeLoss { .. }
@@ -1719,6 +1754,7 @@ impl ProposedEvent {
             | ProposedEvent::RollDice { .. }
             | ProposedEvent::Explore { .. }
             | ProposedEvent::Connive { .. }
+            | ProposedEvent::CounterSpell { .. }
             | ProposedEvent::Proliferate { .. }
             | ProposedEvent::LifeGain { .. }
             | ProposedEvent::LifeLoss { .. }
@@ -1765,6 +1801,7 @@ impl ProposedEvent {
             | ProposedEvent::RollDice { applied, .. }
             | ProposedEvent::Explore { applied, .. }
             | ProposedEvent::Connive { applied, .. }
+            | ProposedEvent::CounterSpell { applied, .. }
             | ProposedEvent::Proliferate { applied, .. }
             | ProposedEvent::LifeGain { applied, .. }
             | ProposedEvent::LifeLoss { applied, .. }
@@ -1801,6 +1838,7 @@ impl ProposedEvent {
             | ProposedEvent::RollDice { applied, .. }
             | ProposedEvent::Explore { applied, .. }
             | ProposedEvent::Connive { applied, .. }
+            | ProposedEvent::CounterSpell { applied, .. }
             | ProposedEvent::Proliferate { applied, .. }
             | ProposedEvent::LifeGain { applied, .. }
             | ProposedEvent::LifeLoss { applied, .. }
@@ -1917,6 +1955,7 @@ impl ProposedEvent {
             | ProposedEvent::RollDice { .. }
             | ProposedEvent::Explore { .. }
             | ProposedEvent::Connive { .. }
+            | ProposedEvent::CounterSpell { .. }
             | ProposedEvent::Proliferate { .. }
             | ProposedEvent::LifeGain { .. }
             | ProposedEvent::LifeLoss { .. }
@@ -1991,6 +2030,7 @@ impl ProposedEvent {
             | ProposedEvent::RollDice { .. }
             | ProposedEvent::Explore { .. }
             | ProposedEvent::Connive { .. }
+            | ProposedEvent::CounterSpell { .. }
             | ProposedEvent::Proliferate { .. }
             | ProposedEvent::LifeGain { .. }
             | ProposedEvent::LifeLoss { .. }
@@ -2129,6 +2169,8 @@ impl ProposedEvent {
             | ProposedEvent::Untap { object_id, .. }
             | ProposedEvent::TurnFaceUp { object_id, .. }
             | ProposedEvent::Destroy { object_id, .. }
+            // CR 616.1: the affected spell's controller.
+            | ProposedEvent::CounterSpell { object_id, .. }
             | ProposedEvent::RemoveCounter { object_id, .. } => state
                 .objects
                 .get(object_id)
@@ -2248,7 +2290,9 @@ impl ProposedEvent {
             | ProposedEvent::SearchFound { object_id, .. }
             // CR 614.1a: the conniving permanent is the affected object the
             // `valid_card` filter ("a creature you control") is matched against.
-            | ProposedEvent::Connive { object_id, .. } => Some(*object_id),
+            | ProposedEvent::Connive { object_id, .. }
+            // CR 701.6a: the spell that would be countered.
+            | ProposedEvent::CounterSpell { object_id, .. } => Some(*object_id),
             ProposedEvent::Explore { explorer, .. } => Some(explorer.object_id),
             ProposedEvent::TokenEntry { entry_ref, .. }
             | ProposedEvent::OutsideGameCardEntry { entry_ref, .. } => Some(*entry_ref),

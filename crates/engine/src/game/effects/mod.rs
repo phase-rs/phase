@@ -6306,6 +6306,36 @@ fn moved_object_context_from_events(
     moved.next().is_none().then_some(first)
 }
 
+/// CR 608.2h + CR 616.1: the one spell a counter has countered whose move still waits for
+/// its controller to order the effects that replace it (a flashback spell beside Dauthi
+/// Voidwalker). It has left the stack, so a later "its controller" reads the spell as it
+/// was there, as `moved_object_context_from_events` does once the move is made.
+fn unmoved_countered_spell_context_from_events(
+    state: &GameState,
+    events: &[GameEvent],
+) -> Option<CostPaidObjectSnapshot> {
+    let mut countered = events.iter().filter_map(|event| match event {
+        GameEvent::SpellCountered { object_id, .. } => state
+            .objects
+            .get(object_id)
+            .filter(|object| object.zone == Zone::Stack),
+        _ => None,
+    });
+    let object = countered.next()?;
+    if countered.next().is_some() {
+        return None;
+    }
+    let spell = state
+        .departed_stack_spells
+        .get(&object.id)
+        .and_then(|records| records.get(&object.incarnation))
+        .map_or(object, |record| &record.object);
+    Some(CostPaidObjectSnapshot::capture(
+        spell,
+        spell.snapshot_public_characteristics(),
+    ))
+}
+
 /// CR 608.2h: retain only controller/owner metadata for one object moved from
 /// a public zone to the hidden Library. This is deliberately separate from
 /// `moved_object_context_from_events`: it must not make the hidden object a
@@ -12223,6 +12253,64 @@ fn starts_independent_instruction(node: &ResolvedAbility) -> bool {
         SubAbilityLink::SequentialSibling => true,
         SubAbilityLink::ContinuationStep => false,
     }
+}
+
+/// CR 608.2c + CR 614.6 + CR 616.1: the instructions after a counter that is still waiting
+/// for an answer (Guile's "you may play that card", or the order in which effects replace
+/// a countered flashback spell's move), with a gate about the counter itself decided now:
+/// whether the spell was countered is settled either way. Playing the card is no part of
+/// what these gates ask, but it writes the same records: it is an optional effect that was
+/// performed, and it moves a card.
+///
+/// - "Counter target spell unless its controller pays {2}. If they do, …" (Divert
+///   Disaster) and "If that player doesn't, …" (Power Sink) ask about the payment.
+/// - "If that spell is countered this way, …" (Fold into Aether) asks about the counter.
+///
+/// Any other gate stays on the tail and is read when its instruction is reached: one
+/// about the board ("If you control a Wizard, draw a card.", Sage's Dousing) as the
+/// board then is, one about the spell (Unravel) from that spell's last known
+/// information (CR 608.2h, `departed_target_spell`), never from the card as it was
+/// played since. `None` when no instruction is left.
+fn counter_tail_past_outcome_gate(
+    state: &GameState,
+    counter: &ResolvedAbility,
+    tail: &ResolvedAbility,
+) -> Option<Box<ResolvedAbility>> {
+    let Some(gate) = tail
+        .condition
+        .as_ref()
+        .filter(|gate| condition_reads_counter_outcome(gate))
+    else {
+        return Some(Box::new(tail.clone()));
+    };
+    if evaluate_condition_for_reader(gate, state, counter, tail) {
+        return Some(rebound_ability(tail, |settled| {
+            settled.condition = None;
+            settled.else_ability = None;
+        }));
+    }
+    if let Some(otherwise) = &tail.else_ability {
+        return Some(otherwise.clone());
+    }
+    // The rest of the gated sentence goes with it; the next sentence doesn't.
+    let mut next = tail.sub_ability.as_ref();
+    while let Some(node) = next {
+        if starts_independent_instruction(node)
+            && !node
+                .condition
+                .as_ref()
+                .is_some_and(AbilityCondition::has_when_you_do_marker)
+        {
+            return Some(node.clone());
+        }
+        next = node.sub_ability.as_ref();
+    }
+    None
+}
+
+fn condition_reads_counter_outcome(condition: &AbilityCondition) -> bool {
+    condition_depends_on_effect_performed(condition)
+        || condition_depends_on_zone_change_this_way(condition)
 }
 
 /// CR 608.2c: the "if you do" gate `gate` reduced to what still happens after
@@ -37976,13 +38064,29 @@ fn resolve_chain_body(
 
     // CR 608.2c: Populate last_zone_changed_ids for ZoneChangedThisWay condition evaluation.
     // Scans ZoneChanged events emitted by this effect, mirroring the forward_result pattern.
-    let zone_changed_ids: Vec<ObjectId> = events[events_before..]
-        .iter()
-        .filter_map(|e| match e {
-            GameEvent::ZoneChanged { object_id, .. } => Some(*object_id),
-            _ => None,
-        })
-        .collect();
+    let zone_changed_ids: Vec<ObjectId> = match ability.effect {
+        // CR 701.6a + CR 614.6: "if that spell is countered this way" names a spell
+        // this instruction countered, not one another effect moved instead (Guile: "a
+        // spell exiled this way was never actually countered"). It has been countered
+        // even while its controller still orders what its move becomes (CR 616.1; a
+        // flashback spell beside Dauthi Voidwalker).
+        Effect::Counter { .. } | Effect::CounterAll { .. } => events[events_before..]
+            .iter()
+            .filter_map(|e| match e {
+                GameEvent::SpellCountered { object_id, .. } => Some(*object_id),
+                _ => None,
+            })
+            // A countered ability is reported by its stack entry, which is no object.
+            .filter(|id| state.objects.contains_key(id))
+            .collect(),
+        _ => events[events_before..]
+            .iter()
+            .filter_map(|e| match e {
+                GameEvent::ZoneChanged { object_id, .. } => Some(*object_id),
+                _ => None,
+            })
+            .collect(),
+    };
     // CR 608.2c: "… this way" names the earlier instruction that moved the
     // cards. A node that is not that instruction (a play permission, a draw, a
     // member of the head's gated run) directly followed by a "this way" head
@@ -38413,6 +38517,15 @@ fn resolve_chain_body(
             parent_referent_context(state, effect_events, allow_taps, damage_records.as_deref())
         })
         .flatten()
+        .or_else(|| {
+            (progress.is_pending()
+                && matches!(
+                    ability.effect,
+                    Effect::Counter { .. } | Effect::CounterAll { .. }
+                ))
+            .then(|| unmoved_countered_spell_context_from_events(state, effect_events))
+            .flatten()
+        })
         .or_else(|| {
             settled_discard_here
                 .then(|| settled_discard_referent_snapshot(state))
@@ -39188,10 +39301,14 @@ fn resolve_chain_body(
         // only conditioned tail in the corpus) reads the tail's first object target,
         // which is why the tail is handed its targets below.
         //
-        // `counter::resolve` returns early on `BatchMoveResult::NeedsChoice`
-        // so an ordering choice can park centrally. The counter's own exile
-        // rider applies first (CR 614.15 + CR 616.1a), so the proposed move
-        // already goes to exile and graveyard redirects cannot affect it.
+        // A choice can be pending here, and the tail then waits behind it:
+        // Guile's "you may play that card" (CR 614.6) is offered while the counter
+        // it replaced is still resolving, and "it then continues to resolve"
+        // (ruling 2007-10-01). Where the rider applies, the counter's own move raises
+        // none: the rider applies first (CR 614.15 + CR 616.1a), so the proposed move
+        // already goes to exile and neither a graveyard redirect nor a stack-exit
+        // exile (CR 702.34a) can affect it. Where it doesn't (Thranduil's Decree on a
+        // flashback instant), those two can ask for an order.
         //
         // The tail receives targets through `should_propagate_parent_targets`
         // and chain context through `apply_parent_chain_context`.
@@ -39212,15 +39329,6 @@ fn resolve_chain_body(
         if matches!(&ability.effect, Effect::Counter { .. })
             && is_graveyard_exile_rider_subability(&sub.effect, sub.condition.as_ref())
         {
-            // Not pinned by a test: no printed card reaches this state
-            // (measured above), and returning here preserves `main`'s
-            // behaviour rather than adding one. The generic sub loop below
-            // likewise does not run a sub inline while a choice is pending —
-            // it parks it as a continuation; this branch drops the tail
-            // instead, which is `main`'s behaviour.
-            if waits_for_resolution_choice(&state.waiting_for) {
-                return Ok(progress);
-            }
             let direct_sequential_tail = sub
                 .sub_ability
                 .as_deref()
@@ -39240,7 +39348,11 @@ fn resolve_chain_body(
                     effect_context_object.as_ref(),
                     state,
                 );
-                progress = resolve_ability_chain_step(state, &tail, events, depth + 1)?;
+                if progress.is_pending() {
+                    append_to_pending_continuation(state, Some(Box::new(tail)));
+                } else {
+                    progress = resolve_ability_chain_step(state, &tail, events, depth + 1)?;
+                }
             }
             return Ok(progress);
         }
@@ -39602,6 +39714,21 @@ fn resolve_chain_body(
         // CR 115.6 + CR 608.2c: pausing does not turn a declined independent
         // target slot into a reference to the parent's object.
         if progress.is_pending() {
+            let decided_tail;
+            let sub = if matches!(
+                ability.effect,
+                Effect::Counter { .. } | Effect::CounterAll { .. }
+            ) {
+                match counter_tail_past_outcome_gate(state, ability, sub) {
+                    Some(tail) => {
+                        decided_tail = tail;
+                        &decided_tail
+                    }
+                    None => return Ok(progress),
+                }
+            } else {
+                sub
+            };
             let mut sub_clone = sub.as_ref().clone();
             // CR 608.2c + CR 701.20a: mirror the completed-instruction hand-off
             // for a child of a reveal producer: it receives the revealed cards,

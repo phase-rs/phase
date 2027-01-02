@@ -1159,6 +1159,12 @@ pub fn resolve(
             }
         })
         .unwrap_or(target_pins);
+    // CR 608.2h: "its controller" is the player who controlled the spell as it left the
+    // stack (Arcane Denial). By the time the payload happens, that card may be a
+    // permanent of another player, so name the player now.
+    if let Some(spell) = crate::game::ability_utils::departed_target_spell(state, ability) {
+        bind_parent_target_controller(&mut delayed_ability, spell.object.controller);
+    }
     delayed_ability.set_target_incarnations_recursive(target_pins);
     delayed_ability.set_unpinned_targets(snapshot_targets);
     // CR 115.10a: the creation-time referents are not chosen targets; a
@@ -2009,6 +2015,28 @@ fn bind_parent_slots_from_root(
     }
 }
 
+/// Bind every instruction of `ability` that `ParentTargetController` performs or
+/// decides on to `player`.
+fn bind_parent_target_controller(
+    ability: &mut ResolvedAbility,
+    player: crate::types::player::PlayerId,
+) {
+    for slot in [
+        ability.effect.target_filter_mut(),
+        ability.optional_player.as_mut(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if matches!(slot, TargetFilter::ParentTargetController) {
+            *slot = TargetFilter::SpecificPlayer { id: player };
+        }
+    }
+    for (_, child) in ability.child_links_mut() {
+        bind_parent_target_controller(child, player);
+    }
+}
+
 fn bind_parent_target_filter(filter: &mut TargetFilter, parent_targets: &[TargetRef]) {
     *filter = concrete_parent_target_filter(filter, parent_targets);
 }
@@ -2521,16 +2549,20 @@ fn snapshot_quantity_ref(
         } => {
             let filter_ctx =
                 crate::game::filter::FilterContext::from_source(state, ability.source_id);
-            // Latch routing is identity-gated inside the resolver: it engages
+            // CR 608.2h: a spell that left the stack answers from its own payment.
+            // Otherwise latch routing is identity-gated inside the resolver: it engages
             // only if the parent's target IS the latched trigger source.
-            crate::game::quantity::resolve_mana_spent_to_cast_metric(
-                state,
-                target_object_id,
-                metric,
-                &filter_ctx,
-                ability.trigger_source.as_ref(),
-            )
-            .or(Some(0))
+            crate::game::quantity::departed_target_mana_spent(state, ability, metric, &filter_ctx)
+                .or_else(|| {
+                    crate::game::quantity::resolve_mana_spent_to_cast_metric(
+                        state,
+                        target_object_id,
+                        metric,
+                        &filter_ctx,
+                        ability.trigger_source.as_ref(),
+                    )
+                })
+                .or(Some(0))
         }
         _ => None,
     }

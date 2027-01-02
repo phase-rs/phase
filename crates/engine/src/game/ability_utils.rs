@@ -1228,6 +1228,27 @@ pub(crate) fn incarnation_controller(
         .map(|lki| lki.controller)
 }
 
+/// CR 608.2h + CR 400.7: the spell `ability` targeted, as it last existed on the stack,
+/// once it has left without resolving. "That spell" in an instruction after a counter
+/// is that object. The same card may be on the stack again by then as a new object:
+/// Guile's controller can cast it while the counter is still resolving (CR 608.2g).
+///
+/// `None` while the first object target is still the announced object, when it isn't
+/// pinned, or when it wasn't such a spell.
+pub(crate) fn departed_target_spell<'a>(
+    state: &'a GameState,
+    ability: &ResolvedAbility,
+) -> Option<&'a crate::types::game_state::DepartedStackSpell> {
+    let id = ability.targets.iter().find_map(|target| match target {
+        TargetRef::Object(id) => Some(*id),
+        TargetRef::Player(_) => None,
+    })?;
+    let pin = ability
+        .occurrence_pin_for(id)
+        .filter(|pin| !pin.is_current(state))?;
+    state.departed_stack_spells.get(&id)?.get(&pin.incarnation)
+}
+
 /// CR 109.4 + CR 608.2c: Resolve the controller of an ability's first parent target.
 ///
 /// This is the canonical lookup for `ControllerRef::ParentTargetController` and
@@ -1249,8 +1270,11 @@ pub fn parent_target_controller(ability: &ResolvedAbility, state: &GameState) ->
         // to exist per CR 704.5d before the chained "that player discards"
         // resolves — fall back to last-known information so the player anaphor
         // still resolves. The stack rung and the LKI rung both live in
-        // `last_known_permanent_controller`.
-        TargetRef::Object(id) => last_known_permanent_controller(state, *id),
+        // `last_known_permanent_controller`. A spell that left the stack answers
+        // from its own record: the card may since have been cast by someone else.
+        TargetRef::Object(id) => departed_target_spell(state, ability)
+            .map(|spell| spell.object.controller)
+            .or_else(|| last_known_permanent_controller(state, *id)),
         TargetRef::Player(pid) => Some(*pid),
     }) {
         return Some(player);

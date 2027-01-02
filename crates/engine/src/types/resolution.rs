@@ -9647,6 +9647,7 @@ fn migrate_legacy_counter_removal_replacement_pause(state: &mut GameState) {
                 | ProposedEvent::RollDice { .. }
                 | ProposedEvent::Explore { .. }
                 | ProposedEvent::Connive { .. }
+                | ProposedEvent::CounterSpell { .. }
                 | ProposedEvent::Proliferate { .. }
                 | ProposedEvent::LifeGain { .. }
                 | ProposedEvent::LifeLoss { .. }
