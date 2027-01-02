@@ -41,17 +41,17 @@
 //! does not make.
 
 mod driver;
+pub(crate) mod loop_price;
 mod solver;
 mod sources;
+pub(crate) mod work;
 
 #[cfg(test)]
 mod tests;
 
 use std::collections::HashMap;
 
-use engine::ai_support::flat_priority_actions;
 use engine::game::effects::deal_damage::CombatDamageForecast;
-use engine::game::engine::apply_as_current_for_simulation;
 use engine::game::players;
 use engine::game::static_abilities::player_has_cant_lose_life;
 use engine::types::ability::TargetRef;
@@ -61,6 +61,7 @@ use engine::types::player::PlayerId;
 
 use driver::{DriveOutcome, DriveStop};
 use sources::ReachSource;
+use work::Work;
 
 /// Most distinct candidate lines simulated per decision. Combinations are
 /// tried cheapest-first, so the first few are the ones worth a reducer
@@ -107,8 +108,9 @@ pub(crate) fn lethal_priority_action(
     ai_player: PlayerId,
     issued: &[GameAction],
     admission: ActionAdmission<'_>,
+    work: &Work,
 ) -> Option<GameAction> {
-    let line = find_lethal_line(state, ai_player, issued, admission)?;
+    let line = find_lethal_line(state, ai_player, issued, admission, work)?;
     match line.steps.first() {
         Some(step) => issued_counterpart(issued, &step.action)
             .or_else(|| pass_to_resolve_stack(state, issued)),
@@ -127,16 +129,17 @@ pub(crate) fn lethal_prompt_action(
     ai_player: PlayerId,
     issued: &[GameAction],
     admission: ActionAdmission<'_>,
+    work: &Work,
 ) -> Option<GameAction> {
     let opponent = sole_opponent(state, ai_player)?;
     if !pending_source_could_finish(state, ai_player, opponent) {
         return None;
     }
     let verdict =
-        |answer: &GameAction| answer_verdict(state, ai_player, opponent, answer, admission);
+        |answer: &GameAction| answer_verdict(state, ai_player, opponent, answer, admission, work);
     match &state.waiting_for {
         WaitingFor::ChooseXValue { player, .. } if *player == ai_player => {
-            let certified = certified_pending_step(state, ai_player, admission)
+            let certified = certified_pending_step(state, ai_player, admission, work)
                 .and_then(|step| step.x)
                 .map(|x| GameAction::ChooseX { value: x });
             certified
@@ -175,9 +178,10 @@ fn answer_verdict(
     opponent: PlayerId,
     answer: &GameAction,
     admission: ActionAdmission<'_>,
+    work: &Work,
 ) -> AnswerVerdict {
     let mut sim = state.clone();
-    if apply_as_current_for_simulation(&mut sim, answer.clone()).is_err() {
+    if !work.act(&mut sim, answer.clone()) {
         return AnswerVerdict::Short;
     }
     let at_priority = match driver::drive(
@@ -187,14 +191,15 @@ fn answer_verdict(
         &[],
         DriveStop::AiPriority,
         admission,
+        work,
     ) {
         DriveOutcome::Won => return AnswerVerdict::Wins,
         DriveOutcome::Drawn => return AnswerVerdict::Overkill,
         DriveOutcome::Stuck => return AnswerVerdict::Short,
         DriveOutcome::AtPriority(at_priority) => at_priority,
     };
-    let issued = admitted_priority_actions(&at_priority, admission);
-    if find_lethal_line(&at_priority, ai_player, &issued, admission).is_some() {
+    let issued = work.admitted_plays(&at_priority, admission);
+    if find_lethal_line(&at_priority, ai_player, &issued, admission, work).is_some() {
         return AnswerVerdict::Wins;
     }
     // No line wins from here; whether settling still takes the opponent out
@@ -206,6 +211,7 @@ fn answer_verdict(
         &[],
         DriveStop::StackSettled,
         admission,
+        work,
     ) {
         DriveOutcome::Drawn => AnswerVerdict::Overkill,
         DriveOutcome::Won | DriveOutcome::AtPriority(_) | DriveOutcome::Stuck => {
@@ -227,17 +233,20 @@ fn certified_pending_step(
     state: &GameState,
     ai_player: PlayerId,
     admission: ActionAdmission<'_>,
+    work: &Work,
 ) -> Option<LineStep> {
     let pending = pending_cast(state)?;
     let (object_id, ability_index) = (pending.object_id, pending.activation_ability_index);
     let mut decision = state.clone();
-    apply_as_current_for_simulation(&mut decision, GameAction::CancelCast).ok()?;
+    if !work.act(&mut decision, GameAction::CancelCast) {
+        return None;
+    }
     // Backing out records the cast as cancelled so the AI does not retry it
     // in this priority window; the decision the cast was started from had no
     // such entry, or the cast would not have been admitted.
     decision.cancelled_casts.retain(|id| *id != object_id);
-    let issued = admitted_priority_actions(&decision, admission);
-    find_lethal_line(&decision, ai_player, &issued, admission)?
+    let issued = work.admitted_plays(&decision, admission);
+    find_lethal_line(&decision, ai_player, &issued, admission, work)?
         .steps
         .into_iter()
         .find(|step| match (&step.action, ability_index) {
@@ -332,6 +341,7 @@ pub(crate) fn find_lethal_line(
     ai_player: PlayerId,
     issued: &[GameAction],
     admission: ActionAdmission<'_>,
+    work: &Work,
 ) -> Option<LethalLine> {
     if !matches!(state.waiting_for, WaitingFor::Priority { player } if player == ai_player) {
         return None;
@@ -348,6 +358,7 @@ pub(crate) fn find_lethal_line(
             opponent,
             &current,
             admission,
+            work,
             &mut Vec::new(),
         );
     }
@@ -369,10 +380,11 @@ pub(crate) fn find_lethal_line(
         &[],
         DriveStop::StackSettled,
         admission,
+        work,
     ) {
         DriveOutcome::Won => return Some(LethalLine { steps: Vec::new() }),
         DriveOutcome::AtPriority(settled) => {
-            let settled_issued = admitted_priority_actions(&settled, admission);
+            let settled_issued = work.admitted_plays(&settled, admission);
             let settled_sources = sources::reach_sources(
                 &mut CombatDamageForecast::new(&settled),
                 ai_player,
@@ -386,6 +398,7 @@ pub(crate) fn find_lethal_line(
                 opponent,
                 &settled_sources,
                 admission,
+                work,
                 &mut attempted,
             )
         }
@@ -412,6 +425,7 @@ pub(crate) fn find_lethal_line(
                 opponent,
                 &current,
                 admission,
+                work,
                 &mut attempted,
             )
         })
@@ -422,6 +436,7 @@ pub(crate) fn find_lethal_line(
                 opponent,
                 &current,
                 admission,
+                work,
                 &mut attempted,
             )
         })
@@ -432,6 +447,7 @@ pub(crate) fn find_lethal_line(
 /// real decision state), cheapest first. `attempted` holds the step sequences
 /// already simulated for this decision; it bounds them to
 /// [`MAX_CERTIFIED_LINES`] across every search that shares it.
+#[allow(clippy::too_many_arguments)]
 fn certify_cheapest(
     origin: &GameState,
     priced: &GameState,
@@ -439,6 +455,7 @@ fn certify_cheapest(
     opponent: PlayerId,
     sources: &[ReachSource],
     admission: ActionAdmission<'_>,
+    work: &Work,
     attempted: &mut Vec<Vec<LineStep>>,
 ) -> Option<LethalLine> {
     let opponent_life = life_of(priced, opponent);
@@ -470,6 +487,7 @@ fn certify_cheapest(
         &baseline,
         solver::lethal_combinations(&baseline, &budget),
         admission,
+        work,
         attempted,
         MAX_CERTIFIED_LINES,
     )
@@ -484,6 +502,7 @@ fn certify_cheapest(
             &extended,
             solver::lethal_combinations(&extended, &budget),
             admission,
+            work,
             &mut extension_attempted,
             limit,
         )
@@ -514,6 +533,7 @@ fn certify_responses(
     opponent: PlayerId,
     sources: &[ReachSource],
     admission: ActionAdmission<'_>,
+    work: &Work,
     attempted: &mut Vec<Vec<LineStep>>,
 ) -> Option<LethalLine> {
     let mana = sources::mana_capacity(origin, ai_player);
@@ -529,6 +549,7 @@ fn certify_responses(
         &baseline,
         solver::response_combinations(&baseline, mana),
         admission,
+        work,
         attempted,
         MAX_CERTIFIED_LINES,
     )
@@ -543,6 +564,7 @@ fn certify_responses(
             &extended,
             solver::response_combinations(&extended, mana),
             admission,
+            work,
             &mut extension_attempted,
             limit,
         )
@@ -561,6 +583,7 @@ fn certify_combinations(
     sources: &[sources::PricedSource],
     combinations: Vec<solver::Combination>,
     admission: ActionAdmission<'_>,
+    work: &Work,
     attempted: &mut Vec<Vec<LineStep>>,
     limit: usize,
 ) -> Option<LethalLine> {
@@ -579,7 +602,8 @@ fn certify_combinations(
                 opponent,
                 &steps,
                 DriveStop::StackSettled,
-                admission
+                admission,
+                work,
             ),
             DriveOutcome::Won
         ) {
@@ -602,15 +626,6 @@ fn sole_opponent(state: &GameState, ai_player: PlayerId) -> Option<PlayerId> {
 
 fn life_of(state: &GameState, player: PlayerId) -> u32 {
     state.players[player.0 as usize].life.max(0) as u32
-}
-
-/// The engine-issued priority domain of a (simulated) state, filtered through
-/// the caller's admission rule.
-fn admitted_priority_actions(state: &GameState, admission: ActionAdmission<'_>) -> Vec<GameAction> {
-    flat_priority_actions(state)
-        .into_iter()
-        .filter(|action| admission(state, action))
-        .collect()
 }
 
 /// The issued action that performs `step` — matched by the object and ability

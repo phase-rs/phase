@@ -320,41 +320,60 @@ fn cleanup_pass_destination(state: &GameState) -> PassDestination {
     }
 }
 
+/// What the schedule of a copied game comes to next.
+enum ProjectedStep {
+    Begins(Phase),
+    Skipped(Phase),
+    TurnEnds,
+    /// CR 616.1: a player chooses between replacements of its beginning.
+    Unknown,
+}
+
+/// Moves `cursor`, a copy, on to its next step, without doing anything in it.
+fn project_step(cursor: &mut GameState) -> ProjectedStep {
+    let successor = ScheduledSuccessor::plan(cursor, cursor.phase);
+    if successor.ends_turn() {
+        return ProjectedStep::TurnEnds;
+    }
+    let (_, next) = leave_scheduled_step(cursor, successor);
+    match propose_step_begin(cursor, next, &mut Vec::new()) {
+        ReplacementResult::Prevented => {
+            skip_past_prevented_step(cursor, next);
+            return ProjectedStep::Skipped(next);
+        }
+        ReplacementResult::NeedsChoice(_) => return ProjectedStep::Unknown,
+        ReplacementResult::Execute(_) => {}
+    }
+    cursor.phase = next;
+    if should_skip_step_now(cursor, next)
+        || (next == Phase::Draw && super::horde::is_horde_turn(cursor))
+    {
+        ProjectedStep::Skipped(next)
+    } else {
+        ProjectedStep::Begins(next)
+    }
+}
+
 /// A replaced step can consume a one-shot skip or unwind a nested inserted
 /// phase. Walk those transitions with the real replacement and schedule state
 /// on an isolated copy. Never execute a step, draw a card or start a turn.
 fn projected_replaced_step(state: &GameState) -> PassDestination {
     let mut cursor = state.clone();
-    let mut events = Vec::new();
     loop {
-        let successor = ScheduledSuccessor::plan(&cursor, cursor.phase);
-        if successor.ends_turn() {
-            return PassDestination::NextTurn;
-        }
-        let (_, next) = leave_scheduled_step(&mut cursor, successor);
-        match propose_step_begin(&mut cursor, next, &mut events) {
-            ReplacementResult::Prevented => {
-                skip_past_prevented_step(&mut cursor, next);
-                continue;
+        match project_step(&mut cursor) {
+            ProjectedStep::Skipped(_) => {}
+            ProjectedStep::TurnEnds => return PassDestination::NextTurn,
+            ProjectedStep::Unknown => return PassDestination::Unknown,
+            ProjectedStep::Begins(Phase::Cleanup) if !in_added_unit(&cursor) => {
+                let cleanup = cleanup_pass_destination(&cursor);
+                if cleanup != PassDestination::NextTurn {
+                    return cleanup;
+                }
+                // Natural cleanup normally names the turn boundary. An inserted unit
+                // after it still belongs to this turn; follow the scheduler to it.
             }
-            ReplacementResult::NeedsChoice(_) => return PassDestination::Unknown,
-            ReplacementResult::Execute(_) => {}
+            ProjectedStep::Begins(step) => return PassDestination::Step(step),
         }
-        cursor.phase = next;
-        if should_skip_step_now(&mut cursor, next)
-            || (next == Phase::Draw && super::horde::is_horde_turn(&cursor))
-        {
-            continue;
-        }
-        if next != Phase::Cleanup || in_added_unit(&cursor) {
-            return PassDestination::Step(next);
-        }
-        let cleanup = cleanup_pass_destination(&cursor);
-        if cleanup != PassDestination::NextTurn {
-            return cleanup;
-        }
-        // Natural cleanup normally names the turn boundary. An inserted unit
-        // after it still belongs to this turn; follow the scheduler to it.
     }
 }
 
@@ -1671,9 +1690,8 @@ pub(crate) fn resume_deferred_step_triggers(
 /// CR 703.4q + CR 616.1 + CR 611.2b: Scan active step-end mana handlers for
 /// `player_id`. Combines printed statics on battlefield permanents and
 /// spell-installed riders via `transient_continuous_effects` keyed on
-/// `SpecificPlayer`. Inlined here (rather than a separate `static_abilities`
-/// helper) because the only consumer is the drain loop above.
-fn scan_step_end_mana_handlers(
+/// `SpecificPlayer`.
+pub(crate) fn scan_step_end_mana_handlers(
     state: &GameState,
     player_id: PlayerId,
 ) -> Vec<crate::types::game_state::StepEndManaScanEntry> {
@@ -2122,112 +2140,200 @@ pub fn projected_turn_order(state: &GameState, max_slots: usize) -> Vec<PlayerId
         let active_player = scratch.active_player;
         super::layers::prune_until_next_end_step_effects(&mut scratch, active_player);
     }
-    super::layers::prune_end_of_turn_effects(&mut scratch);
-    // CR 500.7 + CR 611.2a: what is bound to a current extra turn ends with it.
-    if let Some(ended) = scratch.current_extra_turn.take() {
-        retire_granted_turn_transients(&mut scratch, ended);
-        retire_granted_turn_restrictions(&mut scratch, ended);
-    }
-    super::layers::flush_layers(&mut scratch);
+    end_projected_turn(&mut scratch);
 
     while slots.len() < max_slots && attempts < attempt_cap {
         attempts += 1;
 
-        let completed_player = scratch.active_player;
-        let completed_turn_key =
-            super::topology::normalize_shared_turn_recipient(&scratch, completed_player);
-        if scratch.turn_decision_controller.is_some() {
-            // CR 614.10a + CR 724.1: "next turn" control releases when that
-            // controlled turn is complete; any granted follow-up extra turn is
-            // scheduled before the next turn is selected.
-            if let Some(idx) = turn_control::active_scheduled_control_index(
-                &scratch,
-                completed_turn_key,
-                ControlWindow::NextCombatPhase,
-            ) {
-                turn_control::release_control_at(&mut scratch, idx);
-            }
-            let grant_extra_turn_after = turn_control::active_scheduled_control_index(
-                &scratch,
-                completed_turn_key,
-                ControlWindow::NextTurn,
-            )
-            .map(|idx| turn_control::release_control_at(&mut scratch, idx).grant_extra_turn_after)
-            .unwrap_or(false);
-            if grant_extra_turn_after {
-                let mut preview_events = Vec::new();
-                enqueue_extra_turn(
-                    &mut scratch,
-                    completed_player,
-                    completed_turn_key,
-                    &mut preview_events,
-                );
-            }
-            scratch.active_full_turn_control = None;
-            scratch.active_combat_phase_control = None;
-            turn_control::recompute_active_player_control(&mut scratch);
-        }
-
-        scratch.turn_number += 1;
-
-        // CR 500.7: extra turns are LIFO; resume after the specified-turn anchor.
-        let (next_active, extra_turn) =
-            select_next_turn_after_completion(&mut scratch, completed_player);
-        let is_extra_turn = extra_turn.is_some();
-        scratch.active_player = next_active;
-
-        // CR 614.10: a skipped turn never emits a display slot. Leave the
-        // cursor on the skipped would-be active player so the next attempt
-        // mirrors `start_next_turn` recursion.
-        let skip_player =
-            super::topology::normalize_shared_turn_recipient(&scratch, scratch.active_player);
-        let idx = skip_player.0 as usize;
-        if idx < scratch.turns_to_skip.len() && scratch.turns_to_skip[idx] > 0 {
-            scratch.turns_to_skip[idx] -= 1;
+        if !begin_projected_turn(&mut scratch) {
             continue;
         }
-
-        // CR 614.1b + CR 614.10: condition-gated skip replacements can prevent
-        // the turn before it starts. This is a read-only probe; no replacement
-        // state or event log is mutated for the source state.
-        if replacement::begin_turn_would_be_prevented(
-            &scratch,
-            scratch.active_player,
-            is_extra_turn,
-        ) {
-            continue;
-        }
-
-        slots.push(scratch.active_player);
-
-        // CR 724.1: activate a full-turn control only after a non-skipped turn
-        // actually begins. Newest matching scheduled control wins.
-        let active_turn_key =
-            super::topology::normalize_shared_turn_recipient(&scratch, scratch.active_player);
-        turn_control::activate_scheduled_control(
-            &mut scratch,
-            active_turn_key,
-            ControlWindow::NextTurn,
-        );
-        scratch.active_combat_phase_control = None;
-        turn_control::recompute_active_player_control(&mut scratch);
-
-        // CR 611.2a + CR 503.1 + CR 514.2: durations that end at this projected
-        // turn's start, upkeep or cleanup end before the next turn is selected.
         let active_player = scratch.active_player;
-        super::layers::prune_until_next_turn_effects(&mut scratch, active_player);
+        slots.push(active_player);
+
+        // CR 503.1 + CR 514.2: durations that end at this projected turn's upkeep or cleanup end
+        // before the next turn is selected.
         // The upkeep skip is judged on the settled board, and uses up a
         // one-shot skip on the scratch state as live play does (CR 614.10a).
-        super::layers::flush_layers(&mut scratch);
         if !should_skip_step_now(&mut scratch, Phase::Upkeep) {
             super::layers::prune_until_next_upkeep_effects(&mut scratch, active_player);
         }
         super::layers::prune_until_next_end_step_effects(&mut scratch, active_player);
-        super::layers::prune_end_of_turn_effects(&mut scratch);
-        super::layers::flush_layers(&mut scratch);
+        end_projected_turn(&mut scratch);
     }
 
     slots
+}
+
+/// Ends the turn of `scratch`, a copy, without doing anything in it.
+fn end_projected_turn(scratch: &mut GameState) {
+    super::layers::prune_end_of_turn_effects(scratch);
+    end_turn_limited_combat_phase_skips(scratch);
+    // CR 500.7 + CR 611.2a: what is bound to a current extra turn ends with it.
+    if let Some(ended) = scratch.current_extra_turn.take() {
+        retire_granted_turn_transients(scratch, ended);
+        retire_granted_turn_restrictions(scratch, ended);
+    }
+    super::layers::flush_layers(scratch);
+}
+
+/// Moves `scratch`, a copy whose turn has ended, on to the next turn, and says whether it begins.
+fn begin_projected_turn(scratch: &mut GameState) -> bool {
+    let completed_player = scratch.active_player;
+    let completed_turn_key =
+        super::topology::normalize_shared_turn_recipient(scratch, completed_player);
+    if scratch.turn_decision_controller.is_some() {
+        // CR 614.10a + CR 724.1: "next turn" control releases when that
+        // controlled turn is complete; any granted follow-up extra turn is
+        // scheduled before the next turn is selected.
+        if let Some(idx) = turn_control::active_scheduled_control_index(
+            scratch,
+            completed_turn_key,
+            ControlWindow::NextCombatPhase,
+        ) {
+            turn_control::release_control_at(scratch, idx);
+        }
+        let grant_extra_turn_after = turn_control::active_scheduled_control_index(
+            scratch,
+            completed_turn_key,
+            ControlWindow::NextTurn,
+        )
+        .map(|idx| turn_control::release_control_at(scratch, idx).grant_extra_turn_after)
+        .unwrap_or(false);
+        if grant_extra_turn_after {
+            let mut preview_events = Vec::new();
+            enqueue_extra_turn(
+                scratch,
+                completed_player,
+                completed_turn_key,
+                &mut preview_events,
+            );
+        }
+        scratch.active_full_turn_control = None;
+        scratch.active_combat_phase_control = None;
+        turn_control::recompute_active_player_control(scratch);
+    }
+
+    scratch.turn_number += 1;
+
+    // CR 500.7: extra turns are LIFO; resume after the specified-turn anchor.
+    let (next_active, extra_turn) = select_next_turn_after_completion(scratch, completed_player);
+    let is_extra_turn = extra_turn.is_some();
+    scratch.active_player = next_active;
+
+    // CR 614.10: a skipped turn never emits a display slot. Leave the
+    // cursor on the skipped would-be active player so the next attempt
+    // mirrors `start_next_turn` recursion.
+    let skip_player =
+        super::topology::normalize_shared_turn_recipient(scratch, scratch.active_player);
+    let idx = skip_player.0 as usize;
+    if idx < scratch.turns_to_skip.len() && scratch.turns_to_skip[idx] > 0 {
+        scratch.turns_to_skip[idx] -= 1;
+        return false;
+    }
+
+    // CR 614.1b + CR 614.10: condition-gated skip replacements can prevent
+    // the turn before it starts. This is a read-only probe; no replacement
+    // state or event log is mutated for the source state.
+    if replacement::begin_turn_would_be_prevented(scratch, scratch.active_player, is_extra_turn) {
+        return false;
+    }
+
+    // CR 724.1: activate a full-turn control only after a non-skipped turn
+    // actually begins. Newest matching scheduled control wins.
+    let active_turn_key =
+        super::topology::normalize_shared_turn_recipient(scratch, scratch.active_player);
+    turn_control::activate_scheduled_control(scratch, active_turn_key, ControlWindow::NextTurn);
+    scratch.active_combat_phase_control = None;
+    turn_control::recompute_active_player_control(scratch);
+
+    // CR 611.2a + CR 503.1 + CR 514.2: durations that end at this projected
+    // turn's start, upkeep or cleanup end before the next turn is selected.
+    let active_player = scratch.active_player;
+    super::layers::prune_until_next_turn_effects(scratch, active_player);
+    super::layers::flush_layers(scratch);
+    true
+}
+
+/// A step or main phase still to come, and whether it begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepAhead {
+    pub step: Phase,
+    /// CR 805.4: whether it is in a turn of the player it was asked for.
+    pub own_turn: bool,
+    /// CR 614.10a: false when it, its phase or its turn is skipped.
+    pub begins: bool,
+}
+
+/// The most turns [`steps_ahead`] looks at.
+const MOST_TURNS_AHEAD: usize = 8;
+
+/// CR 500.1 + CR 500.7 + CR 614.10a: the steps after the one in progress up to the next turn of an
+/// opponent of `player`'s that begins; before the end step of an opponent's turn, only the rest of
+/// that turn. A skipped combat phase is its beginning alone. `None` when a choice or a later turn
+/// decides them.
+pub fn steps_ahead(state: &GameState, player: PlayerId) -> Option<Vec<StepAhead>> {
+    let is_opposing = |state: &GameState| super::players::is_opponents_turn(state, player);
+    let ends_here = is_opposing(state) && state.phase < Phase::End;
+    let mut cursor = state.clone();
+    let mut steps = Vec::new();
+    let mut in_turn = true;
+    for _ in 0..MOST_TURNS_AHEAD {
+        if in_turn {
+            let own_turn = super::players::is_turn_player(&cursor, player);
+            loop {
+                let (step, begins) = match project_step(&mut cursor) {
+                    ProjectedStep::Begins(step) => (step, true),
+                    ProjectedStep::Skipped(step) => (step, false),
+                    ProjectedStep::TurnEnds => break,
+                    ProjectedStep::Unknown => return None,
+                };
+                steps.push(StepAhead {
+                    step,
+                    own_turn,
+                    begins,
+                });
+                let active = cursor.active_player;
+                match step {
+                    Phase::Upkeep if begins => {
+                        super::layers::prune_until_next_upkeep_effects(&mut cursor, active);
+                    }
+                    Phase::End if begins => {
+                        super::layers::prune_until_next_end_step_effects(&mut cursor, active);
+                    }
+                    _ => continue,
+                }
+                super::layers::flush_layers(&mut cursor);
+            }
+            if ends_here {
+                return Some(steps);
+            }
+            end_projected_turn(&mut cursor);
+        }
+        in_turn = begin_projected_turn(&mut cursor);
+        let own_turn = super::players::is_turn_player(&cursor, player);
+        if !in_turn {
+            steps.extend(PHASE_ORDER.map(|step| StepAhead {
+                step,
+                own_turn,
+                begins: false,
+            }));
+            continue;
+        }
+        if is_opposing(&cursor) {
+            return Some(steps);
+        }
+        cursor.phase = Phase::Untap;
+        cursor.combat = None;
+        discard_scheduled_units(&mut cursor);
+        let begins = !should_skip_step_now(&mut cursor, Phase::Untap);
+        steps.push(StepAhead {
+            step: Phase::Untap,
+            own_turn,
+            begins,
+        });
+    }
+    None
 }
 
 /// Begin the next player's turn (CR 500.1 / CR 101.4 seat order).

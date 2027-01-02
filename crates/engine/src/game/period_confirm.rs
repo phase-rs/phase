@@ -866,6 +866,17 @@ impl ConfirmedPeriod {
             .map(move |item| rebound(item, state))
     }
 
+    /// CR 400.7: `proposer`'s recorded plays, each naming the objects `state` holds for it.
+    pub fn proposer_plays<'a>(
+        &'a self,
+        proposer: PlayerId,
+        state: &'a GameState,
+    ) -> impl Iterator<Item = GameAction> + 'a {
+        (self.items.iter())
+            .filter(move |item| item.seat == proposer && item.play.is_some())
+            .map(move |item| rebound(item, state))
+    }
+
     /// Whether no period was confirmed; a confirmed period of passes alone has no items.
     pub fn is_empty(&self) -> bool {
         self.items.is_empty() && self.performance.is_none()

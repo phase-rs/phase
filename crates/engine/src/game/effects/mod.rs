@@ -19507,6 +19507,16 @@ pub(crate) fn record_runtime_unimplemented(state: &mut GameState, source_id: Obj
     }
 }
 
+/// Records the card of an unread effect. One without a name isn't a gap: a spell with no spell
+/// ability carries it while it is cast.
+pub(crate) fn record_unread_effect(state: &mut GameState, source_id: ObjectId, effect: &Effect) {
+    if let Effect::Unimplemented { name, .. } = effect {
+        if !name.is_empty() {
+            record_runtime_unimplemented(state, source_id, name);
+        }
+    }
+}
+
 /// Returns true if the given effect has a handler in the engine.
 /// `Unimplemented` effects are the only genuinely unsupported effects.
 /// `RuntimeHandled` effects are supported but handled by dedicated engine paths.
@@ -33567,7 +33577,7 @@ pub fn edit_extra_phase_resume<R>(
 }
 
 /// CR 608.2c: a new top-level resolution clears the "that much" and "this way" a prior one left.
-fn begin_top_level_resolution_continuations(state: &mut GameState) {
+pub(super) fn begin_top_level_resolution_continuations(state: &mut GameState) {
     if state.last_effect_amount.is_none()
         && state.last_effect_excess_amount.is_none()
         && state.player_actions_this_way.is_empty()

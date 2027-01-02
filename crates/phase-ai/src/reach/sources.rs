@@ -1059,7 +1059,7 @@ fn linear_amount(
     })
 }
 
-fn x_shard_count(cost: &ManaCost) -> u32 {
+pub(super) fn x_shard_count(cost: &ManaCost) -> u32 {
     match cost {
         ManaCost::Cost { shards, .. } => shards
             .iter()

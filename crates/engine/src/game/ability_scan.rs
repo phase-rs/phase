@@ -94,6 +94,7 @@
 
 use crate::analysis::resource::{HistoryMember, HistoryReads};
 use crate::game::filter::{shared_quality_characteristic_reads, CharacteristicKinds};
+use crate::types::ability::DoubleTarget;
 use crate::types::ability::EventOccurrence;
 use crate::types::ability::LifeGainBasis;
 use crate::types::ability::TurnOrderAnchor;
@@ -181,6 +182,11 @@ impl<'a> Axes<'a> {
         that_player: true,
         ..Axes::NONE
     };
+    /// A read of a life total or of life lost, and nothing else.
+    const LIFE: Self = Axes {
+        history: HistoryReads::life(),
+        ..Axes::NONE
+    };
     /// A subtree the walk does not descend into but which can transitively express
     /// a read — classified as reading every axis (fail-closed / fail-safe) except
     /// `that_player`, which a fail-closed site reads exactly where a field it scans does
@@ -250,16 +256,12 @@ impl<'a> Axes<'a> {
         }
     }
 
-    /// ORs only the last-turn damage-history diagnostic bit `other` reports into
-    /// `.history`, preserving member bits and every other axis.
-    fn or_last_turn_damage_diagnostic_from<'b>(self, other: Axes<'b>) -> Axes<'a> {
-        if other.history.reads_last_turn_damage_history() {
-            Axes {
-                history: self.history.or(HistoryReads::last_turn_damage_history()),
-                ..self
-            }
-        } else {
-            self
+    /// ORs only the diagnostic bits `other` reports into `.history`, preserving
+    /// member bits and every other axis.
+    fn or_diagnostics_from<'b>(self, other: Axes<'b>) -> Axes<'a> {
+        Axes {
+            history: self.history.or(other.history.diagnostics()),
+            ..self
         }
     }
 
@@ -3070,9 +3072,13 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         }
         Effect::Double {
             target,
-            target_kind: _,
+            target_kind,
         } => {
-            let mut acc = Axes::NONE;
+            let mut acc = match target_kind {
+                DoubleTarget::LifeTotal => Axes::LIFE,
+                DoubleTarget::Counters { counter_type: _ }
+                | DoubleTarget::ManaPool { color: _ } => Axes::NONE,
+            };
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc
         }
@@ -3155,12 +3161,12 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             acc
         }
         Effect::ExchangeLifeWithStat { player, stat: _ } => {
-            let mut acc = Axes::NONE;
+            let mut acc = Axes::LIFE;
             acc = acc.or(scan_target_filter(player, target_ctx, mode));
             acc
         }
         Effect::ExchangeLifeTotals { player_a, player_b } => {
-            let mut acc = Axes::NONE;
+            let mut acc = Axes::LIFE;
             acc = acc.or(scan_target_filter(player_a, target_ctx, mode));
             acc = acc.or(scan_target_filter(player_b, target_ctx, mode));
             acc
@@ -3232,7 +3238,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         }
         Effect::ChaosEnsues => Axes::NONE,
         // Field-less self-gathering effect: no target/quantity axes to scan.
-        Effect::RedistributeLifeTotals => Axes::NONE,
+        Effect::RedistributeLifeTotals => Axes::LIFE,
         Effect::ReverseTurnOrder => Axes::NONE,
         // CR 608.2d: a choice between branches reads what its chooser and each branch read.
         Effect::ChooseOneOf {
@@ -3653,7 +3659,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 sibling: SiblingReads::None,
                 projected: true,
                 source_counters: false,
-                history: HistoryReads::NONE,
+                history: HistoryReads::life(),
                 that_player: false,
             };
             acc = acc.or(scan_player_scope(player));
@@ -3669,7 +3675,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             sibling: SiblingReads::None,
             projected: true,
             source_counters: false,
-            history: HistoryReads::NONE,
+            history: HistoryReads::life(),
             that_player: false,
         },
         QuantityRef::StartingLifeTotal { player } => scan_player_scope(player),
@@ -4111,7 +4117,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 sibling: SiblingReads::None,
                 projected: true,
                 source_counters: false,
-                history: HistoryReads::NONE,
+                history: HistoryReads::life(),
                 that_player: false,
             };
             acc = acc.or(scan_player_scope(player));
@@ -6063,7 +6069,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             sibling: SiblingReads::None,
             projected: true,
             source_counters: false,
-            history: HistoryReads::NONE,
+            history: HistoryReads::life(),
             that_player: false,
         },
         TriggerCondition::Descended => Axes::history_of(HistoryMember::PlayerDescendedThisTurn),
@@ -6224,7 +6230,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             sibling: SiblingReads::None,
             projected: true,
             source_counters: false,
-            history: HistoryReads::NONE,
+            history: HistoryReads::life(),
             that_player: false,
         },
         TriggerCondition::ControlCount { filter, minimum: _ } => {
@@ -6384,7 +6390,8 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             sibling: SiblingReads::None,
             projected: true,
             source_counters: false,
-            history: HistoryReads::of(HistoryMember::PlayerLifeLostLastTurn),
+            history: HistoryReads::of(HistoryMember::PlayerLifeLostLastTurn)
+                .or(HistoryReads::life()),
             that_player: false,
         },
         TriggerCondition::DefendingPlayerControlsNone { filter } => {
@@ -7269,7 +7276,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
             sibling: SiblingReads::None,
             projected: true,
             source_counters: false,
-            history: HistoryReads::NONE,
+            history: HistoryReads::life(),
             that_player: false,
         },
         PlayerFilter::OpponentGainedLife => Axes {
@@ -7556,7 +7563,7 @@ fn scan_replacement_condition(x: &ReplacementCondition, mode: ScanMode) -> Axes<
             sibling: SiblingReads::None,
             projected: true,
             source_counters: false,
-            history: HistoryReads::NONE,
+            history: HistoryReads::life(),
             that_player: false,
         },
         ReplacementCondition::UnlessMultipleOpponents => Axes::NONE,
@@ -9409,15 +9416,17 @@ fn scan_mana_production(p: &ManaProduction, mode: ScanMode) -> Axes<'_> {
         // function's invariant it should self-assert a filtered ABILITIES sibling
         // read like the Types arm below. This under-reports
         // the clause's read to both consumers until #11973 is fixed. The
-        // restore-time last-turn damage diagnostic still comes from the scanned
-        // filter (only that bit is ORed, preserving the count-driven axes).
+        // diagnostics still come from the scanned filter (only those bits are
+        // ORed, preserving the count-driven axes).
         ManaProduction::AnyProduceableBy {
             count,
             measure: CouldProduceMeasure::Colors,
             land_filter,
-        } => scan_quantity_expr(count, mode).or_last_turn_damage_diagnostic_from(
-            scan_target_filter(land_filter, FilterReadContext::LiveBoardCensus, mode),
-        ),
+        } => scan_quantity_expr(count, mode).or_diagnostics_from(scan_target_filter(
+            land_filter,
+            FilterReadContext::LiveBoardCensus,
+            mode,
+        )),
         // `NotedManaSpent` is mutable per-object state written by a companion
         // `Effect::NoteManaSpent`, so sibling activations can affect its value.
         ManaProduction::NotedType { count } => Axes {
@@ -9852,6 +9861,12 @@ pub(crate) fn delayed_trigger_sibling_reads(
 // CR 733.2a: the history each live definition reads, for the history cover. Every entry point
 // scans in `LoopFirewall` mode over a destructure with no `..`, so an unscanned field is a
 // compile error.
+
+/// The history a filter reads to decide what it lets through.
+pub(crate) fn target_filter_history(filter: &TargetFilter) -> HistoryReads {
+    let context = FilterReadContext::SnapshotOrEvent;
+    scan_target_filter(filter, context, ScanMode::LoopFirewall).history
+}
 
 /// The history a trigger definition reads: its condition, constraint, matchers and body.
 pub(crate) fn trigger_definition_history(def: &TriggerDefinition) -> HistoryReads {

@@ -4346,7 +4346,7 @@ pub fn candidate_actions_broad_with_probe(
                 ));
             }
             // CR 733.2a: every offer with a `Fixed` suggestion is shown at one count, the one
-            // `ai_support::proposer_count` reads; the AI never constructs a count.
+            // `ai_support::proposer_count` reads; the AI may declare any count up to it.
             //
             // The three admissible pin states, and nothing else: an EMPTY published point set
             // (nothing to pin, so `template: None` is the complete answer), a published set

@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use crate::analysis::decision_template::IterationCount;
 use crate::types::action_rejection::ActionRejection;
 use crate::types::game_state::{ActionResult, GameState, WaitingFor};
 
@@ -330,6 +331,17 @@ fn candidate_action_matches(issued: &GameAction, submitted: &GameAction) -> bool
                 assignments: submitted,
             },
         ) => same_unordered(issued, submitted),
+        // CR 733.2a: the proposer chooses the number of repetitions; the count issued is the most.
+        (
+            GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(most),
+                template: issued,
+            },
+            GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(count),
+                template: submitted,
+            },
+        ) => (1..=*most).contains(count) && issued == submitted,
         _ => issued == submitted,
     }
 }

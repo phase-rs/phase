@@ -1,10 +1,13 @@
 //! CR 733.2a: the confirmer's replay of a trace candidate, and the cover it certifies on.
 
+use engine::ai_support::{candidate_actions, mana_offer_frames, AiDecisionContract};
 use engine::analysis::decision_template::{
-    ChoicePoint, DecisionPointKind, IterationCount, PinnedDecision, ReplayMode,
+    ChoicePoint, DecisionGroupKey, DecisionKind, DecisionPointKind, DecisionTemplate,
+    IterationCount, PinnedDecision, ReplayMode,
 };
 use engine::analysis::loop_check::{LoopCertificate, ShortcutResponse, WinKind};
 use engine::analysis::loop_states_equal_modulo_resources;
+use engine::analysis::repetition_delta::{repetition_state_diff, RepetitionField};
 use engine::analysis::resource::{
     history_covers_for_tests, CounterClass, FodderCoverRefusal, ObjectChange, ObjectClass,
     ObjectGrowthVerdict, PeriodObjectChange, RecurrenceCover, ResourceAxis, SignatureScope,
@@ -15014,6 +15017,263 @@ fn a_loop_is_offered_for_no_more_cycles_than_its_controllers_pool_pays() {
     if is_offer(state) {
         let offered = fixed(&offer_of(state).1);
         assert!(offered as usize <= own, "{offered} offered, {own} payable");
+    }
+}
+
+/// One board of [`a_mana_offers_frames_hold_each_players_own_pool`]: the mana rock beside the
+/// Chimes, what else P0 has in play, who the Chimes gives its {C}, and what one repetition adds to
+/// each player's pool.
+struct ChimesRow {
+    rock: &'static str,
+    beside: &'static [&'static str],
+    recipient: PlayerId,
+    gains: [usize; 2],
+}
+
+/// Isochron Scepter imprinting Dramatic Reversal, under Power Artifact ("Enchanted artifact's
+/// activated abilities cost {2} less to activate. This effect can't reduce the mana in that cost to
+/// less than one mana."), beside `row`'s rock and Victory Chimes, P0 at 60 life, against P1's
+/// Burning-Tree Shaman ("Whenever a player activates an ability that isn't a mana ability, this
+/// creature deals 1 damage to that player."), driven to the offer.
+fn taxed_chimes_offer(db: &CardDatabase, row: &ChimesRow) -> GameState {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_life(P0, 60);
+    let scepter = scenario.add_real_card(P0, "Isochron Scepter", Zone::Hand, db);
+    let reversal = scenario.add_real_card(P0, "Dramatic Reversal", Zone::Hand, db);
+    let rock = scenario.add_real_card(P0, row.rock, Zone::Battlefield, db);
+    let artifact = scenario.add_real_card(P0, "Power Artifact", Zone::Battlefield, db);
+    let chimes = scenario.add_real_card(P0, "Victory Chimes", Zone::Battlefield, db);
+    for card in row.beside {
+        scenario.add_real_card(P0, card, Zone::Battlefield, db);
+    }
+    // They pay for the Scepter, so the rock is tapped in the first cycle.
+    let plains: Vec<ObjectId> = (0..2)
+        .map(|_| scenario.add_real_card(P0, "Plains", Zone::Battlefield, db))
+        .collect();
+    scenario.add_real_card(P1, "Burning-Tree Shaman", Zone::Battlefield, db);
+    for seat in [P0, P1] {
+        for _ in 0..10 {
+            scenario.add_real_card(seat, "Forest", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let recipient = row.recipient.0.to_string();
+    let score = |action: &GameAction| {
+        2 * names(&[reversal])(action)
+            + i32::from(matches!(
+                action,
+                GameAction::DecideOptionalEffect { accept: true }
+            ))
+            + i32::from(
+                matches!(action, GameAction::ChooseOption { choice } if *choice == recipient),
+            )
+    };
+    for &land in &plains {
+        let index = ability(runner.state(), land, true);
+        activate(&mut runner, land, index);
+    }
+    cast(&mut runner, scepter, vec![], CastPaymentMode::Auto);
+    settle(&mut runner, &score);
+    attach_to(runner.state_mut(), artifact, scepter);
+    for _ in 0..8 {
+        if !runner.state().objects[&rock].tapped && !is_offer(runner.state()) {
+            let index = ability(runner.state(), rock, true);
+            activate(&mut runner, rock, index);
+            settle(&mut runner, &score);
+        }
+        if !runner.state().objects[&chimes].tapped && !is_offer(runner.state()) {
+            let selection = activatable_mana_source_selections(runner.state(), P0)
+                .into_iter()
+                .find(|selection| selection.source.object_id == chimes)
+                .expect("Victory Chimes is activated directly");
+            act(&mut runner, GameAction::ActivateManaSource { selection });
+            settle(&mut runner, &score);
+        }
+        if is_offer(runner.state()) {
+            break;
+        }
+        let index = ability(runner.state(), scepter, false);
+        activate(&mut runner, scepter, index);
+        settle(&mut runner, &score);
+        if is_offer(runner.state()) {
+            break;
+        }
+    }
+    runner.state().clone()
+}
+
+/// CR 106.4: the frame after `n` repetitions of a mana loop holds what each player's own pool
+/// gained, and what the repetitions did to its proposer.
+#[test]
+fn a_mana_offers_frames_hold_each_players_own_pool() {
+    let db = shared_card_db().expect("card db");
+    let mut failures = Vec::new();
+    for row in [
+        ChimesRow {
+            rock: "Prismatic Lens",
+            beside: &[],
+            recipient: P1,
+            gains: [0, 1],
+        },
+        ChimesRow {
+            rock: "Prismatic Lens",
+            beside: &[],
+            recipient: P0,
+            gains: [1, 0],
+        },
+        ChimesRow {
+            rock: "Thran Dynamo",
+            beside: &[],
+            recipient: P1,
+            gains: [2, 1],
+        },
+        ChimesRow {
+            rock: "Prismatic Lens",
+            beside: &["Yurlok of Scorch Thrash"],
+            recipient: P1,
+            gains: [0, 1],
+        },
+    ] {
+        let state = taxed_chimes_offer(db, &row);
+        let name = format!("{} to {:?}", row.rock, row.recipient);
+        let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
+            failures.push(format!("{name}: no offer, {:?}", latest_verdict(&state)));
+            continue;
+        };
+        let axes = (certificate.per_cycle.as_ref())
+            .map(|signature| signature.period.delta.unbounded_axes_for(P0));
+        let gaining: Vec<ResourceAxis> = std::iter::zip([P0, P1], row.gains)
+            .filter(|(_, gain)| *gain > 0)
+            .map(|(seat, _)| ResourceAxis::Mana(seat, ManaType::Colorless))
+            .collect();
+        if axes != Some(gaining) {
+            failures.push(format!("{name}: reach {axes:?}"));
+        }
+        // Under Yurlok ("A player losing unspent mana causes that player to lose that much life.")
+        // P1's mana is worth having, so the offer is not one of mana P0 has to spend.
+        if !row.beside.is_empty() {
+            if mana_offer_frames(&state).is_some() {
+                failures.push(format!("{name}: a frame under {:?}", row.beside));
+            }
+            continue;
+        }
+        let frames: Vec<_> = mana_offer_frames(&state)
+            .into_iter()
+            .flatten()
+            .take(4)
+            .collect();
+        assert_eq!(frames.len(), 4, "{name}");
+        for (n, frame) in frames.iter().enumerate() {
+            let pools = mana_totals(&state);
+            let expected = [0, 1].map(|seat| pools[seat] + n * row.gains[seat]);
+            if mana_totals(frame) != expected {
+                let pools = mana_totals(frame);
+                failures.push(format!("{name}: after {n}, {pools:?}, not {expected:?}"));
+            }
+            // The Shaman's damage: its proposer's life, and what the turn records of it.
+            let lost =
+                [&state, frame].map(|at| (at.players[0].life, at.players[0].life_lost_this_turn));
+            if lost[1] != (lost[0].0 - n as i32, lost[0].1 + n as u32) {
+                failures.push(format!("{name}: after {n}, life {lost:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The offers of the Basalt Monolith and the Victory Chimes loops, their mana P0's.
+fn own_mana_offers(db: &CardDatabase) -> [GameState; 2] {
+    let (mut runner, basalt, mana, untap) = basalt_board(db);
+    runner.state_mut().players[0].life = 20;
+    for index in [mana, untap].into_iter().cycle().take(24) {
+        if !is_offer(runner.state()) {
+            activate(&mut runner, basalt, index);
+            settle(&mut runner, &|_| 0);
+        }
+    }
+    let chimes = ChimesRow {
+        rock: "Prismatic Lens",
+        beside: &[],
+        recipient: P0,
+        gains: [1, 0],
+    };
+    [runner.state().clone(), taxed_chimes_offer(db, &chimes)]
+}
+
+/// The declaration the engine issues at `offer`, but of `count` repetitions.
+fn issued_at(offer: &GameState, count: u32) -> GameAction {
+    let mut issued = (candidate_actions(offer).into_iter())
+        .map(|candidate| candidate.action)
+        .find(|action| matches!(action, GameAction::DeclareShortcut { .. }))
+        .expect("a declaration");
+    if let GameAction::DeclareShortcut { count: at, .. } = &mut issued {
+        *at = IterationCount::Fixed(count);
+    }
+    issued
+}
+
+/// CR 733.2a: a frame after `n` repetitions is the game that declaring `n` of them leads to, but for
+/// the two records of what was performed.
+#[test]
+fn a_mana_offers_frame_is_the_game_its_take_leads_to() {
+    let db = shared_card_db().expect("card db");
+    let apart = |a: &GameState, b: &GameState| -> Vec<RepetitionField> {
+        let fields = repetition_state_diff(a, b).into_iter();
+        fields
+            .filter(|one| !["resolved_rules_journal", "play_trace"].contains(&one.field))
+            .collect()
+    };
+    for offer in own_mana_offers(db) {
+        let taken = [1, 2].map(|count| {
+            let mut runner = GameRunner::from_state(offer.clone());
+            act(&mut runner, issued_at(&offer, count));
+            accept(&mut runner);
+            runner.state().clone()
+        });
+        let frames: Vec<GameState> = (mana_offer_frames(&offer).into_iter().flatten())
+            .skip(1)
+            .take(2)
+            .collect();
+        assert_eq!(frames.len(), taken.len());
+        for (frame, taken) in std::iter::zip(&frames, &taken) {
+            assert_eq!(apart(frame, taken), []);
+        }
+        assert_ne!(apart(&frames[0], &taken[1]), []);
+    }
+}
+
+/// CR 733.2a: the proposer may declare any count up to the one issued, with the choices issued.
+#[test]
+fn a_contract_admits_every_count_up_to_the_one_issued() {
+    let db = shared_card_db().expect("card db");
+    for offer in own_mana_offers(db) {
+        let WaitingFor::LoopShortcut { schema, .. } = &offer.waiting_for else {
+            panic!("no offer")
+        };
+        let IterationCount::Fixed(most) = schema.iteration_count else {
+            panic!("no count")
+        };
+        let contract = AiDecisionContract::issue(&offer, P0);
+        let admits = |action: &GameAction| contract.permits(&offer, P0, action);
+        assert_eq!(
+            [0, 1, most, most + 1].map(|count| admits(&issued_at(&offer, count))),
+            [false, true, true, false]
+        );
+        let mut other_choices = issued_at(&offer, 1);
+        if let GameAction::DeclareShortcut { template, .. } = &mut other_choices {
+            *template = match template.take() {
+                Some(_) => None,
+                None => Some(DecisionTemplate {
+                    owner: P0,
+                    decisions: Vec::new(),
+                    replay: ReplayMode::Static,
+                    key: DecisionGroupKey::from_sources(&[], DecisionKind::LoopChoice),
+                }),
+            };
+        }
+        assert!(!admits(&other_choices));
     }
 }
 

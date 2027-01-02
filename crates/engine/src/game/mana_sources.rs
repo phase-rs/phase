@@ -4310,7 +4310,7 @@ pub(super) fn player_choice_mana_ability_usable_for_payment(
 /// ([`auto_tap_excludes_shape`]), or, CR 608.2d + CR 616.1, because an instruction after its
 /// mana would stop for a question on the current board
 /// (`mana_abilities::automatic_activation_would_ask`).
-fn auto_tap_never_activates(
+pub fn auto_tap_never_activates(
     state: &GameState,
     controller: PlayerId,
     object_id: ObjectId,

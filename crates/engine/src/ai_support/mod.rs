@@ -12,6 +12,7 @@ mod land_development;
 mod land_return;
 mod payment_continuation;
 mod payment_surplus;
+mod play_change;
 mod prospective_mana;
 mod swarm;
 mod targeted_exchange;
@@ -115,6 +116,11 @@ pub use payment_surplus::{
 #[cfg(feature = "test-support")]
 pub use payment_surplus::{
     surplus_mana_activation_with_counters, units_spend_equivalent, SurplusCertificateCounters,
+};
+pub use play_change::{
+    ability_reads_life, as_if_sized_like, effect_reads_players, filter_reads_life,
+    object_reads_life, play_changes_something, reaches_others, replacement_reads_life,
+    same_but_for_objects, same_objects, trigger_reads_life, trigger_reads_players,
 };
 pub use prospective_mana::{
     certify_fetch_then_cast, certify_pact_plan, controls_exact_fetchland, is_pact_payment_ability,
@@ -245,6 +251,7 @@ pub use swarm::{
 pub use swarm::{adversarial_swarm_witness_with_counters, SwarmWitnessCounters};
 pub use targeted_exchange::{
     is_targeted_exchange_root, root_may_yield_adverse_exchange, targeted_exchange_verdict,
+    targeted_exchange_verdict_while, validated_candidate_actions_while, MayGoOn,
     TargetedExchangeVerdict,
 };
 #[cfg(feature = "test-support")]
@@ -2146,6 +2153,84 @@ pub(crate) fn proposer_count(window: &GameState) -> Option<u32> {
             .replayed_library(n)
             .is_some_and(|cards| i64::from(cards) >= buffer),
     })
+}
+
+/// CR 733.2a: `offer` as its proposer's priority after no repetition, one, two and so on, each
+/// performed as it is asked for, for a bounded offer whose only gain is mana that the proposer can
+/// spend only at this moment; it ends before a repetition that does not come round. `None` for any
+/// other offer.
+pub fn mana_offer_frames(offer: &GameState) -> Option<impl Iterator<Item = GameState> + '_> {
+    use crate::analysis::resource::{PeriodSignature, ResourceAxis};
+    use crate::game::engine::{reseed_take, SimulationProbeGuard};
+    use crate::game::period_confirm::{perform_cycle, CycleEnd, PeriodPerformance, TakeRun};
+    use crate::game::{mana_burn, static_abilities::player_unspent_mana_loss_causes_life_loss};
+
+    let WaitingFor::LoopShortcut {
+        proposer,
+        schema,
+        certificate,
+        declaration,
+        period,
+        ..
+    } = &offer.waiting_for
+    else {
+        return None;
+    };
+    let signature = (certificate.per_cycle.as_ref()).and_then(PeriodSignature::bounding)?;
+    let axes = signature.period.delta.unbounded_axes_for(*proposer);
+    // The AI weighs another player's mana only for the life that losing it (CR 106.4) may cost.
+    let is_worthless = |owner| {
+        !mana_burn::applies(offer) && !player_unspent_mana_loss_causes_life_loss(offer, owner)
+    };
+    let gains_only_mana = !axes.is_empty()
+        && (axes.iter()).all(|axis| {
+            matches!(axis, ResourceAxis::Mana(owner, _)
+                if owner == proposer || is_worthless(*owner))
+        });
+    // The AI leaves out mana it can as well make while it pays, as mana abilities can (CR 605.3a).
+    let made_while_paying = period.performance() == Some(PeriodPerformance::ManaAbilitiesOnly);
+    if !gains_only_mana
+        || made_while_paying
+        || !schema.is_bounded()
+        || !mana_ends_with_the_moment(offer, *proposer)
+    {
+        return None;
+    }
+    let mut frame = Box::new(offer.clone());
+    period.standing.answer_frame(&mut frame);
+    reseed_take(&mut frame, *proposer);
+    let declared = schema.suggestion(declaration.as_ref());
+    let run = TakeRun::of(&frame, period, *proposer, None, declared);
+    let mut repetitions = 0..;
+    let mut is_offer = true;
+    Some(std::iter::from_fn(move || {
+        if !std::mem::take(&mut is_offer) {
+            let _probe = SimulationProbeGuard::enter();
+            let _take = crate::game::engine_casting::ConfirmedTakeGuard::enter();
+            let answers = declared.zip(repetitions.next());
+            let end = perform_cycle(&mut frame, period, &run, answers, &mut Vec::new());
+            if !matches!(end, CycleEnd::CameRound) {
+                return None;
+            }
+        }
+        Some(GameState::clone(&frame))
+    }))
+}
+
+/// Whether no sorcery-speed play waits on a stack below `window`'s priority (CR 307.1 +
+/// CR 116.2a) and `proposer`'s pool empties as the step ends (CR 500.5), no unit of it kept or
+/// restricted (CR 106.6) and no effect keeping or changing it.
+fn mana_ends_with_the_moment(window: &GameState, proposer: PlayerId) -> bool {
+    let kept = (window.players.iter())
+        .find(|player| player.id == proposer)
+        .is_some_and(|player| {
+            (player.mana_pool)
+                .count_where(|shape| shape.expiry.is_some() || !shape.restrictions.is_empty())
+                > 0
+        });
+    window.stack.is_empty()
+        && !kept
+        && crate::game::turns::scan_step_end_mana_handlers(window, proposer).is_empty()
 }
 
 /// The cards `proposer`'s library must hold at `window` for the draws the turn structure makes

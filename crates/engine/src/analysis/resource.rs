@@ -6475,29 +6475,34 @@ fn equalize_field<T: Clone + PartialEq>(into: &mut T, from: &T) -> bool {
 }
 
 /// A set of [`HistoryMember`]s, plus a restore-time diagnostic bit for a typed
-/// AST reader of last-turn damage history (`GameState::damage_dealt_last_turn`).
+/// AST reader of last-turn damage history (`GameState::damage_dealt_last_turn`),
+/// and one for a typed reader of a life total or of life lost.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct HistoryReads {
     members: u64,
     last_turn_damage_history: bool,
+    life: bool,
 }
 
 impl HistoryReads {
     pub(crate) const NONE: HistoryReads = HistoryReads {
         members: 0,
         last_turn_damage_history: false,
+        life: false,
     };
-    /// Every member bit, with the diagnostic clear: the member enumerator is not
-    /// a last-turn damage-history reader.
+    /// Every member bit, with the diagnostics clear: the member enumerator is not
+    /// a last-turn damage-history or life reader.
     pub(crate) const ALL: HistoryReads = HistoryReads {
         members: u64::MAX,
         last_turn_damage_history: false,
+        life: false,
     };
 
     pub(crate) const fn of(member: HistoryMember) -> HistoryReads {
         HistoryReads {
             members: 1 << member as u32,
             last_turn_damage_history: false,
+            life: false,
         }
     }
 
@@ -6507,7 +6512,21 @@ impl HistoryReads {
         HistoryReads {
             members: 0,
             last_turn_damage_history: true,
+            life: false,
         }
+    }
+
+    /// The life diagnostic alone: the scanned AST reads a life total or life lost.
+    pub(crate) const fn life() -> HistoryReads {
+        HistoryReads {
+            life: true,
+            ..HistoryReads::NONE
+        }
+    }
+
+    /// The diagnostic bits without the members.
+    pub(crate) const fn diagnostics(self) -> HistoryReads {
+        HistoryReads { members: 0, ..self }
     }
 
     pub(crate) const fn or(self, other: HistoryReads) -> HistoryReads {
@@ -6515,6 +6534,7 @@ impl HistoryReads {
             members: self.members | other.members,
             last_turn_damage_history: self.last_turn_damage_history
                 || other.last_turn_damage_history,
+            life: self.life || other.life,
         }
     }
 
@@ -6524,6 +6544,10 @@ impl HistoryReads {
 
     pub(crate) const fn reads_last_turn_damage_history(self) -> bool {
         self.last_turn_damage_history
+    }
+
+    pub(crate) const fn reads_life(self) -> bool {
+        self.life
     }
 }
 
@@ -11186,6 +11210,16 @@ mod tests {
         assert_ne!(combined, HistoryReads::of(member));
         assert_ne!(combined, HistoryReads::last_turn_damage_history());
         assert!(combined.reads(member) && combined.reads_last_turn_damage_history());
+
+        let life = HistoryReads::life();
+        assert!(life.reads_life() && !life.reads_last_turn_damage_history());
+        assert!(![HistoryReads::ALL, HistoryReads::NONE, combined]
+            .iter()
+            .any(|reads| reads.reads_life()));
+        assert!(!HistoryMember::iter().any(|member| life.reads(member)));
+        let all = combined.or(life);
+        assert!(all.reads(member) && all.reads_life());
+        assert_eq!(all.diagnostics(), life.or(diagnostic));
     }
 
     /// The window enumerator over `state.stack` alone.
