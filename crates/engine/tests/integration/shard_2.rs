@@ -329,6 +329,7 @@ mod census_release_damage_cards_b;
 mod census_release_damage_cards_c;
 mod census_release_energy_damage;
 mod census_release_hand_exile;
+mod census_release_hand_placement;
 mod census_release_hand_token_cards;
 mod census_release_implicit_you_gain_draw;
 mod census_release_massacre_girl;

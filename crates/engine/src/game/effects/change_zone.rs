@@ -3971,7 +3971,7 @@ fn merged_departure_of(state: &GameState, id: ObjectId) -> Option<ObjectIncarnat
 /// mass library-order prompt may arrange. This is deliberately captured before
 /// the first selection is published; a later zone change creates a distinct
 /// object even when the engine retains its object id.
-fn snapshot_mass_library_order_batch(
+pub(super) fn snapshot_mass_library_order_batch(
     state: &GameState,
     owner: PlayerId,
     arranger: Option<PlayerId>,

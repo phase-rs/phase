@@ -20,9 +20,13 @@ use engine::analysis::decision_template::IterationCount;
 use engine::analysis::loop_check::ShortcutResponse;
 use engine::database::card_db::CardDatabase;
 use engine::database::integration_fixture;
+use engine::game::interaction::{
+    bind_interaction_authority, derive_viewer_interaction, submit_interaction,
+};
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::trigger_source_context_for_latch;
+use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::{
     AbilityTag, CoinFlipResult, ControllerRef, QuantityModification, ReplacementCondition,
     ReplacementDefinition, TargetFilter, TypedFilter,
@@ -37,6 +41,11 @@ use engine::types::game_state::{
     WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
+use engine::types::interaction::{
+    InteractionChoice, InteractionChoiceId, InteractionOpportunityResponse,
+    InteractionPresentationSurface, InteractionResponse, InteractionResponseSpec,
+    InteractionSessionId, InteractionSubmission, SelectionConstraint, ViewerInteraction,
+};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType};
 use engine::types::replacements::ReplacementEvent;
 use engine::types::resolved_commands::ResolvedRulesCommand;
@@ -1062,6 +1071,113 @@ pub fn pass_until_prompt(runner: &mut GameRunner) {
         "priority passing did not reach a prompt: {:?}",
         runner.state().waiting_for
     );
+}
+
+/// The interaction view published to `actor`.
+pub fn viewer_interaction(runner: &mut GameRunner, actor: PlayerId) -> ViewerInteraction {
+    bind_interaction_authority(
+        runner.state_mut(),
+        InteractionSessionId("counted-hand-reveal".into()),
+    )
+    .expect("the interaction authority binds");
+    let filtered = filter_state_for_viewer(runner.state(), actor);
+    derive_viewer_interaction(runner.state(), &filtered, actor)
+}
+
+/// The objects `choice` names.
+pub fn choice_objects(choice: &InteractionChoice) -> Vec<ObjectId> {
+    choice
+        .surfaces
+        .iter()
+        .filter_map(|surface| match surface {
+            InteractionPresentationSurface::Object { reference, .. } => {
+                reference.parse().ok().map(ObjectId)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `actor`'s one interaction must be a selection of `min..=max` cards over exactly
+/// `offered`; submits `chosen` through it.
+pub fn submit_cards(
+    runner: &mut GameRunner,
+    actor: PlayerId,
+    (min, max): (u32, u32),
+    offered: &[ObjectId],
+    chosen: &[ObjectId],
+) -> bool {
+    submit_picks(
+        runner,
+        actor,
+        offered,
+        chosen,
+        |spec| {
+            matches!(spec, InteractionResponseSpec::Select { constraint, .. }
+                if *constraint == SelectionConstraint::Count { min, max })
+        },
+        |choice_ids| InteractionResponse::Select { choice_ids },
+    )
+}
+
+/// As [`submit_cards`], for a pick whose order matters: `chosen` is submitted in
+/// order.
+pub fn submit_ordered_cards(
+    runner: &mut GameRunner,
+    actor: PlayerId,
+    (min, max): (u32, u32),
+    offered: &[ObjectId],
+    chosen: &[ObjectId],
+) -> bool {
+    submit_picks(
+        runner,
+        actor,
+        offered,
+        chosen,
+        |spec| {
+            matches!(spec, InteractionResponseSpec::Sequence { min: least, max: most, unique: true, .. }
+                if (*least, *most) == (min, max))
+        },
+        |choice_ids| InteractionResponse::Sequence { choice_ids },
+    )
+}
+
+/// Submits `chosen` through `actor`'s one interaction, which must offer exactly
+/// `offered` under a spec that `expected` accepts.
+fn submit_picks(
+    runner: &mut GameRunner,
+    actor: PlayerId,
+    offered: &[ObjectId],
+    chosen: &[ObjectId],
+    expected: impl Fn(&InteractionResponseSpec) -> bool,
+    response: impl Fn(Vec<InteractionChoiceId>) -> InteractionResponse,
+) -> bool {
+    let view = viewer_interaction(runner, actor);
+    let [opportunity] = view.opportunities.as_slice() else {
+        panic!("expected one interaction, got {:?}", view.opportunities);
+    };
+    let InteractionOpportunityResponse::Schema { spec, candidates } = &opportunity.response else {
+        panic!("expected a card pick, got {:?}", opportunity.response);
+    };
+    assert!(expected(spec), "unexpected spec: {spec:?}");
+    let objects: Vec<ObjectId> = candidates.iter().flat_map(choice_objects).collect();
+    assert_eq!(objects, offered);
+    let choice_ids = chosen
+        .iter()
+        .map(|card| {
+            candidates
+                .iter()
+                .find(|choice| choice_objects(choice) == [*card])
+                .expect("the card is offered")
+                .id
+                .clone()
+        })
+        .collect();
+    let submission = InteractionSubmission {
+        interaction_id: opportunity.interaction_id.clone(),
+        response: response(choice_ids),
+    };
+    submit_interaction(runner.state_mut(), actor, submission).is_ok()
 }
 
 /// The `ReplacementApplied` events `zabaz` emitted.

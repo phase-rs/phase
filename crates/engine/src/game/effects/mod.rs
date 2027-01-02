@@ -19936,15 +19936,44 @@ pub(crate) fn rebind_open_resolution_object_choice_to_live_controller(
     if matches!(chain.effect, Effect::PutCounter { .. }) && chain.scoped_player.is_some() {
         return None;
     }
-    rebind_parked_ability_to_live_controller(state, |state| {
-        Some(
-            state
-                .active_ability_continuation_frame_mut()?
-                .pending
-                .chain
-                .as_mut(),
+    rebind_parked_ability_to_live_controller(state, active_choice_chain_mut)
+}
+
+fn active_choice_chain_mut(state: &mut GameState) -> Option<&mut ResolvedAbility> {
+    Some(
+        state
+            .active_ability_continuation_frame_mut()?
+            .pending
+            .chain
+            .as_mut(),
+    )
+}
+
+/// CR 800.4a + CR 109.5: transfer the remaining private decision only
+/// when the same spell survives on the stack under a living controller.
+pub(crate) fn rebind_private_hand_placement(
+    state: &mut GameState,
+    previous: PlayerId,
+) -> Option<(PlayerId, Option<PlayerId>)> {
+    let chain = &state.active_ability_continuation_frame()?.pending.chain;
+    if state.private_look_player != Some(previous)
+        || chain.controller != previous
+        || !matches!(
+            chain.effect,
+            Effect::PutAtLibraryPosition {
+                position: LibraryPosition::Top,
+                target: TargetFilter::ParentTarget,
+                arranger: None | Some(TargetFilter::Controller),
+                ..
+            }
         )
-    })
+        || !super::stack::resolving_spell_is_still_on_the_stack(state, chain.source_id)
+    {
+        return None;
+    }
+    let ordered = reveal_hand::controller_arranges_hand_pick(&chain.effect);
+    let chooser = rebind_departed_controllers_instructions(state)?;
+    Some((chooser, ordered.then_some(chooser)))
 }
 
 /// CR 109.5 + CR 608.2c + CR 800.4a: the remaining instructions of a spell whose
@@ -19968,15 +19997,7 @@ pub(crate) fn rebind_departed_controllers_instructions(state: &mut GameState) ->
     {
         return None;
     }
-    rebind_parked_ability_to_live_controller(state, |state| {
-        Some(
-            state
-                .active_ability_continuation_frame_mut()?
-                .pending
-                .chain
-                .as_mut(),
-        )
-    })
+    rebind_parked_ability_to_live_controller(state, active_choice_chain_mut)
 }
 
 /// CR 109.5 + CR 800.4a: an open "you may cast" of a resolving spell whose recorded
