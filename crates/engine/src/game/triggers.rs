@@ -26350,6 +26350,38 @@ enum TriggerConditionTiming {
     Resolution,
 }
 
+/// CR 608.2h + CR 400.7: `source` with its `lki` snapshot (tap status,
+/// counters, characteristics) replaced by the one recorded as it left the
+/// battlefield. Keep the captured source controller, which controls the
+/// original trigger (CR 603.3a). A copied ability has its own stack controller
+/// and retains the same source (CR 707.10, CR 707.10b). Other context fields
+/// (face, transform, designations, combat status) keep their trigger-time
+/// values. `None` while the source is still there, when it was observed
+/// elsewhere, or when no exit record survives.
+fn departed_source_at_exit(
+    state: &GameState,
+    source: &TriggerSourceContext,
+) -> Option<TriggerSourceContext> {
+    let reference = &source.identity.reference;
+    if source.identity.expected_zone != Zone::Battlefield
+        || matches!(
+            source.source_read(state),
+            crate::types::game_state::TriggerSourceRead::ExactLive(_)
+        )
+    {
+        return None;
+    }
+    let exit =
+        super::filter::exit_lki_for_incarnation(state, reference.object_id, reference.incarnation)?;
+    Some(TriggerSourceContext {
+        lki: crate::types::game_state::LKISnapshot {
+            controller: source.lki.controller,
+            ..exit.clone()
+        },
+        ..source.clone()
+    })
+}
+
 fn check_trigger_condition_at(
     state: &GameState,
     condition: &TriggerCondition,
@@ -26362,6 +26394,16 @@ fn check_trigger_condition_at(
     if trigger_event.is_some_and(|event| !zone_changed_condition_provenance_is_coherent(event)) {
         return false;
     }
+
+    // CR 603.4 + CR 608.2h: a condition checked again as the ability resolves
+    // reads a source that has left the battlefield as it last existed there.
+    let departed = match timing {
+        TriggerConditionTiming::Resolution => {
+            source_context.and_then(|source| departed_source_at_exit(state, source))
+        }
+        TriggerConditionTiming::Event => None,
+    };
+    let source_context = departed.as_ref().or(source_context);
 
     // CR 603.4 + CR 109.4 + CR 607.1c: polarity-safe fail-closed for anchored
     // leaves.
