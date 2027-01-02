@@ -19,7 +19,8 @@ use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    CastPaymentMode, GameState, PersistedGameState, PlayerDeckPool, WaitingFor,
+    with_recovered_payment_board, CastPaymentMode, GameState, PersistedGameState, PlayerDeckPool,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, ProtectionTarget};
@@ -851,6 +852,17 @@ fn a_restored_figure_of_fable_keeps_its_protection_after_donate() {
     }
     assert_eq!(rewritten, 1);
     evaluate_layers(&mut old);
+    // The state a payment can go back to holds the grant too.
+    let paying = restored(saved(&with_recovered_payment_board(old.clone()))).expect("it loads");
+    let payment = paying.state().payment_transaction.as_deref();
+    let checkpoint = payment.and_then(|payment| payment.recovered.as_deref());
+    assert_eq!(
+        checkpoint
+            .expect("the recovery state")
+            .state
+            .transient_continuous_effects,
+        paying.state().transient_continuous_effects
+    );
     let mut runner = restored(saved(&old)).expect("the game loads");
 
     let may_target = |runner: &GameRunner| {
