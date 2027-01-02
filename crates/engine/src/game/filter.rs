@@ -6956,6 +6956,15 @@ impl BattlefieldEntrantProjection {
         if scratch.objects.get(&entrant)?.zone != Zone::Battlefield {
             return None;
         }
+        // CR 110.2a: the controller the real move installs.
+        if let Some(controller) = staging.controller_override {
+            crate::game::zones::apply_battlefield_entry_controller_override(
+                &mut scratch,
+                &mut events,
+                entrant,
+                controller,
+            );
+        }
         // CR 708.3 + CR 608.2c + CR 614.12a + CR 707.2: what the entry event installs, by
         // delivery's own authority and in its order.
         crate::game::zone_pipeline::install_battlefield_entry_characteristics(
@@ -6976,15 +6985,6 @@ impl BattlefieldEntrantProjection {
                 }
             }
             EntryFace::Front => {}
-        }
-        // CR 110.2a: the controller the real move installs.
-        if let Some(controller) = staging.controller_override {
-            crate::game::zones::apply_battlefield_entry_controller_override(
-                &mut scratch,
-                &mut events,
-                entrant,
-                controller,
-            );
         }
         Some((scratch, origin, events))
     }
@@ -7994,12 +7994,31 @@ fn entry_controller_is_unsettled(state: &GameState, event: &ProposedEvent) -> bo
 
 /// CR 110.2b + CR 614.12: who will control the permanent an entering spell becomes, read from
 /// the placed permanent. `None` while the event alone answers that.
-pub(crate) fn entering_spell_controller(state: &GameState, event: &ProposedEvent) -> Option<PlayerId> {
+fn entering_spell_controller(state: &GameState, event: &ProposedEvent) -> Option<PlayerId> {
     entry_controller_is_unsettled(state, event)
         .then(|| BattlefieldEntrantProjection::for_battlefield_entry(state, event))
         .flatten()?
         .entrant()
         .map(|entrant| entrant.controller)
+}
+
+/// CR 110.2a + CR 110.2b + CR 614.12: who an entry event puts its permanent under, for everything
+/// that asks before the permanent enters: whose choice it is, whose life pays, whose "you control"
+/// counts. `controller_override` alone names the caster of a spell another player has taken.
+/// `None` when the event names nobody; the caller then falls back to the entrant's own player.
+pub(crate) fn entry_controller(state: &GameState, event: &ProposedEvent) -> Option<PlayerId> {
+    let (ProposedEvent::ZoneChange {
+        controller_override,
+        ..
+    }
+    | ProposedEvent::OutsideGameCardEntry {
+        controller_override,
+        ..
+    }) = event
+    else {
+        return None;
+    };
+    entering_spell_controller(state, event).or(*controller_override)
 }
 
 const TYPE_OR_COLOR: CharacteristicKinds =

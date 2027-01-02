@@ -2086,6 +2086,8 @@ pub(crate) fn eliminate_players(
             }
         }
 
+        super::zone_pipeline::reoffer_entering_aura_host_after_departure(state);
+
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             let preserve_copy = copy_recovery_unproved
                 && matches!(state.waiting_for, WaitingFor::CopyRetarget { .. });

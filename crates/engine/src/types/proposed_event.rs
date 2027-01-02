@@ -2126,14 +2126,11 @@ impl ProposedEvent {
             // CR 110.2b: for a permanent spell the override defaults to the player who cast it,
             // and an effect that gave another player control of the spell (Aethersnatch) decides
             // who controls the permanent.
-            ProposedEvent::ZoneChange {
-                object_id,
-                controller_override,
-                ..
-            } => crate::game::filter::entering_spell_controller(state, self)
-                .or(*controller_override)
-                .or_else(|| state.objects.get(object_id).map(|o| o.controller))
-                .unwrap_or(PlayerId(0)),
+            ProposedEvent::ZoneChange { object_id, .. } => {
+                crate::game::filter::entry_controller(state, self)
+                    .or_else(|| state.objects.get(object_id).map(|o| o.controller))
+                    .unwrap_or(PlayerId(0))
+            }
             ProposedEvent::Tap { object_id, .. }
             | ProposedEvent::Untap { object_id, .. }
             | ProposedEvent::TurnFaceUp { object_id, .. }

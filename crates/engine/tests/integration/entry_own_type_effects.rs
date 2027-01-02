@@ -14,6 +14,7 @@ use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -338,4 +339,368 @@ fn land_equilibrium_asks_who_puts_the_land() {
         "no sacrifice: {:?}",
         state.waiting_for
     );
+}
+
+/// P0 casts `spell`, P1 takes it with Aethersnatch, and both resolve up to the first question the
+/// entering permanent asks.
+fn stolen(s: GameScenario, spell: &str) -> (GameRunner, ObjectId) {
+    stolen_after(s, spell, |_| ())
+}
+
+/// [`stolen`], with `first` played before the spell is cast.
+fn stolen_after(
+    mut s: GameScenario,
+    spell: &str,
+    first: impl FnOnce(&mut GameRunner),
+) -> (GameRunner, ObjectId) {
+    s.with_mana_pool(
+        P1,
+        (0..6)
+            .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let snatch = card(&mut s, P1, "Aethersnatch", Zone::Hand);
+    let spell = card(&mut s, P0, spell, Zone::Hand);
+    let mut r = build(s);
+    first(&mut r);
+    r.cast(spell).commit();
+    r.act(GameAction::PassPriority).expect("P0 passes");
+    while r.state().priority_player != P1 {
+        r.act(GameAction::PassPriority).expect("pass to P1");
+    }
+    r.cast(snatch).target_object(spell).resolve();
+    r.advance_until_stack_empty();
+    (r, spell)
+}
+
+fn asked(r: &GameRunner, player: PlayerId) -> &WaitingFor {
+    let prompt = &r.state().waiting_for;
+    assert_eq!(prompt.acting_player(), Some(player), "{prompt:?}");
+    prompt
+}
+
+fn copy_target(r: &GameRunner, player: PlayerId, target: ObjectId) -> GameAction {
+    let prompt = asked(r, player);
+    assert!(
+        matches!(prompt, WaitingFor::CopyTargetChoice { valid_targets, .. } if valid_targets.len() > 1),
+        "{prompt:?}"
+    );
+    GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(target)),
+    }
+}
+
+/// CR 110.2b + CR 614.12a: P1 makes both choices of Clone.
+#[test]
+fn the_player_who_took_a_copy_spell_makes_both_choices() {
+    let mut s = table();
+    card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+    let lions = card(&mut s, P0, LIONS, Zone::Battlefield);
+    let (mut r, clone) = stolen(s, "Clone");
+    assert!(matches!(
+        asked(&r, P1),
+        WaitingFor::ReplacementChoice { .. }
+    ));
+    r.act(GameAction::ChooseReplacement { index: 0 })
+        .expect("P1 accepts");
+    let answer = copy_target(&r, P1, lions);
+    r.act(answer).expect("P1 picks the creature");
+    r.advance_until_stack_empty();
+    let clone = &r.state().objects[&clone];
+    assert_eq!(
+        (clone.name.as_str(), clone.zone),
+        (LIONS, Zone::Battlefield)
+    );
+    assert_eq!(clone.controller, P1);
+}
+
+/// CR 303.4f: the player who took Copy Enchantment also picks what the copied Pacifism enchants.
+#[test]
+fn the_player_who_took_an_aura_copy_chooses_its_host() {
+    let mut s = table();
+    let bears = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+    let lions = card(&mut s, P0, LIONS, Zone::Battlefield);
+    card(&mut s, P0, "Rhythm of the Wild", Zone::Battlefield);
+    let pacifism = card(&mut s, P0, "Pacifism", Zone::Hand);
+    let (mut r, copy) = stolen_after(s, "Copy Enchantment", |r| {
+        r.cast(pacifism).target_object(bears).resolve();
+    });
+    asked(&r, P1);
+    r.act(GameAction::ChooseReplacement { index: 0 })
+        .expect("P1 accepts");
+    let answer = copy_target(&r, P1, pacifism);
+    r.act(answer).expect("P1 picks Pacifism");
+    assert!(matches!(
+        asked(&r, P1),
+        WaitingFor::ReturnAsAuraTarget { .. }
+    ));
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(lions)),
+    })
+    .expect("P1 picks the host");
+    r.advance_until_stack_empty();
+    let copy = &r.state().objects[&copy];
+    assert_eq!((copy.name.as_str(), copy.controller), ("Pacifism", P1));
+    assert_eq!(copy.attached_to, Some(lions.into()));
+}
+
+/// CR 614.12a: the mandatory choices follow the same player: Adaptive Automaton's creature type,
+/// and the life Phyrexian Processor's controller pays (CR 118.1).
+#[test]
+fn the_player_who_took_the_spell_names_the_type_and_pays_the_life() {
+    let (mut r, automaton) = stolen(table(), "Adaptive Automaton");
+    assert!(matches!(asked(&r, P1), WaitingFor::NamedChoice { .. }));
+    r.act(GameAction::ChooseOption {
+        choice: "Dog".to_string(),
+    })
+    .expect("P1 names a type");
+    r.advance_until_stack_empty();
+    let automaton = &r.state().objects[&automaton];
+    assert_eq!(
+        (automaton.zone, automaton.controller),
+        (Zone::Battlefield, P1)
+    );
+    assert!(automaton.card_types.subtypes.iter().any(|s| s == "Dog"));
+
+    let (mut r, processor) = stolen(table(), "Phyrexian Processor");
+    assert!(matches!(asked(&r, P1), WaitingFor::PayAmountChoice { .. }));
+    r.act(GameAction::SubmitPayAmount { amount: 3 })
+        .expect("P1 pays");
+    r.advance_until_stack_empty();
+    assert_eq!(r.state().objects[&processor].controller, P1);
+    let life = |player: usize| r.state().players[player].life;
+    assert_eq!((life(0), life(1)), (20, 17));
+}
+
+/// CR 800.4a: when P1 leaves at either question of the Clone P1 took, P1's control of the spell
+/// ends and P0, who cast it, makes the choices that are left. When P0 leaves, P0's Clone does too.
+#[test]
+fn a_taken_clone_survives_only_its_thief_leaving() {
+    for (leaves, at_second) in [(P1, false), (P1, true), (P0, false), (P0, true)] {
+        let mut s = GameScenario::new_n_player(3, 42);
+        s.at_phase(Phase::PreCombatMain);
+        s.with_mana_pool(
+            P0,
+            (0..4)
+                .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let bears = card(&mut s, PlayerId(2), "Grizzly Bears", Zone::Battlefield);
+        card(&mut s, PlayerId(2), LIONS, Zone::Battlefield);
+        let (mut r, clone) = stolen(s, "Clone");
+        asked(&r, P1);
+        if at_second {
+            r.act(GameAction::ChooseReplacement { index: 0 })
+                .expect("P1 accepts");
+            copy_target(&r, P1, bears);
+        }
+        r.act(GameAction::Concede { player_id: leaves })
+            .expect("the player leaves");
+        for _ in 0..4 {
+            match &r.state().waiting_for {
+                WaitingFor::ReplacementChoice { .. } => {
+                    asked(&r, P0);
+                    r.act(GameAction::ChooseReplacement { index: 0 })
+                        .expect("P0 accepts");
+                }
+                WaitingFor::CopyTargetChoice { .. } => {
+                    let answer = copy_target(&r, P0, bears);
+                    r.act(answer).expect("P0 picks the creature");
+                }
+                _ => break,
+            }
+        }
+        r.advance_until_stack_empty();
+        let entered = r
+            .state()
+            .objects
+            .get(&clone)
+            .filter(|clone| clone.zone == Zone::Battlefield)
+            .map(|clone| (clone.name.clone(), clone.controller));
+        let expected = (leaves == P1).then(|| ("Grizzly Bears".to_string(), P0));
+        assert_eq!(
+            entered, expected,
+            "{leaves:?} leaves, second question: {at_second}"
+        );
+        assert!(r.state().stack.is_empty() && r.state().pending_replacement.is_none());
+        assert!(
+            matches!(r.state().waiting_for, WaitingFor::Priority { .. }),
+            "{:?}",
+            r.state().waiting_for
+        );
+    }
+}
+
+/// CR 800.4a: P1 takes a creature spell and leaves at the riot question of P1's Rhythm of the Wild.
+/// Both go with P1, so P0's creature enters without riot. When P0 leaves, so does the creature.
+#[test]
+fn a_taken_creature_enters_without_the_riot_of_a_player_who_left() {
+    for leaves in [P1, P0] {
+        let mut s = GameScenario::new_n_player(3, 42);
+        s.at_phase(Phase::PreCombatMain);
+        s.with_mana_pool(
+            P0,
+            (0..2)
+                .map(|_| ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        card(&mut s, P1, "Rhythm of the Wild", Zone::Battlefield);
+        let (mut r, bears) = stolen(s, "Grizzly Bears");
+        assert!(matches!(
+            asked(&r, P1),
+            WaitingFor::ReplacementChoice { .. }
+        ));
+        r.act(GameAction::Concede { player_id: leaves })
+            .expect("the player leaves");
+        r.advance_until_stack_empty();
+        let state = r.state();
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { .. }),
+            "{leaves:?}: {:?}",
+            state.waiting_for
+        );
+        assert!(state.stack.is_empty() && state.pending_replacement.is_none());
+        let entered = state
+            .objects
+            .get(&bears)
+            .filter(|bears| bears.zone == Zone::Battlefield)
+            .map(|bears| (bears.controller, bears.power(Reader::Outside)));
+        assert_eq!(
+            entered,
+            (leaves == P1).then_some((P0, Some(2))),
+            "{leaves:?}"
+        );
+    }
+}
+
+const UPHILL_BATTLE: &str = "Creatures played by your opponents enter tapped.";
+
+/// CR 601.2a: the player who cast a spell played it, whoever it enters under.
+#[test]
+fn uphill_battle_reads_who_cast_a_taken_spell() {
+    for (hero, tapped) in [(P0, false), (P1, true)] {
+        let mut s = table();
+        s.add_enchantment_from_oracle(hero, "Uphill Battle", UPHILL_BATTLE);
+        let (r, bears) = stolen(s, "Grizzly Bears");
+        let bears = &r.state().objects[&bears];
+        assert_eq!((bears.zone, bears.controller), (Zone::Battlefield, P1));
+        assert_eq!(bears.tapped, tapped, "Uphill Battle of {hero:?}");
+    }
+}
+
+/// CR 102.3: in Two-Headed Giant a teammate isn't an opponent.
+#[test]
+fn uphill_battle_spares_a_teammates_creature() {
+    for (hero, tapped) in [(P1, false), (PlayerId(2), true)] {
+        let mut s = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        s.at_phase(Phase::PreCombatMain);
+        s.with_mana_pool(
+            P0,
+            (0..2)
+                .map(|_| ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        s.add_enchantment_from_oracle(hero, "Uphill Battle", UPHILL_BATTLE);
+        let bears = card(&mut s, P0, "Grizzly Bears", Zone::Hand);
+        let mut r = build(s);
+        r.cast(bears).resolve();
+        let bears = &r.state().objects[&bears];
+        assert_eq!(bears.zone, Zone::Battlefield);
+        assert_eq!(bears.tapped, tapped, "Uphill Battle of {hero:?}");
+    }
+}
+
+/// CR 110.2a + CR 613.1b: P0 reanimates P1's Clone, so P0's Glorious Anthem counts it at once.
+#[test]
+fn a_reanimated_clone_counts_for_its_new_controller_at_once() {
+    let mut s = table();
+    let bears = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
+    card(&mut s, P1, LIONS, Zone::Battlefield);
+    card(&mut s, P0, "Glorious Anthem", Zone::Battlefield);
+    let clone = card(&mut s, P1, "Clone", Zone::Graveyard);
+    let reanimate = card(&mut s, P0, "Reanimate", Zone::Hand);
+    let mut r = build(s);
+    r.cast(reanimate).target_object(clone).resolve();
+    asked(&r, P0);
+    r.act(GameAction::ChooseReplacement { index: 0 })
+        .expect("P0 accepts");
+    let answer = copy_target(&r, P0, bears);
+    r.act(answer).expect("P0 picks the creature");
+    let clone = &r.state().objects[&clone];
+    assert_eq!(
+        (
+            clone.name.as_str(),
+            clone.controller,
+            clone.power(Reader::Outside)
+        ),
+        ("Grizzly Bears", P0, Some(3))
+    );
+}
+
+/// CR 800.4a: P1 takes a spell and leaves at the question it asks as it enters. P0, whose permanent
+/// it is again, answers it instead: a creature type, a payment, an opponent, what to enchant.
+#[test]
+fn the_choices_of_a_player_who_left_pass_to_the_caster() {
+    const P2: PlayerId = PlayerId(2);
+    for name in [
+        "Adaptive Automaton",
+        "Phyrexian Processor",
+        "Xantcha, Sleeper Agent",
+        "Copy Enchantment",
+    ] {
+        let mut s = GameScenario::new_n_player(4, 42);
+        s.at_phase(Phase::PreCombatMain);
+        s.with_mana_pool(
+            P0,
+            [
+                ManaType::White,
+                ManaType::Blue,
+                ManaType::Black,
+                ManaType::Red,
+                ManaType::Colorless,
+            ]
+            .into_iter()
+            .flat_map(|kind| (0..6).map(move |_| ManaUnit::new(kind, ObjectId(0), false, vec![])))
+            .collect(),
+        );
+        let bears = card(&mut s, P2, "Grizzly Bears", Zone::Battlefield);
+        card(&mut s, P2, LIONS, Zone::Battlefield);
+        card(&mut s, P2, "Glorious Anthem", Zone::Battlefield);
+        let pacifism = card(&mut s, P0, "Pacifism", Zone::Hand);
+        let (mut r, entrant) = stolen_after(s, name, |r| {
+            if name == "Copy Enchantment" {
+                r.cast(pacifism).target_object(bears).resolve();
+            }
+        });
+        if name == "Copy Enchantment" {
+            r.act(GameAction::ChooseReplacement { index: 0 })
+                .expect("P1 accepts");
+            let answer = copy_target(&r, P1, pacifism);
+            r.act(answer).expect("P1 picks Pacifism");
+        }
+        let question = std::mem::discriminant(asked(&r, P1));
+        r.act(GameAction::Concede { player_id: P1 })
+            .expect("P1 leaves");
+        assert_eq!(std::mem::discriminant(asked(&r, P0)), question, "{name}");
+        let answer = match name {
+            "Adaptive Automaton" => GameAction::ChooseOption {
+                choice: "Dog".to_string(),
+            },
+            "Phyrexian Processor" => GameAction::SubmitPayAmount { amount: 3 },
+            "Copy Enchantment" => GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bears)),
+            },
+            _ => GameAction::ChooseEntryController { opponent: P2 },
+        };
+        r.act(answer).expect("P0 answers");
+        r.advance_until_stack_empty();
+        let entrant = &r.state().objects[&entrant];
+        let controller = if name.starts_with("Xantcha") { P2 } else { P0 };
+        assert_eq!(
+            (entrant.zone, entrant.controller),
+            (Zone::Battlefield, controller),
+            "{name}"
+        );
+        assert!(r.state().pending_replacement.is_none(), "{name}");
+    }
 }
