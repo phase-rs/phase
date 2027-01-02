@@ -476,6 +476,8 @@ struct Chakrams {
     isamaru: ObjectId,
     chakrams: ObjectId,
     stop_colds: Vec<ObjectId>,
+    /// A second P0 commander, still in the command zone.
+    partner: ObjectId,
 }
 
 impl Chakrams {
@@ -485,6 +487,10 @@ impl Chakrams {
         scenario.at_phase(Phase::PreCombatMain);
         let isamaru = scenario.add_real_card(P0, "Isamaru, Hound of Konda", Zone::Hand, db);
         scenario.with_commander(isamaru);
+        let partner = scenario
+            .add_creature_to_hand(P0, "Synthetic partner", 1, 1)
+            .id();
+        scenario.with_commander(partner);
         let chakrams = scenario.add_real_card(P0, "Dancer's Chakrams", Zone::Hand, db);
         // The scenario builder doesn't read a two-type Enchant line, so the
         // printed "Enchant artifact or creature" is added as the card export has it.
@@ -518,6 +524,7 @@ impl Chakrams {
             isamaru,
             chakrams,
             stop_colds,
+            partner,
         };
         assert_eq!(game.runner.state().stack.len(), 1, "job select triggered");
         if equip {
@@ -601,6 +608,27 @@ fn a_blanked_equipment_leaves_its_started_lord_grant_working() {
     assert!(game.runner.state().objects[&game.chakrams].tapped);
     assert!(game.is_performer());
     game.assert_board((3, 3, true, true), (4, 4, true, false));
+}
+
+/// A commander that enters after the Equipment is blank gets the bonus too.
+#[test]
+fn a_commander_entering_after_the_equipment_is_blank_gets_the_bonus() {
+    let Some(mut game) = Chakrams::cast(true) else {
+        return;
+    };
+    game.stop_cold(game.chakrams);
+    game.assert_board((3, 3, true, true), (4, 4, true, false));
+
+    let partner = game.partner;
+    game.runner.cast(partner).resolve();
+
+    assert_eq!(
+        game.runner.state().objects[&partner].zone,
+        Zone::Battlefield
+    );
+    assert_eq!(game.read(partner), (3, 3, true, false));
+    game.assert_board((3, 3, true, true), (4, 4, true, false));
+    assert_eq!(game.read(partner), (3, 3, true, false));
 }
 
 /// The same when the Equipment is already blank as job select attaches it.

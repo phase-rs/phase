@@ -14679,11 +14679,12 @@ fn granted_static_parent_qualifies(
 }
 
 /// CR 613.1f + CR 613.6: Ability removal prevents an effect that has not begun
-/// applying from starting in a later layer. Synthesized granted statics depend
-/// on the recipient that carries the granted ability, and on the granting source
-/// only until the grant has started for that recipient. Other synthetic effects
-/// (such as CR 123.8 P/T stickers) do not carry this explicit grant provenance
-/// and remain independent of ability removal.
+/// applying from starting in a later layer. The synthesized effects of a static
+/// granted by another static depend on the recipient that carries the granted
+/// ability, and on the granting source only until the grant has started for that
+/// recipient. Other synthetic effects (such as CR 123.8 P/T stickers) do not
+/// carry this explicit grant provenance and remain independent of ability
+/// removal.
 fn unstarted_effect_generator_is_suppressed(
     effect: &ActiveContinuousEffect,
     abilities_suppressed: &HashSet<ObjectId>,
