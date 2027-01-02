@@ -18,27 +18,31 @@ const { CATHAR, EN_ID, DE_ID, cardUrl } = vi.hoisted(() => {
   return { CATHAR, EN_ID, DE_ID, cardUrl };
 });
 
-// Only `getCardPrintings` is stubbed. The localization path under test —
-// `resolvePrintingImageUrl`, `loadLocaleArt`, `isLocaleArtReady` — stays real and
-// shares one module closure, so the art a load makes resident is the art a tile reads.
+// Only the printings lookup is stubbed (both the modal's `getCardPrintings` and
+// the image hook's definitive `getCardPrintingsIfKnown`). The localization path
+// under test — `resolvePrintingImageUrl`, `loadLocaleArt`, `isLocaleArtReady` —
+// stays real and shares one module closure, so the art a load makes resident is
+// the art a tile reads.
 vi.mock("../../../services/scryfall.ts", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../../services/scryfall.ts")>();
+  const getCardPrintings = vi.fn().mockResolvedValue([
+    {
+      id: EN_ID,
+      set: "mid",
+      set_name: "Innistrad: Midnight Hunt",
+      collector_number: "7",
+      released_at: "2021-09-24",
+      border_color: "black",
+      frame_effects: [],
+      full_art: false,
+      faces: [{ small: cardUrl(EN_ID), normal: cardUrl(EN_ID), art_crop: cardUrl(EN_ID) }],
+    },
+  ]);
   return {
     ...actual,
-    getCardPrintings: vi.fn().mockResolvedValue([
-      {
-        id: EN_ID,
-        set: "mid",
-        set_name: "Innistrad: Midnight Hunt",
-        collector_number: "7",
-        released_at: "2021-09-24",
-        border_color: "black",
-        frame_effects: [],
-        full_art: false,
-        faces: [{ small: cardUrl(EN_ID), normal: cardUrl(EN_ID), art_crop: cardUrl(EN_ID) }],
-      },
-    ]),
+    getCardPrintings,
+    getCardPrintingsIfKnown: getCardPrintings,
   };
 });
 

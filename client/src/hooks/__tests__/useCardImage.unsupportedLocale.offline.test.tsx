@@ -64,6 +64,7 @@ describe("useCardImage with a UI locale that packs do not carry", () => {
       fetchTokenImageUrl: vi.fn(),
       findPrintingById: vi.fn(),
       getCardPrintings: vi.fn().mockResolvedValue([]),
+      getCardPrintingsIfKnown: vi.fn().mockResolvedValue([]),
       imageUrlSize: vi.fn(() => null),
       isCardImageFlipLayoutSync: vi.fn(() => false),
       isCardImageRotatedSync: vi.fn(() => false),

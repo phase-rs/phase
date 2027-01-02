@@ -597,17 +597,31 @@ export function hasAlternatePrintingsSync(oracleId: string): boolean {
 }
 
 /**
+ * One oracle's selectable printings when the answer is definitive: `[]` means
+ * a loaded catalog or shard lacks this oracle. Resolves `null` when the read
+ * did not settle the answer (the shard failed, was not served, or the read was
+ * skipped), which a negative cache must not record as "no printings".
+ */
+export async function getCardPrintingsIfKnown(oracleId: string): Promise<PrintingEntry[] | null> {
+  if (!printingsDataResolved && printingsDataPromise) await printingsDataPromise;
+  const resident = residentOraclePrintings(oracleId);
+  if (resident !== undefined) return selectablePrintings(resident);
+  const read = await readOraclePrintings(oracleId);
+  return read.kind === "loaded" ? selectablePrintings(read.printings) : null;
+}
+
+/**
  * One oracle's selectable printings: the single per-oracle authority for every
  * per-card printing decision. Reads the resident list (see
  * `residentOraclePrintings`) and otherwise loads only the oracle's printings
  * shard (`loadOraclePrintings`); never starts a full-catalog load. A
  * full-catalog load an intentional consumer has already started is awaited
  * first, so a read during it gets the catalog's list without a shard fetch;
- * if that load fails, the shard is read.
+ * if that load fails, the shard is read. Collapses an unavailable read to `[]`;
+ * callers that cache emptiness use `getCardPrintingsIfKnown`.
  */
 export async function getCardPrintings(oracleId: string): Promise<PrintingEntry[]> {
-  if (!printingsDataResolved && printingsDataPromise) await printingsDataPromise;
-  return selectablePrintings(residentOraclePrintings(oracleId) ?? await loadOraclePrintings(oracleId));
+  return (await getCardPrintingsIfKnown(oracleId)) ?? [];
 }
 
 /** A per-oracle shard family: its URL template (`{prefix}` still to fill with a shard key) and its prefix width. */
@@ -771,29 +785,40 @@ function readShard<S>(
  *   invalid, so a later request asks again, as `loadPrintingsData` does.
  */
 export async function loadOraclePrintings(oracleId: string): Promise<PrintingEntry[]> {
-  return (await readOraclePrintings(oracleId)) ?? [];
+  const read = await readOraclePrintings(oracleId);
+  return read.kind === "loaded" ? read.printings : [];
 }
 
-// Distinguish a skipped read (no request) from a failed request.
-async function readOraclePrintings(oracleId: string, canStart?: () => boolean): Promise<PrintingEntry[] | undefined> {
+type OraclePrintingsRead =
+  | { kind: "loaded"; printings: PrintingEntry[] }
+  | { kind: "attempted" }
+  | { kind: "skipped" };
+
+/**
+ * Reads one oracle's printings list, distinguishing a loaded list (even an
+ * empty one for an oracle the shard lacks) from a read that produced no
+ * definitive answer: `skipped` made no request, `attempted` asked but the shard
+ * was not served, failed or was invalid.
+ */
+async function readOraclePrintings(oracleId: string, canStart?: () => boolean): Promise<OraclePrintingsRead> {
   const retained = oraclePrintingsResolved.get(oracleId);
-  if (retained) return retained;
+  if (retained !== undefined) return { kind: "loaded", printings: retained };
   const shardKey = printingsShardKey(oracleId);
-  if (shardKey === null) return;
+  if (shardKey === null) return { kind: "skipped" };
   const read = await readShard(printingsShardLoads, printingsShardUrl(shardKey),
     (value): value is PrintingsShard => isPrintingsShard(value, shardKey), canStart);
   switch (read.kind) {
     case "skipped":
-      return;
+      return { kind: "skipped" };
     case "not-served":
     case "failed":
-      return [];
+      return { kind: "attempted" };
     case "loaded": {
       const printings = Object.hasOwn(read.shard, oracleId) ? read.shard[oracleId] : [];
       oraclePrintingsResolved.set(oracleId, printings);
       // Owner-art readers prefer a retained list to their private copy.
       notifyOwnerArtReadiness();
-      return printings;
+      return { kind: "loaded", printings };
     }
   }
 }
@@ -947,8 +972,8 @@ export function warmCardPrintingMetadata(
       if (printingsDataPromise) await printingsDataPromise;
       if (!allowed()) return "skipped";
       if (!residentOraclePrintings(oracleId)) {
-        const printings = await readOraclePrintings(oracleId, allowed);
-        if (printings === undefined) return "skipped";
+        const read = await readOraclePrintings(oracleId, allowed);
+        if (read.kind === "skipped") return "skipped";
       }
     }
     if (residentOraclePrintings(oracleId)?.length === 0) {

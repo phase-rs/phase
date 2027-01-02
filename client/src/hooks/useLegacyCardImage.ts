@@ -8,7 +8,7 @@ import {
   fetchTokenImageUrl,
   deriveImageUrl,
   findPrintingById,
-  getCardPrintings,
+  getCardPrintingsIfKnown,
   isCardImageFlipLayoutSync,
   isCardImageRotatedSync,
   isLocaleArtReady,
@@ -571,7 +571,13 @@ function resolveStrategyInBackground(oracleId: string, chain: ArtChainEntry[]): 
   if (strategyNoWinnerCache.has(oracleId)) return;
   strategyInflight.add(oracleId);
 
-  getCardPrintings(oracleId).then((printings) => {
+  getCardPrintingsIfKnown(oracleId).then((printings) => {
+    if (printings === null) {
+      // A failed or unserved read is not evidence of "no printings"; leave the
+      // negative cache empty so a later request retries.
+      strategyInflight.delete(oracleId);
+      return;
+    }
     if (printings.length > 0) {
       printingsCacheMap.set(oracleId, printings);
       const winner = applyChain(chain, printings);
@@ -597,7 +603,11 @@ function loadPrintingsInBackground(oracleId: string): void {
   if (printingsNegativeCache.has(oracleId)) return;
   strategyInflight.add(oracleId);
 
-  getCardPrintings(oracleId).then((printings) => {
+  getCardPrintingsIfKnown(oracleId).then((printings) => {
+    if (printings === null) {
+      strategyInflight.delete(oracleId);
+      return;
+    }
     if (printings.length > 0) {
       printingsCacheMap.set(oracleId, printings);
     } else {
@@ -623,7 +633,8 @@ function resolveOverrideUrl(
   }
   if (printingsNegativeCache.has(oracleId)) return null;
 
-  getCardPrintings(oracleId).then((printings) => {
+  getCardPrintingsIfKnown(oracleId).then((printings) => {
+    if (printings === null) return;
     if (printings.length > 0) {
       printingsCacheMap.set(oracleId, printings);
       dispatchArtCacheEvent(oracleId);
@@ -834,15 +845,17 @@ async function acquireCachedImageSrc(
       asset = await fetchCardImageAsset(cardName, faceIndex, size);
     }
     if (sourcePrinting && asset.semantic.oracleId) {
-      const printings = await getCardPrintings(asset.semantic.oracleId);
-      printingsCacheMap.set(asset.semantic.oracleId, printings);
-      const source = matchSourcePrinting(printings, sourcePrinting);
-      const sourceUrl = source && resolvePrintingImageUrl(source, asset.semantic.faceIndex, size, asset.semantic.oracleId);
-      if (sourceUrl) {
-        asset = remoteAsset(sourceUrl, size, {
-          ...asset.semantic,
-          englishPrintingId: source.id.toLowerCase(),
-        }, asset.isRotated);
+      const printings = await getCardPrintingsIfKnown(asset.semantic.oracleId);
+      if (printings !== null) {
+        printingsCacheMap.set(asset.semantic.oracleId, printings);
+        const source = matchSourcePrinting(printings, sourcePrinting);
+        const sourceUrl = source && resolvePrintingImageUrl(source, asset.semantic.faceIndex, size, asset.semantic.oracleId);
+        if (sourceUrl) {
+          asset = remoteAsset(sourceUrl, size, {
+            ...asset.semantic,
+            englishPrintingId: source.id.toLowerCase(),
+          }, asset.isRotated);
+        }
       }
     }
     entry.asset = asset;

@@ -551,7 +551,7 @@ describe("owner printing non-gating overlay", () => {
     const env = await setup();
     env.installPrinting(O1, "/owner-a.jpg");
     const printings = deferred<PrintingEntry[]>();
-    const getCardPrintings = vi.spyOn(env.service, "getCardPrintings").mockReturnValue(printings.promise);
+    const getCardPrintings = vi.spyOn(env.service, "getCardPrintingsIfKnown").mockReturnValue(printings.promise);
     const seen: Array<string | null> = [];
     const hook = renderHook(() => {
       const image = env.useCardImage("Alpha", { oracleId: A, ownerPrinting: owner });
