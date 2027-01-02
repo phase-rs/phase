@@ -110831,32 +110831,84 @@ fn repeat_process_once_stamps_repeat_for_on_unless_pay_root() {
     );
 }
 
-fn ignore_hexproof_grant(text: &str) -> Effect {
-    *parse_effect_chain(text, AbilityKind::Activated).effect
+/// CR 609.4 + CR 611.2a + CR 611.2c: Detection Tower. SHAPE: the controller holds the
+/// printed-static form of the bypass until end of turn, with its subject (opponents, and
+/// their creatures with hexproof) and its beneficiary in one definition. Runtime:
+/// `detection_tower_hexproof_bypass`.
+#[test]
+fn detection_tower_holds_the_bypass_until_end_of_turn() {
+    let parsed = parse_oracle_text(
+        "{T}: Add {C}.\n{1}, {T}: Until end of turn, your opponents and creatures your opponents control with hexproof can be the targets of spells and abilities you control as though they didn't have hexproof.",
+        "Detection Tower",
+        &[],
+        &["Land".to_string()],
+        &[],
+    );
+    let [mana, bypass] = parsed.abilities.as_slice() else {
+        panic!("expected two abilities, got {:?}", parsed.abilities);
+    };
+    assert!(
+        matches!(&*mana.effect, Effect::Mana { .. }),
+        "{:?}",
+        mana.effect
+    );
+    let Effect::GenericEffect {
+        static_abilities,
+        duration,
+        target,
+        ..
+    } = &*bypass.effect
+    else {
+        panic!("expected a GenericEffect, got {:?}", bypass.effect);
+    };
+    assert_eq!(duration, &Some(Duration::UntilEndOfTurn));
+    assert_eq!(target, &None);
+    assert_eq!(static_abilities.len(), 1);
+    assert_eq!(static_abilities[0].affected, Some(TargetFilter::Controller));
+    assert!(bypass.sub_ability.is_none(), "{:?}", bypass.sub_ability);
+
+    let held = sole_granted_static(&bypass.effect);
+    let mut expected = StaticDefinition::new(StaticMode::IgnoreHexproof)
+        .affected(TargetFilter::Or {
+            filters: vec![
+                TargetFilter::PlayerMatching {
+                    player: Box::new(PlayerFilter::Opponent),
+                },
+                TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .controller(ControllerRef::Opponent)
+                        .properties(vec![FilterProp::HasKeywordKind {
+                            value: crate::types::keywords::KeywordKind::Hexproof,
+                        }]),
+                ),
+            ],
+        })
+        .bypass_beneficiary(Some(ControllerRef::You))
+        .resolution_installed();
+    expected.description = held.description.clone();
+    assert_eq!(held, &expected);
 }
 
-/// CR 702.11e + CR 609.4: every "[Duration,] <subject> can be the target[s] of
-/// spells and abilities … as though it/they didn't have hexproof/shroud" effect
-/// fails closed under the named `targeting_bypass_unmodeled` gap. The only runtime
-/// hook (`StaticMode::IgnoreHexproof` on the controller) carries no subject filter
-/// and is never consulted by player hexproof, so an opponent-scoped grant (Detection
-/// Tower) would widen to every hexproof permanent while never reaching the opponent
-/// player itself. It must also never fall back to granting the keyword it ignores.
+/// CR 702.18a + CR 609.4: Autumn Willow's bypass ignores shroud and serves a chosen
+/// player, neither of which has a runtime form, so it fails closed under the named gap.
+/// It must never fall back to granting the keyword it ignores.
 #[test]
-fn ignore_hexproof_effect_fails_closed() {
-    for text in [
-        "Until end of turn, your opponents and creatures your opponents control with hexproof can be the targets of spells and abilities you control as though they didn't have hexproof.",
-        "Until end of turn, creatures your opponents control can be the targets of spells and abilities you control as though they didn't have hexproof.",
-        "Until end of turn, ~ can be the target of spells and abilities controlled by target player as though it didn't have shroud.",
-        "Until end of turn, creatures your opponents control can be the targets of spells and abilities as though they didn't have hexproof.",
-        "Until end of turn, creatures you control can be the targets of spells and abilities you control as though they didn't have hexproof.",
-    ] {
-        let effect = ignore_hexproof_grant(text);
-        assert!(
-            matches!(&effect, Effect::Unimplemented { name, .. } if name == "targeting_bypass_unmodeled"),
-            "{text}: {effect:?}"
-        );
-    }
+fn shroud_bypass_for_a_target_player_fails_closed() {
+    let parsed = parse_oracle_text(
+        "Shroud (This creature can't be the target of spells or abilities.)\n{G}: Until end of turn, Autumn Willow can be the target of spells and abilities controlled by target player as though it didn't have shroud.",
+        "Autumn Willow",
+        &["Shroud".to_string()],
+        &["Creature".to_string()],
+        &["Avatar".to_string()],
+    );
+    let [bypass] = parsed.abilities.as_slice() else {
+        panic!("expected one ability, got {:?}", parsed.abilities);
+    };
+    assert!(
+        matches!(&*bypass.effect, Effect::Unimplemented { name, .. } if name == "targeting_bypass_unmodeled"),
+        "{:?}",
+        bypass.effect
+    );
 }
 
 /// The links of an ability chain, root first (`sub_ability` only).

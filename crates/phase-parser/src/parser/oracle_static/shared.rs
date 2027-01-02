@@ -23,6 +23,7 @@ use nom::combinator::{map_opt, not, peek, success, value};
 use nom::multi::many1;
 
 use crate::parser::oracle_nom::error::oracle_err;
+use crate::parser::oracle_util::merge_or_filters;
 use crate::types::card_type::PLANESWALKER_SUBTYPES;
 
 /// Whose spells and abilities a "can be the target of spells and abilities …
@@ -93,19 +94,25 @@ pub(crate) fn parse_targeting_bypass_tail(
     Ok((i, (beneficiary, quality)))
 }
 
-/// CR 702.11e + CR 609.4 + CR 702.21a: Parse the "[subject] can be the targets
+/// CR 609.4 + CR 702.11d + CR 702.21a: Parse the "[subject] can be the targets
 /// of spells and abilities[ you control] as though they didn't have hexproof[.
 /// Ward abilities of those creatures don't trigger]" static pair (Nowhere to
-/// Run, Glaring Spotlight).
+/// Run, Glaring Spotlight), or with a leading player subject: "Your opponents and
+/// [subject] can be ..." (Kaya, Bane of the Dead).
 ///
 /// Sentence 1 → `StaticMode::IgnoreHexproof` scoped to `<subject>` via the
-/// definition's `affected` filter (CR 702.11e — the bypass lets the matched
-/// permanents be targeted as though they had no hexproof). The optional "you
-/// control" qualifier restricts the beneficiary (`bypass_beneficiary`). Optional
-/// sentence 2
+/// definition's `affected` filter (CR 609.4 — the matched permanents can be
+/// targeted as though they had no hexproof, which includes "hexproof from [quality]",
+/// CR 702.11d). The optional "you
+/// control" qualifier restricts the beneficiary (`bypass_beneficiary`). A leading
+/// "your opponents and " adds the opponents themselves to the subject, which lifts
+/// hexproof on a player (CR 702.11c). Optional sentence 2
 /// → `StaticMode::SuppressTriggers { source_filter: <same subject>, events:
 /// [BecomesTargeted] }` (CR 702.21a — "those creatures" anaphors sentence 1's
-/// subject, so the parsed filter is reused rather than re-derived).
+/// subject, so the parsed object filter is reused rather than re-derived).
+///
+/// The effect form (`oracle_effect::subject`, Detection Tower) reads its sentence
+/// through this parser once the duration is stripped.
 ///
 /// Parsed as one unit (before generic sentence splitting) so the anaphoric
 /// "those creatures" keeps its antecedent. When the ward sentence is present but
@@ -141,19 +148,37 @@ pub(crate) fn parse_ignore_hexproof_static(
         ) => return None,
     };
 
-    // Map the subject phrase to a typed filter; require it to fully consume so a
+    // CR 102.3 + CR 702.11c: the optional player half of the subject.
+    let (object_subject, player_subject) = opt(value(
+        PlayerFilter::Opponent,
+        tag::<_, _, OracleError<'_>>("your opponents and "),
+    ))
+    .parse(subject.trim())
+    .ok()?;
+    // Map the object half to a typed filter; require it to fully consume so a
     // partial parse never silently scopes the bypass wider than written.
-    let (filter, filter_remainder) = parse_type_phrase_folding(subject.trim());
+    let (filter, filter_remainder) = parse_type_phrase_folding(object_subject);
     if !filter_remainder.trim().is_empty() || matches!(filter, TargetFilter::Any) {
         return None;
     }
 
+    // `PlayerMatching` denotes players only. A bare `Typed { controller: Opponent }`
+    // would also match every object an opponent controls.
+    let affected = match player_subject {
+        Some(player) => merge_or_filters(
+            TargetFilter::PlayerMatching {
+                player: Box::new(player),
+            },
+            filter.clone(),
+        ),
+        None => filter.clone(),
+    };
     let mut defs = vec![StaticDefinition::new(StaticMode::IgnoreHexproof)
-        .affected(filter.clone())
+        .affected(affected)
         .bypass_beneficiary(beneficiary)
         .description(text.to_string())];
 
-    // Optional sentence 2: ward suppression for the same subject.
+    // Optional sentence 2: ward suppression for the object half of the subject.
     let after_bypass = rest.trim_start_matches('.').trim_start();
     if !after_bypass.is_empty() {
         let ward: OracleResult<'_, ()> = (|| {

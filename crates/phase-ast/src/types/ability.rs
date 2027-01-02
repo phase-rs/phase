@@ -49073,7 +49073,7 @@ pub struct StaticDefinition {
     /// `static_definitions`, never on serialized `base_static_definitions`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_object: Option<crate::types::identifiers::ObjectId>,
-    /// CR 702.11e + CR 609.4 + CR 109.5: For an object-scoped `IgnoreHexproof`
+    /// CR 609.4 + CR 109.5: For an object-scoped `IgnoreHexproof`
     /// static (one carrying an `affected` filter), which players' spells and
     /// abilities receive the "as though it didn't have hexproof" targeting
     /// permission — the beneficiary of the bypass, resolved relative to the
@@ -49088,6 +49088,10 @@ pub struct StaticDefinition {
     ///   abilities (Glaring Spotlight: "... spells and abilities YOU CONTROL as
     ///   though they didn't have hexproof"). A third player in a multiplayer game
     ///   still can't target the affected creatures.
+    ///
+    /// The same field scopes a definition a player holds through
+    /// `ContinuousModification::GrantStaticAbility` (Detection Tower). "You" is then
+    /// the player who holds it (CR 109.5).
     ///
     /// `None` for every other `StaticMode` (unused). Serde-defaulted so existing
     /// serialized statics (all unrestricted) round-trip unchanged.
