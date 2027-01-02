@@ -4,7 +4,8 @@
 //!
 //! - Captain Benjamin Sisko: "At the beginning of your end step, create a 1/1
 //!   red Officer creature token for each dilemma you've faced this turn."
-//!   Its face is not claimed: the activated ability does not project prototype characteristics (CR 719.3a / CR 702.160a); its activated row below is transport, and only the end-step trigger is claimed.
+//!   Its activated ability has one row below; its prototype rows are in
+//!   `prototype_resolution_cast.rs`.
 //! - The Caretaker: "At the beginning of each end step, if you faced a dilemma
 //!   this turn, target opponent exiles cards from the top of their library
 //!   until they exile a nonland card. You may cast that card without paying its
