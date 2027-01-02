@@ -25,6 +25,7 @@ use crate::types::ability::AttackRelationReading;
 use crate::types::ability::CardPlayMode::{Cast, Play};
 use crate::types::ability::CastFromZoneDriver::DuringResolution;
 use crate::types::ability::DamageAssignmentBasis;
+use crate::types::ability::ResolutionCastPool;
 use crate::types::ability::{
     AbilityUseTally, ActivationRestriction, AttachSelection, AttachmentKind, AttachmentReferent,
     CardSelectionMode, CastCostModifier, CastManaObjectScope, CastManaSpentMetric, ChooseOneOfKind,
@@ -38130,6 +38131,7 @@ fn parse_linked_exile_owner_may_cast_that_card_is_owner_scoped_resolution_cast()
             mana_spend_permission,
             additional_cost,
             cast_cost_modifier,
+            caster: TargetFilter::Controller,
         } = &*def.effect
         else {
             panic!("{subject}: expected CastFromZone, got {:?}", def.effect);
@@ -52713,6 +52715,7 @@ fn bare_paid_same_chain_exile_anaphor_casts_resolve_during_resolution() {
             mana_spend_permission,
             additional_cost,
             cast_cost_modifier,
+            caster: TargetFilter::Controller,
         } = &*def.effect
         else {
             panic!("{card}: expected CastFromZone, got {:?}", def.effect);
@@ -98293,6 +98296,7 @@ fn refuse_cast_cost_modifier_on_unsupported_driver_spares_only_the_lingering_dri
         mana_spend_permission: None,
         additional_cost: None,
         cast_cost_modifier: Some(CastCostModifier::reduce(ManaCost::generic(2))),
+        caster: TargetFilter::Controller,
     };
 
     let mut kept = cast_from_zone(CastFromZoneDriver::PER_OBJECT_LINGERING);
@@ -103829,36 +103833,945 @@ fn cast_target_card_from_that_players_graveyard_binds_its_owner() {
     );
 }
 
-/// CR 400.1 + CR 608.2c: "cast a spell from each opponent's graveyard"
-/// (Jetsam) allows one cast per graveyard, which one resolution pick cannot
-/// carry, so the clause is a gap. The same clause from one graveyard parses.
+const JETSAM_ORACLE_TEXT: &str = "Each opponent mills three cards, then you may cast a spell from each opponent's graveyard without paying its mana cost. If a spell cast this way would be put into a graveyard, exile it instead.";
+
+/// SHAPE: Shape B per-player graveyard cast grammar — unrestricted `a spell`/
+/// `a card` positive forms, the legacy single-graveyard positive, and the
+/// fail-closed gaps for plural, quantified, qualifier-bearing, non-free, and
+/// leftover-tail forms; typed and folded phrases are rejected by the hook and
+/// left to the existing fallback. Jetsam prints the "a spell" / "each
+/// opponent's graveyard" form; "each player's graveyard" and "each graveyard"
+/// are synthetic. CR 109.5 + CR 108.3 + CR 400.1 + CR 400.2 + CR 400.3 +
+/// CR 404.1 + CR 608.2c + CR 608.2d + CR 608.2f + CR 608.2g + CR 118.9 +
+/// CR 614.1a.
 #[test]
-fn cast_a_spell_from_each_graveyard_is_a_gap() {
-    let cast_clause = |origin: &str| {
-        parse_effect_chain(
-            &format!("You may cast a spell from {origin} without paying its mana cost."),
-            AbilityKind::Spell,
-        )
-        .effect
-    };
-    for origin in ["each opponent's graveyard", "each graveyard"] {
+fn per_player_graveyard_cast_grammar_shape() {
+    let unrestricted_opponent =
+        "You may cast a spell from each opponent's graveyard without paying its mana cost.";
+    let unrestricted_card_opponent =
+        "You may cast a card from each opponent's graveyard without paying its mana cost.";
+    let unrestricted_player =
+        "You may cast a card from each player's graveyard without paying its mana cost.";
+    let unrestricted_bare =
+        "You may cast a spell from each graveyard without paying its mana cost.";
+    let typed_creature_opponent =
+        "You may cast a creature card from each opponent's graveyard without paying its mana cost.";
+    let typed_creature_with_cmc = "You may cast a creature card with mana value 3 or less from each opponent's graveyard without paying its mana cost.";
+    let typed_instant_sorcery_player = "You may cast an instant or sorcery spell from each player's graveyard without paying its mana cost.";
+
+    let clause = super::per_player_cast::parse_per_player_cast_clause(unrestricted_opponent)
+        .expect("unrestricted Shape B opponent must match");
+    assert_eq!(clause.scope, PlayerFilter::Opponent);
+    let filter = assert_graveyard_per_player_cast_effect_shape(&clause.effect);
+    assert!(filter_contains_type(filter, &TypeFilter::Card));
+    assert!(filter_typed_leaves_all_owned_scoped_player_in_graveyard(
+        filter
+    ));
+
+    let clause = super::per_player_cast::parse_per_player_cast_clause(unrestricted_card_opponent)
+        .expect("unrestricted card Shape B opponent must match");
+    assert_eq!(clause.scope, PlayerFilter::Opponent);
+    let filter = assert_graveyard_per_player_cast_effect_shape(&clause.effect);
+    assert!(filter_contains_type(filter, &TypeFilter::Card));
+    assert!(filter_typed_leaves_all_owned_scoped_player_in_graveyard(
+        filter
+    ));
+
+    let clause = super::per_player_cast::parse_per_player_cast_clause(unrestricted_player)
+        .expect("unrestricted Shape B player must match");
+    assert_eq!(clause.scope, PlayerFilter::All);
+    let filter = assert_graveyard_per_player_cast_effect_shape(&clause.effect);
+    assert!(filter_contains_type(filter, &TypeFilter::Card));
+    assert!(filter_typed_leaves_all_owned_scoped_player_in_graveyard(
+        filter
+    ));
+
+    let clause = super::per_player_cast::parse_per_player_cast_clause(unrestricted_bare)
+        .expect("unrestricted Shape B bare graveyard must match");
+    assert_eq!(clause.scope, PlayerFilter::All);
+    let filter = assert_graveyard_per_player_cast_effect_shape(&clause.effect);
+    assert!(filter_contains_type(filter, &TypeFilter::Card));
+    assert!(filter_typed_leaves_all_owned_scoped_player_in_graveyard(
+        filter
+    ));
+
+    for negative in [
+        "You may cast a spell from each opponent's graveyard.",
+        "You may cast a spell from each opponent's graveyard without paying their mana costs.",
+        "You may cast a spell from each opponent's graveyard without paying its mana cost and draw a card.",
+        "You may cast a spell from each opponent's hand without paying its mana cost.",
+        "You may cast spells from each opponent's graveyard without paying its mana cost.",
+        typed_creature_opponent,
+        typed_creature_with_cmc,
+        typed_instant_sorcery_player,
+        "You may cast creature cards from each opponent's graveyard without paying its mana cost.",
+        "You may cast instant or sorcery spells from each opponent's graveyard without paying its mana cost.",
+        "You may cast a spell with mana value 3 or less from each opponent's graveyard without paying its mana cost.",
+        "You may cast a card with mana value 3 or less from each opponent's graveyard without paying its mana cost.",
+        "You may cast a creature card with mana value 3 or less and flying from each opponent's graveyard without paying its mana cost.",
+        "You may cast up to two creature cards from each opponent's graveyard without paying its mana cost.",
+        "You may cast legendary creatures from each opponent's graveyard without paying its mana cost.",
+    ] {
         assert!(
-            matches!(
-                &*cast_clause(origin),
-                Effect::Unimplemented { name, .. } if name == PER_GRAVEYARD_CAST_GAP
-            ),
-            "{origin}: {:?}",
-            cast_clause(origin)
+            super::per_player_cast::parse_per_player_cast_clause(negative).is_none(),
+            "recognizer must reject {negative:?}"
         );
     }
+
+    for (text, expected_scope) in [
+        (unrestricted_opponent, PlayerFilter::Opponent),
+        (unrestricted_card_opponent, PlayerFilter::Opponent),
+        (unrestricted_player, PlayerFilter::All),
+        (unrestricted_bare, PlayerFilter::All),
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert_eq!(def.player_scope, Some(expected_scope), "{text}");
+        assert!(!def.optional, "{text}");
+        assert_eq!(def.target_choice_timing, TargetChoiceTiming::Resolution);
+        let filter = assert_graveyard_per_player_cast_effect_shape(&def.effect);
+        assert!(
+            filter_typed_leaves_all_owned_scoped_player_in_graveyard(filter),
+            "{text}: {filter:?}"
+        );
+    }
+
+    for rejected in [
+        "You may cast a spell from each opponent's graveyard.",
+        "You may cast a spell from each opponent's graveyard without paying their mana costs.",
+        "You may cast spells from each opponent's graveyard without paying its mana cost.",
+        typed_creature_opponent,
+        typed_creature_with_cmc,
+        "You may cast creature cards from each opponent's graveyard without paying its mana cost.",
+        "You may cast instant or sorcery spells from each opponent's graveyard without paying its mana cost.",
+        "You may cast a spell with mana value 3 or less from each opponent's graveyard without paying its mana cost.",
+        "You may cast a card with mana value 3 or less from each opponent's graveyard without paying its mana cost.",
+        "You may cast a creature card with mana value 3 or less and flying from each opponent's graveyard without paying its mana cost.",
+        "You may cast up to two creature cards from each opponent's graveyard without paying its mana cost.",
+        "You may cast legendary creatures from each opponent's graveyard without paying its mana cost.",
+    ] {
+        let def = parse_effect_chain(rejected, AbilityKind::Spell);
+        let mut nodes = Vec::new();
+        collect_test_tree(&def, true, &mut nodes);
+        assert!(
+            !nodes
+                .iter()
+                .any(|node| matches!(node.effect.as_ref(), Effect::CastFromZone { .. })),
+            "{rejected}: must not lower to CastFromZone: {:?}",
+            nodes.iter().map(|node| &*node.effect).collect::<Vec<_>>()
+        );
+        assert!(
+            nodes
+                .iter()
+                .any(|node| matches!(node.effect.as_ref(), Effect::Unimplemented { .. })),
+            "{rejected}: must stay an honest Unimplemented gap: {:?}",
+            nodes.iter().map(|node| &*node.effect).collect::<Vec<_>>()
+        );
+    }
+
+    // A typed object phrase is rejected by the per-player hook; even where the
+    // pre-existing cast parser still lowers it, it must not take the scoped
+    // per-player graveyard shape.
+    let typed_instant_sorcery =
+        parse_effect_chain(typed_instant_sorcery_player, AbilityKind::Spell);
+    let mut typed_nodes = Vec::new();
+    collect_test_tree(&typed_instant_sorcery, true, &mut typed_nodes);
+    assert!(
+        !typed_nodes.iter().any(|node| match node.effect.as_ref() {
+            Effect::CastFromZone { target, .. } => {
+                filter_typed_leaves_all_owned_scoped_player_in_graveyard(target)
+            }
+            _ => false,
+        }),
+        "{typed_instant_sorcery_player}: typed phrase must not take the scoped per-player graveyard shape: {:?}",
+        typed_nodes.iter().map(|node| &*node.effect).collect::<Vec<_>>()
+    );
+
+    // The old single-graveyard positive ("an opponent's graveyard") stays a
+    // typed CastFromZone, and the non-free per-graveyard form keeps the gap.
+    let single_graveyard = parse_effect_chain(
+        "You may cast a spell from an opponent's graveyard without paying its mana cost.",
+        AbilityKind::Spell,
+    );
+    assert!(
+        matches!(&*single_graveyard.effect, Effect::CastFromZone { .. }),
+        "{:?}",
+        single_graveyard.effect
+    );
+    assert!(unimplemented_name(&single_graveyard).is_none());
+
+    let non_free = parse_effect_chain(
+        "You may cast a spell from each opponent's graveyard.",
+        AbilityKind::Spell,
+    );
+    let mut nodes = Vec::new();
+    collect_test_tree(&non_free, true, &mut nodes);
+    assert!(
+        nodes.iter().any(|node| matches!(
+            node.effect.as_ref(),
+            Effect::Unimplemented { name, .. } if name == PER_GRAVEYARD_CAST_GAP
+        )),
+        "{:?}",
+        nodes.iter().map(|node| &*node.effect).collect::<Vec<_>>()
+    );
+}
+
+/// SHAPE: the Jetsam face's verbatim Oracle text parses with zero warnings and
+/// no `Effect::Unimplemented`: each-opponent mill, then a scoped Shape B
+/// `DuringResolution` `CastFromZone`, then the cast-this-way exile rider as a
+/// raw `SequentialSibling` sub-ability with no condition. CR 109.5 + CR 108.3 +
+/// CR 400.1 + CR 400.2 + CR 400.3 + CR 404.1 + CR 608.2c + CR 608.2d +
+/// CR 608.2f + CR 608.2g + CR 118.9 + CR 614.1a + CR 709.3a + CR 701.17c.
+#[test]
+fn jetsam_parses_full_oracle_text_without_gaps() {
+    use crate::types::ability::{
+        graveyard_destination_rider, SpellStackToGraveyardReplacement, SubAbilityLink,
+    };
+    let parsed = parse_oracle_text(
+        JETSAM_ORACLE_TEXT,
+        "Jetsam",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "Jetsam must parse with zero warnings: {:?}",
+        parsed.parse_warnings
+    );
+    let mut defs = Vec::new();
+    collect_parsed_roots(&parsed, true, &mut defs);
+    assert!(
+        defs.iter().all(|def| unimplemented_name(def).is_none()),
+        "Jetsam must have no Effect::Unimplemented anywhere: {:?}",
+        defs.iter()
+            .filter_map(|def| unimplemented_name(def))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(parsed.abilities.len(), 1);
+    let root = &parsed.abilities[0];
+    assert_eq!(root.player_scope, Some(PlayerFilter::Opponent));
+    match root.effect.as_ref() {
+        Effect::Mill {
+            count: QuantityExpr::Fixed { value: 3 },
+            target: TargetFilter::Controller,
+            ..
+        } => {}
+        other => panic!("expected each-opponent mill three, got {other:?}"),
+    }
+    let cast = root.sub_ability.as_deref().expect("cast sub-ability");
+    assert_eq!(cast.player_scope, Some(PlayerFilter::Opponent));
+    assert!(!cast.optional);
+    assert_eq!(cast.target_choice_timing, TargetChoiceTiming::Resolution);
+    let filter = assert_graveyard_per_player_cast_effect_shape(&cast.effect);
+    assert!(filter_contains_type(filter, &TypeFilter::Card));
+    assert!(filter_typed_leaves_all_owned_scoped_player_in_graveyard(
+        filter
+    ));
+
+    let rider = cast
+        .sub_ability
+        .as_deref()
+        .expect("exile rider sub-ability");
     assert!(
         matches!(
-            &*cast_clause("an opponent's graveyard"),
-            Effect::CastFromZone { .. }
+            rider.effect.as_ref(),
+            Effect::ChangeZone {
+                origin: None,
+                destination: Zone::Exile,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
         ),
         "{:?}",
-        cast_clause("an opponent's graveyard")
+        rider.effect
     );
+    assert_eq!(rider.sub_link, SubAbilityLink::SequentialSibling);
+    assert!(rider.condition.is_none());
+    assert!(rider.player_scope.is_none());
+    assert!(rider.sub_ability.is_none());
+    assert_eq!(
+        graveyard_destination_rider(&rider.effect, rider.condition.as_ref()),
+        Some(SpellStackToGraveyardReplacement::Exile)
+    );
+}
+
+const UR_SPHINX_ORACLE_TEXT: &str = "Eminence — As long as The Ur-Sphinx is in the command zone or on the battlefield, other Sphinx spells you cast cost {1} less to cast.\nFlying\nWhenever one or more Sphinxes you control attack, each player mills that many cards. For each player, you may cast a card that player milled this way without paying its mana cost.";
+
+fn filter_typed_leaves_all_owned_scoped_player(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(tf) => tf.properties.contains(&FilterProp::Owned {
+            controller: ControllerRef::ScopedPlayer,
+        }),
+        TargetFilter::And { filters } | TargetFilter::Or { filters } => {
+            !filters.is_empty()
+                && filters
+                    .iter()
+                    .all(filter_typed_leaves_all_owned_scoped_player)
+        }
+        TargetFilter::Not { filter } => filter_typed_leaves_all_owned_scoped_player(filter),
+        _ => false,
+    }
+}
+
+fn type_filter_contains(actual: &TypeFilter, wanted: &TypeFilter) -> bool {
+    actual == wanted
+        || matches!(
+            actual,
+            TypeFilter::AnyOf(inner) if inner.iter().any(|t| type_filter_contains(t, wanted))
+        )
+}
+
+fn filter_contains_type(filter: &TargetFilter, wanted: &TypeFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(tf) => tf
+            .type_filters
+            .iter()
+            .any(|actual| type_filter_contains(actual, wanted)),
+        TargetFilter::And { filters } | TargetFilter::Or { filters } => filters
+            .iter()
+            .any(|inner| filter_contains_type(inner, wanted)),
+        TargetFilter::Not { filter } => filter_contains_type(filter, wanted),
+        _ => false,
+    }
+}
+
+fn assert_per_player_cast_effect_shape(effect: &Effect) -> &TargetFilter {
+    let Effect::CastFromZone {
+        target:
+            TargetFilter::TrackedSetFiltered {
+                id,
+                filter,
+                caused_by,
+            },
+        without_paying_mana_cost,
+        mode,
+        cast_transformed,
+        alt_ability_cost,
+        constraint,
+        duration,
+        driver,
+        mana_spend_permission,
+        cast_cost_modifier,
+        additional_cost,
+        caster,
+    } = effect
+    else {
+        panic!("expected a typed per-player CastFromZone, got {effect:?}");
+    };
+    assert_eq!(*id, TrackedSetId(0));
+    assert_eq!(*caused_by, Some(ThisWayCause::Milled));
+    assert!(*without_paying_mana_cost);
+    assert_eq!(*mode, CardPlayMode::Cast);
+    assert!(!*cast_transformed);
+    assert!(alt_ability_cost.is_none());
+    assert!(constraint.is_none());
+    assert!(duration.is_none());
+    assert_eq!(
+        *driver,
+        CastFromZoneDriver::ResolutionWindow {
+            bounds: ResolutionCastWindow {
+                pool: ResolutionCastPool::CurrentResolution,
+                max_casts: Some(1),
+                max_total_mv: None,
+            },
+        }
+    );
+    assert!(mana_spend_permission.is_none());
+    assert!(cast_cost_modifier.is_none());
+    assert!(additional_cost.is_none());
+    assert_eq!(*caster, TargetFilter::OriginalController);
+    filter
+}
+
+fn filter_typed_leaves_all_owned_scoped_player_in_graveyard(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(tf) => {
+            tf.properties.contains(&FilterProp::Owned {
+                controller: ControllerRef::ScopedPlayer,
+            }) && tf.properties.contains(&FilterProp::InZone {
+                zone: Zone::Graveyard,
+            })
+        }
+        TargetFilter::And { filters } | TargetFilter::Or { filters } => {
+            !filters.is_empty()
+                && filters
+                    .iter()
+                    .all(filter_typed_leaves_all_owned_scoped_player_in_graveyard)
+        }
+        TargetFilter::Not { filter } => {
+            filter_typed_leaves_all_owned_scoped_player_in_graveyard(filter)
+        }
+        _ => false,
+    }
+}
+
+fn assert_graveyard_per_player_cast_effect_shape(effect: &Effect) -> &TargetFilter {
+    let Effect::CastFromZone {
+        target,
+        without_paying_mana_cost,
+        mode,
+        cast_transformed,
+        alt_ability_cost,
+        constraint,
+        duration,
+        driver,
+        mana_spend_permission,
+        cast_cost_modifier,
+        additional_cost,
+        caster,
+    } = effect
+    else {
+        panic!("expected a typed per-player graveyard CastFromZone, got {effect:?}");
+    };
+    assert!(*without_paying_mana_cost);
+    assert_eq!(*mode, CardPlayMode::Cast);
+    assert!(!*cast_transformed);
+    assert!(alt_ability_cost.is_none());
+    assert!(constraint.is_none());
+    assert!(duration.is_none());
+    assert_eq!(*driver, CastFromZoneDriver::DuringResolution);
+    assert!(mana_spend_permission.is_none());
+    assert!(cast_cost_modifier.is_none());
+    assert!(additional_cost.is_none());
+    assert_eq!(*caster, TargetFilter::OriginalController);
+    assert!(
+        filter_contains_type(target, &TypeFilter::Card),
+        "Shape B base filter must include Card: {target:?}"
+    );
+    assert!(
+        filter_typed_leaves_all_owned_scoped_player_in_graveyard(target),
+        "every typed leaf must bind ScopedPlayer ownership and Graveyard zone: {target:?}"
+    );
+    target
+}
+
+/// SHAPE: The Ur-Sphinx's verbatim Oracle text parses with zero warnings, no
+/// `Effect::Unimplemented` gap anywhere, the Eminence static and `YouAttack`
+/// batched trigger intact, and the second sentence lowered to the per-player
+/// milled-batch `CastFromZone`.
+#[test]
+fn the_ur_sphinx_parses_full_oracle_text_without_gaps() {
+    let parsed = parse_oracle_text(
+        UR_SPHINX_ORACLE_TEXT,
+        "The Ur-Sphinx",
+        &["Flying".to_string()],
+        &["Legendary".to_string(), "Creature".to_string()],
+        &["Sphinx".to_string(), "Avatar".to_string()],
+    );
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "The Ur-Sphinx must parse with zero warnings: {:?}",
+        parsed.parse_warnings
+    );
+    let mut defs = Vec::new();
+    collect_parsed_roots(&parsed, true, &mut defs);
+    assert!(
+        defs.iter().all(|def| unimplemented_name(def).is_none()),
+        "The Ur-Sphinx must have no Effect::Unimplemented anywhere: {:?}",
+        defs.iter()
+            .filter_map(|def| unimplemented_name(def))
+            .collect::<Vec<_>>()
+    );
+
+    assert_eq!(parsed.statics.len(), 1, "expected one Eminence static");
+    let eminence = &parsed.statics[0];
+    match &eminence.mode {
+        StaticMode::ModifyCost {
+            mode: CostModifyMode::Reduce,
+            amount: ManaCost::Cost { generic: 1, .. },
+            spell_filter: Some(TargetFilter::Typed(spell_filter)),
+            ..
+        } => {
+            assert!(filter_contains_type(
+                &TargetFilter::Typed(spell_filter.clone()),
+                &TypeFilter::Subtype("Sphinx".to_string())
+            ));
+            assert!(spell_filter.properties.contains(&FilterProp::Another));
+        }
+        other => {
+            panic!("expected Eminence ModifyCost Reduce {{1}} over Sphinx spells, got {other:?}")
+        }
+    }
+    match eminence
+        .affected
+        .as_ref()
+        .expect("Eminence affected filter")
+    {
+        TargetFilter::Typed(tf) => {
+            assert!(tf.type_filters.contains(&TypeFilter::Card));
+            assert_eq!(tf.controller, Some(ControllerRef::You));
+        }
+        other => panic!("expected affected Typed(Card, controller: You), got {other:?}"),
+    }
+    assert!(eminence.active_zones.contains(&Zone::Command));
+    assert!(eminence.active_zones.contains(&Zone::Battlefield));
+    match eminence.condition.as_ref().expect("Eminence condition") {
+        StaticCondition::Or { conditions } => {
+            let zones: Vec<Zone> = conditions
+                .iter()
+                .filter_map(|condition| match condition {
+                    StaticCondition::SourceInZone { zone } => Some(*zone),
+                    _ => None,
+                })
+                .collect();
+            assert!(zones.contains(&Zone::Command));
+            assert!(zones.contains(&Zone::Battlefield));
+        }
+        other => panic!("expected Or over SourceInZone, got {other:?}"),
+    }
+
+    let attack_triggers: Vec<_> = parsed
+        .triggers
+        .iter()
+        .filter(|trigger| trigger.mode == TriggerMode::YouAttack)
+        .collect();
+    assert_eq!(attack_triggers.len(), 1, "expected one YouAttack trigger");
+    let trigger = attack_triggers[0];
+    assert!(trigger.batched);
+    match trigger.valid_card.as_ref().expect("trigger valid_card") {
+        TargetFilter::Typed(tf) => {
+            assert!(tf
+                .type_filters
+                .contains(&TypeFilter::Subtype("Sphinx".to_string())));
+            assert_eq!(tf.controller, Some(ControllerRef::You));
+        }
+        other => panic!("expected valid_card Typed(Sphinx, controller: You), got {other:?}"),
+    }
+    let execute = trigger.execute.as_deref().expect("trigger execute chain");
+    assert_eq!(execute.player_scope, Some(PlayerFilter::All));
+    match execute.effect.as_ref() {
+        Effect::Mill { count, .. } => assert_eq!(
+            *count,
+            QuantityExpr::Ref {
+                qty: QuantityRef::EventContextAmount
+            }
+        ),
+        other => panic!("expected Mill with EventContextAmount, got {other:?}"),
+    }
+    let cast = execute.sub_ability.as_deref().expect("cast sub-ability");
+    assert_eq!(cast.player_scope, Some(PlayerFilter::All));
+    assert!(!cast.optional);
+    assert_eq!(cast.target_choice_timing, TargetChoiceTiming::Resolution);
+    let filter = assert_per_player_cast_effect_shape(&cast.effect);
+    assert!(filter_typed_leaves_all_owned_scoped_player(filter));
+    assert!(filter_contains_type(filter, &TypeFilter::Card));
+}
+
+/// SHAPE: generic per-player milled-batch grammar forms — unrestricted
+/// "a card" / "a spell" positives and the recognizer/parse-level negatives.
+/// The Ur-Sphinx prints the "a card" / "For each player" form; the "a spell"
+/// and "For each opponent" wordings here are synthetic. Typed and folded
+/// object phrases are rejected by the per-player hook, while plural,
+/// quantified, and qualifier-bearing phrases stay honest gaps. CR 601.3 +
+/// CR 109.2b + CR 608.2c + CR 608.2f + CR 608.2g + CR 118.9 + CR 701.17c.
+#[test]
+fn per_player_milled_cast_grammar_shape() {
+    let unrestricted = "For each player, you may cast a card that player milled this way without paying its mana cost.";
+    let unrestricted_spell = "For each player, you may cast a spell that player milled this way without paying its mana cost.";
+    let unrestricted_opponent = "For each opponent, you may cast a card that player milled this way without paying its mana cost.";
+    let typed_creature = "For each opponent, you may cast a creature card that player milled this way without paying its mana cost.";
+    let typed_instant_or_sorcery = "For each opponent, you may cast an instant or sorcery spell that player milled this way without paying its mana cost.";
+    let folded_legendary_creature = "For each player, you may cast a legendary creature that player milled this way without paying its mana cost.";
+    let folded_creature = "For each opponent, you may cast a creature that player milled this way without paying its mana cost.";
+
+    let clause = super::per_player_cast::parse_per_player_cast_clause(unrestricted)
+        .expect("unrestricted Shape A must match");
+    assert_eq!(clause.scope, PlayerFilter::All);
+    let filter = assert_per_player_cast_effect_shape(&clause.effect);
+    assert!(filter_typed_leaves_all_owned_scoped_player(filter));
+    assert!(filter_contains_type(filter, &TypeFilter::Card));
+
+    let clause = super::per_player_cast::parse_per_player_cast_clause(unrestricted_spell)
+        .expect("unrestricted-spell Shape A must match");
+    assert_eq!(clause.scope, PlayerFilter::All);
+    let filter = assert_per_player_cast_effect_shape(&clause.effect);
+    assert!(filter_typed_leaves_all_owned_scoped_player(filter));
+    assert!(filter_contains_type(filter, &TypeFilter::Card));
+
+    let clause = super::per_player_cast::parse_per_player_cast_clause(unrestricted_opponent)
+        .expect("unrestricted-opponent Shape A must match");
+    assert_eq!(clause.scope, PlayerFilter::Opponent);
+    let filter = assert_per_player_cast_effect_shape(&clause.effect);
+    assert!(filter_typed_leaves_all_owned_scoped_player(filter));
+    assert!(filter_contains_type(filter, &TypeFilter::Card));
+
+    let negative_objects = [
+        typed_creature,
+        typed_instant_or_sorcery,
+        folded_legendary_creature,
+        folded_creature,
+        "For each player, you may cast a card with mana value 3 or less that player milled this way without paying its mana cost.",
+        "For each opponent, you may cast a card with mana value 3 or less that player milled this way without paying its mana cost.",
+        "For each player, you may cast cards that player milled this way without paying its mana cost.",
+        "For each opponent, you may cast spells that player milled this way without paying its mana cost.",
+        "For each player, you may cast an instant or sorcery spell with mana value 3 or less that player milled this way without paying its mana cost.",
+        "For each player, you may cast a creature card with mana value 3 or less and flying that player milled this way without paying its mana cost.",
+        "For each player, you may cast up to two creature cards that player milled this way without paying its mana cost.",
+        "For each opponent, you may cast artifact cards that player milled this way without paying its mana cost.",
+        "For each player, you may cast instant or sorcery spells that player milled this way without paying its mana cost.",
+        "For each player, you may cast legendary creatures that player milled this way without paying its mana cost.",
+        "For each player, you may cast creatures that player milled this way without paying its mana cost.",
+        "For each opponent, you may cast artifact creatures that player milled this way without paying its mana cost.",
+    ];
+    for negative in negative_objects {
+        assert!(
+            super::per_player_cast::parse_per_player_cast_clause(negative).is_none(),
+            "recognizer must reject {negative:?}"
+        );
+    }
+
+    for negative in [
+        "For each player, you may cast a card that player discarded this way without paying its mana cost.",
+        "For each player, you may cast a card that player milled this way without paying their mana costs.",
+        "For each player, you may cast a card that player milled this way.",
+        "For each player, you may cast a card that player milled this way without paying its mana cost and draw a card.",
+    ] {
+        assert!(
+            super::per_player_cast::parse_per_player_cast_clause(negative).is_none(),
+            "recognizer must reject {negative:?}"
+        );
+    }
+
+    for (text, expected_scope) in [
+        (unrestricted, PlayerFilter::All),
+        (unrestricted_spell, PlayerFilter::All),
+        (unrestricted_opponent, PlayerFilter::Opponent),
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert_eq!(def.player_scope, Some(expected_scope), "{text}");
+        assert!(!def.optional, "{text}");
+        assert_eq!(def.target_choice_timing, TargetChoiceTiming::Resolution);
+        let filter = assert_per_player_cast_effect_shape(&def.effect);
+        assert!(filter_typed_leaves_all_owned_scoped_player(filter));
+    }
+
+    for rejected in negative_objects {
+        let chunk = ClauseChunk {
+            text: rejected.to_string(),
+            boundary_after: Some(ClauseBoundary::Sentence),
+            leading_duration: None,
+        };
+        let mut builder = ClauseIrBuilder::new(rejected);
+        assert!(
+            !super::try_push_per_player_cast_clause(
+                &mut builder,
+                &chunk,
+                rejected,
+                &None,
+                None,
+                &[],
+                0,
+            ),
+            "clause hook must leave unsupported Shape A objects to the fallback: {rejected:?}"
+        );
+        assert!(
+            builder.clauses().is_empty(),
+            "unsupported Shape A object must push no clause: {rejected:?}"
+        );
+    }
+
+    for typed in [
+        typed_creature,
+        typed_instant_or_sorcery,
+        folded_legendary_creature,
+        folded_creature,
+    ] {
+        let def = parse_effect_chain(typed, AbilityKind::Spell);
+        let mut nodes = Vec::new();
+        collect_test_tree(&def, true, &mut nodes);
+        let lowers_to_per_player_milled = nodes.iter().any(|node| match node.effect.as_ref() {
+            Effect::CastFromZone {
+                target:
+                    TargetFilter::TrackedSetFiltered {
+                        filter,
+                        caused_by: Some(ThisWayCause::Milled),
+                        ..
+                    },
+                driver: CastFromZoneDriver::ResolutionWindow { .. },
+                ..
+            } => filter_typed_leaves_all_owned_scoped_player(filter),
+            _ => false,
+        });
+        assert!(
+            !lowers_to_per_player_milled,
+            "{typed}: typed or folded object phrase must not lower to the per-player milled-batch CastFromZone: {:?}",
+            nodes.iter().map(|node| &*node.effect).collect::<Vec<_>>()
+        );
+    }
+
+    for negative in [
+        "For each player, you may cast a card that player discarded this way without paying its mana cost.",
+        "For each player, you may cast a card that player milled this way without paying their mana costs.",
+        "For each player, you may cast a card that player milled this way.",
+        "For each player, you may cast an instant or sorcery spell with mana value 3 or less that player milled this way without paying its mana cost.",
+        "For each player, you may cast a creature card with mana value 3 or less and flying that player milled this way without paying its mana cost.",
+        "For each player, you may cast up to two creature cards that player milled this way without paying its mana cost.",
+        "For each player, you may cast instant or sorcery spells that player milled this way without paying its mana cost.",
+        "For each player, you may cast legendary creatures that player milled this way without paying its mana cost.",
+        "For each player, you may cast creatures that player milled this way without paying its mana cost.",
+    ] {
+        let def = parse_effect_chain(negative, AbilityKind::Spell);
+        let mut nodes = Vec::new();
+        collect_test_tree(&def, true, &mut nodes);
+        assert!(
+            !nodes
+                .iter()
+                .any(|node| matches!(node.effect.as_ref(), Effect::CastFromZone { .. })),
+            "{negative}: must not lower to CastFromZone: {:?}",
+            nodes.iter().map(|node| &*node.effect).collect::<Vec<_>>()
+        );
+        assert!(
+            nodes
+                .iter()
+                .any(|node| matches!(node.effect.as_ref(), Effect::Unimplemented { .. })),
+            "{negative}: must stay an honest Unimplemented gap: {:?}",
+            nodes.iter().map(|node| &*node.effect).collect::<Vec<_>>()
+        );
+    }
+}
+
+/// SHAPE: `try_push_per_player_cast_clause` rejects any stated duration from
+/// each of the three gate inputs; the all-clear matching chunk pushes exactly
+/// one typed clause and a duration-free nonmatching chunk pushes none.
+#[test]
+fn per_player_cast_duration_gate_rejects_any_stated_duration() {
+    let text = "For each player, you may cast a card that player milled this way without paying its mana cost.";
+    let chunk = ClauseChunk {
+        text: text.to_string(),
+        boundary_after: Some(ClauseBoundary::Sentence),
+        leading_duration: None,
+    };
+    let mut builder = ClauseIrBuilder::new(text);
+    assert!(super::try_push_per_player_cast_clause(
+        &mut builder,
+        &chunk,
+        text,
+        &None,
+        None,
+        &[],
+        0,
+    ));
+    assert_eq!(builder.clauses().len(), 1);
+    let clause = &builder.clauses()[0];
+    assert_eq!(clause.player_scope, Some(PlayerFilter::All));
+    assert!(!clause.is_optional);
+    let filter = assert_per_player_cast_effect_shape(&clause.parsed.effect);
+    assert!(filter_typed_leaves_all_owned_scoped_player(filter));
+    assert!(filter_contains_type(filter, &TypeFilter::Card));
+
+    let mut builder = ClauseIrBuilder::new(text);
+    let mut leading_chunk = chunk.clone();
+    leading_chunk.leading_duration = Some(Duration::UntilEndOfTurn);
+    assert!(!super::try_push_per_player_cast_clause(
+        &mut builder,
+        &leading_chunk,
+        text,
+        &None,
+        None,
+        &[],
+        0,
+    ));
+    assert!(builder.clauses().is_empty());
+
+    let mut builder = ClauseIrBuilder::new(text);
+    assert!(!super::try_push_per_player_cast_clause(
+        &mut builder,
+        &chunk,
+        text,
+        &None,
+        Some(&Duration::UntilEndOfTurn),
+        &[],
+        0,
+    ));
+    assert!(builder.clauses().is_empty());
+
+    let mut builder = ClauseIrBuilder::new(text);
+    assert!(!super::try_push_per_player_cast_clause(
+        &mut builder,
+        &chunk,
+        text,
+        &None,
+        None,
+        &[Some(Duration::UntilEndOfTurn)],
+        0,
+    ));
+    assert!(builder.clauses().is_empty());
+
+    let nonmatching = "For each player, you may cast a card that player milled this way.";
+    let nonmatching_chunk = ClauseChunk {
+        text: nonmatching.to_string(),
+        boundary_after: Some(ClauseBoundary::Sentence),
+        leading_duration: None,
+    };
+    let mut builder = ClauseIrBuilder::new(nonmatching);
+    assert!(!super::try_push_per_player_cast_clause(
+        &mut builder,
+        &nonmatching_chunk,
+        nonmatching,
+        &None,
+        None,
+        &[],
+        0,
+    ));
+    assert!(builder.clauses().is_empty());
+}
+
+/// SHAPE: a stated duration on a Shape B clause never lowers to a typed cast
+/// permission or lingering `PER_OBJECT_LINGERING`: the simple leading-duration
+/// clause keeps the `per_graveyard_cast` gap, the coordinated sentence-leading
+/// clause stays an honest `Unimplemented` gap (no `CastFromZone` either way),
+/// beside typed no-duration Shape B positives; the direct hook unit cases pin
+/// all three duration-gate inputs. CR 608.2g + CR 611.2a + CR 611.2c + CR 118.9
+/// + CR 614.1a.
+#[test]
+fn per_player_graveyard_cast_duration_gate_keeps_per_graveyard_gap() {
+    // Simple leading-duration Shape B clause: the duration gate refuses it and
+    // the cast parser's per-graveyard fallback keeps the named gap.
+    let leading_duration =
+        "Until end of turn, you may cast a spell from each opponent's graveyard without paying its mana cost.";
+    let def = parse_effect_chain(leading_duration, AbilityKind::Spell);
+    let mut nodes = Vec::new();
+    collect_test_tree(&def, true, &mut nodes);
+    assert!(
+        !nodes
+            .iter()
+            .any(|node| matches!(node.effect.as_ref(), Effect::CastFromZone { .. })),
+        "{leading_duration}: must not lower to CastFromZone: {:?}",
+        nodes.iter().map(|node| &*node.effect).collect::<Vec<_>>()
+    );
+    assert!(
+        nodes.iter().any(|node| matches!(
+            node.effect.as_ref(),
+            Effect::Unimplemented { name, .. } if name == PER_GRAVEYARD_CAST_GAP
+        )),
+        "{leading_duration}: expected per_graveyard_cast gap: {:?}",
+        nodes.iter().map(|node| &*node.effect).collect::<Vec<_>>()
+    );
+
+    // Coordinated sentence-leading duration: the chunker strips the leading
+    // duration and leaves a coordinated sentence that the base parser reports
+    // as an honest `Unimplemented` gap (`unbound_subject`). It must never
+    // become a typed CastFromZone or a lingering permission either way.
+    let coordinated_duration = "Until end of turn, each opponent mills three cards, then you may cast a spell from each opponent's graveyard without paying its mana cost.";
+    let def = parse_effect_chain(coordinated_duration, AbilityKind::Spell);
+    let mut nodes = Vec::new();
+    collect_test_tree(&def, true, &mut nodes);
+    assert!(
+        !nodes
+            .iter()
+            .any(|node| matches!(node.effect.as_ref(), Effect::CastFromZone { .. })),
+        "{coordinated_duration}: must not lower to CastFromZone: {:?}",
+        nodes.iter().map(|node| &*node.effect).collect::<Vec<_>>()
+    );
+    assert!(
+        nodes
+            .iter()
+            .any(|node| matches!(node.effect.as_ref(), Effect::Unimplemented { .. })),
+        "{coordinated_duration}: must stay an honest Unimplemented gap: {:?}",
+        nodes.iter().map(|node| &*node.effect).collect::<Vec<_>>()
+    );
+
+    for (text, expected_scope) in [
+        (
+            "You may cast a spell from each opponent's graveyard without paying its mana cost.",
+            PlayerFilter::Opponent,
+        ),
+        (
+            "You may cast a spell from each graveyard without paying its mana cost.",
+            PlayerFilter::All,
+        ),
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert_eq!(def.player_scope, Some(expected_scope), "{text}");
+        assert!(!def.optional, "{text}");
+        assert_eq!(def.target_choice_timing, TargetChoiceTiming::Resolution);
+        let filter = assert_graveyard_per_player_cast_effect_shape(&def.effect);
+        assert!(
+            filter_typed_leaves_all_owned_scoped_player_in_graveyard(filter),
+            "{text}: {filter:?}"
+        );
+    }
+
+    let text = "You may cast a spell from each opponent's graveyard without paying its mana cost.";
+    let chunk = ClauseChunk {
+        text: text.to_string(),
+        boundary_after: Some(ClauseBoundary::Sentence),
+        leading_duration: None,
+    };
+    let mut builder = ClauseIrBuilder::new(text);
+    assert!(super::try_push_per_player_cast_clause(
+        &mut builder,
+        &chunk,
+        text,
+        &None,
+        None,
+        &[],
+        0,
+    ));
+    assert_eq!(builder.clauses().len(), 1);
+    let clause = &builder.clauses()[0];
+    assert_eq!(clause.player_scope, Some(PlayerFilter::Opponent));
+    assert!(!clause.is_optional);
+    let filter = assert_graveyard_per_player_cast_effect_shape(&clause.parsed.effect);
+    assert!(filter_typed_leaves_all_owned_scoped_player_in_graveyard(
+        filter
+    ));
+
+    let mut builder = ClauseIrBuilder::new(text);
+    let mut leading_chunk = chunk.clone();
+    leading_chunk.leading_duration = Some(Duration::UntilEndOfTurn);
+    assert!(!super::try_push_per_player_cast_clause(
+        &mut builder,
+        &leading_chunk,
+        text,
+        &None,
+        None,
+        &[],
+        0,
+    ));
+    assert!(builder.clauses().is_empty());
+
+    let mut builder = ClauseIrBuilder::new(text);
+    assert!(!super::try_push_per_player_cast_clause(
+        &mut builder,
+        &chunk,
+        text,
+        &None,
+        Some(&Duration::UntilEndOfTurn),
+        &[],
+        0,
+    ));
+    assert!(builder.clauses().is_empty());
+
+    let mut builder = ClauseIrBuilder::new(text);
+    assert!(!super::try_push_per_player_cast_clause(
+        &mut builder,
+        &chunk,
+        text,
+        &None,
+        None,
+        &[Some(Duration::UntilEndOfTurn)],
+        0,
+    ));
+    assert!(builder.clauses().is_empty());
+
+    let nonmatching = "You may cast a spell from each opponent's graveyard.";
+    let nonmatching_chunk = ClauseChunk {
+        text: nonmatching.to_string(),
+        boundary_after: Some(ClauseBoundary::Sentence),
+        leading_duration: None,
+    };
+    let mut builder = ClauseIrBuilder::new(nonmatching);
+    assert!(!super::try_push_per_player_cast_clause(
+        &mut builder,
+        &nonmatching_chunk,
+        nonmatching,
+        &None,
+        None,
+        &[],
+        0,
+    ));
+    assert!(builder.clauses().is_empty());
 }
 
 /// CR 609.4b: the rider as a ", and …" conjunct of the grant's own sentence is

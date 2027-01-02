@@ -2418,6 +2418,10 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             mana_spend_permission: _,
             additional_cost: _,
             cast_cost_modifier: _,
+            // CR 109.5: The caster selector is an ability-local player reference
+            // resolved by the cast instruction, not a scanned payload; this arm
+            // stays conservative.
+            caster: _,
         } => {
             let mut acc = Axes::CONSERVATIVE.or(scan_target_filter(target, target_ctx, mode));
             if let Some(c) = constraint {
@@ -10212,6 +10216,10 @@ fn replacement_definition_axes<'a>(
         chosen_damage_source: _,
         redirect_destination: _,
         purpose: _,
+        // Fixed source/controller/consequence metadata carried to delivery; no
+        // dynamic object read at match time.
+        rule_stack_exit: _,
+        stack_exit_exile: _,
         description: _,
         destination_zone: _,
         active_zones: _,

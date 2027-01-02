@@ -2527,7 +2527,15 @@ fn replacement_choice_display_source(state: &GameState, rid: ReplacementId) -> O
         return ObjectId(0);
     }
     replacement_choice_definition(state, rid)
-        .map(|def| replacement_source_host(rid, def))
+        .map(|def| {
+            // CR 607.2b: a linked stack-exit exile is associated with the
+            // source that owns the link/on-exile consequence (Rod, Feather,
+            // Lilah), not merely with the spell hosting the self-replacement.
+            def.stack_exit_exile
+                .as_ref()
+                .map(|effect| effect.source.object_id)
+                .unwrap_or_else(|| replacement_source_host(rid, def))
+        })
         .unwrap_or(rid.source)
 }
 
@@ -3760,6 +3768,7 @@ fn discard_applier(
             enter_as_copy: None,
             enter_with_choices: None,
             discard_frame,
+            stack_exit_exile: None,
             performed_by: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
@@ -6042,6 +6051,7 @@ fn apply_stack_exit_exile_replacement(
         from: Zone::Stack,
         to,
         library_placement,
+        stack_exit_exile,
         applied,
         ..
     } = &mut event
@@ -6051,6 +6061,9 @@ fn apply_stack_exit_exile_replacement(
         {
             *to = Zone::Exile;
             *library_placement = None;
+            // CR 702.34a etc.: the casting variant's own exile is not a
+            // linked-exile replacement (Rod/Feather/Lilah carry metadata).
+            *stack_exit_exile = None;
             applied.insert(AppliedReplacementKey::object(rid.source, rid.index));
             events.push(GameEvent::ReplacementApplied {
                 source_id: rid.source,
@@ -18706,6 +18719,10 @@ fn apply_replacement_with(
     // the same resolution step, right after the ZoneChange completes. Without this,
     // the chooser would never be prompted. Optional replacements set
     // `post_replacement_continuation` in `continue_replacement` when the player accepts.
+    let stack_exit_exile = match (branch, repl_def_ref) {
+        (ReplacementBranch::Execute, Some(repl_def)) => repl_def.stack_exit_exile.clone(),
+        _ => None,
+    };
     let (event_key, modifiers, mandatory_post_effect, consume_on_apply, entry_copy, entry_grants) =
         match repl_def_ref {
             Some(repl_def) => {
@@ -19403,11 +19420,13 @@ fn apply_replacement_with(
                 if let Some((zone, shuffle_mode)) = modifiers.redirect_zone {
                     match &mut new_event {
                         ProposedEvent::ZoneChange {
+                            from,
                             to,
                             cause,
                             library_placement,
                             library_shuffle,
                             enter_with_counters,
+                            stack_exit_exile: event_stack_exit_exile,
                             ..
                         } => {
                             // CR 614.6 + CR 614.1c + CR 122.6a: an event replaced by
@@ -19422,6 +19441,13 @@ fn apply_replacement_with(
                                 enter_with_counters.clear();
                             }
                             *to = zone;
+                            // CR 614.1a + CR 607.2b + CR 603.7a: the chosen
+                            // stack-exit replacement owns any linked exile
+                            // consequence; an unrelated redirect (Rest in Peace)
+                            // replaces the move with a plain exile and clears it.
+                            if *from == Zone::Stack {
+                                *event_stack_exit_exile = stack_exit_exile.clone();
+                            }
                             // CR 614.6: the replacement destination supersedes the
                             // original placement, even when both name Library.
                             // CR 701.24a: a terminal rider owns the shuffle after
@@ -21403,7 +21429,8 @@ fn token_batch_outcomes_equal(
 
 fn is_bare_exile_redirect(state: &GameState, rid: ReplacementId) -> bool {
     replacement_definition_for_id(state, rid).is_some_and(|definition| {
-        definition.mode == ReplacementMode::Mandatory
+        definition.stack_exit_exile.is_none()
+            && definition.mode == ReplacementMode::Mandatory
             && definition.runtime_execute.is_none()
             && definition.shield_kind == ShieldKind::None
             && definition.execute.as_deref().is_some_and(|execute| {
@@ -30197,6 +30224,7 @@ mod tests {
             merged_departure: None,
             face_down_in_exile: crate::types::ability::ExileConcealment::Public,
             chain_referent: crate::types::zones::ChainReferentIntent::Silent,
+            stack_exit_exile: None,
         };
         let result = replace_event(&mut state, proposed, &mut events);
         let ReplacementResult::Execute(event) = result else {
@@ -35451,6 +35479,7 @@ mod tests {
             merged_departure: None,
             face_down_in_exile: crate::types::ability::ExileConcealment::Public,
             chain_referent: crate::types::zones::ChainReferentIntent::Silent,
+            stack_exit_exile: None,
         };
 
         let result = replace_event(&mut state, proposed.clone(), &mut events);
@@ -37609,6 +37638,7 @@ mod tests {
             merged_departure: None,
             face_down_in_exile: crate::types::ability::ExileConcealment::Public,
             chain_referent: crate::types::zones::ChainReferentIntent::Silent,
+            stack_exit_exile: None,
         };
 
         let replaced = apply_single_replacement(
@@ -42972,6 +43002,7 @@ mod tests {
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             applied: HashSet::new(),
+            stack_exit_exile: None,
         };
         let cast_matches = find_applicable_replacements(&state, &cast_event, &registry);
         assert!(
@@ -43033,6 +43064,7 @@ mod tests {
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             applied: HashSet::new(),
+            stack_exit_exile: None,
         };
         let put_matches = find_applicable_replacements(&state, &put_event, &registry);
         assert!(

@@ -51699,6 +51699,7 @@ pub mod tests {
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
+            caster: TargetFilter::Controller,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_none(),
@@ -51733,6 +51734,7 @@ pub mod tests {
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
+            caster: TargetFilter::Controller,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_some(),

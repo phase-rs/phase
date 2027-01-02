@@ -7070,7 +7070,21 @@ impl ResolutionStack {
 /// Version 36 parks a mana ability whose mana was added while a later instruction waits
 /// (`ManaAbilityActivationStage::Produced`), which an older reader cannot decode; earlier
 /// writers never record it.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 36;
+/// Version 37 adds the optional `caster` selector to `Effect::CastFromZone` inside the
+/// `ResolvedAbility` chains parked in `PendingContinuation` frames. An earlier reader ignores
+/// the field and casts for the scoped seat. Earlier frames carry no caster and decode with
+/// the `Controller` default.
+/// Version 38 adds the optional `PendingContinuation.scoped_cast_pools` coordinator for
+/// player-scoped one-cast-per-owner offers (The Ur-Sphinx, Jetsam). An earlier reader would
+/// drop that state and replay the obsolete fixed seat order, so earlier versions are refused.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 38;
+
+/// The last writer without the scoped cast-pool coordinator continuation.
+const LEGACY_PRE_SCOPED_CAST_POOLS_RESOLUTION_STATE_WIRE_VERSION: u64 = 37;
+
+/// The last writer without the `Effect::CastFromZone.caster` selector; its
+/// parked frames decode with `TargetFilter::Controller`.
+const LEGACY_PRE_CASTER_SELECTOR_RESOLUTION_STATE_WIRE_VERSION: u64 = 36;
 
 /// The last writer whose `PhaseOut`/`PhaseIn` records omitted `scope` for both
 /// single and mass populations.
@@ -8672,6 +8686,8 @@ impl ResolutionStateWire {
             | LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION
             | LEGACY_UNSCOPED_PHASE_EFFECT_RESOLUTION_STATE_WIRE_VERSION
             | 35
+            | LEGACY_PRE_CASTER_SELECTOR_RESOLUTION_STATE_WIRE_VERSION
+            | LEGACY_PRE_SCOPED_CAST_POOLS_RESOLUTION_STATE_WIRE_VERSION
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -8726,6 +8742,9 @@ impl ResolutionStateWire {
         }
 
         let decode_mode = Self::decode_mode_for_version(version, RESOLUTION_STATE_WIRE_VERSION)?;
+        if version < RESOLUTION_STATE_WIRE_VERSION {
+            crate::game::casting_costs::migrate_legacy_paid_buyback_wire_payments(&mut value)?;
+        }
         if version <= LEGACY_UNSCOPED_PHASE_EFFECT_RESOLUTION_STATE_WIRE_VERSION {
             crate::types::game_state::migrate_legacy_phase_out_phase_in_scopes(&mut value);
         }
@@ -16385,7 +16404,7 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 36);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 38);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
@@ -16411,6 +16430,8 @@ mod tests {
             LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION,
             LEGACY_UNSCOPED_PHASE_EFFECT_RESOLUTION_STATE_WIRE_VERSION,
             35,
+            LEGACY_PRE_CASTER_SELECTOR_RESOLUTION_STATE_WIRE_VERSION,
+            LEGACY_PRE_SCOPED_CAST_POOLS_RESOLUTION_STATE_WIRE_VERSION,
         ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
@@ -16898,7 +16919,7 @@ mod tests {
 
     #[test]
     fn decode_mode_for_version_admits_recent_predecessors_as_v4_and_refuses_the_next_version() {
-        for version in 17..=35 {
+        for version in 17..=37 {
             assert!(matches!(
                 ResolutionStateWire::decode_mode_for_version(
                     version,
@@ -16925,11 +16946,158 @@ mod tests {
         assert!(ResolutionStateWire::decode_mode_for_version(34, 33).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(35, 34).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(36, 35).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(37, 36).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(38, 37).is_err());
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,
         )
         .expect_err("the next version is refused");
+        assert!(
+            error.contains("unsupported resolution_state_version"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn resolution_wire_v36_defaults_caster_and_v37_round_trips_original_controller() {
+        use crate::types::ability::{CardPlayMode, CastFromZoneDriver};
+
+        fn cast_from_zone_objects(value: &Value) -> Vec<Value> {
+            fn walk(value: &Value, out: &mut Vec<Value>) {
+                match value {
+                    Value::Object(map) => {
+                        if map.get("type").and_then(Value::as_str) == Some("CastFromZone") {
+                            out.push(value.clone());
+                        }
+                        for child in map.values() {
+                            walk(child, out);
+                        }
+                    }
+                    Value::Array(items) => {
+                        for item in items {
+                            walk(item, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            walk(value, &mut out);
+            out
+        }
+
+        fn remove_caster_from_cast_from_zone(value: &mut Value) -> bool {
+            match value {
+                Value::Object(map) => {
+                    if map.get("type").and_then(Value::as_str) == Some("CastFromZone") {
+                        return map.remove("caster").is_some();
+                    }
+                    map.values_mut().any(remove_caster_from_cast_from_zone)
+                }
+                Value::Array(items) => items.iter_mut().any(remove_caster_from_cast_from_zone),
+                _ => false,
+            }
+        }
+
+        let mut state = GameState::new_two_player(42);
+        let source = ObjectId(77);
+        let mut ability = ResolvedAbility::new(
+            Effect::CastFromZone {
+                target: TargetFilter::Any,
+                without_paying_mana_cost: true,
+                mode: CardPlayMode::Cast,
+                cast_transformed: false,
+                alt_ability_cost: None,
+                constraint: None,
+                duration: None,
+                driver: CastFromZoneDriver::DuringResolution,
+                mana_spend_permission: None,
+                additional_cost: None,
+                cast_cost_modifier: None,
+                caster: TargetFilter::OriginalController,
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        );
+        ability.original_controller = Some(PlayerId(0));
+        ability.scoped_player = Some(PlayerId(1));
+        state
+            .resolution_stack
+            .push_ability_continuation(AbilityContinuationFrame {
+                pending: PendingContinuation::new(Box::new(ability), &state),
+                choose_zone_trigger_context: None,
+            });
+
+        let wire = serde_json::to_value(ResolutionStateWire::from_game_state(state))
+            .expect("current wire serializes");
+        assert_eq!(
+            wire["resolution_state_version"],
+            Value::from(RESOLUTION_STATE_WIRE_VERSION)
+        );
+        let found = cast_from_zone_objects(&wire);
+        assert_eq!(found.len(), 1, "exactly one parked cast effect: {found:?}");
+        assert_eq!(
+            found[0]["caster"],
+            serde_json::json!({ "type": "OriginalController" })
+        );
+
+        let mut v36_wire = wire.clone();
+        v36_wire["resolution_state_version"] = Value::from(36);
+        assert!(
+            remove_caster_from_cast_from_zone(&mut v36_wire),
+            "the v37 wire must carry a caster key to strip for v36"
+        );
+        assert_eq!(cast_from_zone_objects(&v36_wire).len(), 1);
+        assert!(
+            cast_from_zone_objects(&v36_wire)[0].get("caster").is_none(),
+            "the stripped v36 payload carries no caster key"
+        );
+        let restored_v36 = serde_json::from_value::<ResolutionStateWire>(v36_wire)
+            .expect("a v36 wire without caster decodes");
+        let state_v36 = restored_v36.into_game_state();
+        let chain_v36 = &state_v36
+            .active_ability_continuation()
+            .expect("parked chain survives v36 decode")
+            .chain;
+        match &chain_v36.effect {
+            Effect::CastFromZone { caster, .. } => {
+                assert_eq!(*caster, TargetFilter::Controller);
+            }
+            other => panic!("expected CastFromZone, got {other:?}"),
+        }
+        assert_eq!(chain_v36.controller, PlayerId(0));
+        assert_eq!(chain_v36.original_controller, Some(PlayerId(0)));
+        assert_eq!(chain_v36.scoped_player, Some(PlayerId(1)));
+
+        let restored_v37 =
+            serde_json::from_value::<ResolutionStateWire>(wire.clone()).expect("v37 wire decodes");
+        let state_v37 = restored_v37.into_game_state();
+        let chain_v37 = &state_v37
+            .active_ability_continuation()
+            .expect("parked chain survives v37 decode")
+            .chain;
+        match &chain_v37.effect {
+            Effect::CastFromZone { caster, .. } => {
+                assert_eq!(*caster, TargetFilter::OriginalController);
+            }
+            other => panic!("expected CastFromZone, got {other:?}"),
+        }
+        let reserialized = serde_json::to_value(ResolutionStateWire::from_game_state(state_v37))
+            .expect("v37 wire re-serializes");
+        let found = cast_from_zone_objects(&reserialized);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0]["caster"],
+            serde_json::json!({ "type": "OriginalController" })
+        );
+
+        let mut future = wire;
+        future["resolution_state_version"] = Value::from(RESOLUTION_STATE_WIRE_VERSION + 1);
+        let error = serde_json::from_value::<ResolutionStateWire>(future)
+            .expect_err("future version is refused")
+            .to_string();
         assert!(
             error.contains("unsupported resolution_state_version"),
             "{error}"

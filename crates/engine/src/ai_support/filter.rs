@@ -876,7 +876,7 @@ fn object_fingerprint(state: &GameState, id: ObjectId) -> Option<ObjectFingerpri
         || obj.pre_merge_is_token.is_some()
         || !obj.saddled_by.is_empty()
         || obj.entered_via_ability_source.is_some()
-        || obj.exile_from_stack_linked_source.is_some()
+        || obj.has_stack_exit_exile_marker()
         || obj.cast_cost_paid_object.is_some()
         || obj.signature_spell.is_some()
         || obj.emblem_source.is_some()

@@ -543,6 +543,7 @@ fn tracked_set_cast_anaphor_applies_both_cause_and_type_gates() {
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
+            caster: engine::types::ability::TargetFilter::Controller,
         },
         vec![],
         source,

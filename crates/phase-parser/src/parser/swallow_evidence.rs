@@ -153,7 +153,7 @@
 //!     variant name AND a payload shape are freely interchangeable (see
 //!     [`ACTIVATION_RESTRICTION_KEYS`]).
 //!
-//! **A struct variant is not automatically safe.** `Effect::CastFromZone` has nine fields and
+//! **A struct variant is not automatically safe.** `Effect::CastFromZone` has twelve fields and
 //! every one carries `#[serde(default)]`, so serde matches it on the tag alone — it is a unit
 //! variant in effect. Always check for a REQUIRED field before believing "struct, so it can't
 //! collide".
@@ -373,7 +373,7 @@ const QUANTITY_KEYS: &[&str] = &[
 /// own `effect` field re-anchors the inner `Effect`. So the set is closed at two keys.
 ///
 /// Anchoring `Effect` is **mandatory**, and the reason is sharper than for [`QUANTITY_KEYS`].
-/// `Effect::CastFromZone`'s NINE fields ALL carry `#[serde(default)]`, so the variant
+/// `Effect::CastFromZone`'s TWELVE fields ALL carry `#[serde(default)]`, so the variant
 /// deserializes from the `type` tag ALONE — to serde it is a UNIT variant despite being written
 /// as a struct variant, which is the widest possible match surface. Both
 /// `AbilityCondition::CastFromZone { zone }` (CR 601.2a: "if you cast this spell from your
@@ -675,7 +675,7 @@ impl UnitEvidence {
 
     /// Does any `Effect` carrier satisfy `pred`? Key-anchored per [`EFFECT_KEYS`].
     ///
-    /// Never probe `Effect` unanchored. `Effect::CastFromZone` has nine fields and every one is
+    /// Never probe `Effect` unanchored. `Effect::CastFromZone` has twelve fields and every one is
     /// `#[serde(default)]`, so it matches on the `type` tag alone — and `CastFromZone` is also a
     /// variant name of `AbilityCondition` and `ReplacementCondition`. See [`EFFECT_KEYS`].
     pub(super) fn any_effect(&self, pred: impl Fn(&crate::types::ability::Effect) -> bool) -> bool {
@@ -1007,7 +1007,7 @@ mod tests {
     }
 
     /// PROVEN COLLISION (task #51). A struct variant is NOT automatically safe unanchored:
-    /// `Effect::CastFromZone`'s nine fields ALL carry `#[serde(default)]`, so serde matches it
+    /// `Effect::CastFromZone`'s twelve fields ALL carry `#[serde(default)]`, so serde matches it
     /// on the `type` tag ALONE — it is a unit variant in every way that matters here, and
     /// unknown sibling fields are silently dropped.
     ///

@@ -1,0 +1,341 @@
+---
+source: crates/phase-parser/src/parser/oracle_ir/snapshot_tests.rs
+expression: "&ir"
+---
+{
+  "items": [
+    {
+      "id": 0,
+      "source": {
+        "id": {
+          "item": 0,
+          "ordinal": 0
+        },
+        "span": {
+          "first_line": 0,
+          "last_line": 0,
+          "start_byte": 0,
+          "end_byte": 123,
+          "precision": "Exact",
+          "ordinal_within_span": 0
+        },
+        "fragment": "Eminence — As long as ~ is in the command zone or on the battlefield, other Sphinx spells you cast cost {1} less to cast."
+      },
+      "node": {
+        "Static": {
+          "definition": {
+            "mode": {
+              "ModifyCost": {
+                "mode": "Reduce",
+                "amount": {
+                  "type": "Cost",
+                  "shards": [],
+                  "generic": 1
+                },
+                "spell_filter": {
+                  "type": "Typed",
+                  "type_filters": [
+                    {
+                      "Subtype": "Sphinx"
+                    }
+                  ],
+                  "controller": null,
+                  "properties": [
+                    {
+                      "type": "Another"
+                    }
+                  ]
+                }
+              }
+            },
+            "affected": {
+              "type": "Typed",
+              "type_filters": [
+                "Card"
+              ],
+              "controller": "You",
+              "properties": []
+            },
+            "modifications": [],
+            "condition": {
+              "type": "Or",
+              "conditions": [
+                {
+                  "type": "SourceInZone",
+                  "zone": "Command"
+                },
+                {
+                  "type": "SourceInZone",
+                  "zone": "Battlefield"
+                }
+              ]
+            },
+            "affected_zone": null,
+            "effect_zone": null,
+            "active_zones": [
+              "Command",
+              "Battlefield"
+            ],
+            "characteristic_defining": false,
+            "description": "Eminence — As long as ~ is in the command zone or on the battlefield, other Sphinx spells you cast cost {1} less to cast."
+          },
+          "source_text": "As long as ~ is in the command zone or on the battlefield, other Sphinx spells you cast cost {1} less to cast.",
+          "body_ir": null
+        }
+      }
+    },
+    {
+      "id": 1,
+      "source": {
+        "id": {
+          "item": 1,
+          "ordinal": 0
+        },
+        "span": {
+          "first_line": 1,
+          "last_line": 1,
+          "start_byte": 124,
+          "end_byte": 130,
+          "precision": "Exact",
+          "ordinal_within_span": 0
+        },
+        "fragment": "Flying"
+      },
+      "node": {
+        "Keyword": "Flying"
+      }
+    },
+    {
+      "id": 2,
+      "source": {
+        "id": {
+          "item": 2,
+          "ordinal": 0
+        },
+        "span": {
+          "first_line": 2,
+          "last_line": 2,
+          "start_byte": 131,
+          "end_byte": 310,
+          "precision": "Exact",
+          "ordinal_within_span": 0
+        },
+        "fragment": "Whenever one or more Sphinxes you control attack, each player mills that many cards. For each player, you may cast a card that player milled this way without paying its mana cost."
+      },
+      "node": {
+        "Trigger": {
+          "Parsed": {
+            "condition": "YouAttack",
+            "partial_def": {
+              "mode": "YouAttack",
+              "execute": null,
+              "valid_card": {
+                "type": "Typed",
+                "type_filters": [
+                  {
+                    "Subtype": "Sphinx"
+                  }
+                ],
+                "controller": "You",
+                "properties": []
+              },
+              "origin": null,
+              "destination": null,
+              "trigger_zones": [
+                "Battlefield"
+              ],
+              "phase": null,
+              "optional": false,
+              "damage_kind": "Any",
+              "secondary": false,
+              "valid_target": null,
+              "valid_source": null,
+              "description": null,
+              "constraint": null,
+              "condition": null,
+              "batched": true
+            },
+            "body": {
+              "EffectChain": {
+                "clauses": [
+                  {
+                    "id": 0,
+                    "source": {
+                      "id": {
+                        "item": 0,
+                        "ordinal": 1
+                      },
+                      "span": {
+                        "first_line": 0,
+                        "last_line": 0,
+                        "start_byte": 0,
+                        "end_byte": 33,
+                        "precision": "ChainRelative",
+                        "ordinal_within_span": 0
+                      },
+                      "fragment": "each player mills that many cards"
+                    },
+                    "disposition": {
+                      "Emit": {
+                        "followup": null,
+                        "intrinsic": null
+                      }
+                    },
+                    "parsed": {
+                      "effect": {
+                        "type": "Mill",
+                        "count": {
+                          "type": "Ref",
+                          "qty": {
+                            "type": "EventContextAmount"
+                          }
+                        },
+                        "target": {
+                          "type": "Controller"
+                        },
+                        "destination": "Graveyard"
+                      },
+                      "duration": null,
+                      "sub_ability": null,
+                      "distribute": null,
+                      "multi_target": null,
+                      "condition": null,
+                      "optional": false,
+                      "unless_pay": null
+                    },
+                    "boundary": "Sentence",
+                    "condition": null,
+                    "is_optional": false,
+                    "opponent_may_scope": null,
+                    "repeat_for": null,
+                    "player_scope": {
+                      "type": "All"
+                    },
+                    "starting_with": null,
+                    "delayed_condition": null,
+                    "prefix_delayed_condition": null,
+                    "multi_target": null,
+                    "where_x_expression": null,
+                    "unless_pay": null
+                  },
+                  {
+                    "id": 1,
+                    "source": {
+                      "id": {
+                        "item": 0,
+                        "ordinal": 2
+                      },
+                      "span": {
+                        "first_line": 0,
+                        "last_line": 0,
+                        "start_byte": 35,
+                        "end_byte": 128,
+                        "precision": "ChainRelative",
+                        "ordinal_within_span": 1
+                      },
+                      "fragment": "For each player, you may cast a card that player milled this way without paying its mana cost"
+                    },
+                    "disposition": {
+                      "Emit": {
+                        "followup": null,
+                        "intrinsic": null
+                      }
+                    },
+                    "parsed": {
+                      "effect": {
+                        "type": "CastFromZone",
+                        "target": {
+                          "type": "TrackedSetFiltered",
+                          "id": 0,
+                          "filter": {
+                            "type": "Typed",
+                            "type_filters": [
+                              "Card"
+                            ],
+                            "controller": null,
+                            "properties": [
+                              {
+                                "type": "Owned",
+                                "controller": "ScopedPlayer"
+                              }
+                            ]
+                          },
+                          "caused_by": "Milled"
+                        },
+                        "without_paying_mana_cost": true,
+                        "mode": "Cast",
+                        "driver": {
+                          "ResolutionWindow": {
+                            "bounds": {
+                              "max_casts": 1
+                            }
+                          }
+                        },
+                        "caster": {
+                          "type": "OriginalController"
+                        }
+                      },
+                      "duration": null,
+                      "sub_ability": null,
+                      "distribute": null,
+                      "multi_target": null,
+                      "condition": null,
+                      "optional": false,
+                      "unless_pay": null
+                    },
+                    "boundary": null,
+                    "condition": null,
+                    "is_optional": false,
+                    "opponent_may_scope": null,
+                    "repeat_for": null,
+                    "player_scope": {
+                      "type": "All"
+                    },
+                    "starting_with": null,
+                    "delayed_condition": null,
+                    "prefix_delayed_condition": null,
+                    "multi_target": null,
+                    "where_x_expression": null,
+                    "unless_pay": null,
+                    "declared_target_choice_timing": "Resolution"
+                  }
+                ],
+                "kind": "Spell",
+                "continuation_kind": null,
+                "player_scope_rewrite": "Apply",
+                "chain_rounding": null,
+                "actor": null,
+                "in_trigger": true,
+                "repeat_until": null
+              }
+            },
+            "modifiers": {
+              "optional": false,
+              "unless_pay": null,
+              "intervening_if": null,
+              "trigger_subject": {
+                "type": "Typed",
+                "type_filters": [
+                  {
+                    "Subtype": "Sphinx"
+                  }
+                ],
+                "controller": "You",
+                "properties": []
+              },
+              "first_time_limit": null,
+              "constraint": null,
+              "has_up_to": false,
+              "effect_lower": "each player mills that many cards. for each player, you may cast a card that player milled this way without paying its mana cost.",
+              "relative_player_scope": null
+            },
+            "source_text": "Whenever one or more Sphinxes you control attack, each player mills that many cards. For each player, you may cast a card that player milled this way without paying its mana cost.",
+            "die_results": []
+          }
+        }
+      }
+    }
+  ],
+  "source_text": "Eminence — As long as The Ur-Sphinx is in the command zone or on the battlefield, other Sphinx spells you cast cost {1} less to cast.\nFlying\nWhenever one or more Sphinxes you control attack, each player mills that many cards. For each player, you may cast a card that player milled this way without paying its mana cost.",
+  "card_name": "The Ur-Sphinx"
+}

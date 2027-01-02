@@ -5687,6 +5687,12 @@ pub struct PendingContinuation {
     /// placeholder `chain` is never resolved when this is set.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) player_scope_queue_end: bool,
+    /// CR 608.2c + CR 608.2g + CR 109.5: one-cast-per-owner resolution-window
+    /// or graveyard-pool coordinator for a scoped `CastFromZone` clause (The
+    /// Ur-Sphinx, Jetsam). The parked `chain` is the scoped cast template; this
+    /// carries the remaining owner pool order and the current combined offer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) scoped_cast_pools: Option<PendingScopedCastPools>,
     /// CR 107.3f + CR 107.3i + CR 608.2c: names the value a paused resolution-time
     /// payment's answer announces as X for the instructions after it. Exactly two
     /// park paths set it, both creating a NEW frame that holds only the rider and
@@ -5733,6 +5739,47 @@ pub struct PendingContinuation {
         skip_serializing_if = "ResolutionPaymentOrigin::is_fresh_choice"
     )]
     pub(crate) head_payment_origin: ResolutionPaymentOrigin,
+}
+
+/// CR 608.2c + CR 608.2g + CR 109.5: state for a scoped `CastFromZone`
+/// instruction whose resolving caster chooses among any remaining owner pool
+/// (The Ur-Sphinx, Jetsam). Each owner pool allows at most one cast; the
+/// combined candidate list is recomputed after every announcement so target and
+/// zone legality are read against the live game state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingScopedCastPools {
+    /// The printed controller who performs every cast ("you"). The parked
+    /// `PendingContinuation.chain` supplies the cast template and trigger
+    /// context.
+    pub controller: PlayerId,
+    /// Owners whose pools have not yet produced a successful cast, in initial
+    /// APNAP order. A cancelled/rejected cast leaves its owner here.
+    pub remaining_owners: Vec<PlayerId>,
+    /// Current combined offer's card-to-pool owner map. Empty while a cast is
+    /// in flight or after the caster declines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidate_owners: Vec<(ObjectId, PlayerId)>,
+    /// The card and its pool owner selected from the latest offer. On resume,
+    /// a card now on the stack consumes its owner's pool; a cancelled cast
+    /// leaves the owner eligible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_cast: Option<(ObjectId, PlayerId)>,
+    /// The caster declined the combined offer; resume finishes every remaining
+    /// pool without prompting again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub declined: bool,
+    /// Detached tail to resolve once all pools finish.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_scope: Option<Box<ResolvedAbility>>,
+}
+
+impl PendingScopedCastPools {
+    /// CR 608.2d: the owner whose pool produced `card` in the open offer.
+    pub(crate) fn owner_for(&self, card: ObjectId) -> Option<PlayerId> {
+        self.candidate_owners
+            .iter()
+            .find_map(|(candidate, owner)| (*candidate == card).then_some(*owner))
+    }
 }
 
 /// CR 614.6 + CR 615.5: the replacement action a paused continuation belongs to
@@ -5845,6 +5892,7 @@ impl PendingContinuation {
             attach_completion: None,
             player_scope_tail: state.resolving_player_scope_tail.as_deref().cloned(),
             player_scope_queue_end: false,
+            scoped_cast_pools: None,
             x_announcement: None,
             replacement_action: crate::game::quantity::current_replacement_action(),
             head_payment_origin: ResolutionPaymentOrigin::FreshChoice,
@@ -14047,7 +14095,7 @@ pub struct OwedSpellFinalPart {
 }
 
 /// CR 608.2n: unfinished instructions or the exact terminal move owns the report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) enum StackReportDebt {
     Instructions {
@@ -14057,6 +14105,26 @@ pub(crate) enum StackReportDebt {
         spell: ObjectIncarnationRef,
         destination: Zone,
         outcome: crate::types::events::StackResolutionOutcome,
+        /// CR 607.2b + CR 406.6: source to link if a parked stack exit lands
+        /// the spell in exile after a replacement choice. For a selected
+        /// Rod/Feather/Lilah replacement this is that replacement's source;
+        /// a plain exile redirect (Rest in Peace) clears it before delivery.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exile_link_source: Option<ObjectIncarnationRef>,
+        /// CR 603.7a + CR 702.170c: on-exile consequence selected by the parked
+        /// stack-exit replacement, applied only if the delivered spell lands in
+        /// exile. Carried across the pause so a choice cannot drop Feather's
+        /// return trigger or Lilah's plotted permission.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exile_rider: Option<crate::types::ability::ExiledSpellRider>,
+        /// CR 603.7e: controller for the selected on-exile consequence.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exile_controller: Option<PlayerId>,
+        /// CR 702.88a + CR 716.3d: which rule-based stack-exit exile
+        /// replacement (Rebound or Adventure) was selected for a parked
+        /// delivery; each selected rule owns only its own consequence.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rule_exile_selected: Option<crate::types::ability::RuleStackExitKind>,
     },
 }
 
@@ -25602,12 +25670,12 @@ fn validate_final_part_at_boundary(
         .as_ref()
         .and_then(PendingReplacement::terminal_spell_report)
     {
-        if !matches!(state.resolving_stack_outcome, Some(StackReportDebt::SpellDelivery { outcome: owed, .. }) if owed == outcome)
+        if !matches!(state.resolving_stack_outcome.as_ref(), Some(StackReportDebt::SpellDelivery { outcome: owed, .. }) if *owed == outcome)
         {
             return Err("final spell move has no matching report obligation".into());
         }
     }
-    if let Some(debt) = state.resolving_stack_outcome {
+    if let Some(debt) = state.resolving_stack_outcome.clone() {
         use crate::types::events::StackResolutionOutcome;
         let entry = state
             .resolving_stack_entry
@@ -25626,6 +25694,7 @@ fn validate_final_part_at_boundary(
                 spell,
                 destination,
                 outcome,
+                ..
             } if entry.id == spell.object_id
                 && state.resolving_stack_object == Some(spell)
                 && state.objects.get(&spell.object_id).is_some_and(|obj| {
@@ -43959,6 +44028,9 @@ const LEGACY_SPELLS_CAST_LAST_TURN_ERROR: &str =
 const LEGACY_DEFERRED_SPELL_DELIVERY_ERROR: &str =
     "RESTORE_INCOMPATIBLE_DEFERRED_SPELL_DELIVERY: legacy deferred_spell_delivery snapshot cannot prove which on-resolution hooks already ran; restore a save taken after the spell's free-cast window closed";
 
+pub const LEGACY_STACK_EXIT_EXILE_ERROR: &str =
+    "RESTORE_INCOMPATIBLE_STACK_EXIT_EXILE: legacy single-slot exile_from_stack_linked_source/exile_from_stack_rider snapshot without exile_from_stack_effects cannot prove which linked stack-exit replacements (Rod of Absorption, Feather, Lilah) apply or preserve their separate consequences (CR 616.1e); restore a save taken before those cast triggers resolved or after the spell left the stack";
+
 pub(crate) const LEGACY_OPEN_VOTE_ERROR: &str =
     "RESTORE_INCOMPATIBLE_OPEN_VOTE: legacy open vote snapshot does not record who votes, what may be voted for, or whose ballot is being carried out; restore a save taken before the vote began or after it finished";
 
@@ -44228,6 +44300,45 @@ fn reject_legacy_deferred_spell_delivery(value: &serde_json::Value) -> Result<()
         None | Some(serde_json::Value::Null) => Ok(()),
         Some(_) => Err(LEGACY_DEFERRED_SPELL_DELIVERY_ERROR.to_string()),
     }
+}
+
+/// CR 616.1e + CR 607.2b + CR 603.7a: builds before `exile_from_stack_effects`
+/// recorded only a single `exile_from_stack_linked_source` and a single
+/// `exile_from_stack_rider` on a resolving spell. When two linked-exile cast
+/// triggers resolved on the same spell (for example Feather, the Redeemed and
+/// Rod of Absorption on Ephemerate), the second trigger either overwrote the
+/// first source while keeping the first rider (a collapsed hybrid) or erased
+/// the first source completely. Because the legacy single-slot fields cannot
+/// identify the independent replacements or prove an earlier trigger was not
+/// overwritten, any snapshot carrying them without `exile_from_stack_effects`
+/// is refused explicitly at every decode boundary.
+fn reject_legacy_stack_exit_exile(value: &serde_json::Value) -> Result<(), String> {
+    let state = value.get("state").unwrap_or(value);
+    let Some(objects) = state.get("objects").and_then(serde_json::Value::as_object) else {
+        return Ok(());
+    };
+    for object in objects.values() {
+        let Some(fields) = object.as_object() else {
+            continue;
+        };
+        let has_legacy_source = fields
+            .get("exile_from_stack_linked_source")
+            .is_some_and(|field| !field.is_null());
+        let has_legacy_rider = fields
+            .get("exile_from_stack_rider")
+            .is_some_and(|field| !field.is_null());
+        if !has_legacy_source && !has_legacy_rider {
+            continue;
+        }
+        let has_list = fields
+            .get("exile_from_stack_effects")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|effects| !effects.is_empty());
+        if !has_list {
+            return Err(LEGACY_STACK_EXIT_EXILE_ERROR.to_string());
+        }
+    }
+    Ok(())
 }
 
 /// Rejects a snapshot that carries a nonzero table-wide `spells_cast_last_turn`.
@@ -46946,6 +47057,7 @@ impl GameStateDecode {
         reject_legacy_exploit_event_evidence(&value)?;
         reject_legacy_raw_prompt_authority(&value)?;
         reject_legacy_deferred_spell_delivery(&value)?;
+        reject_legacy_stack_exit_exile(&value)?;
         reject_legacy_spells_cast_last_turn(&value)?;
         reject_legacy_deferred_random_discard_cost(&value)?;
         if !matches!(mode, GameStateDecodeMode::DirectCurrentRaw) {
@@ -47022,6 +47134,7 @@ impl GameStateDecode {
         reject_legacy_exploit_event_evidence(value)?;
         reject_legacy_raw_prompt_authority(value)?;
         reject_legacy_deferred_spell_delivery(value)?;
+        reject_legacy_stack_exit_exile(value)?;
         reject_legacy_spells_cast_last_turn(value)?;
         reject_legacy_deferred_random_discard_cost(value)?;
         if matches!(

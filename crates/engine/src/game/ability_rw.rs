@@ -6837,6 +6837,10 @@ fn rw_effect(
             mana_spend_permission: _,
             additional_cost: _,
             cast_cost_modifier: _,
+            // CR 109.5: The caster selector is an ability-local player reference
+            // resolved by cast_from_zone::resolve; it is not a read/write state
+            // axis, and the profile stays conservative.
+            caster: _,
         } => {
             let mut p = ext_write(StateKind::HandLibrary);
             p.writes_external.set(StateKind::StackShape);

@@ -268,6 +268,7 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         copied_solve_condition,
         cast_spell_keywords,
         exile_from_stack_rider,
+        exile_from_stack_effects,
         mana_spent_source_snapshots,
         protection_start_snapshots,
         legacy_protection_start_exempt_attachments,
@@ -399,6 +400,14 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         if exiled_spell_rider_history(rider).reads_last_turn_damage_history() {
             return true;
         }
+    }
+    if exile_from_stack_effects.iter().any(|effect| {
+        effect
+            .rider
+            .as_ref()
+            .is_some_and(|rider| exiled_spell_rider_history(rider).reads_last_turn_damage_history())
+    }) {
+        return true;
     }
     if chosen_attributes
         .iter()
@@ -1164,6 +1173,20 @@ mod tests {
                     lifetime: DelayedTriggerLifetime::Persistent,
                 },
             });
+        });
+        assert_object_field("exile_from_stack_effects", |object, window| {
+            object.exile_from_stack_effects = vec![crate::types::ability::StackExitExileEffect {
+                source: crate::types::identifiers::ObjectIncarnationRef::of(ObjectId(99), 1),
+                controller: PlayerId(0),
+                rider: Some(ExiledSpellRider::ReturnTo {
+                    destination: Zone::Hand,
+                    timing: DelayedTriggerCondition::WhenNextEvent {
+                        trigger: Box::new(trigger_with(window)),
+                        or_trigger: None,
+                        lifetime: DelayedTriggerLifetime::Persistent,
+                    },
+                }),
+            }];
         });
         assert_object_field("chosen_attributes.Keyword", |object, window| {
             object.chosen_attributes = vec![ChosenAttribute::Keyword(Keyword::Mobilize(

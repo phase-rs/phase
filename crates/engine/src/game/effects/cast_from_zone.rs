@@ -1,14 +1,15 @@
 use crate::game::zone_pipeline::{self, BatchMoveResult, ZoneMoveRequest};
 use crate::types::ability::{
     graveyard_destination_rider, is_graveyard_exile_rider_subability, AbilityCondition,
-    AbilityCost, CastPermissionConstraint, CastingPermission, Duration, Effect, EffectError,
-    EffectKind, LingeringCastBudget, QuantityExpr, ResolutionCastWindow, ResolvedAbility,
-    SpellStackToGraveyardReplacement, TargetFilter, TargetRef, ThisWayCause,
+    AbilityCost, CardPlayMode, CastPermissionConstraint, CastingPermission, Duration, Effect,
+    EffectError, EffectKind, LingeringCastBudget, QuantityExpr, ResolutionCastWindow,
+    ResolvedAbility, SpellStackToGraveyardReplacement, TargetFilter, TargetRef, ThisWayCause,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{BatchCompletion, GameState, WaitingFor};
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::ManaCost;
+use crate::types::player::PlayerId;
 use crate::types::statics::CastFrequency;
 use crate::types::zones::{EtbTapState, Zone};
 use std::collections::HashSet;
@@ -468,30 +469,34 @@ pub(crate) fn hand_pick_eligible_is_empty(
     Some(compute_hand_pick_eligible(state, ability, target, source_zone).is_empty())
 }
 
-/// CR 608.2c: An empty selection at a hand-pick `CastFromZone`'s
-/// `EffectZoneChoice` means the player did not cast ("If you don't, …"). Re-stash
-/// the granting ability's decline-branch `sub_ability` as the pending
-/// continuation so the resume tail's `set_priority` +
-/// `resume_with_error_propagation` drains it, and reset `optional_effect_performed`
-/// to false so its `Not(OptionalEffectPerformed)` gate evaluates against *this*
-/// (declined) decision — the outer `Accept` had latched the flag true via
-/// `set_optional_effect_performed_recursive(true)`. Returns true when a fallback
-/// was stashed. Riders (graveyard-redirect / enters-with-counter — `condition:
-/// None`) are excluded by the shared decline-branch authority
-/// (`should_resolve_subability_on_optional_decline`), so a subless or
-/// rider-only hand cast falls through to the caller's consume-and-no-op path.
-/// (issue #5945)
+/// CR 608.2c + CR 608.2d + CR 614.1a: An empty selection at a hand-pick
+/// `CastFromZone`'s `EffectZoneChoice` means the player did not cast ("If you
+/// don't, …"). Re-stash the granting ability's decline-branch continuation —
+/// skipping consumed cast metadata (enters-with-counter, enters-modifications,
+/// and the "if a spell cast this way would be put into a graveyard, exile it
+/// instead" rider) — as the pending continuation so the resume tail's
+/// `set_priority` + `resume_with_error_propagation` drains it, and reset
+/// `optional_effect_performed` to false so its `Not(OptionalEffectPerformed)`
+/// gate evaluates against *this* (declined) decision — the outer `Accept` had
+/// latched the flag true via `set_optional_effect_performed_recursive(true)`.
+/// Returns true when a fallback was stashed. A chain with only consumed cast
+/// metadata (or a head that is not a decline branch) returns false, so a
+/// subless or rider-only hand cast falls through to the caller's
+/// consume-and-no-op path. (issue #5945)
 pub(crate) fn stash_declined_cast_fallback(
     state: &mut GameState,
     ability: &ResolvedAbility,
 ) -> bool {
-    let Some(sub) = ability.sub_ability.as_deref() else {
+    let Some(first) = ability.sub_ability.as_ref() else {
+        return false;
+    };
+    let Some(sub) = cast_continuation_after_metadata(ability, first) else {
         return false;
     };
     if !super::should_resolve_subability_on_optional_decline(sub) {
         return false;
     }
-    let mut fallback = sub.clone();
+    let mut fallback = sub.as_ref().clone();
     if fallback.targets.is_empty() && !ability.targets.is_empty() {
         fallback.mirror_targets_from(ability);
     }
@@ -534,15 +539,9 @@ pub(crate) fn stash_accepted_cast_if_you_do(
     let Some(first) = ability.sub_ability.as_ref() else {
         return false;
     };
-    let Some(mut next) = cast_metadata_continuation(ability, first) else {
+    let Some(next) = cast_continuation_after_metadata(ability, first) else {
         return false;
     };
-    while graveyard_destination_rider(&next.effect, next.condition.as_ref()).is_some() {
-        let Some(after) = next.sub_ability.as_ref() else {
-            return false;
-        };
-        next = after;
-    }
     if next.condition != Some(AbilityCondition::effect_performed()) {
         return false;
     }
@@ -550,6 +549,107 @@ pub(crate) fn stash_accepted_cast_if_you_do(
     super::apply_parent_chain_context(&mut tail, ability, None, state);
     tail.set_optional_effect_performed_recursive(false);
     crate::game::effects::append_to_pending_continuation(state, Some(Box::new(tail)));
+    true
+}
+
+/// CR 608.2c + CR 608.2d + CR 608.2g + CR 118.12: an accepted
+/// `during-resolution` cast from a `player_scope` seat leg (`CastFromZone` with
+/// `scoped_player`) has already consumed its cast metadata (the graveyard
+/// destination rider), so the next generated seat leg (or the unscoped
+/// after-scope tail) must remain the pending continuation. Returns false when
+/// the first post-metadata node is a printed "If you do" gate (owned by
+/// `stash_accepted_cast_if_you_do`, called first), when the gate is not a
+/// scoped during-resolution cast, or when no continuation survives. A
+/// decline-only `Not(OptionalEffectPerformed)` gate is skipped so acceptance
+/// continues past its negative branch. The clone is kept intact (no
+/// `apply_parent_chain_context`) so the next seat keeps its own
+/// `controller`/`original_controller`/`scoped_player` binding.
+pub(crate) fn stash_accepted_player_scope_cast_remainder(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+) -> bool {
+    if !matches!(
+        &ability.effect,
+        Effect::CastFromZone { driver, .. } if driver.is_during_resolution()
+    ) || ability.scoped_player.is_none()
+    {
+        return false;
+    }
+    let Some(first) = ability.sub_ability.as_ref() else {
+        return false;
+    };
+    let Some(mut next) = cast_continuation_after_metadata(ability, first) else {
+        return false;
+    };
+    // CR 608.2c + CR 118.12: the exact positive "If you do" gate is owned by
+    // `stash_accepted_cast_if_you_do` (called first); never double-park it.
+    if next.condition == Some(AbilityCondition::effect_performed()) {
+        return false;
+    }
+    while matches!(
+        next.condition.as_ref(),
+        Some(AbilityCondition::Not { condition }) if condition.is_optional_effect_performed()
+    ) {
+        let Some(after) = next.sub_ability.as_ref() else {
+            return false;
+        };
+        let Some(descended) = cast_continuation_after_metadata(ability, after) else {
+            return false;
+        };
+        next = descended;
+    }
+    crate::game::effects::append_to_pending_continuation(state, Some(next.clone()));
+    true
+}
+
+/// CR 608.2c + CR 608.2d + CR 608.2g + CR 118.12: a declined or empty-selection
+/// `during-resolution` cast from a `player_scope` seat leg (`CastFromZone` with
+/// `scoped_player`) re-parks the next generated seat leg (or unscoped
+/// after-scope tail) after skipping consumed cast metadata. Returns false when
+/// the first post-metadata node is a printed decline branch (owned by
+/// `stash_declined_cast_fallback`, called first), when the gate is not a
+/// scoped during-resolution cast, or when no continuation survives. A
+/// positive-only `IfYouDo` gate is skipped without running it, so the declined
+/// seat still offers the next opponent instead of ending the fan-out. The
+/// clone is kept intact (no `apply_parent_chain_context`) so the next seat
+/// keeps its own `controller`/`original_controller`/`scoped_player` binding.
+pub(crate) fn stash_declined_player_scope_cast_remainder(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+) -> bool {
+    if !matches!(
+        &ability.effect,
+        Effect::CastFromZone { driver, .. } if driver.is_during_resolution()
+    ) || ability.scoped_player.is_none()
+    {
+        return false;
+    }
+    let Some(first) = ability.sub_ability.as_ref() else {
+        return false;
+    };
+    let Some(mut next) = cast_continuation_after_metadata(ability, first) else {
+        return false;
+    };
+    // CR 608.2c: the printed decline branch is owned by
+    // `stash_declined_cast_fallback` (called first); never double-park it.
+    if super::should_resolve_subability_on_optional_decline(next) {
+        return false;
+    }
+    while next
+        .condition
+        .as_ref()
+        .is_some_and(|condition| condition.is_optional_effect_performed())
+        && !super::should_resolve_subability_on_optional_decline(next)
+    {
+        let Some(after) = next.sub_ability.as_ref() else {
+            return false;
+        };
+        let Some(descended) = cast_continuation_after_metadata(ability, after) else {
+            return false;
+        };
+        next = descended;
+    }
+    crate::game::effects::append_to_pending_continuation(state, Some(next.clone()));
     true
 }
 
@@ -972,7 +1072,51 @@ fn open_linked_exile_cast_selection(
 /// priority. They can then cast the card via the normal `GameAction::CastSpell`
 /// flow, which handles target selection (CR 601.2c), modal choices, X costs,
 /// additional costs, and all other casting steps.
+///
+/// CR 109.5 + CR 608.2f + CR 608.2g: `caster` selects the player who performs
+/// the cast. It is resolved once here, before any target/candidate routing; an
+/// unresolvable or dead caster emits `EffectResolved` and returns `Ok(())`
+/// without casting or prompting. A `player_scope` seat leg keeps only its
+/// pool-owner binding (`scoped_player`) while the printed controller acts
+/// (`OriginalController`).
 pub fn resolve(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    // CR 109.5 + CR 608.2f + CR 608.2g: resolve the printed cast actor once,
+    // before any target/candidate routing.
+    let caster_filter = match &ability.effect {
+        Effect::CastFromZone { caster, .. } => caster.clone(),
+        _ => return Err(EffectError::MissingParam("CastFromZone".to_string())),
+    };
+    let actor = crate::game::targeting::resolve_effect_player_ref(state, ability, &caster_filter)
+        .filter(|&player| crate::game::players::is_alive(state, player));
+    let Some(actor) = actor else {
+        // CR 109.5 + CR 608.2f + CR 608.2g: fail closed — never cast as the
+        // wrong player. Mirrors the no-target no-op event shape below.
+        events.push(GameEvent::EffectResolved {
+            kind: EffectKind::CastFromZone,
+            source_id: ability.source_id,
+            subject: None,
+        });
+        return Ok(());
+    };
+    let bound = (actor != ability.controller).then(|| {
+        // CR 109.5 + CR 608.2f + CR 608.2g: bind the cast actor on a working
+        // copy; `scoped_player` is deliberately preserved because it binds the
+        // iterated pool owner (`Owned { ScopedPlayer }`), not the cast actor.
+        let mut working = ability.clone();
+        working.controller = actor;
+        if working.original_controller.is_some() && working.original_controller != Some(actor) {
+            working.original_controller = Some(actor);
+        }
+        working
+    });
+    resolve_with_bound_actor(state, bound.as_ref().unwrap_or(ability), events)
+}
+
+fn resolve_with_bound_actor(
     state: &mut GameState,
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
@@ -2214,17 +2358,57 @@ const RESOLUTION_WINDOW_ORIGIN_ZONES: [Zone; 4] =
 /// gains-modifications) keeps a Cast policy: a land play re-offers the window
 /// through a parked `CastFromZone` (`resume_free_cast_window_after_land_play`)
 /// that cannot carry those riders, and no printed Play window has one.
-#[allow(clippy::too_many_arguments)]
-fn open_resolution_cast_window(
-    state: &mut GameState,
+struct PreparedResolutionCastWindow {
+    count: Option<u8>,
+    max_total_mv: Option<u32>,
+    face_policy: crate::types::ability::ResolutionCastFacePolicy,
+    zones: Vec<Zone>,
+    graveyard_replacement: Option<SpellStackToGraveyardReplacement>,
+    enters_with_modifications: crate::types::ability::PendingEntersModifications,
+    pool: Vec<ObjectId>,
+}
+
+impl PreparedResolutionCastWindow {
+    fn request(&self, controller: PlayerId) -> crate::game::casting::ResolutionCastRequest {
+        super::free_cast_from_zones::free_cast_window_resolution_request(
+            controller,
+            self.count,
+            self.max_total_mv,
+            self.face_policy.clone(),
+            self.zones.clone(),
+            self.graveyard_replacement.clone(),
+            self.enters_with_modifications.clone(),
+            self.pool.clone(),
+        )
+    }
+
+    fn eligible_candidates(&self, state: &GameState, controller: PlayerId) -> Vec<ObjectId> {
+        let request = self.request(controller);
+        super::free_cast_from_zones::eligible_candidates(state, &self.zones, &self.pool, &request)
+    }
+
+    /// CR 608.2g + CR 614.1a: one selected cast from this prepared window. The
+    /// pool coordinator immediately recomputes the remaining offers, so this
+    /// request uses the non-reoffering cleanup and carries the window's
+    /// graveyard rider directly on the permission.
+    fn cast_request(&self, controller: PlayerId) -> crate::game::casting::ResolutionCastRequest {
+        let mut request = self.request(controller);
+        request.graveyard_replacement = self.graveyard_replacement.clone();
+        request.cleanup.success_action =
+            crate::types::ability::ResolutionCastSuccessAction::BottomMisses;
+        request
+    }
+}
+
+fn prepare_resolution_cast_window(
+    state: &GameState,
     ability: &ResolvedAbility,
     target_filter: &TargetFilter,
     constraint: Option<&CastPermissionConstraint>,
     bounds: crate::types::ability::ResolutionCastWindow,
-    mode: crate::types::ability::CardPlayMode,
+    mode: CardPlayMode,
     pool: Vec<ObjectId>,
-    events: &mut Vec<GameEvent>,
-) -> Result<(), EffectError> {
+) -> Result<PreparedResolutionCastWindow, EffectError> {
     // CR 608.2h: freeze the dynamic per-spell ceiling now, then apply it.
     let frozen = freeze_cast_permission_constraint(state, ability, constraint.cloned());
     // The anaphor leg is discharged before the public window is persisted: the
@@ -2259,7 +2443,7 @@ fn open_resolution_cast_window(
         crate::types::ability::CardPlayMode::Cast
     };
     let face_policy = crate::types::ability::ResolutionCastFacePolicy::new(
-        window_filter.clone(),
+        window_filter,
         ability.source_id,
         ability.controller,
         frozen,
@@ -2315,17 +2499,50 @@ fn open_resolution_cast_window(
     // exhaustion, which `eligible_candidates` enforces on every re-offer.
     let count = bounds.max_casts;
 
-    let graveyard_replacement = cast_from_zone_graveyard_destination(ability);
-    // CR 608.2c + CR 611.2a: snapshot the gains-modifications rider from the
-    // ability before the clone's effect is replaced; every cast of the batch
-    // window receives it through the per-cast request and the re-offer
-    // carrier.
-    let enters_with_modifications = cast_from_zone_enters_with_modifications(ability);
+    Ok(PreparedResolutionCastWindow {
+        count,
+        max_total_mv: bounds.max_total_mv,
+        face_policy,
+        zones,
+        graveyard_replacement,
+        enters_with_modifications,
+        pool,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_resolution_cast_window(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    target_filter: &TargetFilter,
+    constraint: Option<&CastPermissionConstraint>,
+    bounds: crate::types::ability::ResolutionCastWindow,
+    mode: CardPlayMode,
+    pool: Vec<ObjectId>,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    let PreparedResolutionCastWindow {
+        count,
+        max_total_mv,
+        face_policy,
+        zones,
+        graveyard_replacement,
+        enters_with_modifications,
+        pool,
+    } = prepare_resolution_cast_window(
+        state,
+        ability,
+        target_filter,
+        constraint,
+        bounds,
+        mode,
+        pool,
+    )?;
     let mut window = ability.clone();
     window.effect = Effect::FreeCastFromZones {
         count,
-        max_total_mv: bounds.max_total_mv,
-        filter: window_filter,
+        max_total_mv,
+        filter: face_policy.filter.clone(),
         zones: zones.clone(),
         graveyard_replacement: graveyard_replacement.clone(),
     };
@@ -2345,7 +2562,7 @@ fn open_resolution_cast_window(
         &window,
         super::free_cast_from_zones::FreeCastWindowRequest {
             count,
-            max_total_mv: bounds.max_total_mv,
+            max_total_mv,
             zones,
             graveyard_replacement,
             enters_with_modifications,
@@ -2353,6 +2570,200 @@ fn open_resolution_cast_window(
         },
         events,
     )
+}
+
+/// CR 608.2c + CR 608.2g + CR 109.5: the exact scoped-pool cast shape.
+/// `player_scope` drives one pool per matching owner (The Ur-Sphinx's milled
+/// track set, Jetsam's opponent graveyards), the target filter binds ownership
+/// to `ScopedPlayer`, and the cast is free and immediate. Other scoped casts
+/// (for example Spell Queller's `Owned { You }` linked-exile pool) keep their
+/// existing driver.
+pub(crate) fn is_scoped_player_pool_cast(ability: &ResolvedAbility) -> bool {
+    fn filter_has_scoped_player_owner(filter: &TargetFilter) -> bool {
+        match filter {
+            TargetFilter::Typed(typed) => {
+                typed.controller == Some(crate::types::ability::ControllerRef::ScopedPlayer)
+                    || typed.properties.iter().any(|prop| match prop {
+                        crate::types::ability::FilterProp::Owned { controller } => {
+                            *controller == crate::types::ability::ControllerRef::ScopedPlayer
+                        }
+                        crate::types::ability::FilterProp::AnyOf { props } => {
+                            props.iter().any(|prop| {
+                                matches!(
+                                    prop,
+                                    crate::types::ability::FilterProp::Owned { controller }
+                                        if *controller == crate::types::ability::ControllerRef::ScopedPlayer
+                                )
+                            })
+                        }
+                        _ => false,
+                    })
+            }
+            TargetFilter::TrackedSetFiltered { filter, .. }
+            | TargetFilter::Not { filter } => filter_has_scoped_player_owner(filter),
+            TargetFilter::And { filters } | TargetFilter::Or { filters } => {
+                filters.iter().any(filter_has_scoped_player_owner)
+            }
+            _ => false,
+        }
+    }
+
+    let Effect::CastFromZone {
+        target,
+        without_paying_mana_cost: true,
+        alt_ability_cost: None,
+        duration: None,
+        mode: CardPlayMode::Cast,
+        driver,
+        ..
+    } = &ability.effect
+    else {
+        return false;
+    };
+    if !filter_has_scoped_player_owner(target) {
+        return false;
+    }
+    match driver {
+        crate::types::ability::CastFromZoneDriver::DuringResolution => {
+            is_free_immediate_graveyard_pick(ability)
+        }
+        crate::types::ability::CastFromZoneDriver::ResolutionWindow { bounds } => {
+            bounds.max_casts == Some(1)
+                && matches!(
+                    target,
+                    TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. }
+                )
+        }
+        crate::types::ability::CastFromZoneDriver::LingeringPermission { .. } => false,
+    }
+}
+
+/// CR 109.5 + CR 608.2c: bind one owner pool to the printed caster. Mirrors
+/// `CastFromZone::resolve`'s actor rebinding while retaining `scoped_player` as
+/// the pool-owner anchor the target filter reads.
+fn bind_scoped_pool_actor(
+    template: &ResolvedAbility,
+    controller: PlayerId,
+    owner: PlayerId,
+) -> ResolvedAbility {
+    let mut working = crate::game::effects::bind_scoped_seat(template, controller, owner);
+    working.controller = controller;
+    working
+}
+
+/// CR 608.2d + 608.2g: live eligible cards in one owner's pool, using the same
+/// frozen cast policy and legality probe the immediate cast will use.
+pub(crate) fn scoped_pool_candidates(
+    state: &GameState,
+    template: &ResolvedAbility,
+    controller: PlayerId,
+    owner: PlayerId,
+) -> Vec<ObjectId> {
+    let working = bind_scoped_pool_actor(template, controller, owner);
+    let Effect::CastFromZone {
+        target,
+        constraint,
+        driver,
+        ..
+    } = &working.effect
+    else {
+        return Vec::new();
+    };
+    match driver {
+        crate::types::ability::CastFromZoneDriver::DuringResolution => {
+            let (stash, stored_filter) =
+                private_zone_pick_stash(state, &working, target, Zone::Graveyard);
+            compute_hand_pick_eligible(state, &stash, &stored_filter, Zone::Graveyard)
+        }
+        crate::types::ability::CastFromZoneDriver::ResolutionWindow { bounds } => {
+            let pool = tracked_set_cast_candidates(state, &working, target, Some(*bounds));
+            if pool.is_empty() {
+                return Vec::new();
+            }
+            let Ok(prepared) = prepare_resolution_cast_window(
+                state,
+                &working,
+                target,
+                constraint.as_ref(),
+                *bounds,
+                CardPlayMode::Cast,
+                pool,
+            ) else {
+                return Vec::new();
+            };
+            prepared.eligible_candidates(state, controller)
+        }
+        crate::types::ability::CastFromZoneDriver::LingeringPermission { .. } => Vec::new(),
+    }
+}
+
+/// CR 601.2 + 608.2d: cast one card chosen from an owner's scoped pool. The
+/// legality probe is repeated against live state before the cast starts.
+pub(crate) fn cast_scoped_pool_candidate(
+    state: &mut GameState,
+    template: &ResolvedAbility,
+    controller: PlayerId,
+    owner: PlayerId,
+    card: ObjectId,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    let working = bind_scoped_pool_actor(template, controller, owner);
+    let Effect::CastFromZone {
+        target,
+        constraint,
+        driver,
+        ..
+    } = &working.effect
+    else {
+        return Err(EffectError::MissingParam("CastFromZone".to_string()));
+    };
+    match driver {
+        crate::types::ability::CastFromZoneDriver::DuringResolution => {
+            let (stash, stored_filter) =
+                private_zone_pick_stash(state, &working, target, Zone::Graveyard);
+            if !compute_hand_pick_eligible(state, &stash, &stored_filter, Zone::Graveyard)
+                .contains(&card)
+            {
+                return Err(EffectError::InvalidParam(
+                    "selected card is not eligible for its owner's graveyard pool".to_string(),
+                ));
+            }
+            if !complete_hand_pick_cast_from_zone(state, &working, card, events)? {
+                return Err(EffectError::InvalidParam(
+                    "selected graveyard cast did not resolve through the immediate cast path"
+                        .to_string(),
+                ));
+            }
+            Ok(())
+        }
+        crate::types::ability::CastFromZoneDriver::ResolutionWindow { bounds } => {
+            let pool = tracked_set_cast_candidates(state, &working, target, Some(*bounds));
+            let prepared = prepare_resolution_cast_window(
+                state,
+                &working,
+                target,
+                constraint.as_ref(),
+                *bounds,
+                CardPlayMode::Cast,
+                pool,
+            )?;
+            if !prepared
+                .eligible_candidates(state, controller)
+                .contains(&card)
+            {
+                return Err(EffectError::InvalidParam(
+                    "selected card is not eligible for its owner's resolution window".to_string(),
+                ));
+            }
+            let request = prepared.cast_request(controller);
+            cast_resolution_request_during_resolution(state, &working, card, request, events)
+        }
+        crate::types::ability::CastFromZoneDriver::LingeringPermission { .. } => {
+            Err(EffectError::InvalidParam(
+                "lingering-permission cast is not a scoped pool cast".to_string(),
+            ))
+        }
+    }
 }
 
 /// CR 608.2g + CR 601.2a: After a resolution-time hand pick for a free
@@ -3332,6 +3743,25 @@ pub(crate) fn cast_metadata_continuation<'a>(
     }
 }
 
+/// CR 608.2c + CR 614.1a + CR 118.12: the first real printed instruction after
+/// a cast parent's consumed metadata — the shared counter/modifications riders
+/// plus the cast-this-way graveyard destination rider. `cast_metadata_continuation`
+/// owns the counter/modifications skip; this authority loops it across every
+/// graveyard-destination rider so a fallback or remaining `player_scope` seat
+/// leg is found past the metadata run instead of parking the rider itself.
+/// `None` when the remaining chain is entirely consumed cast metadata.
+#[allow(clippy::borrowed_box)]
+pub(crate) fn cast_continuation_after_metadata<'a>(
+    parent: &ResolvedAbility,
+    first: &'a Box<ResolvedAbility>,
+) -> Option<&'a Box<ResolvedAbility>> {
+    let mut cursor = cast_metadata_continuation(parent, first)?;
+    while graveyard_destination_rider(&cursor.effect, cursor.condition.as_ref()).is_some() {
+        cursor = cast_metadata_continuation(parent, cursor.sub_ability.as_ref()?)?;
+    }
+    Some(cursor)
+}
+
 /// Extract the counter the cast-this-way creature enters with, if the
 /// `CastFromZone` carries an enters-with-counter rider sub-ability. Returns the
 /// rider's counter type; the count is fixed at one per CR 122.1 (the printed
@@ -3818,8 +4248,8 @@ mod tests {
     use crate::types::ability::{
         CardPlayMode, CastFromZoneDriver, CastPermissionConstraint, Comparator, ControllerRef,
         Effect, EffectOutcomeSignal, FilterProp, LibraryPosition, ObjectScope, PtStat, PtValue,
-        PtValueScope, QuantityExpr, QuantityRef, ResolutionCastWindow, TargetChoiceTiming,
-        TargetFilter, ThisWayCause, TypeFilter, TypedFilter,
+        PtValueScope, QuantityExpr, QuantityRef, ResolutionCastWindow, SubAbilityLink,
+        TargetChoiceTiming, TargetFilter, ThisWayCause, TypeFilter, TypedFilter,
     };
     use crate::types::actions::GameAction;
     use crate::types::card::{CardFace, LayoutKind};
@@ -4019,6 +4449,7 @@ mod tests {
                     mana_spend_permission: None,
                     additional_cost: None,
                     cast_cost_modifier: None,
+                    caster: TargetFilter::Controller,
                 },
                 vec![],
                 source,
@@ -4239,6 +4670,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![],
             source,
@@ -4281,6 +4713,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![],
             source,
@@ -4530,6 +4963,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![],
             source,
@@ -4638,6 +5072,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![TargetRef::Object(obj_id)],
             ObjectId(999),
@@ -4702,6 +5137,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![TargetRef::Object(obj_id)],
             ObjectId(999),
@@ -4751,6 +5187,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![],
             ObjectId(999),
@@ -4858,6 +5295,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![TargetRef::Object(obj_id)],
             ObjectId(999),
@@ -4912,6 +5350,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![TargetRef::Object(obj_id)],
             ObjectId(999),
@@ -4995,6 +5434,7 @@ mod tests {
                     mana_spend_permission: None,
                     additional_cost: None,
                     cast_cost_modifier: None,
+                    caster: TargetFilter::Controller,
                 },
                 vec![],
                 ObjectId(999),
@@ -5042,6 +5482,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![TargetRef::Object(obj_id)],
             ObjectId(999),
@@ -5120,6 +5561,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![TargetRef::Object(suspended)],
             suspended,
@@ -5217,6 +5659,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![TargetRef::Object(copy_id)],
             scepter_id,
@@ -5444,6 +5887,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![TargetRef::Object(copy_id)],
             ObjectId(68_656),
@@ -5531,6 +5975,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![], // empty — the bug: source is the card to cast, not a named target
             siege_id,
@@ -5604,6 +6049,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![TargetRef::Object(obj_id)],
             ObjectId(999),
@@ -5648,6 +6094,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![TargetRef::Object(obj_id)],
             ObjectId(999),
@@ -5684,6 +6131,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![TargetRef::Object(obj_id)],
             ObjectId(999),
@@ -5758,6 +6206,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![],
             source,
@@ -5824,6 +6273,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![TargetRef::Object(stale), TargetRef::Object(current)],
             source,
@@ -5899,6 +6349,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![],
             source,
@@ -6115,6 +6566,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![],
             ObjectId(999),
@@ -6201,6 +6653,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![],
             ObjectId(999),
@@ -6436,6 +6889,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![],
             ObjectId(999),
@@ -6499,6 +6953,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![],
             ObjectId(999),
@@ -6541,6 +6996,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![TargetRef::Object(instant)],
             ObjectId(999),
@@ -6723,6 +7179,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![TargetRef::Object(instant)],
             ObjectId(999),
@@ -6792,6 +7249,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![TargetRef::Object(obj_id)],
             ObjectId(999),
@@ -6887,6 +7345,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![TargetRef::Object(target)],
             source,
@@ -7600,6 +8059,7 @@ mod tests {
                     mana_spend_permission: None,
                     additional_cost: None,
                     cast_cost_modifier: None,
+                    caster: TargetFilter::Controller,
                 },
                 targets.into_iter().map(TargetRef::Object).collect(),
                 source,
@@ -7741,6 +8201,7 @@ mod tests {
                     mana_spend_permission: None,
                     additional_cost: None,
                     cast_cost_modifier: None,
+                    caster: TargetFilter::Controller,
                 },
                 targets.into_iter().map(TargetRef::Object).collect(),
                 source,
@@ -7856,6 +8317,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![TargetRef::Object(card)],
             ObjectId(999),
@@ -8015,6 +8477,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![TargetRef::Object(obj_id)],
             ObjectId(999),
@@ -8071,6 +8534,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![],
             source,
@@ -8120,6 +8584,7 @@ mod tests {
                     mana_spend_permission: None,
                     additional_cost: None,
                     cast_cost_modifier: None,
+                    caster: TargetFilter::Controller,
                 },
                 targets,
                 source,
@@ -8332,5 +8797,806 @@ mod tests {
             LayoutKind::Transform,
         );
         assert_eq!(route(&state, transform_land), ResolutionPlayRoute::PlayLand);
+    }
+
+    fn graveyard_cast_target_filter() -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::card().properties(vec![
+            FilterProp::InZone {
+                zone: Zone::Graveyard,
+            },
+            FilterProp::Owned {
+                controller: ControllerRef::ScopedPlayer,
+            },
+        ]))
+    }
+
+    fn add_graveyard_instant(state: &mut GameState, owner: PlayerId, card_id: CardId) -> ObjectId {
+        let id = add_card_to_graveyard(state, owner, card_id);
+        state
+            .objects
+            .get_mut(&id)
+            .expect("graveyard card exists")
+            .card_types
+            .core_types
+            .push(CoreType::Instant);
+        id
+    }
+
+    fn free_graveyard_cast_ability(
+        source: ObjectId,
+        controller: PlayerId,
+        caster: TargetFilter,
+    ) -> ResolvedAbility {
+        let mut ability = ResolvedAbility::new(
+            Effect::CastFromZone {
+                target: graveyard_cast_target_filter(),
+                without_paying_mana_cost: true,
+                mode: CardPlayMode::Cast,
+                cast_transformed: false,
+                alt_ability_cost: None,
+                constraint: None,
+                duration: None,
+                driver: CastFromZoneDriver::DuringResolution,
+                mana_spend_permission: None,
+                additional_cost: None,
+                cast_cost_modifier: None,
+                caster,
+            },
+            vec![],
+            source,
+            controller,
+        );
+        ability.target_choice_timing = TargetChoiceTiming::Resolution;
+        ability
+    }
+
+    #[test]
+    fn cast_from_zone_default_controller_casts_as_ability_controller() {
+        let mut state = GameState::new(crate::types::format::FormatConfig::standard(), 3, 42);
+        let source = create_object(
+            &mut state,
+            CardId(9_201),
+            PlayerId(0),
+            "Cast Actor Source".to_string(),
+            Zone::Battlefield,
+        );
+        let p0_spell = add_graveyard_instant(&mut state, PlayerId(0), CardId(9_202));
+        let p1_spell = add_graveyard_instant(&mut state, PlayerId(1), CardId(9_203));
+        let mut ability =
+            free_graveyard_cast_ability(source, PlayerId(0), TargetFilter::Controller);
+
+        // Legacy payload tie-in: the default caster is omitted and decodes to
+        // Controller, and that decoded effect drives the same cast below.
+        let encoded = serde_json::to_value(&ability.effect).unwrap();
+        assert!(encoded.get("caster").is_none());
+        let legacy_effect: Effect = serde_json::from_value(encoded).unwrap();
+        match &legacy_effect {
+            Effect::CastFromZone { caster, .. } => {
+                assert_eq!(*caster, TargetFilter::Controller);
+            }
+            other => panic!("expected CastFromZone, got {other:?}"),
+        }
+        ability.effect = legacy_effect;
+
+        let mut events = Vec::new();
+        resolve(&mut state, &ability, &mut events).unwrap();
+        match &state.waiting_for {
+            WaitingFor::EffectZoneChoice {
+                player,
+                cards,
+                zone,
+                effect_kind,
+                ..
+            } => {
+                assert_eq!(*player, PlayerId(0));
+                assert_eq!(cards, &vec![p0_spell]);
+                assert_eq!(*zone, Zone::Graveyard);
+                assert_eq!(*effect_kind, EffectKind::CastFromZone);
+            }
+            other => panic!("expected graveyard EffectZoneChoice, got {other:?}"),
+        }
+
+        apply_as_current(
+            &mut state,
+            GameAction::SelectCards {
+                cards: vec![p0_spell],
+            },
+        )
+        .unwrap();
+        assert_eq!(state.objects[&p0_spell].zone, Zone::Stack);
+        let entry = state.stack.back().expect("cast spell on stack");
+        assert_eq!(entry.id, p0_spell);
+        assert_eq!(entry.controller, PlayerId(0));
+        assert_eq!(state.objects[&p0_spell].owner, PlayerId(0));
+        assert_eq!(state.objects[&p1_spell].zone, Zone::Graveyard);
+    }
+
+    #[test]
+    fn cast_from_zone_original_controller_rebinds_actor_and_keeps_scoped_seat_pool() {
+        let mut state = GameState::new(crate::types::format::FormatConfig::standard(), 3, 42);
+        let source = create_object(
+            &mut state,
+            CardId(9_210),
+            PlayerId(0),
+            "Seat Leg Source".to_string(),
+            Zone::Battlefield,
+        );
+        let p0_spell = add_graveyard_instant(&mut state, PlayerId(0), CardId(9_211));
+        let p1_spell = add_graveyard_instant(&mut state, PlayerId(1), CardId(9_212));
+        let p2_spell = add_graveyard_instant(&mut state, PlayerId(2), CardId(9_213));
+        let mut ability =
+            free_graveyard_cast_ability(source, PlayerId(1), TargetFilter::OriginalController);
+        ability.original_controller = Some(PlayerId(0));
+        ability.scoped_player = Some(PlayerId(1));
+
+        let mut events = Vec::new();
+        resolve(&mut state, &ability, &mut events).unwrap();
+        match &state.waiting_for {
+            WaitingFor::EffectZoneChoice {
+                player,
+                cards,
+                zone,
+                effect_kind,
+                ..
+            } => {
+                assert_eq!(*player, PlayerId(0));
+                assert_eq!(cards, &vec![p1_spell]);
+                assert_eq!(*zone, Zone::Graveyard);
+                assert_eq!(*effect_kind, EffectKind::CastFromZone);
+            }
+            other => panic!("expected graveyard EffectZoneChoice, got {other:?}"),
+        }
+        {
+            let pending = state
+                .active_ability_continuation()
+                .expect("the seat leg must stash its frozen continuation");
+            let chain = &pending.chain;
+            assert_eq!(chain.controller, PlayerId(0));
+            assert_eq!(chain.original_controller, Some(PlayerId(0)));
+            assert_eq!(chain.scoped_player, Some(PlayerId(1)));
+            match &chain.effect {
+                Effect::CastFromZone { caster, .. } => {
+                    assert_eq!(*caster, TargetFilter::OriginalController);
+                }
+                other => panic!("expected CastFromZone, got {other:?}"),
+            }
+        }
+        // The caller's ability is never mutated by the bound working copy.
+        assert_eq!(ability.controller, PlayerId(1));
+        assert_eq!(ability.original_controller, Some(PlayerId(0)));
+        assert_eq!(ability.scoped_player, Some(PlayerId(1)));
+
+        apply_as_current(
+            &mut state,
+            GameAction::SelectCards {
+                cards: vec![p1_spell],
+            },
+        )
+        .unwrap();
+        assert_eq!(state.objects[&p1_spell].zone, Zone::Stack);
+        let entry = state.stack.back().expect("cast spell on stack");
+        assert_eq!(entry.id, p1_spell);
+        assert_eq!(entry.controller, PlayerId(0));
+        assert_eq!(state.objects[&p1_spell].owner, PlayerId(1));
+        assert_eq!(state.objects[&p0_spell].zone, Zone::Graveyard);
+        assert_eq!(state.objects[&p2_spell].zone, Zone::Graveyard);
+
+        // Paired contrast: the same seat fixture with the default Controller
+        // selector prompts the iterated seat (P1) and casts as P1.
+        let mut contrast = GameState::new(crate::types::format::FormatConfig::standard(), 3, 42);
+        let contrast_source = create_object(
+            &mut contrast,
+            CardId(9_210),
+            PlayerId(0),
+            "Seat Leg Source".to_string(),
+            Zone::Battlefield,
+        );
+        let c0_spell = add_graveyard_instant(&mut contrast, PlayerId(0), CardId(9_211));
+        let c1_spell = add_graveyard_instant(&mut contrast, PlayerId(1), CardId(9_212));
+        let c2_spell = add_graveyard_instant(&mut contrast, PlayerId(2), CardId(9_213));
+        let mut seat_ability =
+            free_graveyard_cast_ability(contrast_source, PlayerId(1), TargetFilter::Controller);
+        seat_ability.original_controller = Some(PlayerId(0));
+        seat_ability.scoped_player = Some(PlayerId(1));
+        resolve(&mut contrast, &seat_ability, &mut Vec::new()).unwrap();
+        match &contrast.waiting_for {
+            WaitingFor::EffectZoneChoice { player, cards, .. } => {
+                assert_eq!(*player, PlayerId(1));
+                assert_eq!(cards, &vec![c1_spell]);
+            }
+            other => panic!("expected seat Controller prompt, got {other:?}"),
+        }
+        apply_as_current(
+            &mut contrast,
+            GameAction::SelectCards {
+                cards: vec![c1_spell],
+            },
+        )
+        .unwrap();
+        assert_eq!(contrast.objects[&c1_spell].zone, Zone::Stack);
+        assert_eq!(
+            contrast
+                .stack
+                .back()
+                .expect("contrast spell on stack")
+                .controller,
+            PlayerId(1)
+        );
+        assert_eq!(contrast.objects[&c0_spell].zone, Zone::Graveyard);
+        assert_eq!(contrast.objects[&c2_spell].zone, Zone::Graveyard);
+    }
+
+    #[test]
+    fn cast_from_zone_missing_or_dead_caster_noops_fail_closed() {
+        // (a) The printed controller (P2) is dead: resolve_effect_player_ref
+        // still names P2, and the liveness filter must refuse the cast.
+        let mut state = GameState::new(crate::types::format::FormatConfig::standard(), 3, 42);
+        let source = create_object(
+            &mut state,
+            CardId(9_220),
+            PlayerId(0),
+            "Dead Caster Source".to_string(),
+            Zone::Battlefield,
+        );
+        let p0_spell = add_graveyard_instant(&mut state, PlayerId(0), CardId(9_221));
+        let p1_spell = add_graveyard_instant(&mut state, PlayerId(1), CardId(9_222));
+        state
+            .players
+            .iter_mut()
+            .find(|p| p.id == PlayerId(2))
+            .expect("three-player game has P2")
+            .is_eliminated = true;
+        let mut dead_caster =
+            free_graveyard_cast_ability(source, PlayerId(1), TargetFilter::OriginalController);
+        dead_caster.original_controller = Some(PlayerId(2));
+        dead_caster.scoped_player = Some(PlayerId(1));
+        let mut events = Vec::new();
+        resolve(&mut state, &dead_caster, &mut events).unwrap();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            GameEvent::EffectResolved {
+                kind: EffectKind::CastFromZone,
+                source_id,
+                subject: None,
+            } if *source_id == source
+        )));
+        assert!(!matches!(
+            state.waiting_for,
+            WaitingFor::EffectZoneChoice { .. } | WaitingFor::CastOffer { .. }
+        ));
+        assert!(state.active_ability_continuation().is_none());
+        assert!(state.stack.is_empty());
+        assert_eq!(state.objects[&p0_spell].zone, Zone::Graveyard);
+        assert_eq!(state.objects[&p1_spell].zone, Zone::Graveyard);
+        assert!(state.objects[&p0_spell].casting_permissions.is_empty());
+        assert!(state.objects[&p1_spell].casting_permissions.is_empty());
+
+        // (b) ScopedPlayer with no scoped_player binding resolves to None and
+        // must not fall back to the controller or source owner.
+        let mut missing_state =
+            GameState::new(crate::types::format::FormatConfig::standard(), 3, 42);
+        let missing_source = create_object(
+            &mut missing_state,
+            CardId(9_230),
+            PlayerId(0),
+            "Missing Caster Source".to_string(),
+            Zone::Battlefield,
+        );
+        let m0_spell = add_graveyard_instant(&mut missing_state, PlayerId(0), CardId(9_231));
+        let m1_spell = add_graveyard_instant(&mut missing_state, PlayerId(1), CardId(9_232));
+        let mut missing_caster =
+            free_graveyard_cast_ability(missing_source, PlayerId(1), TargetFilter::ScopedPlayer);
+        missing_caster.original_controller = Some(PlayerId(0));
+        let mut missing_events = Vec::new();
+        resolve(&mut missing_state, &missing_caster, &mut missing_events).unwrap();
+        assert!(missing_events.iter().any(|event| matches!(
+            event,
+            GameEvent::EffectResolved {
+                kind: EffectKind::CastFromZone,
+                source_id,
+                subject: None,
+            } if *source_id == missing_source
+        )));
+        assert!(!matches!(
+            missing_state.waiting_for,
+            WaitingFor::EffectZoneChoice { .. } | WaitingFor::CastOffer { .. }
+        ));
+        assert!(missing_state.active_ability_continuation().is_none());
+        assert!(missing_state.stack.is_empty());
+        assert_eq!(missing_state.objects[&m0_spell].zone, Zone::Graveyard);
+        assert_eq!(missing_state.objects[&m1_spell].zone, Zone::Graveyard);
+        assert!(missing_state.objects[&m0_spell]
+            .casting_permissions
+            .is_empty());
+        assert!(missing_state.objects[&m1_spell]
+            .casting_permissions
+            .is_empty());
+
+        // Positive control: an identical seat leg with a living printed
+        // controller (P0) reaches the resolver and opens the prompt.
+        let mut live_state = GameState::new(crate::types::format::FormatConfig::standard(), 3, 42);
+        let live_source = create_object(
+            &mut live_state,
+            CardId(9_240),
+            PlayerId(0),
+            "Living Caster Source".to_string(),
+            Zone::Battlefield,
+        );
+        let l0_spell = add_graveyard_instant(&mut live_state, PlayerId(0), CardId(9_241));
+        let l1_spell = add_graveyard_instant(&mut live_state, PlayerId(1), CardId(9_242));
+        let mut live_caster =
+            free_graveyard_cast_ability(live_source, PlayerId(1), TargetFilter::OriginalController);
+        live_caster.original_controller = Some(PlayerId(0));
+        live_caster.scoped_player = Some(PlayerId(1));
+        let mut live_events = Vec::new();
+        resolve(&mut live_state, &live_caster, &mut live_events).unwrap();
+        match &live_state.waiting_for {
+            WaitingFor::EffectZoneChoice { player, cards, .. } => {
+                assert_eq!(*player, PlayerId(0));
+                assert_eq!(cards, &vec![l1_spell]);
+            }
+            other => panic!("expected living-caster prompt, got {other:?}"),
+        }
+        assert!(!live_events.iter().any(|event| matches!(
+            event,
+            GameEvent::EffectResolved {
+                kind: EffectKind::CastFromZone,
+                ..
+            }
+        )));
+        assert_eq!(live_state.objects[&l0_spell].zone, Zone::Graveyard);
+        assert_eq!(live_state.objects[&l1_spell].zone, Zone::Graveyard);
+    }
+
+    fn scoped_graveyard_cast(source: ObjectId, seat: PlayerId) -> ResolvedAbility {
+        let mut ability =
+            free_graveyard_cast_ability(source, seat, TargetFilter::OriginalController);
+        ability.original_controller = Some(PlayerId(0));
+        ability.scoped_player = Some(seat);
+        ability
+    }
+
+    fn exile_rider_node(source: ObjectId) -> ResolvedAbility {
+        let mut rider =
+            ResolvedAbility::new(parent_target_move(Zone::Exile), vec![], source, PlayerId(0));
+        rider.sub_link = SubAbilityLink::SequentialSibling;
+        rider
+    }
+
+    fn counters_rider_node(source: ObjectId) -> ResolvedAbility {
+        ResolvedAbility::new(
+            Effect::AddPendingETBCounters {
+                counter_type: crate::types::counter::CounterType::Plus1Plus1,
+                count: QuantityExpr::Fixed { value: 1 },
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        )
+    }
+
+    fn modifications_rider_node(source: ObjectId) -> ResolvedAbility {
+        use crate::types::keywords::Keyword;
+        ResolvedAbility::new(
+            Effect::AddPendingEntersModifications {
+                rider: crate::types::ability::PendingEntersModifications {
+                    modifications: vec![
+                        crate::types::ability::ContinuousModification::AddKeyword {
+                            keyword: Keyword::Flying,
+                        },
+                    ],
+                    cast_filter: None,
+                    duration: None,
+                },
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        )
+    }
+
+    fn parked_chain_nodes(state: &GameState) -> Vec<&ResolvedAbility> {
+        let mut nodes = Vec::new();
+        let Some(pending) = state.active_ability_continuation() else {
+            return nodes;
+        };
+        let mut cursor = Some(pending.chain.as_ref());
+        while let Some(node) = cursor {
+            nodes.push(node);
+            cursor = node.sub_ability.as_deref();
+        }
+        nodes
+    }
+
+    /// CR 608.2c + CR 614.1a + CR 118.12: the metadata skip chains the shared
+    /// counter/modification skip and the cast-this-way graveyard destination
+    /// rider skip, returning the first surviving printed node, or `None` when
+    /// the chain is only consumed cast metadata.
+    #[test]
+    fn cast_continuation_after_metadata_skips_graveyard_rider() {
+        let source = ObjectId(9_301);
+
+        // CastFromZone -> rider -> seat2 returns seat2.
+        let mut parent = scoped_graveyard_cast(source, PlayerId(1));
+        let mut rider = exile_rider_node(source);
+        rider.sub_ability = Some(Box::new(scoped_graveyard_cast(source, PlayerId(2))));
+        parent.sub_ability = Some(Box::new(rider));
+        let first = parent.sub_ability.as_ref().expect("rider sub-ability");
+        let found = cast_continuation_after_metadata(&parent, first)
+            .expect("seat2 survives past the graveyard rider");
+        let seat2 = parent
+            .sub_ability
+            .as_ref()
+            .expect("rider")
+            .sub_ability
+            .as_ref()
+            .expect("seat2");
+        assert!(std::ptr::eq(&**found, &**seat2));
+        assert!(matches!(found.effect, Effect::CastFromZone { .. }));
+        assert_eq!(found.scoped_player, Some(PlayerId(2)));
+
+        // Pure rider -> None.
+        let mut parent = scoped_graveyard_cast(source, PlayerId(1));
+        parent.sub_ability = Some(Box::new(exile_rider_node(source)));
+        let first = parent.sub_ability.as_ref().expect("rider");
+        assert!(cast_continuation_after_metadata(&parent, first).is_none());
+
+        // CastFromZone -> AddPendingETBCounters -> rider -> seat2 returns seat2.
+        let mut parent = scoped_graveyard_cast(source, PlayerId(1));
+        let mut counters = counters_rider_node(source);
+        let mut rider = exile_rider_node(source);
+        rider.sub_ability = Some(Box::new(scoped_graveyard_cast(source, PlayerId(2))));
+        counters.sub_ability = Some(Box::new(rider));
+        parent.sub_ability = Some(Box::new(counters));
+        let first = parent.sub_ability.as_ref().expect("counters");
+        let found = cast_continuation_after_metadata(&parent, first)
+            .expect("seat2 survives counters + rider");
+        assert_eq!(found.scoped_player, Some(PlayerId(2)));
+
+        // CastFromZone -> AddPendingEntersModifications -> seat2 returns seat2.
+        let mut parent = scoped_graveyard_cast(source, PlayerId(1));
+        let mut modifications = modifications_rider_node(source);
+        modifications.sub_ability = Some(Box::new(scoped_graveyard_cast(source, PlayerId(2))));
+        parent.sub_ability = Some(Box::new(modifications));
+        let first = parent.sub_ability.as_ref().expect("modifications");
+        let found =
+            cast_continuation_after_metadata(&parent, first).expect("seat2 survives modifications");
+        assert_eq!(found.scoped_player, Some(PlayerId(2)));
+
+        // Metadata-only: CastFromZone -> AddPendingETBCounters -> rider -> None.
+        let mut parent = scoped_graveyard_cast(source, PlayerId(1));
+        let mut counters = counters_rider_node(source);
+        counters.sub_ability = Some(Box::new(exile_rider_node(source)));
+        parent.sub_ability = Some(Box::new(counters));
+        let first = parent.sub_ability.as_ref().expect("counters");
+        assert!(cast_continuation_after_metadata(&parent, first).is_none());
+
+        // Counter + modifications + rider -> returns the following printed node.
+        let mut parent = scoped_graveyard_cast(source, PlayerId(1));
+        let mut counters = counters_rider_node(source);
+        let mut modifications = modifications_rider_node(source);
+        let mut rider = exile_rider_node(source);
+        rider.sub_ability = Some(Box::new(ResolvedAbility::new(
+            Effect::Draw {
+                target: TargetFilter::Controller,
+                count: QuantityExpr::Fixed { value: 1 },
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        )));
+        modifications.sub_ability = Some(Box::new(rider));
+        counters.sub_ability = Some(Box::new(modifications));
+        parent.sub_ability = Some(Box::new(counters));
+        let first = parent.sub_ability.as_ref().expect("counters");
+        let found = cast_continuation_after_metadata(&parent, first)
+            .expect("printed Draw survives the metadata run");
+        assert!(matches!(found.effect, Effect::Draw { .. }));
+    }
+
+    /// CR 608.2c + CR 608.2d + CR 614.1a: `stash_declined_cast_fallback` skips
+    /// consumed cast metadata (graveyard rider / counters / modifications)
+    /// before the decline-branch authority, while a chain whose head is not
+    /// cast metadata behaves unchanged and a remaining seat leg is not a
+    /// decline fallback.
+    #[test]
+    fn stash_declined_cast_fallback_skips_rider_metadata() {
+        use crate::types::format::FormatConfig;
+        let source = ObjectId(9_310);
+        let decline_branch = || {
+            let mut decline = ResolvedAbility::new(
+                Effect::Draw {
+                    target: TargetFilter::Controller,
+                    count: QuantityExpr::Fixed { value: 1 },
+                },
+                vec![],
+                source,
+                PlayerId(0),
+            );
+            decline.condition = Some(optional_effect_declined());
+            decline.optional = true;
+            decline.set_optional_effect_performed_recursive(true);
+            decline
+        };
+
+        // CastFromZone -> rider -> decline branch: parked head is the decline branch.
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        let mut parent = scoped_graveyard_cast(source, PlayerId(1));
+        let mut rider = exile_rider_node(source);
+        rider.sub_ability = Some(Box::new(decline_branch()));
+        parent.sub_ability = Some(Box::new(rider));
+        assert!(stash_declined_cast_fallback(&mut state, &parent));
+        let nodes = parked_chain_nodes(&state);
+        assert_eq!(nodes.len(), 1, "only the decline fallback is parked");
+        assert!(matches!(nodes[0].effect, Effect::Draw { .. }));
+        assert!(
+            nodes[0].condition.is_none(),
+            "consumed decline gate stripped"
+        );
+        assert!(!nodes[0].context.optional_effect_performed);
+
+        // Paired contrast: head is already the decline branch (no metadata).
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        let mut parent = scoped_graveyard_cast(source, PlayerId(1));
+        parent.sub_ability = Some(Box::new(decline_branch()));
+        assert!(stash_declined_cast_fallback(&mut state, &parent));
+        let nodes = parked_chain_nodes(&state);
+        assert_eq!(nodes.len(), 1);
+        assert!(matches!(nodes[0].effect, Effect::Draw { .. }));
+        assert!(!nodes[0].context.optional_effect_performed);
+
+        // Counter + modification metadata before the rider is skipped together
+        // with the graveyard rider by the shared metadata authority.
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        let mut parent = scoped_graveyard_cast(source, PlayerId(1));
+        let mut counters = counters_rider_node(source);
+        let mut modifications = modifications_rider_node(source);
+        let mut rider = exile_rider_node(source);
+        rider.sub_ability = Some(Box::new(decline_branch()));
+        modifications.sub_ability = Some(Box::new(rider));
+        counters.sub_ability = Some(Box::new(modifications));
+        parent.sub_ability = Some(Box::new(counters));
+        assert!(stash_declined_cast_fallback(&mut state, &parent));
+        let nodes = parked_chain_nodes(&state);
+        assert_eq!(nodes.len(), 1);
+        assert!(matches!(nodes[0].effect, Effect::Draw { .. }));
+        assert!(nodes[0].condition.is_none());
+        assert!(!nodes[0].context.optional_effect_performed);
+
+        // CastFromZone -> rider -> seat2 is not a decline fallback.
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        let mut parent = scoped_graveyard_cast(source, PlayerId(1));
+        let mut rider = exile_rider_node(source);
+        rider.sub_ability = Some(Box::new(scoped_graveyard_cast(source, PlayerId(2))));
+        parent.sub_ability = Some(Box::new(rider));
+        assert!(!stash_declined_cast_fallback(&mut state, &parent));
+        assert!(state.active_ability_continuation().is_none());
+    }
+
+    /// CR 608.2c + CR 608.2d + CR 608.2g + CR 118.12 + CR 614.1a: accepted and
+    /// declined `player_scope` seat legs re-park the next seat after skipping
+    /// consumed cast metadata, keep the next seat's bindings intact, never
+    /// duplicate an "If you do" gate owned by `stash_accepted_cast_if_you_do`
+    /// or a printed decline branch owned by `stash_declined_cast_fallback`, and
+    /// gate only on scoped during-resolution `CastFromZone` legs.
+    #[test]
+    fn accepted_and_declined_player_scope_cast_reparks_next_seat_without_duplicate_if_you_do() {
+        use crate::types::format::FormatConfig;
+        let source = ObjectId(9_320);
+        let parent_with_rider_to = |child: ResolvedAbility| {
+            let mut parent = scoped_graveyard_cast(source, PlayerId(1));
+            let mut rider = exile_rider_node(source);
+            rider.sub_ability = Some(Box::new(child));
+            parent.sub_ability = Some(Box::new(rider));
+            parent
+        };
+        let seat2_with_rider = || {
+            let mut seat2 = scoped_graveyard_cast(source, PlayerId(2));
+            seat2.sub_ability = Some(Box::new(exile_rider_node(source)));
+            seat2
+        };
+
+        // Accepted: CastFromZone(P1) -> rider -> seat2(P2) -> rider2.
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        let parent = parent_with_rider_to(seat2_with_rider());
+        assert!(!stash_accepted_cast_if_you_do(&mut state, &parent));
+        assert!(
+            state.active_ability_continuation().is_none(),
+            "nothing parked before the remainder helper"
+        );
+        assert!(stash_accepted_player_scope_cast_remainder(
+            &mut state, &parent
+        ));
+        let nodes = parked_chain_nodes(&state);
+        assert_eq!(nodes.len(), 2, "seat2 + its retained rider2");
+        match &nodes[0].effect {
+            Effect::CastFromZone { .. } => {}
+            other => panic!("expected parked seat2 CastFromZone, got {other:?}"),
+        }
+        assert_eq!(nodes[0].scoped_player, Some(PlayerId(2)));
+        assert_eq!(nodes[0].controller, PlayerId(2));
+        assert_eq!(nodes[0].original_controller, Some(PlayerId(0)));
+        assert!(matches!(nodes[1].effect, Effect::ChangeZone { .. }));
+        assert_eq!(nodes[0].sub_link, SubAbilityLink::ContinuationStep);
+        assert_eq!(
+            nodes
+                .iter()
+                .filter(|node| node.scoped_player == Some(PlayerId(2)))
+                .count(),
+            1,
+            "exactly one P2 seat node parked"
+        );
+        // A parked seat2 whose chain ends after its own rider parks nothing more.
+        let parked_seat2 = (*nodes[0]).clone();
+        drop(nodes);
+        assert!(!stash_accepted_player_scope_cast_remainder(
+            &mut state,
+            &parked_seat2,
+        ));
+        assert_eq!(
+            parked_chain_nodes(&state).len(),
+            2,
+            "no duplicate parking from the last seat leg"
+        );
+
+        // Accepted "If you do" precedence: owned by stash_accepted_cast_if_you_do;
+        // the remainder helper refuses to double-park it.
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        let mut if_you_do = ResolvedAbility::new(Effect::NoOp, vec![], source, PlayerId(0));
+        if_you_do.condition = Some(optional_effect_performed());
+        if_you_do.optional = true;
+        if_you_do.sub_ability = Some(Box::new(seat2_with_rider()));
+        let parent = parent_with_rider_to(if_you_do);
+        assert!(stash_accepted_cast_if_you_do(&mut state, &parent));
+        assert!(!stash_accepted_player_scope_cast_remainder(
+            &mut state, &parent
+        ));
+        let nodes = parked_chain_nodes(&state);
+        assert_eq!(nodes[0].condition, Some(optional_effect_performed()));
+        assert_eq!(
+            nodes
+                .iter()
+                .filter(|node| node.scoped_player == Some(PlayerId(2)))
+                .count(),
+            1,
+            "IfYouDo parks seat2 exactly once"
+        );
+
+        // Accepted decline-only gate: skipped, parks seat2.
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        let mut decline_gate = ResolvedAbility::new(Effect::NoOp, vec![], source, PlayerId(0));
+        decline_gate.condition = Some(optional_effect_declined());
+        decline_gate.optional = true;
+        decline_gate.sub_ability = Some(Box::new(seat2_with_rider()));
+        let parent = parent_with_rider_to(decline_gate);
+        assert!(!stash_accepted_cast_if_you_do(&mut state, &parent));
+        assert!(stash_accepted_player_scope_cast_remainder(
+            &mut state, &parent
+        ));
+        let nodes = parked_chain_nodes(&state);
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[0].scoped_player, Some(PlayerId(2)));
+        assert!(matches!(nodes[0].effect, Effect::CastFromZone { .. }));
+
+        // Declined: CastFromZone -> rider -> seat2.
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        let parent = parent_with_rider_to(seat2_with_rider());
+        assert!(!stash_declined_cast_fallback(&mut state, &parent));
+        assert!(stash_declined_player_scope_cast_remainder(
+            &mut state, &parent
+        ));
+        let nodes = parked_chain_nodes(&state);
+        assert_eq!(nodes.len(), 2, "seat2 + its retained rider2, no rider head");
+        assert_eq!(nodes[0].scoped_player, Some(PlayerId(2)));
+        assert_eq!(nodes[0].controller, PlayerId(2));
+        assert_eq!(nodes[0].original_controller, Some(PlayerId(0)));
+        assert!(matches!(nodes[0].effect, Effect::CastFromZone { .. }));
+        assert!(matches!(nodes[1].effect, Effect::ChangeZone { .. }));
+
+        // Declined with positive-only "If you do" gate: skipped, parks seat2.
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        let mut positive_gate = ResolvedAbility::new(Effect::NoOp, vec![], source, PlayerId(0));
+        positive_gate.condition = Some(optional_effect_performed());
+        positive_gate.optional = true;
+        positive_gate.sub_ability = Some(Box::new(seat2_with_rider()));
+        let parent = parent_with_rider_to(positive_gate);
+        assert!(!stash_declined_cast_fallback(&mut state, &parent));
+        assert!(stash_declined_player_scope_cast_remainder(
+            &mut state, &parent
+        ));
+        let nodes = parked_chain_nodes(&state);
+        assert_eq!(nodes[0].scoped_player, Some(PlayerId(2)));
+        assert!(matches!(nodes[0].effect, Effect::CastFromZone { .. }));
+        assert!(
+            nodes
+                .iter()
+                .all(|node| node.condition != Some(optional_effect_performed())),
+            "positive gate is skipped without running it"
+        );
+
+        // Declined printed fallback: owned by stash_declined_cast_fallback;
+        // remainder helper returns false and never double-parks.
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        let mut decline = ResolvedAbility::new(
+            Effect::Draw {
+                target: TargetFilter::Controller,
+                count: QuantityExpr::Fixed { value: 1 },
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        );
+        decline.condition = Some(optional_effect_declined());
+        decline.optional = true;
+        let parent = parent_with_rider_to(decline);
+        assert!(stash_declined_cast_fallback(&mut state, &parent));
+        assert!(!stash_declined_player_scope_cast_remainder(
+            &mut state, &parent
+        ));
+        let nodes = parked_chain_nodes(&state);
+        assert_eq!(nodes.len(), 1, "printed decline fallback parked once");
+        assert!(matches!(nodes[0].effect, Effect::Draw { .. }));
+
+        // Gates: no scoped_player, lingering/non-during driver, and non-CastFromZone
+        // effect all refuse (no active continuation); the scoped
+        // during-resolution pair is the in-test positive control.
+        for (label, configure) in [
+            (
+                "unscoped",
+                (|ability: &mut ResolvedAbility| ability.scoped_player = None)
+                    as fn(&mut ResolvedAbility),
+            ),
+            (
+                "lingering driver",
+                (|ability: &mut ResolvedAbility| {
+                    if let Effect::CastFromZone { driver, .. } = &mut ability.effect {
+                        *driver = CastFromZoneDriver::PER_OBJECT_LINGERING;
+                    }
+                }) as fn(&mut ResolvedAbility),
+            ),
+            (
+                "resolution-window driver",
+                (|ability: &mut ResolvedAbility| {
+                    if let Effect::CastFromZone { driver, .. } = &mut ability.effect {
+                        *driver = CastFromZoneDriver::ResolutionWindow {
+                            bounds: ResolutionCastWindow {
+                                pool: crate::types::ability::ResolutionCastPool::CurrentResolution,
+                                max_casts: Some(1),
+                                max_total_mv: None,
+                            },
+                        };
+                    }
+                }) as fn(&mut ResolvedAbility),
+            ),
+            (
+                "non-CastFromZone effect",
+                (|ability: &mut ResolvedAbility| {
+                    ability.effect = Effect::Draw {
+                        target: TargetFilter::Controller,
+                        count: QuantityExpr::Fixed { value: 1 },
+                    };
+                }) as fn(&mut ResolvedAbility),
+            ),
+        ] {
+            let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+            let mut parent = parent_with_rider_to(seat2_with_rider());
+            configure(&mut parent);
+            assert!(
+                !stash_accepted_cast_if_you_do(&mut state, &parent),
+                "{label}: no accepted IfYouDo"
+            );
+            assert!(
+                !stash_accepted_player_scope_cast_remainder(&mut state, &parent),
+                "{label}: accepted remainder must refuse"
+            );
+            assert!(
+                !stash_declined_player_scope_cast_remainder(&mut state, &parent),
+                "{label}: declined remainder must refuse"
+            );
+            assert!(
+                state.active_ability_continuation().is_none(),
+                "{label}: no continuation parked"
+            );
+        }
     }
 }

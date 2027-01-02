@@ -6755,6 +6755,7 @@ mod resolution_cast_face_policy_serde_tests {
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
+            caster: TargetFilter::Controller,
         };
 
         let shared = cast_from_zone(CastFromZoneDriver::LingeringPermission {
@@ -6774,6 +6775,92 @@ mod resolution_cast_face_policy_serde_tests {
             serde_json::from_value::<Effect>(encoded).unwrap(),
             per_object
         );
+    }
+
+    #[test]
+    fn cast_from_zone_caster_serde_default_omits_and_round_trips_tagged() {
+        let cast = |caster| Effect::CastFromZone {
+            target: TargetFilter::Any,
+            without_paying_mana_cost: true,
+            mode: CardPlayMode::Cast,
+            cast_transformed: false,
+            alt_ability_cost: None,
+            constraint: None,
+            duration: None,
+            driver: CastFromZoneDriver::DuringResolution,
+            mana_spend_permission: None,
+            additional_cost: None,
+            cast_cost_modifier: None,
+            caster,
+        };
+
+        let default_effect = cast(TargetFilter::Controller);
+        let encoded = serde_json::to_value(&default_effect).unwrap();
+        assert!(encoded.get("caster").is_none());
+        assert_eq!(
+            serde_json::from_value::<Effect>(encoded.clone()).unwrap(),
+            default_effect
+        );
+
+        let legacy: Effect = serde_json::from_value(encoded.clone()).unwrap();
+        match legacy {
+            Effect::CastFromZone {
+                target,
+                without_paying_mana_cost,
+                caster,
+                ..
+            } => {
+                assert_eq!(target, TargetFilter::Any);
+                assert!(without_paying_mana_cost);
+                assert_eq!(caster, TargetFilter::Controller);
+            }
+            other => panic!("expected CastFromZone, got {other:?}"),
+        }
+
+        let minimal: Effect = serde_json::from_value(serde_json::json!({
+            "type": "CastFromZone"
+        }))
+        .unwrap();
+        match minimal {
+            Effect::CastFromZone { caster, .. } => {
+                assert_eq!(caster, TargetFilter::Controller);
+            }
+            other => panic!("expected CastFromZone, got {other:?}"),
+        }
+
+        let original = cast(TargetFilter::OriginalController);
+        let original_encoded = serde_json::to_value(&original).unwrap();
+        assert_eq!(
+            original_encoded["caster"],
+            serde_json::json!({ "type": "OriginalController" })
+        );
+        assert!(original_encoded["caster"].is_object());
+        let round_tripped: Effect = serde_json::from_value(original_encoded).unwrap();
+        assert_eq!(round_tripped, original);
+        match &round_tripped {
+            Effect::CastFromZone { caster, .. } => {
+                assert_eq!(*caster, TargetFilter::OriginalController);
+            }
+            other => panic!("expected CastFromZone, got {other:?}"),
+        }
+
+        let mut hostile = encoded.clone();
+        hostile["caster"] = serde_json::json!("OriginalController");
+        assert!(serde_json::from_value::<Effect>(hostile).is_err());
+
+        let mut explicit_controller = encoded;
+        explicit_controller["caster"] = serde_json::json!({ "type": "Controller" });
+        let decoded: Effect = serde_json::from_value(explicit_controller).unwrap();
+        match &decoded {
+            Effect::CastFromZone { caster, .. } => {
+                assert_eq!(*caster, TargetFilter::Controller);
+            }
+            other => panic!("expected CastFromZone, got {other:?}"),
+        }
+        assert!(serde_json::to_value(&decoded)
+            .unwrap()
+            .get("caster")
+            .is_none());
     }
 }
 
@@ -23996,6 +24083,10 @@ pub enum AdditionalCostOrigin {
     /// dedicated origin distinguishes a promised gift from an unrelated optional
     /// additional cost and lets the UI present Gift-specific promise copy.
     Gift,
+    /// CR 702.27a: the optional Buyback cost was paid. A dedicated origin keeps
+    /// paid Buyback separate from aggregate additional-cost flags that also
+    /// record unrelated costs such as Replicate (Djinn Illuminatus).
+    Buyback,
     /// An additional cost declared by the spell's own rules text.
     Printed,
     #[default]
@@ -26018,6 +26109,36 @@ pub enum ExiledSpellRider {
     /// card to already be in exile (CR 702.170c), this too must run only at
     /// replacement-application time — never when the trigger resolves.
     BecomePlotted,
+}
+
+/// CR 702.88a + CR 716.3d: which rule-based stack-exit exile replacement was
+/// selected for a resolving spell. Rebound and an Adventure spell's own
+/// "exile it instead" rule are distinct replacement effects (CR 616.1e) with
+/// separate follow-on consequences, so the selected kind travels with the
+/// replacement result instead of being inferred from the final zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RuleStackExitKind {
+    Rebound,
+    Adventure,
+}
+
+/// CR 614.1a + CR 607.2b + CR 603.7a: the linked consequence carried by a
+/// stack-exit replacement that exiles the resolving spell. The selected
+/// replacement, not the final zone alone, decides whether the exiled card is
+/// linked to its source ("exiled with [this object]") and whether an on-exile
+/// consequence such as Feather's return or Lilah's plotted permission is armed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackExitExileEffect {
+    /// CR 607.2b + CR 400.7: the ability source whose link records the exile,
+    /// pinned to the incarnation that created the replacement.
+    pub source: ObjectIncarnationRef,
+    /// CR 603.7e: controller of the replacement effect's source, used for the
+    /// delayed trigger or permission created when the exile actually happens.
+    pub controller: PlayerId,
+    /// CR 603.7a + CR 702.170c: optional "If you do, ..." consequence applied
+    /// only once the spell lands in exile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rider: Option<ExiledSpellRider>,
 }
 
 /// CR 608.2c + CR 122.1: A resolution-time predicate over the number of
@@ -28986,6 +29107,16 @@ pub enum Effect {
         /// `additional_cost` applies in the opposite direction.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cast_cost_modifier: Option<CastCostModifier>,
+        /// CR 109.5 + CR 608.2f + CR 608.2g: The player who performs the cast or play.
+        /// Defaults to the ability's current controller (`Controller`). `OriginalController`
+        /// is used when a `player_scope` iteration binds a per-player pool owner
+        /// (`scoped_player`, e.g. `Owned { ScopedPlayer }`) while the printed "you"
+        /// remains the cast actor. Resolved once at the top of `cast_from_zone::resolve`.
+        #[serde(
+            default = "default_target_filter_controller",
+            skip_serializing_if = "is_target_filter_controller"
+        )]
+        caster: TargetFilter,
     },
     /// CR 608.2g + CR 601.2 + CR 118.9: Open an interactive "free-cast window"
     /// during this spell/ability's resolution: the controller may cast up to
@@ -49954,9 +50085,17 @@ impl AdditionalTokenSpec {
 /// Identifies a runtime-installed replacement with its own lifetime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReplacementPurpose {
-    /// CR 400.7h + CR 614.1a: Redirect a spell cast through a grant when it
-    /// would move from the stack to a graveyard.
+    /// CR 400.7h + CR 614.1a: Redirect a spell when it would move from the
+    /// stack to a graveyard. Covers cast-grant riders (Jetsam, Invoke Calamity)
+    /// and a paid buyback's return-to-hand replacement (CR 702.27a); all share
+    /// the spell's stack-exit lifetime.
     CastGrantedGraveyardRedirect,
+    /// CR 702.88a + CR 716.3d: A Rebound or Adventure spell's own "exile it
+    /// instead" rule, installed when the spell resolves so it competes with
+    /// linked-exile and other stack-exit replacements under CR 616.1 rather
+    /// than short-circuiting the final move. Paradigm's "Exile this spell" is
+    /// an explicit spell-ability instruction, not a replacement.
+    RuleStackExitExile,
 }
 
 /// CR 700.1 + CR 615.5: the event that a prevention rider applies to.
@@ -50021,6 +50160,20 @@ pub struct ReplacementDefinition {
     pub triggering_spell: Option<ObjectIncarnationRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<ReplacementPurpose>,
+    /// CR 702.88a + CR 716.3d: for a `RuleStackExitExile` replacement, which
+    /// rule owns the selected consequence (Rebound's delayed recast or the
+    /// Adventure creature cast permission). Distinct definitions can therefore
+    /// carry distinct consequences under the same purpose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_stack_exit: Option<RuleStackExitKind>,
+    /// CR 614.1a + CR 607.2b + CR 603.7a: linked consequence when this
+    /// replacement is the stack-exit effect that sends the resolving spell to
+    /// exile. Keeping it on the definition preserves the selected replacement's
+    /// identity and source through the replacement result and any CR 616.1
+    /// pause instead of inferring a Rod/Feather/Lilah consequence from the
+    /// spell merely ending up in exile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_exit_exile: Option<Box<StackExitExileEffect>>,
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
@@ -50440,6 +50593,8 @@ impl ReplacementDefinition {
             valid_card: None,
             triggering_spell: None,
             purpose: None,
+            rule_stack_exit: None,
+            stack_exit_exile: None,
             description: None,
             condition: None,
             destination_zone: None,

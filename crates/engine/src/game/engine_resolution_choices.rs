@@ -6377,6 +6377,25 @@ pub(super) fn handle_resolution_choice(
             },
             GameAction::FreeCastWindowChoice { selection },
         ) => {
+            if state
+                .active_ability_continuation()
+                .is_some_and(|pending| pending.scoped_cast_pools.is_some())
+            {
+                if let Some(chosen) = selection {
+                    if !candidates.contains(&chosen) {
+                        return Err(EngineError::InvalidAction(
+                            "Selected card is not an eligible free-cast candidate".to_string(),
+                        ));
+                    }
+                }
+                return handle_scoped_cast_pool_answer(
+                    state,
+                    player,
+                    selection,
+                    &candidates,
+                    events,
+                );
+            }
             let Some(chosen) = selection else {
                 // CR 601.2: "Up to N" — the controller may stop early. Finish the
                 // window and run the continuation (Exile ~).
@@ -10286,6 +10305,20 @@ pub(super) fn handle_resolution_choice(
                 }
             }
 
+            if matches!(effect_kind, EffectKind::CastFromZone)
+                && state
+                    .active_ability_continuation()
+                    .is_some_and(|pending| pending.scoped_cast_pools.is_some())
+            {
+                return handle_scoped_cast_pool_answer(
+                    state,
+                    player,
+                    chosen.first().copied(),
+                    &cards,
+                    events,
+                );
+            }
+
             // CR 101.4 + CR 614.6: a parked joined damage batch owns the
             // complete APNAP sacrifice walk.  Consume this answer before the
             // ordinary single-rider branch can move the selected permanents.
@@ -10544,24 +10577,32 @@ pub(super) fn handle_resolution_choice(
             };
 
             if chosen.is_empty() && matches!(effect_kind, EffectKind::CastFromZone) {
-                // CR 608.2c: An empty selection at a hand-pick cast's
-                // `EffectZoneChoice` means the player did not cast ("you may cast
-                // a permanent spell … from your hand"). A Kellan-class ability
-                // carries a `Not(OptionalEffectPerformed)` decline fallback ("If
-                // you don't, put a land onto the battlefield"): re-stash it with
-                // the performed flag reset and drain it via resume, rather than
-                // discarding the continuation (issue #5945).
-                // The typed accessor consumes only the active continuation frame;
-                // `stash_declined_cast_fallback` parks its fallback through the
-                // same typed continuation authority. A subless Electrodominance-
-                // style decline (helper returns false) falls through to the
-                // consume-and-no-op path below.
+                // CR 608.2c + CR 608.2d + CR 614.1a + CR 734.1: An empty
+                // selection at a hand-pick cast's `EffectZoneChoice` means the
+                // player did not cast ("you may cast a permanent spell … from
+                // your hand"). A Kellan-class ability carries a
+                // `Not(OptionalEffectPerformed)` decline fallback ("If you
+                // don't, put a land onto the battlefield"): re-stash it with the
+                // performed flag reset and drain it via resume, rather than
+                // discarding the continuation (issue #5945). A scoped
+                // during-resolution seat leg instead re-parks the next generated
+                // seat (or after-scope tail) after skipping consumed cast
+                // metadata. The typed accessor consumes only the active
+                // continuation frame; the stash helpers park their fallback
+                // through the same typed continuation authority. A subless
+                // Electrodominance-style decline (both helpers return false)
+                // falls through to the consume-and-no-op path below.
                 if let Some(frame) = state
                     .take_active_ability_continuation()
                     .expect("declined cast cannot consume a buried continuation")
                 {
                     let ability = *frame.pending.chain;
-                    if effects::cast_from_zone::stash_declined_cast_fallback(state, &ability) {
+                    let parked =
+                        effects::cast_from_zone::stash_declined_cast_fallback(state, &ability)
+                            || effects::cast_from_zone::stash_declined_player_scope_cast_remainder(
+                                state, &ability,
+                            );
+                    if parked {
                         state.last_effect_count = Some(0);
                         events.push(GameEvent::EffectResolved {
                             kind: effect_kind,
@@ -10569,7 +10610,8 @@ pub(super) fn handle_resolution_choice(
                             subject: None,
                         });
                         set_priority(state, player);
-                        // CR 608.2c: drain the re-stashed land-drop fallback.
+                        // CR 608.2c: drain the re-stashed decline fallback or
+                        // remaining player_scope seat remainder.
                         // `resume_with_error_propagation` only drains under
                         // `WaitingFor::Priority` (set just above), so ordering
                         // `set_priority` before resume is required and correct.
@@ -11519,14 +11561,23 @@ pub(super) fn handle_resolution_choice(
                     };
                     let ability = *frame.pending.chain;
                     if chosen.len() == 1 {
-                        // CR 118.12 + CR 608.2c + CR 608.2g: the ability's "If you
-                        // do" instruction follows the cast as the ability
-                        // continues to resolve, before the cast spell does. It is
-                        // parked unperformed before the cast starts; the cast's
-                        // commit point marks it performed (CR 601.2i), so a cast
-                        // that is undone (CR 734.1) leaves it declined.
+                        // CR 118.12 + CR 608.2c + CR 608.2d + CR 608.2g + CR 614.1a:
+                        // the ability's "If you do" instruction follows the cast
+                        // as the ability continues to resolve, before the cast
+                        // spell does. It is parked unperformed before the cast
+                        // starts; the cast's commit point marks it performed (CR
+                        // 601.2i), so a cast that is undone (CR 734.1) leaves it
+                        // declined. An "If you do" continuation is owned first by
+                        // stash_accepted_cast_if_you_do (parks IfYouDo only);
+                        // otherwise a scoped seat leg re-parks the next generated
+                        // seat (or after-scope tail) after skipping the consumed
+                        // cast metadata rider.
                         let if_you_do =
                             effects::cast_from_zone::stash_accepted_cast_if_you_do(state, &ability);
+                        let scoped_remainder = !if_you_do
+                            && effects::cast_from_zone::stash_accepted_player_scope_cast_remainder(
+                                state, &ability,
+                            );
                         let used_during_resolution =
                             effects::cast_from_zone::complete_hand_pick_cast_from_zone(
                                 &mut *state,
@@ -11536,7 +11587,7 @@ pub(super) fn handle_resolution_choice(
                             )
                             .map_err(|e| EngineError::InvalidAction(e.to_string()))?;
                         if used_during_resolution {
-                            if if_you_do {
+                            if if_you_do || scoped_remainder {
                                 resume_with_error_propagation(state, events)?;
                             }
                             return Ok(ResolutionChoiceOutcome::WaitingFor(
@@ -14158,6 +14209,71 @@ fn show_offered_library_cards(
     }
 }
 
+/// CR 608.2c + CR 608.2g + CR 109.5: answer one combined offer for a
+/// player-scoped one-cast-per-owner pool (The Ur-Sphinx, Jetsam). The parked
+/// continuation carries the exact card-to-owner map built when the offer
+/// opened; a successful cast consumes that owner's pool on resume, while a
+/// decline finishes every remaining pool and a cancelled cast leaves its owner
+/// eligible for the next live offer.
+fn handle_scoped_cast_pool_answer(
+    state: &mut GameState,
+    player: crate::types::player::PlayerId,
+    selection: Option<ObjectId>,
+    allowed_candidates: &[ObjectId],
+    events: &mut Vec<GameEvent>,
+) -> Result<ResolutionChoiceOutcome, EngineError> {
+    let mut frame = state
+        .take_active_ability_continuation()
+        .map_err(|error| EngineError::InvalidAction(error.to_string()))?
+        .ok_or_else(|| {
+            EngineError::InvalidAction(
+                "scoped cast pool choice is missing its parked continuation".to_string(),
+            )
+        })?;
+    let mut pools = frame.pending.scoped_cast_pools.take().ok_or_else(|| {
+        EngineError::InvalidAction("scoped cast pool choice is missing its pool state".to_string())
+    })?;
+    let template = (*frame.pending.chain).clone();
+    let Some(chosen) = selection else {
+        pools.declined = true;
+        pools.candidate_owners.clear();
+        pools.pending_cast = None;
+        frame.pending.scoped_cast_pools = Some(pools);
+        state.park_ability_continuation(frame.pending);
+        return Ok(ResolutionChoiceOutcome::WaitingFor(
+            finish_with_continuation(state, player, events),
+        ));
+    };
+    if !allowed_candidates.contains(&chosen) {
+        return Err(EngineError::InvalidAction(
+            "Selected card is not in the scoped cast pool offer".to_string(),
+        ));
+    }
+    let owner = pools.owner_for(chosen).ok_or_else(|| {
+        EngineError::InvalidAction(
+            "Selected card has no owner pool in the scoped cast offer".to_string(),
+        )
+    })?;
+    pools.pending_cast = Some((chosen, owner));
+    pools.candidate_owners.clear();
+    pools.declined = false;
+    frame.pending.scoped_cast_pools = Some(pools);
+    state.park_ability_continuation(frame.pending);
+    effects::cast_from_zone::cast_scoped_pool_candidate(
+        state, &template, player, owner, chosen, events,
+    )
+    .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
+    if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+        Ok(ResolutionChoiceOutcome::WaitingFor(
+            finish_with_continuation(state, player, events),
+        ))
+    } else {
+        Ok(ResolutionChoiceOutcome::WaitingFor(
+            state.waiting_for.clone(),
+        ))
+    }
+}
+
 pub(crate) fn finish_with_continuation(
     state: &mut GameState,
     player: crate::types::player::PlayerId,
@@ -14406,6 +14522,7 @@ impl FreeCastWindowResume {
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
+            caster: crate::types::ability::TargetFilter::Controller,
         };
         let mut instruction = ResolvedAbility::new(
             effect,

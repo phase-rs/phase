@@ -58,6 +58,7 @@ pub fn arm_rebound(
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
+            caster: TargetFilter::Controller,
         },
         vec![TargetRef::Object(exiled_id)],
         exiled_id,

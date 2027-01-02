@@ -18092,6 +18092,7 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
                     mana_spend_permission: None,
                     additional_cost: None,
                     cast_cost_modifier: None,
+                    caster: TargetFilter::Controller,
                 },
             )
             .sub_ability(link)
@@ -20038,6 +20039,7 @@ mod detect_condition_if_replacement_exemption_tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
         )
     }

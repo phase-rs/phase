@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use engine::game::zones::create_object;
 use engine::types::ability::{
-    AbilityKind, Effect, ReplacementCondition, ReplacementDefinition, TargetFilter, TypedFilter,
+    AbilityKind, Effect, FilterProp, ReplacementCondition, ReplacementDefinition, TargetFilter,
+    TypedFilter,
 };
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{GameState, WaitingFor};
@@ -850,7 +851,16 @@ fn battlefield_scoped_mill_observer_in_the_proposers_own_hand() -> GameState {
 
 fn graveyard_diverting_replacement() -> GameState {
     let mut state = mill_base();
-    let def = ReplacementDefinition::new(ReplacementEvent::Moved).destination_zone(Zone::Graveyard);
+    // Scope the Moved-to-graveyard observer to cards moving out of a library
+    // (the milled cards), so it cannot intercept the proposer's Sprout Swarm
+    // spell leaving the stack after buyback resolves.
+    let def = ReplacementDefinition::new(ReplacementEvent::Moved)
+        .valid_card(TargetFilter::Typed(TypedFilter::card().properties(vec![
+            FilterProp::InZone {
+                zone: Zone::Library,
+            },
+        ])))
+        .destination_zone(Zone::Graveyard);
     graft_census_land(&mut state, "Graveyard Diverter", def);
     state
 }
@@ -1035,20 +1045,45 @@ fn a_hand_mill_observer_vetoes_only_in_the_proposers_own_hand() {
 /// the paired row is a REAL card carrying exactly that triple.
 #[test]
 fn a_graveyard_diverting_replacement_vetoes_and_a_real_tapland_does_not() {
-    run_rows(&[
-        MillRow {
-            what: "CR 614.6: a Moved replacement pinned to the graveyard could divert the \
-                   certified departure, so the certificate must refuse",
-            board: graveyard_diverting_replacement,
-            expect_offer: false,
-        },
-        MillRow {
-            what: "PAIRED POSITIVE: a real entry-census tapland's own CR 614.1d self-entry \
-                   replacement is pinned to Battlefield and observes no departure",
-            board: real_tapland_self_entry,
-            expect_offer: true,
-        },
-    ]);
+    for (what, board, expect_offer) in [
+        (
+            "CR 614.6: a Moved replacement scoped to milled library cards still observes the \
+             certified departure, so the certificate must refuse",
+            graveyard_diverting_replacement as fn() -> GameState,
+            false,
+        ),
+        (
+            "PAIRED POSITIVE: a real entry-census tapland's own CR 614.1d self-entry \
+             replacement is pinned to Battlefield and observes no departure",
+            real_tapland_self_entry as fn() -> GameState,
+            true,
+        ),
+    ] {
+        let state = board();
+        let before_tokens = count_saprolings(&state, P0);
+        assert_eq!(
+            state.objects.get(&ObjectId(405)).map(|object| object.zone),
+            Some(Zone::Hand),
+            "{what}: reach precondition: Sprout Swarm starts in P0's hand"
+        );
+        let outcome = drive_sprout_cast(state);
+        assert_eq!(
+            outcome.zone_of(ObjectId(405)),
+            Zone::Hand,
+            "{what}: reach-guard: Buyback must return Sprout Swarm to P0's hand"
+        );
+        assert_eq!(
+            count_saprolings(outcome.state(), P0),
+            before_tokens + 1,
+            "{what}: reach-guard: the iteration must create exactly one more Saproling token"
+        );
+        let offered = match outcome.final_waiting_for() {
+            WaitingFor::LoopShortcut { proposer, .. } if *proposer == P0 => true,
+            WaitingFor::Priority { player } if *player == P0 => false,
+            other => panic!("{what}: unexpected terminal prompt {other:?}"),
+        };
+        assert_eq!(offered, expect_offer, "{what}");
+    }
 }
 
 /// **A mill the proposer may decline is not certified.** The row is a SECOND Altar of the Brood

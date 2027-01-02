@@ -2321,6 +2321,10 @@ mod tests {
                 spell: ObjectIncarnationRef::of(ObjectId(1), 0),
                 destination: Zone::Graveyard,
                 outcome: StackResolutionOutcome::Resolved,
+                exile_link_source: None,
+                exile_rider: None,
+                exile_controller: None,
+                rule_exile_selected: None,
             },
         ] {
             state.resolving_stack_outcome = Some(debt);
@@ -2375,6 +2379,10 @@ mod tests {
             spell: ObjectIncarnationRef::of(source, 0),
             destination: Zone::Graveyard,
             outcome: StackResolutionOutcome::Resolved,
+            exile_link_source: None,
+            exile_rider: None,
+            exile_controller: None,
+            rule_exile_selected: None,
         });
         state.pending_resolution_completion =
             Some(crate::types::game_state::PendingResolutionCompletion {
@@ -2383,7 +2391,7 @@ mod tests {
                 final_cast: None,
             });
         let marker = state.pending_resolution_completion.clone();
-        let debt = state.resolving_stack_outcome;
+        let debt = state.resolving_stack_outcome.clone();
         let mut events = Vec::new();
         assert!(!settle_pending_resolution_completion(
             &mut state,

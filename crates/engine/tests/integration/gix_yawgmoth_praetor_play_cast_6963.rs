@@ -100,6 +100,7 @@ fn gix_lowers_one_play_window_over_the_exiled_batch() {
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
+            caster: engine::types::ability::TargetFilter::Controller,
         }
     );
     assert!(!nodes[1].optional, "the window's decline is the 'may'");

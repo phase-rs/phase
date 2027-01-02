@@ -146,6 +146,7 @@ fn siege_victory_cast_during_resolution_enters_transformed() {
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
+            caster: engine::types::ability::TargetFilter::Controller,
         },
         vec![TargetRef::Object(battle)],
         battle,

@@ -828,7 +828,6 @@ face = [
   { key = "jeskai charm", class = "target_wrong", clauses = ["Jeskai Charm deals 4 damage to target opponent or planeswalker."] },
   { key = "jeskai infiltrator", class = "dropped_qualifier", clauses = ["When this creature deals combat damage to a player, exile it and the top card of your library in a face-down pile, shuffle that pile, then manifest those cards."] },
   { key = "jester's mask", class = "wrong_object", clauses = ["Target opponent puts the cards from their hand on top of their library.", "That player puts those cards into their hand, then shuffles."] },
-  { key = "jetsam", class = "missing_effect", clauses = ["then you may cast a spell from each opponent's graveyard without paying its mana cost.", "If a spell cast this way would be put into a graveyard, exile it instead."] },
   { key = "jhoira of the ghitu avatar", class = "wrong_count", clauses = ["{3}, Discard a card: Copy three instant cards chosen at random.", "{3}, Discard a card: Copy three sorcery cards chosen at random."] },
   { key = "jodah's avenger", class = "missing_effect", clauses = ["{0}: Until end of turn, this creature gets -1/-1 and gains your choice of double strike, protection from red, vigilance, or shadow."] },
   { key = "joel, resolute survivor", class = "dropped_qualifier", clauses = ["Partner—Survivors"] },

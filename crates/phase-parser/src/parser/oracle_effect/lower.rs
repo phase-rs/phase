@@ -1915,6 +1915,7 @@ mod linked_exile_cleanup_tests {
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
+            caster: TargetFilter::Controller,
         }
     }
 

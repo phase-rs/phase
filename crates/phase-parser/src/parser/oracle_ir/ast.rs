@@ -4264,6 +4264,7 @@ mod duration_distribution_tests_7923 {
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
+            caster: TargetFilter::Controller,
         }
     }
 
@@ -4283,6 +4284,7 @@ mod duration_distribution_tests_7923 {
                 duration,
                 mana_spend_permission,
                 additional_cost,
+                caster,
                 ..
             } => Effect::CastFromZone {
                 target,
@@ -4296,6 +4298,7 @@ mod duration_distribution_tests_7923 {
                 mana_spend_permission,
                 additional_cost,
                 cast_cost_modifier: None,
+                caster,
             },
             other => other,
         }

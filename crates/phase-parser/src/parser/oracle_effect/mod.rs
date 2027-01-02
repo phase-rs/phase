@@ -11,6 +11,7 @@ pub mod mana;
 pub(crate) mod meld;
 mod multi_target_list;
 mod per_opponent_choice;
+mod per_player_cast;
 mod search;
 pub(crate) mod sequence;
 pub(crate) mod subject;
@@ -32040,6 +32041,7 @@ fn try_parse_per_opponent_graveyard_free_cast(lower: &str) -> Option<Effect> {
         mana_spend_permission: None,
         additional_cost: None,
         cast_cost_modifier: None,
+        caster: TargetFilter::Controller,
     })
 }
 
@@ -42958,6 +42960,7 @@ fn from_among_batch_cast_effect(
         mana_spend_permission: None,
         additional_cost: None,
         cast_cost_modifier: None,
+        caster: TargetFilter::Controller,
     }
 }
 
@@ -44859,6 +44862,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
+            caster: TargetFilter::Controller,
         });
     }
 
@@ -45228,6 +45232,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             mana_spend_permission: None,
             cast_cost_modifier: None,
             additional_cost: None,
+            caster: TargetFilter::Controller,
         });
     }
 
@@ -45268,6 +45273,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
                 mana_spend_permission: None,
                 cast_cost_modifier: None,
                 additional_cost: None,
+                caster: TargetFilter::Controller,
             });
         }
     }
@@ -45331,6 +45337,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             mana_spend_permission: None,
             cast_cost_modifier: None,
             additional_cost: None,
+            caster: TargetFilter::Controller,
         });
     }
 
@@ -45423,6 +45430,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             mana_spend_permission: None,
             additional_cost,
             cast_cost_modifier: None,
+            caster: TargetFilter::Controller,
         };
         crate::parser::oracle_ir::ast::refuse_additional_cost_on_lingering_cast(&mut effect);
         // CR 611.2a: "cast spells from your hand THIS TURN without paying their
@@ -45456,6 +45464,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         mana_spend_permission: None,
         additional_cost: None,
         cast_cost_modifier: None,
+        caster: TargetFilter::Controller,
     })
 }
 
@@ -49819,6 +49828,7 @@ fn fold_cast_copy_of_card_defs(defs: &mut Vec<AbilityDefinition>) {
                 additional_cost: None,
                 cast_cost_modifier: None,
                 driver: _,
+                caster: TargetFilter::Controller,
             },
         ) = (&*defs[index].effect, &*defs[index + 1].effect)
         {
@@ -56879,6 +56889,53 @@ pub(crate) fn pending_tracked_set_before_roll(
         .and_then(pending_tracked_set_from_clause)
 }
 
+/// CR 109.5 + CR 608.2c + CR 608.2f + CR 608.2g + CR 118.9 + CR 611.2a: push the
+/// per-player cast clause — Shape A (milled-batch, `ResolutionWindow`) or
+/// Shape B (graveyard, `DuringResolution`) — when no leading, enclosing, or
+/// sentence-leading stated duration governs this chunk. A stated duration
+/// belongs to a later-window lingering permission, not this resolution-scoped
+/// cast, so duration-bearing clauses fall through to the existing parser/gap
+/// path. Returns true when a clause was pushed.
+fn try_push_per_player_cast_clause(
+    builder: &mut ClauseIrBuilder,
+    chunk: &ClauseChunk,
+    text: &str,
+    condition: &Option<AbilityCondition>,
+    stated_clause_duration: Option<&Duration>,
+    sentence_leading_duration: &[Option<Duration>],
+    chunk_idx: usize,
+) -> bool {
+    if chunk.leading_duration.is_some()
+        || stated_clause_duration.is_some()
+        || sentence_leading_duration
+            .get(chunk_idx)
+            .is_some_and(|duration| duration.is_some())
+    {
+        return false;
+    }
+    let Some(per_player_cast::PerPlayerCastClause { scope, effect }) =
+        per_player_cast::parse_per_player_cast_clause(text)
+    else {
+        return false;
+    };
+    builder
+        .clause(
+            text,
+            parsed_clause(effect),
+            chunk.boundary_after,
+            ClauseDisposition::Emit {
+                followup: None,
+                intrinsic: None,
+            },
+        )
+        .condition(condition.clone())
+        .is_optional(false)
+        .player_scope(Some(scope))
+        .declared_target_choice_timing(Some(TargetChoiceTiming::Resolution))
+        .push();
+    true
+}
+
 fn parse_effect_chain_ir_with_damage_context(
     text: &str,
     kind: AbilityKind,
@@ -60487,6 +60544,22 @@ fn parse_effect_chain_ir_body(
                     }
                 }
             }
+        }
+        // CR 109.5 + CR 608.2c + CR 608.2f + CR 608.2g + CR 118.9: per-player
+        // cast: milled-batch or per-player graveyard free cast ("For each
+        // player, you may cast a card that player milled this way without paying
+        // its mana cost." — The Ur-Sphinx; "… from each opponent's graveyard
+        // without paying its mana cost." — Jetsam).
+        if try_push_per_player_cast_clause(
+            &mut builder,
+            chunk,
+            &text,
+            &condition,
+            ctx.stated_clause_duration.as_ref(),
+            &sentence_leading_duration,
+            chunk_idx,
+        ) {
+            continue;
         }
         let (is_optional, opponent_may_scope, implicit_player_scope, text) =
             strip_optional_effect_prefix(&text);

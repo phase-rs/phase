@@ -34,12 +34,14 @@
 //! is applied only when the exile-instead replacement is actually applied — so
 //! a countered or fizzled Lilah spell is never plotted.
 
-use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
     AbilityDefinition, CastingPermission, DelayedTriggerCondition, Effect, ExiledSpellRider,
 };
 use engine::types::actions::GameAction;
+use engine::types::game_state::{ReplacementCandidateSummary, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -85,6 +87,53 @@ fn is_plotted(runner: &engine::game::scenario::GameRunner, obj_id: ObjectId) -> 
         .casting_permissions
         .iter()
         .any(|p| matches!(p, CastingPermission::Plotted { .. }))
+}
+
+const BUYBACK_PUMP_TEXT: &str = "Buyback {3}\nTarget creature gets +1/+0 until end of turn.";
+const REST_IN_PEACE_TEXT: &str =
+    "If a card or token would be put into a graveyard from anywhere, exile it instead.";
+
+fn pass_to_replacement_choice(runner: &mut GameRunner) -> Vec<ReplacementCandidateSummary> {
+    for _ in 0..80 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::ReplacementChoice { candidates, .. } => return candidates,
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority towards the stack-exit replacement choice");
+            }
+            other => panic!("unexpected waiting state before replacement choice: {other:?}"),
+        }
+    }
+    panic!(
+        "replacement choice not reached; waiting_for={:?}",
+        runner.state().waiting_for
+    );
+}
+
+fn choose_replacement_from_source(
+    runner: &mut GameRunner,
+    candidates: &[ReplacementCandidateSummary],
+    source: ObjectId,
+) {
+    let index = candidates
+        .iter()
+        .position(|candidate| candidate.source_id == source)
+        .unwrap_or_else(|| {
+            panic!(
+                "no replacement candidate from {source:?}: {:?}",
+                candidates
+                    .iter()
+                    .map(|candidate| (candidate.source_id, candidate.description.as_str()))
+                    .collect::<Vec<_>>()
+            )
+        });
+    runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("choose the stack-exit replacement");
 }
 
 const FEATHER_TEXT: &str = "Flying\nWhenever you cast an instant or sorcery spell that targets a \
@@ -736,4 +785,160 @@ fn countered_lilah_spell_goes_to_graveyard_and_is_not_plotted() {
             .is_none(),
         "the zone-exit cleanup must clear the rider on the countered spell"
     );
+}
+
+fn pass_to_end_step_and_drain(runner: &mut GameRunner) {
+    runner.advance_to_combat();
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: vec![],
+            bands: vec![],
+        })
+        .expect("declare no attackers");
+    runner.advance_to_end_step();
+    runner.advance_until_stack_empty();
+}
+
+/// CR 603.7a + 616.1: Feather's armed return must survive a parked CR 616.1
+/// stack-exit choice (Feather's exile vs paid Buyback's Hand return). Choosing
+/// Feather's own exile replacement arms the delayed trigger, which later
+/// returns the card from exile.
+#[test]
+fn feather_buyback_exile_choice_arms_and_resolves_return() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let feather = scenario
+        .add_creature(P0, "Feather, the Redeemed", 3, 4)
+        .from_oracle_text(FEATHER_TEXT)
+        .id();
+    let soldier = scenario.add_creature(P0, "Loyal Soldier", 1, 1).id();
+    let pump = scenario
+        .add_spell_to_hand(P0, "Bought Back Trick", true)
+        .with_mana_cost(ManaCost::zero())
+        .from_oracle_text(BUYBACK_PUMP_TEXT)
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        (0..6)
+            .map(|_| ManaUnit::new(ManaType::Colorless, ObjectId(0), false, Vec::new()))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    runner
+        .cast(pump)
+        .target_object(soldier)
+        .accept_optional()
+        .commit();
+    let candidates = pass_to_replacement_choice(&mut runner);
+    assert_eq!(candidates.len(), 2, "{candidates:?}");
+    assert!(candidates
+        .iter()
+        .any(|candidate| candidate.source_id == feather));
+    choose_replacement_from_source(&mut runner, &candidates, feather);
+
+    assert_eq!(runner.state().objects[&pump].zone, Zone::Exile);
+    assert_eq!(
+        runner.state().delayed_triggers.len(),
+        1,
+        "choosing Feather's exile replacement must arm the return delayed trigger"
+    );
+    pass_to_end_step_and_drain(&mut runner);
+    assert_eq!(
+        runner.state().objects[&pump].zone,
+        Zone::Hand,
+        "the armed delayed trigger must return the exiled spell at the next end step"
+    );
+    assert!(runner.state().delayed_triggers.is_empty());
+}
+
+/// CR 603.7a + 616.1: Lilah's become-plotted consequence must survive the same
+/// parked stack-exit choice (Lilah exile vs paid Buyback Hand), so choosing
+/// Lilah's replacement still plots the exiled spell.
+#[test]
+fn lilah_buyback_exile_choice_plots_the_spell() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let lilah = scenario
+        .add_creature(P0, "Lilah, Undefeated Slickshot", 2, 2)
+        .from_oracle_text(LILAH_RUNTIME_TEXT)
+        .id();
+    let bolt = scenario
+        .add_spell_to_hand(P0, "Bought Back Boros Charm", true)
+        .with_mana_cost(multicolor_rw_cost())
+        .from_oracle_text(BUYBACK_PUMP_TEXT)
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Red, ObjectId(0), false, Vec::new()),
+            ManaUnit::new(ManaType::White, ObjectId(0), false, Vec::new()),
+        ]
+        .into_iter()
+        .chain((0..3).map(|_| ManaUnit::new(ManaType::Colorless, ObjectId(0), false, Vec::new())))
+        .collect(),
+    );
+    let mut runner = scenario.build();
+    runner
+        .cast(bolt)
+        .target_object(lilah)
+        .accept_optional()
+        .commit();
+    let candidates = pass_to_replacement_choice(&mut runner);
+    assert_eq!(candidates.len(), 2, "{candidates:?}");
+    assert!(candidates
+        .iter()
+        .any(|candidate| candidate.source_id == lilah));
+    choose_replacement_from_source(&mut runner, &candidates, lilah);
+
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Exile);
+    assert!(
+        is_plotted(&runner, bolt),
+        "choosing Lilah's exile replacement must still arm become-plotted"
+    );
+    assert!(runner.state().delayed_triggers.is_empty());
+}
+
+/// CR 614.1a + 607.2b + 603.7a: choosing Rest in Peace's plain exile
+/// replacement instead of Feather's linked exile leaves the spell in exile
+/// without arming Feather; choosing Feather's own replacement still arms it.
+#[test]
+fn feather_and_rest_in_peace_distinguish_the_selected_exile_replacement() {
+    for choose_feather in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let feather = scenario
+            .add_creature(P0, "Feather, the Redeemed", 3, 4)
+            .from_oracle_text(FEATHER_TEXT)
+            .id();
+        let soldier = scenario.add_creature(P0, "Loyal Soldier", 1, 1).id();
+        let rip = scenario
+            .add_enchantment_from_oracle(P1, "Rest in Peace", REST_IN_PEACE_TEXT)
+            .id();
+        let pump = scenario
+            .add_spell_to_hand(P0, "Combat Trick", true)
+            .with_mana_cost(ManaCost::zero())
+            .from_oracle_text("Target creature gets +1/+0 until end of turn.")
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(pump).target_object(soldier).commit();
+        let candidates = pass_to_replacement_choice(&mut runner);
+        assert_eq!(candidates.len(), 2, "{candidates:?}");
+        assert!(candidates
+            .iter()
+            .any(|candidate| candidate.source_id == feather));
+        assert!(candidates
+            .iter()
+            .any(|candidate| candidate.source_id == rip));
+        choose_replacement_from_source(
+            &mut runner,
+            &candidates,
+            if choose_feather { feather } else { rip },
+        );
+        assert_eq!(runner.state().objects[&pump].zone, Zone::Exile);
+        assert_eq!(
+            runner.state().delayed_triggers.len(),
+            usize::from(choose_feather),
+            "only choosing Feather's own replacement may arm its return trigger"
+        );
+    }
 }

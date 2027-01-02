@@ -7393,6 +7393,7 @@ fn build_suspend_last_counter_cast_trigger() -> TriggerDefinition {
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
+            caster: TargetFilter::Controller,
         },
     )
     .optional();
@@ -10767,6 +10768,7 @@ pub fn synthesize_siege_intrinsics(face: &mut CardFace) {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
         )
         .optional();

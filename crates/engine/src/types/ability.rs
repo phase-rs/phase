@@ -3103,7 +3103,8 @@ impl SpellContext {
                         | AdditionalCostOrigin::Offspring
                         | AdditionalCostOrigin::Squad
                         | AdditionalCostOrigin::Replicate
-                        | AdditionalCostOrigin::Conspire => false,
+                        | AdditionalCostOrigin::Conspire
+                        | AdditionalCostOrigin::Buyback => false,
                         AdditionalCostOrigin::Kicker
                         | AdditionalCostOrigin::Bargain
                         | AdditionalCostOrigin::Teamwork
@@ -3123,6 +3124,13 @@ impl SpellContext {
             .saturating_add(payment.count);
         self.additional_cost_payments.push(payment);
         self.additional_cost_paid = true;
+    }
+
+    /// CR 702.27a: whether the casting-cost authority recorded a payment of
+    /// Buyback specifically. Unlike the aggregate `additional_cost_paid` flag,
+    /// this is not set by paying Replicate, Kicker, or another optional cost.
+    pub fn buyback_paid(&self) -> bool {
+        self.instance_payment_count(AdditionalCostOrigin::Buyback) > 0
     }
 
     pub fn instance_payment_count(&self, origin: AdditionalCostOrigin) -> u32 {

@@ -6663,6 +6663,8 @@ fn floating_replacement_can_name_object(
         chosen_damage_source,
         redirect_destination,
         purpose: _,
+        rule_stack_exit: _,
+        stack_exit_exile: _,
         condition,
         damage_modification,
         damage_source_filter,

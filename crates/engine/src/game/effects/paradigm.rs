@@ -10,16 +10,12 @@ use crate::types::player::PlayerId;
 /// the first time by its controller (per card name).
 ///
 /// Action: (a) push `(controller, card_name)` to `state.paradigm_primed`,
-/// (b) override the spell's post-resolve destination to exile (CR 608.2n is
-/// displaced by the Paradigm reminder text), (c) create an `ExileLink` with
-/// `ExileLinkKind::ParadigmSource { player: controller }` pointing to the
-/// spell object. Returns `true` if the hook fired (caller should skip the
-/// default graveyard-routing branch). Assign when WotC publishes SOS CR
-/// update.
-///
-/// The exiled card is the original spell object (it is left on the stack at
-/// the point the resolver inspects it; the stack.rs caller moves it to exile
-/// after `arm_paradigm` returns true instead of to the graveyard).
+/// (b) create an `ExileLink` with `ExileLinkKind::ParadigmSource { player:
+/// controller }` pointing to the spell object. Returns `true` if the
+/// first-resolution delayed-trigger ability fired. The keyword's second spell
+/// ability, "Exile this spell", runs as an explicit resolution instruction in
+/// `stack.rs` (`execute_paradigm_exile_instruction`), not as a replacement
+/// effect. Assign when WotC publishes SOS CR update.
 pub fn arm_paradigm(
     state: &mut GameState,
     object_id: ObjectId,

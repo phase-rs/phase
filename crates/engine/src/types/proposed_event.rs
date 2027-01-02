@@ -11,7 +11,7 @@ use super::definitions::ReplacementIdentity;
 
 use super::ability::{
     AbilityTag, ContinuousModification, CopiableValues, DieRollIgnoreRule, Duration,
-    FaceDownProfile, LibraryPosition, TargetFilter, TargetRef,
+    FaceDownProfile, LibraryPosition, StackExitExileEffect, TargetFilter, TargetRef,
 };
 use super::events::{DamageResultSource, EventObjectSnapshot};
 use super::identifiers::{
@@ -885,6 +885,13 @@ pub enum ProposedEvent {
         /// this permanent's logical departure, which has not yet happened.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         merged_departure: Option<ObjectIncarnationRef>,
+        /// CR 614.1a + CR 607.2b + CR 603.7a: the linked consequence of the
+        /// stack-exit replacement that was actually selected for this move.
+        /// `None` means an unlinked exile (e.g. Rest in Peace); presence means
+        /// the selected Rod/Feather/Lilah replacement owns the post-exile link
+        /// and optional on-exile rider, independent of the final zone alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stack_exit_exile: Option<Box<StackExitExileEffect>>,
         #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
         applied: HashSet<AppliedReplacementKey>,
     },
@@ -1572,7 +1579,19 @@ impl ProposedEvent {
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             merged_departure: None,
+            stack_exit_exile: None,
             applied: HashSet::new(),
+        }
+    }
+
+    /// CR 614.1a + CR 607.2b: the stack-exit exile consequence selected for
+    /// this event, if any. Only `ZoneChange` carries one.
+    pub fn stack_exit_exile_effect(&self) -> Option<&StackExitExileEffect> {
+        match self {
+            ProposedEvent::ZoneChange {
+                stack_exit_exile, ..
+            } => stack_exit_exile.as_deref(),
+            _ => None,
         }
     }
 

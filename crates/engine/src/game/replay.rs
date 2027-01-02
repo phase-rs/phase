@@ -30,9 +30,9 @@ use crate::types::events::{
     CoinFlipReading, EventObjectSnapshot, GameEvent, StackResolutionOutcome,
 };
 use crate::types::game_state::{
-    ActionResult, AuctionRound, CardIdentityRules, CastOfferKind, CopiedCardData, GameState,
-    PendingCounterPostAction, PriorityPassingMode, SolvedTriggerRules, StackEntryKind,
-    StoredFaceCleanupRules, WaitingFor,
+    ActionResult, AuctionRound, CardIdentityRules, CastOfferKind, CastingVariant, CopiedCardData,
+    GameState, PendingCounterPostAction, PriorityPassingMode, SolvedTriggerRules, StackEntryKind,
+    StackReportDebt, StoredFaceCleanupRules, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::keywords::Keyword;
@@ -45,7 +45,7 @@ use crate::types::replay::{
     COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, COPIED_CARD_DATA_FORMAT_VERSION,
     EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, EXILE_CARD_COPY_FORMAT_VERSION,
     EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION, LIFE_AUCTION_FORMAT_VERSION,
-    OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
+    OWNED_PRIORITY_PASS_FORMAT_VERSION, PAID_BUYBACK_EXIT_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
     RESOLUTION_LOSS_TIMING_FORMAT_VERSION, SIMULTANEOUS_FLIP_FORMAT_VERSION,
     SOLVED_TRIGGER_FORMAT_VERSION, STACK_EXIT_EXILE_FORMAT_VERSION,
     STICKER_SELECTION_FORMAT_VERSION, STORED_FACE_CLEANUP_FORMAT_VERSION,
@@ -70,6 +70,7 @@ use super::engine::{
     resolve_all_ready_access, resolve_all_ready_prefix, start_game, start_game_winner_plays_first,
     start_game_with_starting_player, EngineError, ResolveAllReadyAccess,
 };
+use super::engine_resolve_batch::{resolve_all_ready_prefix_observing_stop, ResolveAllReadyStop};
 use super::game_object::GameObject;
 use super::match_flow::game_on_board;
 use super::trigger_index::keys_from_trigger_def;
@@ -464,6 +465,8 @@ impl ReplayPlayer {
                 .map(|entry| entry.id);
             let copies_to_cast_before = concedes_with_card_copies_to_cast(&state, &recorded.action);
             let stack_exit_before = StackExitReplayStep::capture(self.log.format_version, &state);
+            let paid_buyback_before =
+                PaidBuybackReplayStep::capture(self.log.format_version, &state);
             let replay_action = |before: &mut GameState| {
                 apply_recorded(before, recorded)
                     .ok()
@@ -576,6 +579,13 @@ impl ReplayPlayer {
                 &applied.events,
                 recorded.seq,
             )?;
+            reject_pre_paid_buyback_recording(
+                paid_buyback_before,
+                &state,
+                &applied.events,
+                recorded.seq,
+                None,
+            )?;
             let after_action_count = start_idx + offset as u32 + 1;
             for boundary in self
                 .log
@@ -605,21 +615,26 @@ impl ReplayPlayer {
                     TargetlessRerun::capture(self.log.format_version, &state);
                 let stack_exit_before =
                     StackExitReplayStep::capture(self.log.format_version, &state);
+                let paid_buyback_before =
+                    PaidBuybackReplayStep::capture(self.log.format_version, &state);
                 let replay_boundary = |before: &mut GameState| {
                     resolve_all_ready_prefix(before, boundary.requester)
                         .ok()
                         .map(|prefix| prefix.events)
                 };
-                let fast_forward = resolve_all_ready_prefix(&mut state, boundary.requester)
-                    .map_err(|error| {
-                        let refusal = targetless_reruns.iter_mut().find_map(|rerun| {
-                            rerun.refuse_failed_step(recorded.seq, replay_boundary)
-                        });
-                        refusal.unwrap_or_else(|| ReplayError::Desync {
-                            index: recorded.seq,
-                            message: format!("Resolve All boundary is not reproducible: {error}"),
-                        })
-                    })?;
+                let (fast_forward, prefix_stop) =
+                    resolve_all_ready_prefix_observing_stop(&mut state, boundary.requester)
+                        .map_err(|error| {
+                            let refusal = targetless_reruns.iter_mut().find_map(|rerun| {
+                                rerun.refuse_failed_step(recorded.seq, replay_boundary)
+                            });
+                            refusal.unwrap_or_else(|| ReplayError::Desync {
+                                index: recorded.seq,
+                                message: format!(
+                                    "Resolve All boundary is not reproducible: {error}"
+                                ),
+                            })
+                        })?;
                 reject_pre_exile_card_copy_recording(
                     self.log.format_version,
                     &fast_forward.events,
@@ -663,6 +678,13 @@ impl ReplayPlayer {
                     &state,
                     &fast_forward.events,
                     recorded.seq,
+                )?;
+                reject_pre_paid_buyback_recording(
+                    paid_buyback_before,
+                    &state,
+                    &fast_forward.events,
+                    recorded.seq,
+                    prefix_stop.as_ref(),
                 )?;
             }
         }
@@ -1397,6 +1419,808 @@ fn reject_pre_stack_exit_exile_recording(
                 "recording predates replay format version {STACK_EXIT_EXILE_FORMAT_VERSION}: {change}"
             ),
         });
+    }
+    Ok(())
+}
+
+/// CR 702.27a + CR 614.1a: spells on the stack whose resolution result differs
+/// from the released format-23 engine. A buyback spell that paid another
+/// additional cost was returned to hand by the old aggregate flag; a spell
+/// marked by Rod of Absorption was exiled directly, ahead of any replacement
+/// ordering; and a spell whose casting variant replaced a graveyard move with
+/// exile (Kess) skipped paid Buyback's Hand destination, whereas the current
+/// engine offers Hand alongside that exile. All are refused at the step where
+/// the resolution diverges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LegacySpellRoute {
+    Hand,
+    Exile,
+    /// A second same-name Paradigm spell: the released engine fell through to
+    /// the normal graveyard destination, while the current engine executes
+    /// CR 702.192a's explicit "Exile this spell" instruction on every
+    /// resolution.
+    Graveyard,
+    Ignore,
+}
+
+#[derive(Debug, Clone)]
+struct PaidBuybackSpellSnapshot {
+    additional_cost_paid: bool,
+    has_buyback_keyword: bool,
+    is_permanent: bool,
+    is_card: bool,
+    is_omen: bool,
+    aftermath: bool,
+    exiles_when_leaving_stack: bool,
+    replaces_stack_to_graveyard_with_exile: bool,
+    other_rule_exile: bool,
+    paradigm_spell: Option<(PlayerId, String)>,
+    is_token: bool,
+    /// The released engine's Rebound hook fired for this spell. For a Paradigm
+    /// spell the current explicit-exile instruction moves it off the stack
+    /// before that hook can arm, so a format-23 recording that armed Rebound
+    /// diverges even though both end in exile.
+    released_paradigm_rebound_armed: bool,
+    marked: bool,
+}
+
+fn paid_buyback_spell_snapshot(
+    state: &GameState,
+    object_id: ObjectId,
+    live_controller: PlayerId,
+    ability: Option<&crate::types::ability::ResolvedAbility>,
+    casting_variant: CastingVariant,
+    origin_zone: Option<Zone>,
+) -> Option<PaidBuybackSpellSnapshot> {
+    let object = state.objects.get(&object_id)?;
+    let is_permanent = super::stack::is_permanent_spell(state, object_id);
+    let additional_cost_paid = ability.is_some_and(|ability| ability.context.additional_cost_paid);
+    let has_buyback_keyword = object
+        .keywords
+        .iter()
+        .any(|keyword| matches!(keyword, Keyword::Buyback(_)));
+    let cast_from_zone = ability
+        .and_then(|ability| ability.context.cast_from_zone)
+        .or(origin_zone)
+        .or_else(|| super::casting::spell_cast_origin(state, object_id));
+    let aftermath = cast_from_zone == Some(Zone::Graveyard)
+        && object
+            .keywords
+            .iter()
+            .any(|keyword| matches!(keyword, Keyword::Aftermath));
+    let has_rebound = !object.is_token && super::keywords::has_keyword(object, &Keyword::Rebound);
+    let has_paradigm = super::keywords::has_keyword(object, &Keyword::Paradigm);
+    let released_paradigm_rebound_armed =
+        has_paradigm && !is_permanent && has_rebound && cast_from_zone == Some(Zone::Hand);
+    let other_rule_exile = casting_variant == CastingVariant::Adventure
+        || (!is_permanent && has_rebound && cast_from_zone == Some(Zone::Hand));
+    Some(PaidBuybackSpellSnapshot {
+        additional_cost_paid,
+        has_buyback_keyword,
+        is_permanent,
+        is_card: object.is_represented_by_a_card(),
+        is_omen: casting_variant == CastingVariant::Omen,
+        aftermath,
+        exiles_when_leaving_stack: casting_variant.exiles_when_leaving_stack_for_any_reason(),
+        replaces_stack_to_graveyard_with_exile: casting_variant
+            .replaces_stack_to_graveyard_with_exile(),
+        other_rule_exile,
+        paradigm_spell: has_paradigm.then(|| (live_controller, object.name.clone())),
+        is_token: object.is_token,
+        released_paradigm_rebound_armed,
+        marked: object.has_stack_exit_exile_marker(),
+    })
+}
+
+fn legacy_spell_route(
+    snapshot: &PaidBuybackSpellSnapshot,
+    marker_at_resolution: bool,
+    rule_exiles: bool,
+) -> LegacySpellRoute {
+    if rule_exiles {
+        return LegacySpellRoute::Exile;
+    }
+    if snapshot.is_omen {
+        return LegacySpellRoute::Ignore;
+    }
+    if marker_at_resolution && !snapshot.is_permanent {
+        return LegacySpellRoute::Exile;
+    }
+    if snapshot.is_permanent {
+        return LegacySpellRoute::Ignore;
+    }
+    if snapshot.additional_cost_paid
+        && snapshot.has_buyback_keyword
+        && !snapshot.replaces_stack_to_graveyard_with_exile
+        && !snapshot.aftermath
+    {
+        return LegacySpellRoute::Hand;
+    }
+    if snapshot.is_card
+        && (snapshot.exiles_when_leaving_stack
+            || snapshot.aftermath
+            || snapshot.replaces_stack_to_graveyard_with_exile)
+    {
+        return LegacySpellRoute::Exile;
+    }
+    LegacySpellRoute::Ignore
+}
+
+/// CR 614.6: shape of a board-wide plain graveyard-to-exile redirect (Rest in
+/// Peace class) with no counters or extra rider. Applicability is still
+/// evaluated against the resolving spell and the live battlefield at that
+/// resolution, never from this shape alone.
+fn is_plain_graveyard_exile_redirect(
+    definition: &crate::types::ability::ReplacementDefinition,
+) -> bool {
+    definition.event == ReplacementEvent::Moved
+        && definition.destination_zone == Some(Zone::Graveyard)
+        && definition.mode == crate::types::ability::ReplacementMode::Mandatory
+        && definition.runtime_execute.is_none()
+        && definition.condition.is_none()
+        && definition.execute.as_deref().is_some_and(|execute| {
+            execute.sub_ability.is_none()
+                && matches!(
+                    execute.effect.as_ref(),
+                    Effect::ChangeZone {
+                        destination: Zone::Exile,
+                        enter_with_counters,
+                        conditional_enter_with_counters,
+                        face_down_profile: None,
+                        ..
+                    } if enter_with_counters.is_empty()
+                        && conditional_enter_with_counters.is_empty()
+                )
+        })
+}
+
+#[derive(Debug, Clone)]
+struct PlainGraveyardRedirectSource {
+    controller: PlayerId,
+    valid_card: Option<TargetFilter>,
+    phased_out: bool,
+}
+
+fn plain_graveyard_exile_redirect_applies_at_resolution(
+    state: &GameState,
+    active: &HashMap<ObjectId, PlainGraveyardRedirectSource>,
+    record: &crate::types::game_state::ZoneChangeRecord,
+    object_id: ObjectId,
+) -> bool {
+    active.iter().any(|(&source_id, source)| {
+        if source.phased_out {
+            return false;
+        }
+        match source.valid_card.as_ref() {
+            None => true,
+            Some(filter) => {
+                let ctx = crate::game::filter::FilterContext::from_source_with_controller(
+                    source_id,
+                    source.controller,
+                );
+                match state.objects.get(&object_id) {
+                    Some(object) => {
+                        // CR 614.6: the released engine matched the spell as
+                        // it existed on the stack before its final move.
+                        // `ZoneChangeRecord` cannot express
+                        // `FilterProp::RepresentedByCard` (Leyline of the
+                        // Void), so evaluate on a detached stack-zone copy.
+                        let mut spell_on_stack = object.clone();
+                        // allow-raw-zone: detached copy for replay filter matching; the object itself does not move.
+                        spell_on_stack.zone = Zone::Stack;
+                        spell_on_stack.controller = record.controller;
+                        crate::game::filter::matches_target_filter_on_object(
+                            state,
+                            &spell_on_stack,
+                            filter,
+                            &ctx,
+                        )
+                    }
+                    // A vanished token copy is not a card; the zone-change
+                    // record answers token identity and ownership.
+                    None => crate::game::filter::matches_target_filter_on_zone_change_record(
+                        state, record, filter, &ctx,
+                    ),
+                }
+            }
+        }
+    })
+}
+
+/// Whether this resolved spell had a Rod/Feather/Lilah linked-exile marker
+/// installed during the recorded action before it resolved. Snapshot state
+/// covers markers installed earlier; this covers a cast trigger resolving
+/// earlier in the same auto-pass action, correlated by the affected spell
+/// recorded on the marker event's subject.
+fn linked_exile_marker_installed_before_resolution(
+    events: &[GameEvent],
+    object_id: ObjectId,
+) -> bool {
+    let Some(resolved_at) = events.iter().position(
+        |event| matches!(event, GameEvent::StackResolved { object_id: id, .. } if *id == object_id),
+    ) else {
+        return false;
+    };
+    events[..resolved_at].iter().any(|event| {
+        matches!(
+            event,
+            GameEvent::EffectResolved {
+                kind: EffectKind::ExileResolvingSpellInsteadOfGraveyard,
+                subject: Some(subject),
+                ..
+            } if subject.identity.object_id == object_id
+        )
+    })
+}
+
+struct PaidBuybackReplayStep {
+    spells: HashMap<ObjectId, PaidBuybackSpellSnapshot>,
+    exile_link_counts: HashMap<ObjectId, usize>,
+    primed_paradigms: HashSet<(PlayerId, String)>,
+    plain_graveyard_redirects: HashMap<ObjectId, PlainGraveyardRedirectSource>,
+}
+
+impl PaidBuybackReplayStep {
+    fn capture(format_version: Option<u32>, state: &GameState) -> Option<Self> {
+        format_version.filter(|version| *version < PAID_BUYBACK_EXIT_FORMAT_VERSION)?;
+        let mut spells = HashMap::new();
+        let mut seen = HashSet::new();
+        for entry in state.stack.iter().chain(state.resolving_stack_entry.iter()) {
+            if !seen.insert(entry.id) {
+                continue;
+            }
+            let StackEntryKind::Spell {
+                ability,
+                casting_variant,
+                ..
+            } = &entry.kind
+            else {
+                continue;
+            };
+            let live_controller = super::stack::stack_object_controller(state, entry);
+            if let Some(snapshot) = paid_buyback_spell_snapshot(
+                state,
+                entry.id,
+                live_controller,
+                ability.as_deref(),
+                *casting_variant,
+                None,
+            ) {
+                spells.entry(entry.id).or_insert(snapshot);
+            }
+        }
+        for pending in state
+            .pending_cast
+            .iter()
+            .map(|pending| pending.as_ref())
+            .chain(state.waiting_for.pending_cast_ref())
+        {
+            if !seen.insert(pending.object_id) {
+                continue;
+            }
+            let live_controller = state
+                .objects
+                .get(&pending.object_id)
+                .filter(|object| object.zone == Zone::Stack)
+                .map_or(pending.ability.controller, |object| object.controller);
+            if let Some(snapshot) = paid_buyback_spell_snapshot(
+                state,
+                pending.object_id,
+                live_controller,
+                Some(pending.ability.as_ref()),
+                pending.casting_variant,
+                Some(pending.origin_zone),
+            ) {
+                spells.entry(pending.object_id).or_insert(snapshot);
+            }
+        }
+        let exile_link_counts = spells
+            .keys()
+            .map(|object_id| {
+                let count = state
+                    .exile_links
+                    .iter()
+                    .filter(|link| link.exiled_id == *object_id)
+                    .count();
+                (*object_id, count)
+            })
+            .collect();
+        let primed_paradigms = state
+            .paradigm_primed
+            .iter()
+            .map(|prime| (prime.player, prime.card_name.to_ascii_lowercase()))
+            .collect();
+        let plain_graveyard_redirects = state
+            .objects
+            .values()
+            .filter_map(|object| {
+                if !matches!(object.zone, Zone::Battlefield | Zone::Command) {
+                    return None;
+                }
+                let definition = object
+                    .replacement_definitions
+                    .iter_all()
+                    .find(|definition| is_plain_graveyard_exile_redirect(definition))?;
+                Some((
+                    object.id,
+                    PlainGraveyardRedirectSource {
+                        controller: object.controller,
+                        valid_card: definition.valid_card.clone(),
+                        phased_out: object.is_phased_out(),
+                    },
+                ))
+            })
+            .collect();
+        Some(Self {
+            spells,
+            exile_link_counts,
+            primed_paradigms,
+            plain_graveyard_redirects,
+        })
+    }
+}
+
+fn pending_stack_exit_fence_reason(state: &GameState, object_id: ObjectId) -> Option<&'static str> {
+    let stack_exit_outcome = match &state.resolving_stack_outcome {
+        Some(StackReportDebt::SpellDelivery { spell, outcome, .. })
+            if spell.object_id == object_id =>
+        {
+            Some(*outcome)
+        }
+        Some(_) => Some(StackResolutionOutcome::AllTargetsIllegal),
+        None => None,
+    };
+    if stack_exit_outcome.is_some_and(|outcome| outcome != StackResolutionOutcome::Resolved) {
+        return None;
+    }
+    let entry = state
+        .stack
+        .iter()
+        .chain(state.resolving_stack_entry.iter())
+        .find(|entry| entry.id == object_id)?;
+    let StackEntryKind::Spell {
+        ability,
+        casting_variant,
+        ..
+    } = &entry.kind
+    else {
+        return None;
+    };
+    if super::stack::is_permanent_spell(state, object_id) {
+        return None;
+    }
+    let ability = ability.as_deref();
+    let object = state.objects.get(&object_id);
+    if object.is_some_and(|object| object.has_stack_exit_exile_marker()) {
+        return Some(
+            "Rod of Absorption, Feather or Lilah's linked exile now opens a stack-exit \
+             replacement choice instead of exiling directly (CR 614.1a, CR 616.1e/f)",
+        );
+    }
+    if object.is_some_and(|object| {
+        object.replacement_definitions.iter_all().any(|definition| {
+            definition.purpose
+                == Some(crate::types::ability::ReplacementPurpose::RuleStackExitExile)
+        })
+    }) {
+        return Some(
+            "a Rebound or Adventure spell's own exile rule now competes in stack-exit \
+             replacement ordering instead of exiling directly (CR 702.88a, CR 716.3d, \
+             CR 616.1e/f)",
+        );
+    }
+    if ability.is_some_and(|ability| ability.context.buyback_paid()) {
+        return Some(
+            "a paid Buyback spell now opens a stack-exit replacement choice instead of settling \
+             directly (CR 702.27a, CR 616.1e/f)",
+        );
+    }
+    let legacy_buyback = ability.is_some_and(|ability| {
+        ability.context.additional_cost_paid && !ability.context.buyback_paid()
+    }) && object.is_some_and(|object| {
+        object.is_represented_by_a_card()
+            && object
+                .keywords
+                .iter()
+                .any(|keyword| matches!(keyword, Keyword::Buyback(_)))
+    }) && !casting_variant.exiles_when_leaving_stack_for_any_reason()
+        && !casting_variant.replaces_stack_to_graveyard_with_exile()
+        && !super::casting::aftermath_spell_cast_from_graveyard(state, object_id);
+    if legacy_buyback {
+        return Some(
+            "a resolving buyback spell that paid another additional cost, not buyback, now stops \
+             for a stack-exit replacement choice instead of settling directly (CR 702.27a, \
+             CR 616.1)",
+        );
+    }
+    None
+}
+
+fn reject_pre_paid_buyback_recording(
+    before: Option<PaidBuybackReplayStep>,
+    state: &GameState,
+    events: &[GameEvent],
+    index: u32,
+    resolve_all_stop: Option<&ResolveAllReadyStop>,
+) -> Result<(), ReplayError> {
+    let Some(before) = before else {
+        return Ok(());
+    };
+    if let Some(object_id) =
+        state
+            .pending_replacement
+            .as_ref()
+            .and_then(|pending| match &pending.proposed {
+                ProposedEvent::ZoneChange {
+                    object_id,
+                    from: Zone::Stack,
+                    ..
+                } => Some(*object_id),
+                _ => None,
+            })
+    {
+        if let Some(reason) = pending_stack_exit_fence_reason(state, object_id) {
+            return Err(ReplayError::Desync {
+                index,
+                message: format!(
+                    "recording predates replay format version {PAID_BUYBACK_EXIT_FORMAT_VERSION}: \
+                     {reason}"
+                ),
+            });
+        }
+    }
+    if let Some((stopped_state, object_id)) = resolve_all_stop.and_then(|stop| {
+        stop.state
+            .pending_replacement
+            .as_ref()
+            .and_then(|pending| match &pending.proposed {
+                ProposedEvent::ZoneChange {
+                    object_id,
+                    from: Zone::Stack,
+                    ..
+                } => Some((stop.state.as_ref(), *object_id)),
+                _ => None,
+            })
+    }) {
+        if let Some(reason) = pending_stack_exit_fence_reason(stopped_state, object_id) {
+            return Err(ReplayError::Desync {
+                index,
+                message: format!(
+                    "recording predates replay format version {PAID_BUYBACK_EXIT_FORMAT_VERSION}: \
+                     {reason}"
+                ),
+            });
+        }
+    }
+    let stack_exit = |object_id: ObjectId| {
+        events.iter().find_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id: changed,
+                from: Some(Zone::Stack),
+                to,
+                ..
+            } if *changed == object_id => Some(*to),
+            _ => None,
+        })
+    };
+    let mut resolved_order = Vec::new();
+    let mut resolved_seen = HashSet::new();
+    for event in events {
+        if let GameEvent::StackResolved {
+            object_id,
+            outcome: StackResolutionOutcome::Resolved,
+        } = event
+        {
+            if resolved_seen.insert(*object_id) {
+                resolved_order.push(*object_id);
+            }
+        }
+    }
+    let mut active_redirects = before.plain_graveyard_redirects.clone();
+    let mut redirect_at_stack_exit: HashMap<ObjectId, bool> = HashMap::new();
+    for event in events {
+        match event {
+            GameEvent::ZoneChanged {
+                object_id,
+                from,
+                to,
+                record,
+                ..
+            } => {
+                if *from == Some(Zone::Stack) {
+                    redirect_at_stack_exit.insert(
+                        *object_id,
+                        plain_graveyard_exile_redirect_applies_at_resolution(
+                            state,
+                            &active_redirects,
+                            record,
+                            *object_id,
+                        ),
+                    );
+                }
+                if matches!(from, Some(Zone::Battlefield | Zone::Command)) {
+                    active_redirects.remove(object_id);
+                }
+                if matches!(to, Zone::Battlefield | Zone::Command) {
+                    if let Some(object) = state.objects.get(object_id) {
+                        if let Some(definition) = object
+                            .replacement_definitions
+                            .iter_all()
+                            .find(|definition| is_plain_graveyard_exile_redirect(definition))
+                        {
+                            active_redirects.insert(
+                                *object_id,
+                                PlainGraveyardRedirectSource {
+                                    controller: record.controller,
+                                    valid_card: definition.valid_card.clone(),
+                                    // Entry happens phased in in this event; a
+                                    // later phasing event in the same action
+                                    // updates this timeline entry.
+                                    phased_out: false,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            GameEvent::PermanentPhasedOut { object_id, .. } => {
+                if let Some(source) = active_redirects.get_mut(object_id) {
+                    source.phased_out = true;
+                }
+            }
+            GameEvent::PermanentPhasedIn { object_id, .. } => {
+                if let Some(source) = active_redirects.get_mut(object_id) {
+                    source.phased_out = false;
+                }
+            }
+            GameEvent::ControllerChanged {
+                object_id,
+                new_controller,
+                ..
+            } => {
+                if let Some(source) = active_redirects.get_mut(object_id) {
+                    source.controller = *new_controller;
+                }
+            }
+            _ => {}
+        }
+    }
+    let plain_graveyard_exile_redirect_at = |object_id: ObjectId| {
+        redirect_at_stack_exit
+            .get(&object_id)
+            .copied()
+            .unwrap_or(false)
+    };
+    let mut primed_paradigms = before.primed_paradigms.clone();
+    for object_id in resolved_order {
+        let Some(snapshot) = before.spells.get(&object_id) else {
+            // A Paradigm spell cast and resolved inside this action is absent
+            // from the action-start snapshot but still consumed the name's
+            // first-resolution prime before older snapshotted spells and, if
+            // newly cast token, still changed its released graveyard exit to
+            // the current explicit exile.
+            if let Some(record) = events.iter().find_map(|event| match event {
+                GameEvent::ZoneChanged {
+                    object_id: changed,
+                    from: Some(Zone::Stack),
+                    record,
+                    ..
+                } if *changed == object_id
+                    && record
+                        .keywords
+                        .iter()
+                        .any(|keyword| matches!(keyword, Keyword::Paradigm)) =>
+                {
+                    Some(record.as_ref())
+                }
+                _ => None,
+            }) {
+                let released_paradigm_rebound_armed = !record.is_token
+                    && record
+                        .keywords
+                        .iter()
+                        .any(|keyword| matches!(keyword, Keyword::Rebound))
+                    && record.cast_from_zone == Some(Zone::Hand);
+                if released_paradigm_rebound_armed {
+                    return Err(ReplayError::Desync {
+                        index,
+                        message: format!(
+                            "recording predates replay format version \
+                             {PAID_BUYBACK_EXIT_FORMAT_VERSION}: a Paradigm spell cast from hand \
+                             with Rebound now executes 'Exile this spell' before Rebound's hook, \
+                             so the released next-upkeep trigger is no longer armed \
+                             (CR 702.192a; object {object_id:?})"
+                        ),
+                    });
+                }
+                if linked_exile_marker_installed_before_resolution(events, object_id) {
+                    return Err(ReplayError::Desync {
+                        index,
+                        message: format!(
+                            "recording predates replay format version \
+                             {PAID_BUYBACK_EXIT_FORMAT_VERSION}: a Paradigm spell marked by Rod of \
+                             Absorption, Feather or Lilah now executes 'Exile this spell' without \
+                             the released linked-exile/rider consequence (CR 702.192a; object \
+                             {object_id:?})"
+                        ),
+                    });
+                }
+                let first = !record.is_token
+                    && primed_paradigms
+                        .insert((record.controller, record.name.to_ascii_lowercase()));
+                let old_graveyard = !first;
+                if old_graveyard
+                    && !plain_graveyard_exile_redirect_at(object_id)
+                    && stack_exit(object_id).is_some_and(|to| to != Zone::Graveyard)
+                {
+                    return Err(ReplayError::Desync {
+                        index,
+                        message: format!(
+                            "recording predates replay format version \
+                             {PAID_BUYBACK_EXIT_FORMAT_VERSION}: a token or same-name Paradigm \
+                             spell now executes 'Exile this spell' instead of moving to the \
+                             graveyard (CR 702.192a; object {object_id:?})"
+                        ),
+                    });
+                }
+            }
+            continue;
+        };
+        let Some(to) = stack_exit(object_id) else {
+            continue;
+        };
+        let links_before = before
+            .exile_link_counts
+            .get(&object_id)
+            .copied()
+            .unwrap_or(0);
+        let links_after = state
+            .exile_links
+            .iter()
+            .filter(|link| link.exiled_id == object_id)
+            .count();
+        let marker_at_resolution = snapshot.marked || links_after > links_before;
+        let paradigm_marked_at_resolution =
+            snapshot.marked || linked_exile_marker_installed_before_resolution(events, object_id);
+        let is_paradigm = snapshot.paradigm_spell.is_some();
+        if is_paradigm {
+            if snapshot.released_paradigm_rebound_armed {
+                return Err(ReplayError::Desync {
+                    index,
+                    message: format!(
+                        "recording predates replay format version \
+                         {PAID_BUYBACK_EXIT_FORMAT_VERSION}: a Paradigm spell cast from hand with \
+                         Rebound now executes 'Exile this spell' before Rebound's hook, so the \
+                         released next-upkeep trigger is no longer armed (CR 702.192a; object \
+                         {object_id:?})"
+                    ),
+                });
+            }
+            if paradigm_marked_at_resolution {
+                return Err(ReplayError::Desync {
+                    index,
+                    message: format!(
+                        "recording predates replay format version \
+                         {PAID_BUYBACK_EXIT_FORMAT_VERSION}: a Paradigm spell marked by Rod of \
+                         Absorption, Feather or Lilah now executes 'Exile this spell' without the \
+                         released linked-exile/rider consequence (CR 702.192a; object {object_id:?})"
+                    ),
+                });
+            }
+        }
+        // A token spell copy ceases as it leaves the stack; the old fence
+        // compared only surviving objects, so do not turn a vanished copy's
+        // discard-on-exit into a changed-resolution refusal unless it is a
+        // Paradigm copy (whose released Graveyard exit became Exile).
+        if !state.objects.contains_key(&object_id) && !is_paradigm {
+            continue;
+        }
+        // CR 702.192a + CR 608.2c + CR 109.5: Paradigm checks the spell's live
+        // controller as it resolves (e.g. after Commandeer), matching
+        // `stack::arm_paradigm_first_resolution`. Prefer the stack-exit record's
+        // controller so a control change in the same action (auto-pass /
+        // Resolve All) is reflected too, falling back to the action-start
+        // `stack_object_controller` snapshot.
+        let stack_exit_controller = events.iter().find_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id: changed,
+                from: Some(Zone::Stack),
+                record,
+                ..
+            } if *changed == object_id => Some(record.controller),
+            _ => None,
+        });
+        let paradigm_first = !snapshot.is_token
+            && snapshot
+                .paradigm_spell
+                .as_ref()
+                .is_some_and(|(snapshot_controller, name)| {
+                    let live_controller = stack_exit_controller.unwrap_or(*snapshot_controller);
+                    primed_paradigms.insert((live_controller, name.to_ascii_lowercase()))
+                });
+        let route = if snapshot.other_rule_exile || paradigm_first {
+            legacy_spell_route(snapshot, marker_at_resolution, true)
+        } else if is_paradigm {
+            match legacy_spell_route(snapshot, marker_at_resolution, false) {
+                LegacySpellRoute::Ignore => LegacySpellRoute::Graveyard,
+                other => other,
+            }
+        } else {
+            legacy_spell_route(snapshot, marker_at_resolution, false)
+        };
+        match route {
+            LegacySpellRoute::Hand => {
+                if to != Zone::Hand {
+                    return Err(ReplayError::Desync {
+                        index,
+                        message: format!(
+                            "recording predates replay format version \
+                             {PAID_BUYBACK_EXIT_FORMAT_VERSION}: a resolving buyback spell paid \
+                             another additional cost, not buyback, and no longer returns to hand \
+                             (CR 702.27a; object {object_id:?} moved to {to:?})"
+                        ),
+                    });
+                }
+            }
+            LegacySpellRoute::Exile => {
+                if to != Zone::Exile {
+                    return Err(ReplayError::Desync {
+                        index,
+                        message: format!(
+                            "recording predates replay format version \
+                             {PAID_BUYBACK_EXIT_FORMAT_VERSION}: a marked or rule-exiled resolving \
+                             spell no longer settles in exile (CR 614.1a, CR 702.27a, CR 702.88a, \
+                             CR 716.3d; object {object_id:?} moved to {to:?})"
+                        ),
+                    });
+                }
+            }
+            LegacySpellRoute::Graveyard => {
+                if to != Zone::Graveyard && !plain_graveyard_exile_redirect_at(object_id) {
+                    return Err(ReplayError::Desync {
+                        index,
+                        message: format!(
+                            "recording predates replay format version \
+                             {PAID_BUYBACK_EXIT_FORMAT_VERSION}: a token or same-name Paradigm \
+                             spell now executes 'Exile this spell' instead of moving to the \
+                             graveyard (CR 702.192a; object {object_id:?} moved to {to:?})"
+                        ),
+                    });
+                }
+            }
+            LegacySpellRoute::Ignore => {}
+        }
+    }
+    // A cast can finalize and resolve inside one recorded action (auto-pass).
+    // Check any newly cast spell that paused on a stack-exit choice, using the
+    // live resolving state as the action-time evidence.
+    for event in events {
+        let GameEvent::SpellCast { object_id, .. } = event else {
+            continue;
+        };
+        let object_id = *object_id;
+        if before.spells.contains_key(&object_id) {
+            continue;
+        }
+        let pending_stack_exit = state.pending_replacement.as_ref().is_some_and(|pending| {
+            matches!(
+                &pending.proposed,
+                ProposedEvent::ZoneChange { object_id: proposed, from: Zone::Stack, .. }
+                    if *proposed == object_id
+            )
+        });
+        if !pending_stack_exit {
+            continue;
+        }
+        if let Some(reason) = pending_stack_exit_fence_reason(state, object_id) {
+            return Err(ReplayError::Desync {
+                index,
+                message: format!(
+                    "recording predates replay format version {PAID_BUYBACK_EXIT_FORMAT_VERSION}: \
+                     {reason}"
+                ),
+            });
+        }
     }
     Ok(())
 }

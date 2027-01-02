@@ -1,0 +1,176 @@
+---
+source: crates/phase-parser/src/parser/oracle_ir/snapshot_tests.rs
+expression: "&lowered"
+---
+{
+  "abilities": [],
+  "triggers": [
+    {
+      "mode": "YouAttack",
+      "execute": {
+        "kind": "Spell",
+        "effect": {
+          "type": "Mill",
+          "count": {
+            "type": "Ref",
+            "qty": {
+              "type": "EventContextAmount"
+            }
+          },
+          "target": {
+            "type": "Controller"
+          },
+          "destination": "Graveyard"
+        },
+        "cost": null,
+        "sub_ability": {
+          "kind": "Spell",
+          "effect": {
+            "type": "CastFromZone",
+            "target": {
+              "type": "TrackedSetFiltered",
+              "id": 0,
+              "filter": {
+                "type": "Typed",
+                "type_filters": [
+                  "Card"
+                ],
+                "controller": null,
+                "properties": [
+                  {
+                    "type": "Owned",
+                    "controller": "ScopedPlayer"
+                  }
+                ]
+              },
+              "caused_by": "Milled"
+            },
+            "without_paying_mana_cost": true,
+            "mode": "Cast",
+            "driver": {
+              "ResolutionWindow": {
+                "bounds": {
+                  "max_casts": 1
+                }
+              }
+            },
+            "caster": {
+              "type": "OriginalController"
+            }
+          },
+          "cost": null,
+          "sub_ability": null,
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "target_choice_timing": "Resolution",
+          "forward_result": false,
+          "player_scope": {
+            "type": "All"
+          },
+          "sub_link": "SequentialSibling"
+        },
+        "duration": null,
+        "description": null,
+        "target_prompt": null,
+        "condition": null,
+        "optional_targeting": false,
+        "optional": false,
+        "forward_result": false,
+        "player_scope": {
+          "type": "All"
+        }
+      },
+      "valid_card": {
+        "type": "Typed",
+        "type_filters": [
+          {
+            "Subtype": "Sphinx"
+          }
+        ],
+        "controller": "You",
+        "properties": []
+      },
+      "origin": null,
+      "destination": null,
+      "trigger_zones": [
+        "Battlefield"
+      ],
+      "phase": null,
+      "optional": false,
+      "damage_kind": "Any",
+      "secondary": false,
+      "valid_target": null,
+      "valid_source": null,
+      "description": "Whenever one or more Sphinxes you control attack, each player mills that many cards. For each player, you may cast a card that player milled this way without paying its mana cost.",
+      "constraint": null,
+      "condition": null,
+      "batched": true
+    }
+  ],
+  "statics": [
+    {
+      "mode": {
+        "ModifyCost": {
+          "mode": "Reduce",
+          "amount": {
+            "type": "Cost",
+            "shards": [],
+            "generic": 1
+          },
+          "spell_filter": {
+            "type": "Typed",
+            "type_filters": [
+              {
+                "Subtype": "Sphinx"
+              }
+            ],
+            "controller": null,
+            "properties": [
+              {
+                "type": "Another"
+              }
+            ]
+          }
+        }
+      },
+      "affected": {
+        "type": "Typed",
+        "type_filters": [
+          "Card"
+        ],
+        "controller": "You",
+        "properties": []
+      },
+      "modifications": [],
+      "condition": {
+        "type": "Or",
+        "conditions": [
+          {
+            "type": "SourceInZone",
+            "zone": "Command"
+          },
+          {
+            "type": "SourceInZone",
+            "zone": "Battlefield"
+          }
+        ]
+      },
+      "affected_zone": null,
+      "effect_zone": null,
+      "active_zones": [
+        "Command",
+        "Battlefield"
+      ],
+      "characteristic_defining": false,
+      "description": "Eminence — As long as ~ is in the command zone or on the battlefield, other Sphinx spells you cast cost {1} less to cast."
+    }
+  ],
+  "replacements": [],
+  "extractedKeywords": [
+    "Flying"
+  ]
+}

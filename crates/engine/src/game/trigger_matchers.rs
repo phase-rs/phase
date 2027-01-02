@@ -21643,6 +21643,90 @@ mod tests {
         assert_eq!(count, Some(3));
     }
 
+    fn make_sphinx(state: &mut GameState, controller: PlayerId, name: &str) -> ObjectId {
+        let id = create_object(
+            state,
+            CardId(state.next_object_id),
+            controller,
+            name.to_string(),
+            Zone::Battlefield,
+        );
+        let obj = state.objects.get_mut(&id).unwrap();
+        obj.card_types.core_types.push(CoreType::Creature);
+        obj.card_types.subtypes.push("Sphinx".to_string());
+        obj.base_card_types = obj.card_types.clone();
+        id
+    }
+
+    /// CR 603.2c + CR 109.5: `count_trigger_subjects_in_batch` with the parsed
+    /// `Sphinxes you control` filter counts only the source controller's Sphinxes
+    /// in a mixed-controller attack batch.
+    #[test]
+    fn count_trigger_subjects_filters_attack_batch_by_controller() {
+        let mut state = setup();
+        let source = make_sphinx(&mut state, PlayerId(0), "The Ur-Sphinx");
+        let p0_sphinx = make_sphinx(&mut state, PlayerId(0), "P0 Helper Sphinx");
+        let p1_sphinx = make_sphinx(&mut state, PlayerId(1), "P1 Sphinx");
+        let soldier = make_non_dragon(&mut state, PlayerId(0), "Soldier");
+        let event = GameEvent::AttackersDeclared {
+            attacker_ids: vec![source, p0_sphinx, p1_sphinx, soldier],
+            defending_player: PlayerId(1),
+            attacks: vec![],
+            declaration_records: Vec::new(),
+        };
+        let filter = TargetFilter::Typed(
+            TypedFilter::card()
+                .controller(ControllerRef::You)
+                .subtype("Sphinx".to_string()),
+        );
+        let count = count_trigger_subjects_in_batch(
+            &state,
+            Some(&filter),
+            &test_trigger_source_context(&state, source),
+            std::slice::from_ref(&event),
+        );
+        assert_eq!(
+            count,
+            Some(2),
+            "source + P0 Sphinx count; P1's Sphinx and the Soldier are excluded"
+        );
+
+        // Positive control: two P0 Sphinxes + Soldier counts two.
+        let same_controller = GameEvent::AttackersDeclared {
+            attacker_ids: vec![source, p0_sphinx, soldier],
+            defending_player: PlayerId(1),
+            attacks: vec![],
+            declaration_records: Vec::new(),
+        };
+        assert_eq!(
+            count_trigger_subjects_in_batch(
+                &state,
+                Some(&filter),
+                &test_trigger_source_context(&state, source),
+                std::slice::from_ref(&same_controller),
+            ),
+            Some(2)
+        );
+
+        // Hostile: an all-P1 batch contains no Sphinx controlled by the source's controller.
+        let p1_sphinx_2 = make_sphinx(&mut state, PlayerId(1), "P1 Second Sphinx");
+        let all_p1 = GameEvent::AttackersDeclared {
+            attacker_ids: vec![p1_sphinx, p1_sphinx_2],
+            defending_player: PlayerId(0),
+            attacks: vec![],
+            declaration_records: Vec::new(),
+        };
+        assert_eq!(
+            count_trigger_subjects_in_batch(
+                &state,
+                Some(&filter),
+                &test_trigger_source_context(&state, source),
+                std::slice::from_ref(&all_p1),
+            ),
+            Some(0)
+        );
+    }
+
     /// CR 701.9a: an unfiltered firing of discard reports counts one card per
     /// report — the "that much" of "whenever you discard one or more cards".
     #[test]
