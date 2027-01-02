@@ -374,7 +374,7 @@ describe("chooseBow", () => {
 
   it("counts nothing for a name well under the stack panel, without making an outline", () => {
     const panel = { left: 500, top: 80, width: 160, height: 220 };
-    const label: Label = { x: 580, y: 190, width: 60, height: 20, turn: 0, ids: ["7"] };
+    const label: Label = { x: 580, y: 190, width: 10, height: 20, turn: 0, ids: ["7"] };
     const [start, end] = [{ x: 580, y: 100 }, { x: 580, y: 300 }];
     expect(chooseBow(start, end, [label], [], [])).not.toBe(0);
     vi.mocked(polygonOf).mockClear();
