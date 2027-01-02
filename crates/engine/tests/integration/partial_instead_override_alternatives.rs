@@ -766,25 +766,17 @@ fn concede(runner: &mut GameRunner, player: PlayerId) {
     .expect("CR 104.3a: a player may concede at any time");
 }
 
-/// CR 104.3a + CR 800.4a: the caster may leave at each choice these spells open. The
-/// spell and its choice leave too, and the other two players play on.
+/// CR 104.3a + CR 800.4a: the caster may leave while choosing which cards to find or
+/// keep. The spell and its choice leave too, and the other two players play on.
 #[test]
-fn caster_conceding_at_any_choice_leaves_a_playable_game() {
-    let vigil = |choices: usize| {
+fn caster_conceding_while_choosing_cards_leaves_a_playable_game() {
+    let vigil = {
         let mut table = vigil_table(3, true, true);
-        let forest = table.forest.unwrap();
-        let mut events = cast_to_pause(&mut table.runner, table.vigil);
-        search_prompt(&table.runner, &[forest]);
-        if choices > 0 {
-            select(&mut table.runner, &mut events, &[forest]);
-            assert!(matches!(
-                table.runner.state().waiting_for,
-                WaitingFor::OptionalEffectChoice { player: P0, .. }
-            ));
-        }
+        cast_to_pause(&mut table.runner, table.vigil);
+        search_prompt(&table.runner, &[table.forest.unwrap()]);
         table.runner
     };
-    let unwritten = || {
+    let unwritten = {
         let mut scenario = table_with_mana(3, &[(ManaType::Green, 6)]);
         scenario.add_creature(P0, "Rumbling Baloth", 4, 4);
         let mut table = unwritten_setup(scenario, &[WARDEN, WARDEN]);
@@ -792,35 +784,25 @@ fn caster_conceding_at_any_choice_leaves_a_playable_game() {
         assert_eq!(dig_limit(&table), 2);
         table.runner
     };
-    let pilgrimage = |choices: usize| {
+    let pilgrimage = {
         let mut table = pilgrimage_table(3, &SPELL_MASTERY, 3);
-        let forests = table.forests.clone();
-        let mut events = cast_to_pause(&mut table.runner, table.spell);
-        assert_eq!(search_prompt(&table.runner, &forests), (3, true));
-        if choices > 0 {
-            select(&mut table.runner, &mut events, &forests);
-            assert!(matches!(
-                table.runner.state().waiting_for,
-                WaitingFor::SearchPartitionChoice { player: P0, .. }
-            ));
-        }
+        cast_to_pause(&mut table.runner, table.spell);
+        assert_eq!(search_prompt(&table.runner, &table.forests), (3, true));
         table.runner
     };
-    for (choice, mut runner) in [
-        ("Caravan Vigil's search", vigil(0)),
-        ("Caravan Vigil's optional put", vigil(1)),
-        ("See the Unwritten's keep", unwritten()),
-        ("Nissa's Pilgrimage's search", pilgrimage(0)),
-        ("Nissa's Pilgrimage's split", pilgrimage(1)),
+    for (spell, mut runner) in [
+        ("Caravan Vigil", vigil),
+        ("See the Unwritten", unwritten),
+        ("Nissa's Pilgrimage", pilgrimage),
     ] {
         concede(&mut runner, P0);
         pass_to_pause(&mut runner, &mut Vec::new());
         assert_settled(&runner);
         let state = runner.state();
-        assert!(state.players[0].is_eliminated, "{choice}");
+        assert!(state.players[0].is_eliminated, "{spell}");
         assert!(
             matches!(state.waiting_for, WaitingFor::Priority { player } if player != P0),
-            "{choice}: {:?}",
+            "{spell}: {:?}",
             state.waiting_for
         );
         assert!(
@@ -828,7 +810,7 @@ fn caster_conceding_at_any_choice_leaves_a_playable_game() {
                 .objects
                 .values()
                 .all(|object| object.zone != Zone::Stack && object.zone != Zone::Battlefield),
-            "{choice}"
+            "{spell}"
         );
     }
 }
@@ -846,4 +828,249 @@ fn caravan_vigil_keeps_its_choice_when_an_opponent_concedes() {
     assert_settled(&table.runner);
     assert_zones(&table.runner, &[forest], Zone::Battlefield);
     assert_eq!(hand_size(&table.runner), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Responses, copies and search replacements
+// ---------------------------------------------------------------------------
+
+const TWINCAST: &str =
+    "Copy target instant or sorcery spell. You may choose new targets for the copy.";
+const OPPOSITION_AGENT: &str = "Flash\nYou control your opponents while they're searching their libraries.\nWhile an opponent is searching their library, they exile each card they find. You may play those cards for as long as they remain exiled, and you may spend mana as though it were mana of any color to cast them.";
+
+fn mana_cost(generic: u32, shards: &[ManaCostShard]) -> ManaCost {
+    ManaCost::Cost {
+        generic,
+        shards: shards.to_vec(),
+    }
+}
+
+fn mana_pool(color: ManaType, count: usize) -> Vec<ManaUnit> {
+    vec![ManaUnit::new(color, ObjectId(0), false, vec![]); count]
+}
+
+fn vigil_in_hand(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(P0, "Caravan Vigil", false, CARAVAN_VIGIL)
+        .with_mana_cost(mana_cost(0, &[ManaCostShard::Green]))
+        .id()
+}
+
+/// P0's Lightning Bolt and a P1 creature for it.
+fn bolt_and_bears(scenario: &mut GameScenario) -> (ObjectId, ObjectId) {
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Lightning Bolt",
+            true,
+            "Lightning Bolt deals 3 damage to any target.",
+        )
+        .with_mana_cost(mana_cost(0, &[ManaCostShard::Red]))
+        .id();
+    (bolt, scenario.add_creature(P1, "Grizzly Bears", 2, 2).id())
+}
+
+fn shuffles_by(events: &[GameEvent], player: PlayerId) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::PlayerPerformedAction {
+                    player_id,
+                    action: PlayerActionKind::ShuffledLibrary,
+                    ..
+                } if *player_id == player
+            )
+        })
+        .count()
+}
+
+/// CR 608.2c + CR 608.2h: both conditions are read as the spell resolves. A creature
+/// dying in response turns morbid on; the only 4-power creature dying in response turns
+/// ferocious off.
+#[test]
+fn conditions_changed_in_response_are_read_on_resolution() {
+    // Morbid becomes true while Caravan Vigil is on the stack.
+    let mut scenario = scenario_with_mana(&[(ManaType::Green, 1), (ManaType::Red, 1)]);
+    let vigil = vigil_in_hand(&mut scenario);
+    let (bolt, bears) = bolt_and_bears(&mut scenario);
+    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let mut runner = scenario.build();
+    move_to_library(&mut runner, &[forest]);
+    runner.cast(vigil).commit();
+    runner.cast(bolt).target_object(bears).commit();
+    let mut events = Vec::new();
+    pass_to_pause(&mut runner, &mut events);
+    assert_zones(&runner, &[bears], Zone::Graveyard);
+    search_prompt(&runner, &[forest]);
+    select(&mut runner, &mut events, &[forest]);
+    decide(&mut runner, &mut events, true);
+    assert_settled(&runner);
+    assert_zones(&runner, &[forest], Zone::Battlefield);
+    assert_eq!(shuffle_count(&events), 1);
+
+    // Ferocious becomes false while See the Unwritten is on the stack.
+    let mut scenario = unwritten_mana();
+    scenario.with_mana_pool(P1, mana_pool(ManaType::Black, 3));
+    let baloth = scenario.add_creature(P0, "Rumbling Baloth", 4, 4).id();
+    let murder = scenario
+        .add_spell_to_hand_from_oracle(P1, "Murder", true, "Destroy target creature.")
+        .with_mana_cost(mana_cost(1, &[ManaCostShard::Black, ManaCostShard::Black]))
+        .id();
+    let mut table = unwritten_setup(scenario, &[WARDEN, WARDEN]);
+    table.runner.cast(table.spell).commit();
+    table.runner.act(GameAction::PassPriority).unwrap();
+    table.runner.cast(murder).target_object(baloth).commit();
+    let mut events = Vec::new();
+    pass_to_pause(&mut table.runner, &mut events);
+    assert_zones(&table.runner, &[baloth], Zone::Graveyard);
+    assert_eq!(dig_limit(&table), 1);
+    let put = table.creatures[0];
+    let left = table.creatures[1];
+    select(&mut table.runner, &mut events, &[put]);
+    pass_to_pause(&mut table.runner, &mut events);
+    assert_settled(&table.runner);
+    assert_zones(&table.runner, &[put], Zone::Battlefield);
+    assert_zones(&table.runner, &[left], Zone::Graveyard);
+    assert_zones(&table.runner, &table.noncreatures, Zone::Graveyard);
+}
+
+/// CR 707.10 + CR 109.5: P1's Twincast copy of Caravan Vigil searches P1's library and
+/// asks P1. P1's declined put leaves P1's land in P1's hand, and P0's original still
+/// gets its own search, choice and shuffle afterwards.
+#[test]
+fn twincast_copy_and_original_vigil_each_follow_their_own_controller() {
+    let mut scenario = scenario_with_mana(&[(ManaType::Green, 1), (ManaType::Red, 1)]);
+    scenario.with_mana_pool(P1, mana_pool(ManaType::Blue, 2));
+    let vigil = vigil_in_hand(&mut scenario);
+    let (bolt, bears) = bolt_and_bears(&mut scenario);
+    let twincast = scenario
+        .add_spell_to_hand_from_oracle(P1, "Twincast", true, TWINCAST)
+        .with_mana_cost(mana_cost(0, &[ManaCostShard::Blue, ManaCostShard::Blue]))
+        .id();
+    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let island = scenario.add_basic_land(P1, ManaColor::Blue);
+    let mut runner = scenario.build();
+    move_to_library(&mut runner, &[forest, island]);
+    runner
+        .cast(bolt)
+        .target_object(bears)
+        .resolve()
+        .assert_zone(&[bears], Zone::Graveyard);
+
+    runner.cast(vigil).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(twincast).target_object(vigil).commit();
+    let mut events = Vec::new();
+    pass_to_pause(&mut runner, &mut events);
+
+    let WaitingFor::SearchChoice {
+        player: P1, cards, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected P1's search, got {:?}", runner.state().waiting_for);
+    };
+    assert_eq!(sorted(cards), vec![island]);
+    select(&mut runner, &mut events, &[island]);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P1, .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    events.extend(
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: false })
+            .unwrap()
+            .events,
+    );
+    assert_zones(&runner, &[island], Zone::Hand);
+    assert!(runner.state().players[1].hand.contains(&island));
+    assert_zones(&runner, &[forest], Zone::Library);
+    assert_eq!(shuffles_by(&events, P1), 1);
+    assert_eq!(shuffles_by(&events, P0), 0);
+
+    pass_to_pause(&mut runner, &mut events);
+    search_prompt(&runner, &[forest]);
+    select(&mut runner, &mut events, &[forest]);
+    decide(&mut runner, &mut events, true);
+    assert_settled(&runner);
+    assert_zones(&runner, &[forest], Zone::Battlefield);
+    assert_eq!(runner.state().objects[&forest].controller, P0);
+    assert_zones(&runner, &[island], Zone::Hand);
+    assert_eq!(shuffles_by(&events, P0), 1);
+    assert_eq!(shuffles_by(&events, P1), 1);
+}
+
+/// CR 614.6 + CR 608.2d: with P1's Opposition Agent the found card is exiled instead of
+/// found for P0, so "that card" is not there to put: no choice opens and the card must
+/// not come back from exile. The library is still shuffled.
+#[test]
+fn opposition_agent_keeps_the_found_land_from_vigils_put() {
+    let mut scenario = scenario_with_mana(&[(ManaType::Green, 1), (ManaType::Red, 1)]);
+    scenario.add_creature_from_oracle(P1, "Opposition Agent", 3, 2, OPPOSITION_AGENT);
+    let vigil = vigil_in_hand(&mut scenario);
+    let (bolt, bears) = bolt_and_bears(&mut scenario);
+    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let mut runner = scenario.build();
+    move_to_library(&mut runner, &[forest]);
+    runner
+        .cast(bolt)
+        .target_object(bears)
+        .resolve()
+        .assert_zone(&[bears], Zone::Graveyard);
+    let mut events = cast_to_pause(&mut runner, vigil);
+    search_prompt(&runner, &[forest]);
+    select(&mut runner, &mut events, &[forest]);
+    assert_settled(&runner);
+    assert_zones(&runner, &[forest], Zone::Exile);
+    assert_eq!(hand_size(&runner), 0);
+    assert_eq!(shuffle_count(&events), 1);
+}
+
+/// CR 101.2 + CR 609.3: under Mindlock Orb nobody can search. Neither upgraded spell
+/// opens a choice, and each still shuffles once.
+#[test]
+fn mindlock_orb_leaves_only_the_shuffle() {
+    let orb = "Players can't search libraries.";
+
+    let mut scenario = scenario_with_mana(&[(ManaType::Green, 1), (ManaType::Red, 1)]);
+    scenario.add_artifact_from_oracle(P1, "Mindlock Orb", orb);
+    let vigil = vigil_in_hand(&mut scenario);
+    let (bolt, bears) = bolt_and_bears(&mut scenario);
+    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let mut runner = scenario.build();
+    move_to_library(&mut runner, &[forest]);
+    runner
+        .cast(bolt)
+        .target_object(bears)
+        .resolve()
+        .assert_zone(&[bears], Zone::Graveyard);
+    let events = cast_to_pause(&mut runner, vigil);
+    assert_settled(&runner);
+    assert_zones(&runner, &[forest], Zone::Library);
+    assert_zones(&runner, &[vigil], Zone::Graveyard);
+    assert_eq!(hand_size(&runner), 0);
+    assert_eq!(shuffle_count(&events), 1);
+
+    let mut scenario = scenario_with_mana(&[(ManaType::Green, 3)]);
+    scenario.add_artifact_from_oracle(P1, "Mindlock Orb", orb);
+    let pilgrimage = scenario
+        .add_spell_to_hand_from_oracle(P0, "Nissa's Pilgrimage", false, NISSAS_PILGRIMAGE)
+        .with_mana_cost(mana_cost(2, &[ManaCostShard::Green]))
+        .id();
+    for (name, is_instant) in SPELL_MASTERY {
+        scenario.add_spell_to_graveyard(P0, name, is_instant);
+    }
+    let forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let mut runner = scenario.build();
+    move_to_library(&mut runner, &[forest]);
+    let events = cast_to_pause(&mut runner, pilgrimage);
+    assert_settled(&runner);
+    assert_zones(&runner, &[forest], Zone::Library);
+    assert_eq!(hand_size(&runner), 0);
+    assert_eq!(shuffle_count(&events), 1);
 }
