@@ -1340,7 +1340,18 @@ mod tests {
             PolicyVerdict::Reject { reason } => panic!("the Bolt can be answered: {reason:?}"),
         }
 
-        runner.activate(rescuers[0], 0).target_object(bear).commit();
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: rescuers[0],
+                ability_index: 0,
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            })
+            .expect("the Rescuer is activated");
+        runner
+            .act(GameAction::SelectTargets {
+                targets: vec![TargetRef::Object(bear)],
+            })
+            .expect("the creature is a legal target");
         pass_to(&mut runner, AI, 1);
         assert_eq!(runner.state().stack[0].id, bolt);
         match activate_verdict(runner.state(), rescuers[1]) {

@@ -19,8 +19,8 @@ use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    with_recovered_payment_board, CastPaymentMode, GameState, PersistedGameState, PlayerDeckPool,
-    WaitingFor,
+    with_recovered_payment_board, CastPaymentMode, GameState, PersistedGameState, PileSide,
+    PlayerDeckPool, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, ProtectionTarget};
@@ -41,6 +41,11 @@ const CLIFFSIDE_RESCUER: &str = "Vigilance\n{T}, Sacrifice this creature: Target
 const DONATE: &str = "Target player gains control of target permanent you control.";
 const MURDER: &str = "Destroy target creature.";
 const OPT: &str = "Scry 1. (Look at the top card of your library. You may put that card on the bottom.)\nDraw a card.";
+const FACT_OR_FICTION: &str = "Reveal the top five cards of your library. An opponent separates those cards into two piles. Put one pile into your hand and the other into your graveyard.";
+const LASH_OUT: &str = "Lash Out deals 3 damage to target creature. Clash with an opponent. If you win, Lash Out deals 3 damage to that creature's controller. (Each clashing player reveals the top card of their library, then puts that card on their choice of the top or bottom. A player wins if their card had a greater mana value.)";
+const MAKE_AN_EXAMPLE: &str = "Each opponent separates the creatures they control into two piles. For each opponent, you choose one of their piles. Each opponent sacrifices the creatures in their chosen pile. (Piles can be empty.)";
+const SEIZE_THE_SPOTLIGHT: &str = "Each opponent chooses fame or fortune. For each player who chose fame, gain control of a creature that player controls until end of turn. Untap those creatures and they gain haste until end of turn. For each player who chose fortune, you draw a card and create a Treasure token.";
+const CAPITAL_PUNISHMENT: &str = "Council's dilemma — Starting with you, each player votes for death or taxes. Each opponent sacrifices a creature of their choice for each death vote and discards a card for each taxes vote.";
 const SHAMANS_TRANCE: &str = "Other players can't play lands or cast spells from their graveyards this turn. You may play lands and cast spells from other players' graveyards this turn as though those cards were in your graveyard.";
 const SHOCK: &str = "Shock deals 2 damage to any target.";
 const SINEW_DANCER: &str = "{3}{W}, {T}: Tap target creature.\nCorrupted — {W}, {T}: Tap target creature. Activate only if an opponent has three or more poison counters.";
@@ -52,6 +57,19 @@ fn two_headed_giant() -> GameScenario {
     let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
     scenario.at_phase(Phase::PreCombatMain);
     scenario
+}
+
+/// P0, P1 and P2 are teammates against P3.
+fn archenemy_is_p3() -> FormatConfig {
+    FormatConfig {
+        archenemy_player: Some(P3),
+        ..FormatConfig::archenemy()
+    }
+}
+
+/// The formats in which P1 is P0's teammate and P3 is their opponent.
+fn team_formats() -> [FormatConfig; 2] {
+    [FormatConfig::two_headed_giant(), archenemy_is_p3()]
 }
 
 /// A free instant in `player`'s hand.
@@ -231,7 +249,7 @@ fn atarkas_command_leaves_its_controllers_team_able_to_gain_life() {
 fn fact_or_fiction_offers_only_the_other_team() {
     let mut scenario = two_headed_giant();
     scenario.with_library_top(P0, &["Forest"; 5]);
-    let spell = instant(&mut scenario, P0, "Fact or Fiction", "Reveal the top five cards of your library. An opponent separates those cards into two piles. Put one pile into your hand and the other into your graveyard.");
+    let spell = instant(&mut scenario, P0, "Fact or Fiction", FACT_OR_FICTION);
     let mut runner = scenario.build();
     let outcome = runner.cast(spell).resolve();
     match outcome.final_waiting_for() {
@@ -270,7 +288,7 @@ fn lash_out_clashes_only_with_the_other_team() {
         scenario.add_card_to_library_top(player, "Forest");
     }
     let target = scenario.add_vanilla(P2, 5, 5);
-    let spell = instant(&mut scenario, P0, "Lash Out", "Lash Out deals 3 damage to target creature. Clash with an opponent. If you win, Lash Out deals 3 damage to that creature's controller. (Each clashing player reveals the top card of their library, then puts that card on their choice of the top or bottom. A player wins if their card had a greater mana value.)");
+    let spell = instant(&mut scenario, P0, "Lash Out", LASH_OUT);
     let mut runner = scenario.build();
     let outcome = runner.cast(spell).target_object(target).resolve();
     match outcome.final_waiting_for() {
@@ -916,22 +934,54 @@ fn a_restored_figure_of_fable_keeps_its_protection_after_donate() {
 #[test]
 fn restored_restrictions_on_unnamed_opponents_are_refused_in_a_team_game() {
     const SILENCE: &str = "Your opponents can't cast spells this turn.";
-    for (name, oracle, resolved, teams) in [
-        ("Shaman's Trance", SHAMANS_TRANCE, true, true),
-        ("Shaman's Trance", SHAMANS_TRANCE, false, true),
-        ("Silence", SILENCE, true, true),
-        ("Silence", SILENCE, false, true),
-        ("Shaman's Trance", SHAMANS_TRANCE, true, false),
-        ("Shaman's Trance", SHAMANS_TRANCE, false, false),
-        ("Silence", SILENCE, true, false),
+    for (name, oracle, resolved, format) in [
+        (
+            "Shaman's Trance",
+            SHAMANS_TRANCE,
+            true,
+            Some(archenemy_is_p3()),
+        ),
+        (
+            "Shaman's Trance",
+            SHAMANS_TRANCE,
+            false,
+            Some(archenemy_is_p3()),
+        ),
+        ("Silence", SILENCE, true, Some(archenemy_is_p3())),
+        (
+            "Shaman's Trance",
+            SHAMANS_TRANCE,
+            true,
+            Some(FormatConfig::two_headed_giant()),
+        ),
+        (
+            "Shaman's Trance",
+            SHAMANS_TRANCE,
+            false,
+            Some(FormatConfig::two_headed_giant()),
+        ),
+        (
+            "Silence",
+            SILENCE,
+            true,
+            Some(FormatConfig::two_headed_giant()),
+        ),
+        (
+            "Silence",
+            SILENCE,
+            false,
+            Some(FormatConfig::two_headed_giant()),
+        ),
+        ("Shaman's Trance", SHAMANS_TRANCE, true, None),
+        ("Shaman's Trance", SHAMANS_TRANCE, false, None),
+        ("Silence", SILENCE, true, None),
     ] {
-        let mut scenario = if teams {
-            two_headed_giant()
-        } else {
-            let mut scenario = GameScenario::new();
-            scenario.at_phase(Phase::PreCombatMain);
-            scenario
+        let teams = format.is_some();
+        let mut scenario = match format {
+            Some(format) => GameScenario::new_with_format(format, 4, 42),
+            None => GameScenario::new(),
         };
+        scenario.at_phase(Phase::PreCombatMain);
         let spell = instant(&mut scenario, P0, name, oracle);
         mana(&mut scenario, P1, ManaType::Blue, 3);
         let think_twice = scenario
@@ -993,53 +1043,108 @@ fn a_restored_team_game_may_have_an_unplayed_shamans_trance() {
     restored(old).expect("the game loads");
 }
 
+/// A team game as v0.153.0 saved it during a choice: every other player counted as an opponent, as
+/// they are in the free-for-all game `state`.
+fn released_team_game(state: &GameState, format: &FormatConfig) -> Value {
+    let format = serde_json::to_value(format).expect("the format");
+    let mut saved = saved(state);
+    let mut edited = 0;
+    edit_objects(&mut saved, &mut |object| {
+        if let Some(saved_format) = object.get_mut("format_config") {
+            *saved_format = format.clone();
+            edited += 1;
+        }
+    });
+    assert!(edited > 0);
+    saved
+}
+
+fn free_for_all() -> GameScenario {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::free_for_all(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+}
+
 /// CR 102.3 + CR 608.2d: v0.153.0 listed a teammate among the opponents to choose from.
 #[test]
 fn restored_choices_of_an_opponent_leave_out_the_teammate() {
-    let mut scenario = two_headed_giant();
-    for player in [P0, P1, P2, P3] {
-        scenario.with_library_top(player, &["Forest"; 5]);
-    }
-    let target = scenario.add_vanilla(P2, 5, 5);
-    let fact_or_fiction = instant(&mut scenario, P0, "Fact or Fiction", "Reveal the top five cards of your library. An opponent separates those cards into two piles. Put one pile into your hand and the other into your graveyard.");
-    let lash_out = instant(&mut scenario, P0, "Lash Out", "Lash Out deals 3 damage to target creature. Clash with an opponent. If you win, Lash Out deals 3 damage to that creature's controller. (Each clashing player reveals the top card of their library, then puts that card on their choice of the top or bottom. A player wins if their card had a greater mana value.)");
-    let runner = scenario.build();
-    for spell in [fact_or_fiction, lash_out] {
-        let mut runner = GameRunner::from_state(runner.state().clone());
-        let cast = runner.cast(spell);
-        if spell == lash_out {
-            cast.target_object(target).resolve();
-        } else {
-            cast.resolve();
+    for clash in [false, true] {
+        let mut scenario = free_for_all();
+        for player in [P0, P1, P2, P3] {
+            scenario.with_library_top(player, &["Forest"; 5]);
         }
-        let mut old = saved(runner.state());
-        edit_objects(&mut old, &mut |object| {
-            if object.get("candidates") == Some(&json!([2, 3])) {
-                object.insert("candidates".to_string(), json!([1, 2, 3]));
-            }
-        });
-        assert_eq!(
-            old.pointer("/state/waiting_for/data/candidates")
-                .or_else(|| old.pointer("/waiting_for/data/candidates")),
-            Some(&json!([1, 2, 3]))
-        );
-
-        let mut runner = restored(old).expect("the game loads");
-        let (WaitingFor::SeparatePilesChooseOpponent { candidates, .. }
-        | WaitingFor::ClashChooseOpponent { candidates, .. }) = &runner.state().waiting_for
-        else {
-            panic!("expected the choice of an opponent");
-        };
-        assert_eq!(candidates, &vec![P2, P3]);
+        let target = scenario.add_vanilla(P3, 5, 5);
+        let mut runner;
+        if clash {
+            let spell = instant(&mut scenario, P0, "Lash Out", LASH_OUT);
+            runner = scenario.build();
+            runner.cast(spell).target_object(target).resolve();
+        } else {
+            let spell = instant(&mut scenario, P0, "Fact or Fiction", FACT_OR_FICTION);
+            runner = scenario.build();
+            runner.cast(spell).resolve();
+        }
         let choose = |opponent| {
-            if spell == lash_out {
+            if clash {
                 GameAction::ChooseClashOpponent { opponent }
             } else {
                 GameAction::ChoosePileOpponent { opponent }
             }
         };
-        assert!(runner.act(choose(P1)).is_err());
-        runner.act(choose(P3)).expect("P3 is an opponent");
+        let offered = |runner: &GameRunner| match &runner.state().waiting_for {
+            WaitingFor::SeparatePilesChooseOpponent { candidates, .. }
+            | WaitingFor::ClashChooseOpponent { candidates, .. } => candidates.clone(),
+            other => panic!("expected the choice of an opponent, got {other:?}"),
+        };
+        assert_eq!(offered(&runner), vec![P1, P2, P3]);
+
+        for (format, opponents) in [
+            (FormatConfig::two_headed_giant(), vec![P2, P3]),
+            (archenemy_is_p3(), vec![P3]),
+        ] {
+            let mut runner =
+                restored(released_team_game(runner.state(), &format)).expect("the game loads");
+            assert_eq!(offered(&runner), opponents);
+            assert!(runner.act(choose(P1)).is_err());
+            runner.act(choose(P3)).expect("P3 is an opponent");
+        }
+
+        // A phased-out P3 wasn't listed, which left P0 only teammates.
+        let mut old = released_team_game(runner.state(), &archenemy_is_p3());
+        edit_objects(&mut old, &mut |object| {
+            if let Some(candidates) = object.get_mut("candidates") {
+                *candidates = json!([1, 2]);
+            }
+        });
+        assert_refused(old);
+    }
+}
+
+/// CR 102.3 + CR 608.2d: once v0.153.0 had let a teammate separate the cards, the game is refused.
+#[test]
+fn a_restored_fact_or_fiction_separated_by_a_teammate_is_refused() {
+    let mut scenario = free_for_all();
+    scenario.with_library_top(P0, &["Forest"; 5]);
+    let spell = instant(&mut scenario, P0, "Fact or Fiction", FACT_OR_FICTION);
+    let mut runner = scenario.build();
+    runner.cast(spell).resolve();
+    for (separator, refused) in [(P1, true), (P3, false)] {
+        let mut runner = GameRunner::from_state(runner.state().clone());
+        let mut act = |action| {
+            runner.act(action).expect("the choice is accepted");
+            for format in team_formats() {
+                let old = released_team_game(runner.state(), &format);
+                if refused {
+                    assert_refused(old);
+                } else {
+                    restored(old).expect("the game loads");
+                }
+            }
+        };
+        act(GameAction::ChoosePileOpponent {
+            opponent: separator,
+        });
+        act(GameAction::SubmitPilePartition { pile_a: vec![] });
     }
 }
 
@@ -1097,38 +1202,162 @@ fn a_restored_desecration_demon_takes_nothing_from_a_teammate() {
     ));
 }
 
-/// CR 102.3: "Each opponent separates ..." — v0.153.0 asked a teammate too. Each player who
-/// answers loses a pile, so a game saved in between is refused.
+/// Answers every prompt of a resolving "each opponent separates" or "each opponent chooses".
+fn answer(runner: &mut GameRunner) {
+    let action = match &runner.state().waiting_for {
+        WaitingFor::SeparatePilesPartition { eligible, .. } => GameAction::SubmitPilePartition {
+            pile_a: eligible.iter().copied().collect(),
+        },
+        WaitingFor::SeparatePilesChoice { .. } => GameAction::ChoosePile { pile: PileSide::A },
+        WaitingFor::VoteChoice { options, .. } => GameAction::ChooseOption {
+            choice: options[0].clone(),
+        },
+        other => panic!("unexpected prompt {other:?}"),
+    };
+    runner.act(action).expect("the choice is accepted");
+}
+
+/// CR 102.3: "Each opponent separates ..." — v0.153.0 asked a teammate too, who then loses a pile.
+/// The game is refused until the teammate's pile is chosen, unless they had nothing to separate.
 #[test]
 fn a_restored_make_an_example_that_asks_a_teammate_is_refused() {
-    let mut scenario = two_headed_giant();
-    for player in [P1, P2, P3] {
+    for (with_creatures, refused_in_two_headed_giant, refused_in_archenemy) in [
+        (
+            vec![P1, P2, P3],
+            vec![true, true, true, true, false, false],
+            vec![true, true, true, true, true, false],
+        ),
+        (
+            vec![P2, P3],
+            vec![false; 5],
+            vec![true, true, true, true, false],
+        ),
+    ] {
+        let mut scenario = free_for_all();
+        for &player in &with_creatures {
+            scenario.add_vanilla(player, 2, 2);
+        }
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, "Make an Example", false, MAKE_AN_EXAMPLE)
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(spell).resolve();
+        for (format, refused) in [
+            (
+                FormatConfig::two_headed_giant(),
+                refused_in_two_headed_giant,
+            ),
+            (archenemy_is_p3(), refused_in_archenemy),
+        ] {
+            let mut runner = GameRunner::from_state(runner.state().clone());
+            for (step, refused) in refused.into_iter().enumerate() {
+                let old = released_team_game(runner.state(), &format);
+                assert_eq!(
+                    restored(old.clone()).is_err(),
+                    refused,
+                    "{with_creatures:?}, step {step}, {:?}",
+                    runner.state().waiting_for
+                );
+                if refused {
+                    assert_refused(old);
+                }
+                answer(&mut runner);
+            }
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+        }
+    }
+}
+
+/// CR 102.3: "Each opponent chooses ..." — v0.153.0 asked a teammate too, and Seize the Spotlight
+/// then takes a creature from whoever chose fame.
+#[test]
+fn a_restored_seize_the_spotlight_that_asks_a_teammate_is_refused() {
+    let mut scenario = free_for_all();
+    for player in [P1, P1, P2, P2, P3, P3] {
         scenario.add_vanilla(player, 2, 2);
     }
     let spell = scenario
-        .add_spell_to_hand_from_oracle(P0, "Make an Example", false, "Each opponent separates the creatures they control into two piles. For each opponent, you choose one of their piles. Each opponent sacrifices the creatures in their chosen pile. (Piles can be empty.)")
+        .add_spell_to_hand_from_oracle(P0, "Seize the Spotlight", false, SEIZE_THE_SPOTLIGHT)
         .id();
     let mut runner = scenario.build();
     runner.cast(spell).resolve();
-    let WaitingFor::SeparatePilesPartition {
-        player: P2,
-        ref remaining_subjects,
-        ..
-    } = runner.state().waiting_for
-    else {
-        panic!("expected P2's piles");
-    };
-    assert_eq!(remaining_subjects.len(), 1);
-    let fresh = saved(runner.state());
-    restored(fresh.clone()).expect("a game saved now loads");
-
-    let mut old = fresh;
-    edit_objects(&mut old, &mut |object| {
-        if object.get("type") == Some(&json!("SeparatePilesPartition")) {
-            let data = object["data"].as_object_mut().expect("the prompt's fields");
-            let remaining = data["remaining_subjects"].as_array_mut().expect("players");
-            remaining.push(json!([1, []]));
+    let mut voters = Vec::new();
+    while let WaitingFor::VoteChoice { player, .. } = runner.state().waiting_for {
+        voters.push(player);
+        for format in team_formats() {
+            assert_refused(released_team_game(runner.state(), &format));
         }
-    });
-    assert_refused(old);
+        answer(&mut runner);
+    }
+    assert_eq!(voters, vec![P1, P2, P3]);
+    // P0 is choosing whose creature to take.
+    assert!(!matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    for format in team_formats() {
+        assert_refused(released_team_game(runner.state(), &format));
+    }
+}
+
+/// CR 109.5: a game saved now loads while the other team separates or chooses, also when that is
+/// the owner's team because P2 took the spell with Aethersnatch. So does one where each player
+/// votes, teammates included.
+#[test]
+fn a_game_saved_now_loads_during_each_opponents_choices() {
+    for (name, oracle, taken, asked) in [
+        ("Make an Example", MAKE_AN_EXAMPLE, false, vec![P2, P3]),
+        ("Make an Example", MAKE_AN_EXAMPLE, true, vec![P0, P1]),
+        (
+            "Seize the Spotlight",
+            SEIZE_THE_SPOTLIGHT,
+            false,
+            vec![P2, P3],
+        ),
+        (
+            "Seize the Spotlight",
+            SEIZE_THE_SPOTLIGHT,
+            true,
+            vec![P0, P1],
+        ),
+        (
+            "Capital Punishment",
+            CAPITAL_PUNISHMENT,
+            false,
+            vec![P0, P1, P2, P3],
+        ),
+    ] {
+        let mut scenario = two_headed_giant();
+        for player in [P0, P0, P1, P1, P2, P2, P3, P3] {
+            scenario.add_vanilla(player, 2, 2);
+        }
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, name, false, oracle)
+            .id();
+        let snatch = instant(&mut scenario, P2, "Aethersnatch", AETHERSNATCH);
+        let mut runner = scenario.build();
+        runner.cast(spell).commit();
+        if taken {
+            pass_priority_to(&mut runner, P2);
+            runner.cast(snatch).target_object(spell).commit();
+            resolve_top_through_priority(&mut runner);
+        }
+        resolve_top_through_priority(&mut runner);
+        let mut seen = Vec::new();
+        loop {
+            restored(saved(runner.state()))
+                .unwrap_or_else(|error| panic!("{name}, taken {taken}: {error}"));
+            match runner.state().waiting_for {
+                WaitingFor::SeparatePilesPartition { player, .. }
+                | WaitingFor::VoteChoice { player, .. } => seen.push(player),
+                WaitingFor::SeparatePilesChoice { .. } => {}
+                _ => break,
+            }
+            answer(&mut runner);
+        }
+        assert_eq!(seen, asked, "{name}, taken {taken}");
+    }
 }

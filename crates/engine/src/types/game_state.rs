@@ -23892,60 +23892,105 @@ fn bind_restored_protection_from_opponents(state: &mut GameState) {
 }
 
 /// CR 102.3 + CR 608.2d: earlier versions offered a teammate where a spell or ability asks for an
-/// opponent. A prompt that lists the opponents to choose from keeps the legal ones. One that is
-/// already asking every opponent in turn can't be continued if a teammate is among them.
+/// opponent. A prompt that lists the opponents to choose from keeps the legal ones. Once a teammate
+/// is among the players who were asked, the spell can't be continued.
 fn restrict_restored_opponent_prompt(state: &mut GameState) -> Result<(), String> {
+    if restored_piles_include_teammate(state) || restored_vote_includes_teammate(state) {
+        return Err(TEAMMATE_AS_OPPONENT_RESTORE_ERROR.to_string());
+    }
     let mut prompt = state.waiting_for.clone();
-    if let WaitingFor::ClashChooseOpponent {
+    let (WaitingFor::ClashChooseOpponent {
         player, candidates, ..
     }
     | WaitingFor::SeparatePilesChooseOpponent {
         player, candidates, ..
-    } = &mut prompt
-    {
-        candidates.retain(|&seat| crate::game::players::is_opponent(state, *player, seat));
-        if candidates.is_empty() {
-            return Err(TEAMMATE_AS_OPPONENT_RESTORE_ERROR.to_string());
-        }
-        return state.set_decoded_journaled_prompt(prompt);
-    }
-    // Make an Example: "Each opponent separates the creatures they control into two piles." An
-    // open vote ("each opponent chooses") from those versions is refused by
-    // `reject_legacy_open_vote`.
-    let WaitingFor::SeparatePilesPartition {
-        player,
-        remaining_subjects,
-        ..
-    } = &prompt
+    }) = &mut prompt
     else {
         return Ok(());
     };
-    let asks_teammate = state
-        .resolving_stack_entry
-        .as_ref()
-        .and_then(StackEntry::ability)
-        .filter(|ability| partitions_each_opponent(ability))
-        .is_some_and(|ability| {
-            std::iter::once(*player)
-                .chain(remaining_subjects.iter().map(|(seat, _)| *seat))
-                .any(|seat| !crate::game::players::is_opponent(state, ability.controller, seat))
-        });
-    if asks_teammate {
+    candidates.retain(|&seat| crate::game::players::is_opponent(state, *player, seat));
+    if candidates.is_empty() {
         return Err(TEAMMATE_AS_OPPONENT_RESTORE_ERROR.to_string());
     }
-    Ok(())
+    state.set_decoded_journaled_prompt(prompt)
 }
 
-fn partitions_each_opponent(ability: &ResolvedAbility) -> bool {
+fn is_teammate(state: &GameState, player: PlayerId, other: PlayerId) -> bool {
+    player != other && !crate::game::players::is_opponent(state, player, other)
+}
+
+/// CR 700.3: whether an open separation into piles ("an opponent separates", "each opponent
+/// separates") has asked, or will ask, a teammate of the player who chooses the piles. On every
+/// printed card that player controls the spell or ability. A player with nothing to separate
+/// loses nothing by having been asked.
+fn restored_piles_include_teammate(state: &GameState) -> bool {
+    let answered = |you: PlayerId, pile: &PileResult| {
+        !(pile.pile_a.is_empty() && pile.pile_b.is_empty()) && is_teammate(state, you, pile.subject)
+    };
+    match &state.waiting_for {
+        WaitingFor::SeparatePilesPartition {
+            player,
+            eligible,
+            remaining_subjects,
+            completed,
+            chooser: PileChooserRole::Seat(you),
+            ..
+        } => {
+            std::iter::once((player, eligible))
+                .chain(remaining_subjects.iter().map(|(seat, pool)| (seat, pool)))
+                .any(|(seat, pool)| !pool.is_empty() && is_teammate(state, *you, *seat))
+                || completed.iter().any(|pile| answered(*you, pile))
+        }
+        WaitingFor::SeparatePilesChoice {
+            player,
+            current,
+            pending,
+            ..
+        } => std::iter::once(current)
+            .chain(pending)
+            .any(|pile| answered(*player, pile)),
+        _ => false,
+    }
+}
+
+/// Whether "each opponent chooses" (Seize the Spotlight) has asked, or will ask, a teammate, while
+/// the choices are being made or carried out.
+fn restored_vote_includes_teammate(state: &GameState) -> bool {
+    if let WaitingFor::VoteChoice {
+        player,
+        remaining_voters,
+        ballots,
+        controller,
+        voter_scope: super::ability::VoterScope::EachOpponent,
+        ..
+    } = &state.waiting_for
+    {
+        return std::iter::once(player)
+            .chain(remaining_voters.iter().map(|(seat, _)| seat))
+            .chain(ballots.iter().map(|(seat, _)| seat))
+            .any(|&seat| is_teammate(state, *controller, seat));
+    }
+    // The recorded answers are kept until the next spell or ability resolves.
+    state.resolving_stack_entry.as_ref().is_some_and(|entry| {
+        let controller = crate::game::stack::resolving_object_controller(state, entry);
+        entry.ability().is_some_and(each_opponent_chooses)
+            && state
+                .last_vote_ballots
+                .iter()
+                .any(|&(seat, _)| is_teammate(state, controller, seat))
+    })
+}
+
+fn each_opponent_chooses(ability: &ResolvedAbility) -> bool {
     matches!(
         ability.effect,
-        super::ability::Effect::SeparateIntoPiles {
-            partition_subject: super::ability::VoterScope::EachOpponent,
+        super::ability::Effect::Vote {
+            voter_scope: super::ability::VoterScope::EachOpponent,
             ..
         }
     ) || ability
         .child_links()
-        .any(|(_, child)| partitions_each_opponent(child))
+        .any(|(_, child)| each_opponent_chooses(child))
 }
 
 /// CR 608.2c + CR 616.1: Checks that serialized instruction-result owners
@@ -47037,7 +47082,10 @@ impl GameStateDecode {
         normalize_damage_delivery_owners(&mut state)?;
         validate_or_recover_legacy_damage_each_player_source(&mut state)?;
         normalize_parked_pay_amount_max(&mut state)?;
-        if state.format_config.team_based {
+        if !matches!(
+            state.format_config.topology(),
+            super::format::FormatTopology::IndividualSeats
+        ) {
             if opponent_restriction_unbound {
                 return Err(TEAMMATE_AS_OPPONENT_RESTORE_ERROR.to_string());
             }
