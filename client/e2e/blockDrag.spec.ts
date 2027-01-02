@@ -264,14 +264,22 @@ for (const seats of [2, 4]) {
   });
 }
 
-// A point where `part` shows from behind its host, or beside it.
+// A point well inside what shows of `part` from behind its host or beside it (6px on every side is `part` too), read once
+// `part` has stood still for five frames.
 async function showingPoint(part: Locator) {
   await expect(part).toBeVisible();
-  const point = await part.evaluate((element) => {
-    const box = element.getBoundingClientRect();
-    for (let y = box.top + 2; y < box.bottom; y += 4) {
-      for (let x = box.left + 2; x < box.right; x += 4) {
-        if (element.contains(document.elementFromPoint(x, y))) return { x, y };
+  const point = await part.evaluate(async (element) => {
+    let box = element.getBoundingClientRect();
+    for (let still = 0; still < 5;) {
+      await new Promise(requestAnimationFrame);
+      const next = element.getBoundingClientRect();
+      still = next.x === box.x && next.y === box.y && next.width === box.width && next.height === box.height ? still + 1 : 0;
+      box = next;
+    }
+    const shows = (x: number, y: number) => element.contains(document.elementFromPoint(x, y));
+    for (let y = box.top + 2; y < box.bottom; y += 2) {
+      for (let x = box.left + 2; x < box.right; x += 2) {
+        if ([[0, 0], [-6, 0], [6, 0], [0, -6], [0, 6]].every(([dx, dy]) => shows(x + dx, y + dy))) return { x, y };
       }
     }
     return null;
@@ -280,10 +288,21 @@ async function showingPoint(part: Locator) {
   return point;
 }
 
-async function dragFrom(page: Page, from: { x: number; y: number }, attackerId: number) {
+// Drags from `part` onto the attacker, and fails if the browser handed the press to anything else.
+async function dragFrom(page: Page, part: Locator, attackerId: number) {
   const to = await centreOf(page, attackerId);
+  // The pointer arriving can move what it is over, so the point is taken again with the pointer on it.
+  const arrival = await showingPoint(part);
+  await page.mouse.move(arrival.x, arrival.y);
+  const from = await showingPoint(part);
   await page.mouse.move(from.x, from.y);
+  await part.evaluate((element) => {
+    window.addEventListener("pointerdown", (event) => {
+      Object.assign(window, { __pressedPart: event.isTrusted && event.target instanceof Node && element.contains(event.target) });
+    }, { capture: true, once: true });
+  });
   await page.mouse.down();
+  expect(await page.evaluate(() => Reflect.get(window, "__pressedPart")), "wrong target: the press did not land on the part").toBe(true);
   await page.mouse.move(to.x, to.y, { steps: 12 });
   await page.mouse.up();
 }
@@ -293,7 +312,7 @@ const noBlockStaged = (page: Page) => expect(page.getByRole("button", { name: /^
 test("desktop 1920x1080: a drag from the exiled card's ghost does not drag its host", async ({ page }) => {
   await page.setViewportSize(VIEWPORT);
   await loadPrompt(page, 2, true);
-  await dragFrom(page, await showingPoint(card(page, BEARS).locator("[data-exile-ghost]")), LIONS);
+  await dragFrom(page, card(page, BEARS).locator("[data-exile-ghost]"), LIONS);
   await noBlockStaged(page);
   // The press still ends in a click on the host, as it does without a drag: the blocker is picked.
   await expect(pickPrompt(page)).toBeVisible();
@@ -306,7 +325,7 @@ test("desktop 1920x1080: a drag from the exiled card's ghost does not drag its h
 test("desktop 1920x1080: a drag from the attached card's edge does not drag its host", async ({ page }) => {
   await page.setViewportSize(VIEWPORT);
   await loadPrompt(page, 2, true);
-  await dragFrom(page, await showingPoint(card(page, PEEK)), LIONS);
+  await dragFrom(page, card(page, PEEK), LIONS);
   await noBlockStaged(page);
   await expect(pickPrompt(page)).toHaveCount(0);
 
