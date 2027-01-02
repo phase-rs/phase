@@ -1602,9 +1602,9 @@ pub(crate) fn object_reads_resolution_count(state: &GameState, key: &AbilityReso
     }
 }
 
-/// CR 611.3b: only a static ability that grants triggers can give `source` one
-/// it does not print. Older saves also indexed activations, so a slot alone
-/// does not name a trigger.
+/// CR 611.3b: look for a saved static grant that can restore a resolution-count
+/// reader. Older saves also indexed activations, so a slot alone does not name
+/// a trigger.
 fn may_regain_counting_trigger(state: &GameState, source: &GameObject) -> bool {
     let reads = |def: &AbilityDefinition| def.reads_ability_use_count(AbilityUseTally::Resolved);
     state.objects.values().any(|grantor| {
