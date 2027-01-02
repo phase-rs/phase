@@ -5,6 +5,7 @@
 
 use engine::ai_support;
 use engine::game::casting::{can_cast_object_now, display_spell_cost};
+use engine::game::deck_loading::DeckEntry;
 use engine::game::derived_views::{derive_views, PlayerConditionKind};
 use engine::game::layers::evaluate_layers;
 use engine::game::object_reads::Reader;
@@ -13,10 +14,13 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::{filter_state_for_viewer, HIDDEN_CARD_NAME};
 use engine::types::ability::{ChosenAttribute, ContinuousModification, ControllerRef, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastPaymentMode, GameState, PersistedGameState, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, GameState, PersistedGameState, PlayerDeckPool, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, ProtectionTarget};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -24,6 +28,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 use serde_json::{json, Map, Value};
+use std::sync::Arc;
 
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
@@ -35,6 +40,7 @@ const CLIFFSIDE_RESCUER: &str = "Vigilance\n{T}, Sacrifice this creature: Target
 const DONATE: &str = "Target player gains control of target permanent you control.";
 const MURDER: &str = "Destroy target creature.";
 const OPT: &str = "Scry 1. (Look at the top card of your library. You may put that card on the bottom.)\nDraw a card.";
+const SHAMANS_TRANCE: &str = "Other players can't play lands or cast spells from their graveyards this turn. You may play lands and cast spells from other players' graveyards this turn as though those cards were in your graveyard.";
 const SHOCK: &str = "Shock deals 2 damage to any target.";
 const SINEW_DANCER: &str = "{3}{W}, {T}: Tap target creature.\nCorrupted — {W}, {T}: Tap target creature. Activate only if an opponent has three or more poison counters.";
 const LUXURY_SUITE: &str =
@@ -122,7 +128,7 @@ fn silence_stops_only_the_other_team() {
 #[test]
 fn shamans_trance_stops_a_teammate_too() {
     let mut scenario = two_headed_giant();
-    let trance = instant(&mut scenario, P0, "Shaman's Trance", "Other players can't play lands or cast spells from their graveyards this turn. You may play lands and cast spells from other players' graveyards this turn as though those cards were in your graveyard.");
+    let trance = instant(&mut scenario, P0, "Shaman's Trance", SHAMANS_TRANCE);
     let flashback = [P0, P1, P2].map(|player| {
         mana(&mut scenario, player, ManaType::Blue, 3);
         let spell = scenario
@@ -769,6 +775,19 @@ fn edit_objects(value: &mut Value, edit: &mut impl FnMut(&mut Map<String, Value>
     }
 }
 
+/// Every restriction on players in `saved` as v0.153.0 wrote one on opponents or other players.
+fn with_unnamed_opponents(mut saved: Value) -> Value {
+    edit_objects(&mut saved, &mut |object| {
+        if object.get("type") == Some(&json!("ProhibitActivity")) {
+            object.insert(
+                "affected_players".to_string(),
+                json!({ "type": "OpponentsOfSourceController" }),
+            );
+        }
+    });
+    saved
+}
+
 fn assert_refused(saved: Value) {
     let Err(error) = restored(saved) else {
         panic!("the saved game must be refused");
@@ -884,7 +903,6 @@ fn a_restored_figure_of_fable_keeps_its_protection_after_donate() {
 /// two players, both words name the same player.
 #[test]
 fn restored_restrictions_on_unnamed_opponents_are_refused_in_a_team_game() {
-    const SHAMANS_TRANCE: &str = "Other players can't play lands or cast spells from their graveyards this turn. You may play lands and cast spells from other players' graveyards this turn as though those cards were in your graveyard.";
     const SILENCE: &str = "Your opponents can't cast spells this turn.";
     for (name, oracle, resolved, teams) in [
         ("Shaman's Trance", SHAMANS_TRANCE, true, true),
@@ -914,15 +932,7 @@ fn restored_restrictions_on_unnamed_opponents_are_refused_in_a_team_game() {
             resolve_top_through_priority(&mut runner);
         }
 
-        let mut old = saved(runner.state());
-        edit_objects(&mut old, &mut |object| {
-            if object.get("type") == Some(&json!("ProhibitActivity")) {
-                object.insert(
-                    "affected_players".to_string(),
-                    json!({ "type": "OpponentsOfSourceController" }),
-                );
-            }
-        });
+        let old = with_unnamed_opponents(saved(runner.state()));
         // An unresolved Silence names the opponents when it resolves.
         if teams && (resolved || name == "Shaman's Trance") {
             assert_refused(old);
@@ -939,6 +949,36 @@ fn restored_restrictions_on_unnamed_opponents_are_refused_in_a_team_game() {
             "{name}, resolved {resolved}"
         );
     }
+}
+
+/// A card that is only in a library or a deck list restricts nobody.
+#[test]
+fn a_restored_team_game_may_have_an_unplayed_shamans_trance() {
+    let mut scenario = two_headed_giant();
+    let trance = instant(&mut scenario, P0, "Shaman's Trance", SHAMANS_TRANCE);
+    let mut runner = scenario.build();
+    let abilities = runner.state().objects[&trance].abilities.to_vec();
+    let deck = DeckEntry {
+        card: CardFace {
+            name: "Shaman's Trance".to_string(),
+            abilities,
+            ..Default::default()
+        },
+        count: 1,
+    };
+    runner.state_mut().deck_pools.push(PlayerDeckPool {
+        player: P0,
+        registered_main: Arc::new(vec![deck]),
+        ..Default::default()
+    });
+    let old = with_unnamed_opponents(saved(runner.state()));
+    assert!(
+        old.to_string()
+            .matches("OpponentsOfSourceController")
+            .count()
+            >= 2
+    );
+    restored(old).expect("the game loads");
 }
 
 /// CR 102.3 + CR 608.2d: v0.153.0 listed a teammate among the opponents to choose from.

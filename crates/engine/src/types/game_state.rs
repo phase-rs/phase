@@ -23822,7 +23822,7 @@ const TEAMMATE_AS_OPPONENT_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_TEAMMATE_
 /// not bound to players, or a pending Shaman's Trance ("other players"), which earlier versions
 /// wrote as the same scope. The current writer binds the first when it is created, and no printed
 /// card stops only opponents from playing cards from a zone. Journal records are past events, and
-/// a card's own text is read again from the card database.
+/// the text of a card in the game or in a deck stops nobody until the card is played.
 fn holds_unbound_opponent_restriction(value: &serde_json::Value, installed: bool) -> bool {
     let type_of = |value: Option<&serde_json::Value>| {
         value
@@ -23839,8 +23839,10 @@ fn holds_unbound_opponent_restriction(value: &serde_json::Value, installed: bool
                     || type_of(object.get("activity")).as_deref() == Some("ProhibitPlayFromZone"));
             unbound
                 || object.iter().any(|(key, child)| {
-                    !matches!(key.as_str(), "resolved_rules_journal" | "objects")
-                        && holds_unbound_opponent_restriction(child, key == "restrictions")
+                    !matches!(
+                        key.as_str(),
+                        "resolved_rules_journal" | "objects" | "deck_pools"
+                    ) && holds_unbound_opponent_restriction(child, key == "restrictions")
                 })
         }
         serde_json::Value::Array(values) => values
