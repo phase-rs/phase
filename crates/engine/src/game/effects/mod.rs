@@ -1029,17 +1029,17 @@ fn player_control_count_compares_in_trigger_context(
     )
 }
 
-/// Whether `attr` is a spell-count attr that [`candidate_player_scalar`] can
-/// read off a candidate `Player` (the unfiltered last-turn snapshot). The single
-/// predicate shared by the reader arm and by `coverage`'s nested-attr
-/// classifier, so a spell attr the reader fails closed on can never be
-/// classified supported.
+/// Whether `attr` is a spell-count attr that
+/// [`candidate_player_scalar_with_state`] can read for a candidate: an
+/// unfiltered count over either window. `coverage`'s nested-attr classifier
+/// asks this, so a spell attr the reader fails closed on is never classified
+/// supported.
 pub(crate) fn candidate_scalar_reads_spell_attr(attr: &QuantityRef) -> bool {
     matches!(
         attr,
         QuantityRef::SpellsCast {
             filter: None,
-            window: TurnWindow::LastTurn,
+            window: TurnWindow::ThisTurn | TurnWindow::LastTurn,
             ..
         }
     )
@@ -1063,10 +1063,9 @@ pub(crate) fn candidate_player_scalar(p: &Player, attr: &QuantityRef) -> Option<
         })),
         // CR 601.2i + CR 603.4: spells the candidate cast during the previous
         // turn, read from the per-player snapshot latched at the turn boundary
-        // ("a player cast two or more spells last turn"). Gated by
-        // `candidate_scalar_reads_spell_attr`: every other spell attr (a
-        // filtered last-turn count, any this-turn count) has no per-candidate
-        // reader and falls to `None`, failing the candidate closed.
+        // ("a player cast two or more spells last turn"). The this-turn count
+        // needs the game state; a filtered count has no per-candidate reader
+        // and fails the candidate closed (`candidate_scalar_reads_spell_attr`).
         QuantityRef::SpellsCast {
             filter: None,
             window: TurnWindow::LastTurn,
@@ -1113,7 +1112,8 @@ pub(crate) fn candidate_player_scalar(p: &Player, attr: &QuantityRef) -> Option<
 }
 
 /// Read a `PlayerFilter::PlayerAttribute` for the candidate. Game state
-/// supplies team totals, shared zones and the battlefield entry ledger.
+/// supplies team totals, shared zones and this turn's cast and battlefield
+/// entry ledgers.
 pub(crate) fn candidate_player_scalar_with_state(
     state: &crate::types::game_state::GameState,
     candidate: &Player,
@@ -1166,6 +1166,18 @@ pub(crate) fn candidate_player_scalar_with_state(
             };
             Some(crate::game::arithmetic::usize_to_i32_saturating(len))
         }
+        // CR 601.2i: spells the candidate has cast this turn ("an opponent cast
+        // three or more spells this turn").
+        QuantityRef::SpellsCast {
+            filter: None,
+            window: TurnWindow::ThisTurn,
+            ..
+        } => Some(crate::game::arithmetic::usize_to_i32_saturating(
+            state
+                .spells_cast_this_turn_by_player
+                .get(&candidate.id)
+                .map_or(0, |casts| casts.len()),
+        )),
         QuantityRef::BattlefieldEntriesThisTurn { filter, .. } => {
             Some(crate::game::arithmetic::usize_to_i32_saturating(
                 state
@@ -93433,7 +93445,7 @@ mod saturating_amount_tests {
 mod last_turn_candidate_scalar_tests {
     use super::*;
     use crate::types::ability::{CountScope, TypedFilter};
-    use crate::types::game_state::GameState;
+    use crate::types::game_state::{GameState, SpellCastRecord};
 
     fn spells(filter: Option<TargetFilter>, window: TurnWindow) -> QuantityRef {
         QuantityRef::SpellsCast {
@@ -93444,12 +93456,12 @@ mod last_turn_candidate_scalar_tests {
     }
 
     /// CR 601.2i + CR 603.4: the per-candidate reader behind
-    /// `PlayerFilter::PlayerAttribute` answers the unfiltered last-turn spell count off each
-    /// candidate's own snapshot (Gatstaf Howler: "a player cast two or more spells last turn")
-    /// and fails closed (`None`) for every spell attr it cannot answer: a last-turn count with a
-    /// spell filter (no per-spell data survives the turn boundary) and any this-turn count.
+    /// `PlayerFilter::PlayerAttribute` answers each candidate's own unfiltered spell count, from
+    /// the last-turn snapshot (Gatstaf Howler: "a player cast two or more spells last turn") or
+    /// this turn's cast ledger (Mindbreak Trap: "an opponent cast three or more spells this
+    /// turn"), and fails closed (`None`) for a count with a spell filter over either window.
     #[test]
-    fn candidate_reads_each_players_last_turn_spell_snapshot_and_fails_closed_otherwise() {
+    fn candidate_reads_each_players_spell_count_and_fails_closed_on_a_filter() {
         let mut state = GameState::new_two_player(3);
         state.players[0].spells_cast_last_turn = 2;
         state.players[1].spells_cast_last_turn = 0;
@@ -93457,17 +93469,22 @@ mod last_turn_candidate_scalar_tests {
         assert_eq!(candidate_player_scalar(&state.players[0], &attr), Some(2));
         assert_eq!(candidate_player_scalar(&state.players[1], &attr), Some(0));
         assert!(candidate_scalar_reads_spell_attr(&attr));
-        for unreadable in [
-            spells(
-                Some(TargetFilter::Typed(TypedFilter::creature())),
-                TurnWindow::LastTurn,
-            ),
-            spells(None, TurnWindow::ThisTurn),
-        ] {
-            assert_eq!(
-                candidate_player_scalar(&state.players[0], &unreadable),
-                None
-            );
+
+        let casts = crate::im::Vector::from(vec![SpellCastRecord::default(); 3]);
+        state
+            .spells_cast_this_turn_by_player
+            .insert(PlayerId(1), casts);
+        let read = |seat: usize, attr: &QuantityRef| {
+            candidate_player_scalar_with_state(&state, &state.players[seat], PlayerId(0), attr)
+        };
+        let attr = spells(None, TurnWindow::ThisTurn);
+        assert_eq!(read(0, &attr), Some(0));
+        assert_eq!(read(1, &attr), Some(3));
+        assert!(candidate_scalar_reads_spell_attr(&attr));
+
+        for window in [TurnWindow::ThisTurn, TurnWindow::LastTurn] {
+            let unreadable = spells(Some(TargetFilter::Typed(TypedFilter::creature())), window);
+            assert_eq!(read(1, &unreadable), None);
             assert!(!candidate_scalar_reads_spell_attr(&unreadable));
         }
     }
