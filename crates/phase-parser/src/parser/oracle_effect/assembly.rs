@@ -1125,24 +1125,38 @@ impl AssemblyEnv {
 
     fn register_choice(&mut self, id: NodeId, def: &AbilityDefinition) {
         if let Effect::Choose { choice_type, .. } = &*def.effect {
-            match choice_type {
-                ChoiceType::Player { .. } | ChoiceType::Opponent { .. } => {
-                    let aggregate = match choice_type {
-                        ChoiceType::Opponent {
-                            restriction: Some(filter),
-                            ..
-                        } => chosen_number_selection_extremum(filter),
-                        _ => None,
-                    };
-                    self.player_choices.push(ChoiceCandidate { id, aggregate });
+            let aggregate = match choice_type {
+                ChoiceType::Opponent {
+                    restriction: Some(filter),
+                    ..
+                } => chosen_number_selection_extremum(filter),
+                ChoiceType::Opponent {
+                    restriction: None, ..
                 }
+                | ChoiceType::Player { .. } => None,
                 ChoiceType::NumberRange { .. } => {
                     let aggregate = (def.player_scope.is_none() && def.repeat_for.is_none())
                         .then_some(AggregateFunction::Max);
                     self.number_ranges.push(ChoiceCandidate { id, aggregate });
+                    return;
                 }
-                _ => {}
-            }
+                ChoiceType::CreatureType { .. }
+                | ChoiceType::Color { .. }
+                | ChoiceType::OddOrEven
+                | ChoiceType::BasicLandType
+                | ChoiceType::CardType { .. }
+                | ChoiceType::CardName { .. }
+                | ChoiceType::Labeled { .. }
+                | ChoiceType::LandType
+                | ChoiceType::CardPredicate { .. }
+                | ChoiceType::CardPredicateGuess { .. }
+                | ChoiceType::TwoColors
+                | ChoiceType::Word
+                | ChoiceType::Artist
+                | ChoiceType::Keyword { .. }
+                | ChoiceType::CounterKind { .. } => return,
+            };
+            self.player_choices.push(ChoiceCandidate { id, aggregate });
         }
     }
 
