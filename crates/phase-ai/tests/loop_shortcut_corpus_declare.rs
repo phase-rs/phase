@@ -641,7 +641,8 @@ fn a_search_does_not_check_the_counts_of_its_asks() {
     );
 
     let [asked, before] = work();
-    let config = create_config(AiDifficulty::Hard, Platform::Native);
+    let mut config = create_config(AiDifficulty::Hard, Platform::Native);
+    config.search.time_budget_ms = None;
     choose_action(state, P0, &config, &mut SmallRng::seed_from_u64(1)).expect("an action");
     let [performed, checked] = work();
     assert!(performed > asked, "reach: the search asks");
