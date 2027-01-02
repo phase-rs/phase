@@ -21232,7 +21232,9 @@ fn brass_tunnel_grinder_draw_uses_discard_count_plus_one() {
         .expect("expected draw continuation");
     assert!(matches!(&*draw.effect, Effect::Draw {
         count: QuantityExpr::Offset { inner, offset: 1 }, ..
-    } if matches!(inner.as_ref(), QuantityExpr::Ref { qty: QuantityRef::EventContextAmount })));
+    } if matches!(inner.as_ref(), QuantityExpr::Ref { qty: QuantityRef::FilteredTrackedSetSize {
+        caused_by: Some(ThisWayCause::Discarded), ..
+    } })));
 }
 #[test]
 fn effect_chain_then_conjugated_sacrifices() {

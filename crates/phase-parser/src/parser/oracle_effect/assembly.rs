@@ -36,7 +36,7 @@ use crate::types::ability::{
     FilterProp, InstructionJoin, LibraryPosition, MultiTargetSpec, PlayerFilter, PlayerScope,
     PreventionAmount, QuantityExpr, QuantityRef, RepeatContinuation, ReturnResultId, SharedQuality,
     SharedQualityRelation, SiblingCondition, StaticCondition, SubAbilityLink, TapStateChange,
-    TargetChoiceTiming, TargetFilter, TypedFilter,
+    TargetChoiceTiming, TargetFilter, ThisWayCause, TypedFilter,
 };
 use crate::types::game_state_kinds::TargetSelectionConstraint;
 use crate::types::zones::Zone;
@@ -1821,6 +1821,50 @@ fn bind_opening_discard_to_event(def: &mut AbilityDefinition, prior: &[AbilityDe
             *qty = QuantityRef::EventContextAmount;
         }
     }
+}
+
+/// CR 608.2c: Bind the "that many" / "that much" after a variable-size discard
+/// to the number discarded: "discard any number of cards. If you do, draw that
+/// many cards and add that much {R}" (Neheb, Dreadhorde Champion).
+///
+/// `EventContextAmount` reads the amount of the triggering event (combat damage,
+/// a Saga's lore counter) ahead of the discard. A discard made by each of several
+/// players is left to `EventContextAmount`, which reads each player's own count.
+fn bind_discarded_count_anaphor(def: &mut AbilityDefinition, prior: &[AbilityDefinition]) {
+    if !matches!(&*def.effect, Effect::Draw { .. } | Effect::Mana { .. })
+        || def.player_scope.is_some()
+    {
+        return;
+    }
+    let Some(antecedent) = prior
+        .iter()
+        .rev()
+        .find(|d| !matches!(&*d.effect, Effect::Draw { .. }))
+    else {
+        return;
+    };
+    let variable_discard = matches!(
+        &*antecedent.effect,
+        Effect::Discard {
+            count: QuantityExpr::UpTo { .. }
+                | QuantityExpr::Ref {
+                    qty: QuantityRef::HandSize { .. },
+                },
+            ..
+        }
+    );
+    if !variable_discard || antecedent.player_scope.is_some() {
+        return;
+    }
+    def.effect.for_each_quantity_expr_mut(&mut |amount| {
+        // The discard's own count: a draw in between reports the cards drawn,
+        // which a replacement can change.
+        amount.rebind_event_context_amount(&QuantityRef::FilteredTrackedSetSize {
+            filter: Box::new(TargetFilter::Any),
+            caused_by: Some(ThisWayCause::Discarded),
+            destination: None,
+        });
+    });
 }
 
 /// CR 608.2d + CR 603.7b/d/e: WHEN a stamped announcer anaphor will be resolved.
@@ -4020,6 +4064,8 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         bind_lone_chosen_number(&mut def, &defs);
         // CR 608.2c: "that player discards that many cards" (Dreamstealer).
         bind_opening_discard_to_event(&mut def, &defs);
+        // CR 608.2c: "discard any number of cards, draw that many" (Neheb).
+        bind_discarded_count_anaphor(&mut def, &defs);
         if let Some(prev) = defs.last() {
             if def.sub_link == SubAbilityLink::ContinuationStep
                 && prev.sub_ability.is_none()
