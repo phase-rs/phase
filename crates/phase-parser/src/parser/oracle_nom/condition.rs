@@ -4940,14 +4940,25 @@ fn parse_you_have_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
         }
     }
 
-    // CR 119: "you have more life than an opponent" — the
-    // controller's life total strictly exceeds at least one opponent's. "an
-    // opponent" is existential, so the predicate is "your life > the minimum
-    // opponent life". This is the mirror of the existing "an opponent has more
-    // life than you" arm in `parse_opponent_comparison_conditions` (which uses
-    // the Max aggregate for its existential). Cards: Glorious Enforcer,
-    // Survival Cache, Feudkiller's Verdict.
-    if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("more life than an opponent").parse(rest) {
+    // CR 119 + CR 102.2 + CR 102.3 + CR 109.5 + CR 810.9a:
+    // "you have more/less life than an opponent" — the controller's life total
+    // strictly exceeds (or is strictly below) at least one opponent's. "an
+    // opponent" is existential, so `more` checks `your life > min opponent life`
+    // and `less` checks `your life < max opponent life`. This is the mirror of
+    // "an opponent has more life than you" in
+    // `parse_opponent_comparison_conditions` (which uses the Max aggregate for
+    // its existential). In Two-Headed Giant, life total queries read the team's
+    // shared life total (CR 810.9a). Cards: Feudkiller's Verdict, Glorious
+    // Enforcer, Survival Cache, Timely Reinforcements.
+    if let Ok((rest, (comparator, aggregate))) = terminated(
+        alt((
+            value((Comparator::GT, AggregateFunction::Min), tag("more")),
+            value((Comparator::LT, AggregateFunction::Max), tag("less")),
+        )),
+        tag::<_, _, OracleError<'_>>(" life than an opponent"),
+    )
+    .parse(rest)
+    {
         return Ok((
             rest,
             StaticCondition::QuantityComparison {
@@ -4956,12 +4967,10 @@ fn parse_you_have_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
                         player: PlayerScope::Controller,
                     },
                 },
-                comparator: Comparator::GT,
+                comparator,
                 rhs: QuantityExpr::Ref {
                     qty: QuantityRef::LifeTotal {
-                        player: PlayerScope::Opponent {
-                            aggregate: AggregateFunction::Min,
-                        },
+                        player: PlayerScope::Opponent { aggregate },
                     },
                 },
             },
@@ -22919,6 +22928,169 @@ mod tests {
                 "expected LifeTotal{{Controller}} GT OpponentLifeTotal{{Min}}, got {other:?}"
             ),
         }
+    }
+
+    #[test]
+    fn test_you_have_less_life_than_an_opponent() {
+        // CR 119 + CR 102.2 + CR 102.3 + CR 109.5 + CR 810.9a:
+        // "you have less life than an opponent" → your life < the maximum
+        // opponent life (existential "an opponent"). Real card: Timely Reinforcements.
+        let (rest, c) = parse_inner_condition("you have less life than an opponent").unwrap();
+        assert_eq!(rest, "");
+        match c {
+            StaticCondition::QuantityComparison {
+                lhs:
+                    QuantityExpr::Ref {
+                        qty:
+                            QuantityRef::LifeTotal {
+                                player: PlayerScope::Controller,
+                            },
+                    },
+                comparator: Comparator::LT,
+                rhs:
+                    QuantityExpr::Ref {
+                        qty:
+                            QuantityRef::LifeTotal {
+                                player:
+                                    PlayerScope::Opponent {
+                                        aggregate: AggregateFunction::Max,
+                                    },
+                            },
+                    },
+            } => {}
+            other => panic!(
+                "expected LifeTotal{{Controller}} LT OpponentLifeTotal{{Max}}, got {other:?}"
+            ),
+        }
+
+        // Combinator remainder-boundary check (not a printed-card claim): the
+        // arm stops at "opponent" and leaves a possessive suffix unconsumed for
+        // the caller to reject or parse elsewhere.
+        let (tail, _) =
+            parse_inner_condition("you have less life than an opponent's starting life total")
+                .unwrap();
+        assert_eq!(tail, "'s starting life total");
+
+        // Sibling arm check: numeric life threshold still parses through the
+        // `parse_number` + `parse_life_threshold_suffix` path.
+        let (rest, sibling) = parse_inner_condition("you have 5 or less life").unwrap();
+        assert_eq!(rest, "");
+        match sibling {
+            StaticCondition::QuantityComparison {
+                lhs:
+                    QuantityExpr::Ref {
+                        qty:
+                            QuantityRef::LifeTotal {
+                                player: PlayerScope::Controller,
+                            },
+                    },
+                comparator: Comparator::LE,
+                rhs: QuantityExpr::Fixed { value: 5 },
+            } => {}
+            other => panic!("expected LifeTotal{{Controller}} LE Fixed(5), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn timely_reinforcements_full_parse_shape() {
+        // SHAPE: full-card parse of Timely Reinforcements' verbatim Oracle text
+        // (MTGJSON 5.3.0+20261229). Confirms the root life-gain condition is no
+        // longer dropped, the second sentence remains an independent
+        // SequentialSibling (CR 608.2c), no Effect::Unimplemented node is
+        // emitted anywhere in the tree, and no Condition_If swallow warning
+        // fires.
+        use crate::types::ability::{Effect, SubAbilityLink};
+        use crate::types::oracle_diagnostic::OracleDiagnostic;
+
+        let oracle = "If you have less life than an opponent, you gain 6 life. If you control fewer creatures than an opponent, create three 1/1 white Soldier creature tokens.";
+        let parsed = crate::parser::parse_oracle_text(
+            oracle,
+            "Timely Reinforcements",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        );
+
+        assert_eq!(
+            parsed.abilities.len(),
+            1,
+            "expected a single root spell ability with a SequentialSibling sub_ability, got {:?}",
+            parsed.abilities
+        );
+        let root = &parsed.abilities[0];
+        assert!(
+            matches!(
+                &*root.effect,
+                Effect::GainLife {
+                    amount: QuantityExpr::Fixed { value: 6 },
+                    ..
+                }
+            ),
+            "expected root Effect::GainLife(6), got {:?}",
+            root.effect
+        );
+        assert!(
+            matches!(
+                &root.condition,
+                Some(AbilityCondition::QuantityCheck {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::LifeTotal {
+                            player: PlayerScope::Controller,
+                        },
+                    },
+                    comparator: Comparator::LT,
+                    rhs: QuantityExpr::Ref {
+                        qty: QuantityRef::LifeTotal {
+                            player: PlayerScope::Opponent {
+                                aggregate: AggregateFunction::Max,
+                            },
+                        },
+                    },
+                })
+            ),
+            "expected root condition LifeTotal(Controller) LT LifeTotal(Opponent{{Max}}), got {:?}",
+            root.condition
+        );
+
+        let sub = root
+            .sub_ability
+            .as_deref()
+            .expect("expected second sentence as sub_ability");
+        assert_eq!(sub.sub_link, SubAbilityLink::SequentialSibling);
+        assert!(
+            sub.condition.is_some(),
+            "expected creature-count condition on second sentence"
+        );
+        assert!(
+            matches!(
+                &*sub.effect,
+                Effect::Token {
+                    name,
+                    count: QuantityExpr::Fixed { value: 3 },
+                    ..
+                } if name == "Soldier"
+            ),
+            "expected sub_ability Effect::Token(3 Soldier), got {:?}",
+            sub.effect
+        );
+
+        let _ = crate::types::ability_visit::visit_ability_def(root, &mut |effect| {
+            assert!(
+                !matches!(effect, Effect::Unimplemented { .. }),
+                "unexpected Effect::Unimplemented in Timely Reinforcements parse tree: {effect:?}"
+            );
+            std::ops::ControlFlow::Continue(())
+        });
+
+        assert!(
+            !parsed.parse_warnings.iter().any(|w| matches!(
+                w,
+                OracleDiagnostic::SwallowedClause { detector, .. }
+                    if detector == "Condition_If"
+            )),
+            "expected no Condition_If swallow warning, got {:?}",
+            parsed.parse_warnings
+        );
     }
 
     #[test]
