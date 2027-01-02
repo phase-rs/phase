@@ -394,6 +394,7 @@ fn chandra_fanout_is_ordered_public_and_logged_once_per_recipient() {
                             tone: LogTone::Positive,
                             boundary: LogBoundary::None,
                             visibility: LogVisibility::Public,
+                            kind: None,
                         }
                     );
                     Some(*player_id)

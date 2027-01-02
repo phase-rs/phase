@@ -1,8 +1,8 @@
 // The page callbacks below run in the browser; the Node project this spec is
 // type-checked in has no DOM types of its own.
 /// <reference lib="dom" />
-import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
+import { loadState, nativeDefaults, nativeObjectDefaults, nativePlayerDefaults } from "./blockPromptFixture.ts";
 
 // CR 509.1a + CR 101.1: a blocker cannot be declared blocking more creatures than it may block. The declare-blockers
 // draft reads each blocker's rooms from the prompt itself (`block_draft_rooms`, built by the engine) and refuses a click
@@ -13,27 +13,6 @@ import { expect, test, type Page } from "@playwright/test";
 // Foriysian Brigade ("This creature can block an additional creature each combat."), Grizzly Bears and Palace Guard
 // ("This creature can block any number of creatures."); seat 1 attacks with Savannah Lions, Goblin Guide and Dark
 // Confidant. Names, costs, types, stats and Oracle text are the printed ones.
-function readContract(name: string): Record<string, unknown> {
-  const value: unknown = JSON.parse(readFileSync(new URL(`../../fixtures/adapter-contract/${name}`, import.meta.url), "utf8"));
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${name} is not an object`);
-  return Object.fromEntries(Object.entries(value));
-}
-const envelope = readContract("state_update.json");
-const nativeDefaults = (() => {
-  const data = envelope.data;
-  if (!data || typeof data !== "object" || !("state" in data) || !data.state || typeof data.state !== "object") {
-    throw new Error("StateUpdate contract fixture has no state");
-  }
-  return Object.fromEntries(Object.entries(data.state));
-})();
-const nativeObjectDefaults = readContract("game_object.json");
-const nativePlayerDefaults = (() => {
-  const players = nativeDefaults.players;
-  const first: unknown = Array.isArray(players) ? players[0] : undefined;
-  if (!first || typeof first !== "object") throw new Error("StateUpdate contract fixture has no players");
-  return Object.fromEntries(Object.entries(first));
-})();
-
 const extraBlockers = (count: number | null, description: string) => ({
   mode: { ExtraBlockers: { count } }, affected: { type: "SelfRef" }, modifications: [], condition: null,
   affected_zone: null, effect_zone: null, active_zones: [], characteristic_defining: false, description,
@@ -197,32 +176,7 @@ async function loadPrompt(page: Page, seats: number, scenario: Scenario = "mixed
       }
     } as typeof Worker;
   });
-  await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
-  // Every card has an image (a blank one), so the full card face is drawn as it is with art.
-  const imaged = Object.fromEntries(Object.entries(database).map(([key, { name }], index) => [key, {
-    oracle_id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`, name, mana_cost: "", cmc: 0, type_line: "", face_names: [key], colors: [], color_identity: [], keywords: [],
-    faces: [{ normal: `https://cards.scryfall.io/normal/front/0/0/${index}.jpg` }],
-  }]));
-  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: imaged }));
-  await page.route("https://cards.scryfall.io/**", (route) => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="488" height="680"><rect width="488" height="680" fill="#345"/></svg>' }));
-  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", total_cards: 0, has_more: false, data: [] } }));
-  await page.addInitScript(() => {
-    if (localStorage.getItem("phase-preferences") !== null) return;
-    localStorage.setItem("phase-preferences", JSON.stringify({
-      version: 42,
-      state: {
-        language: "en", cardSize: "medium", multiplayerBoardLayout: "focused", multiplayerSplitLayoutNudgeDismissed: true,
-        animationSpeedMultiplier: 0, masterVolume: 0, sfxVolume: 0, musicVolume: 0,
-        battlefieldCardDisplay: "full_card", tapRotation: "mtga", logPanelLastChoice: "closed",
-        cardPreviewMode: "shift", boardBackground: "none", nativeEngineEnabled: false, priorityPassingMode: "FullControl",
-      },
-    }));
-  });
-  await page.goto("/");
-  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(blockState(seats, scenario)));
-  await page.getByRole("button", { name: "Load", exact: true }).click();
+  await loadState(page, database, blockState(seats, scenario));
 }
 
 const card = (page: Page, id: number) => page.locator(`[data-permanent-card="${id}"]`).first();
