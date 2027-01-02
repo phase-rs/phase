@@ -14,14 +14,16 @@
 use nom::branch::alt;
 use nom::bytes::complete::tag;
 use nom::character::complete::{alphanumeric1, space0};
-use nom::combinator::{all_consuming, not, opt, value};
-use nom::sequence::terminated;
+use nom::combinator::{all_consuming, map, not, opt, value};
+use nom::sequence::{delimited, preceded, terminated};
 use nom::Parser;
 
 use super::become_copy_except;
+use super::imperative::{gain_control_prefix, parse_local_choice, LocalChoiceError};
 use crate::parser::oracle_ir::context::ParseContext;
 use crate::parser::oracle_ir::effect_chain::{ClauseDisposition, ClausePlacement, EffectChainIr};
 use crate::parser::oracle_nom::error::OracleError;
+use crate::parser::oracle_target::parse_target_with_ctx;
 use crate::types::ability::{
     ChoiceRepetition, ChoiceResultSide, ContinuousModification, ControllerRef, CopyChooseScope,
     Effect, InstructionResultRead, PerPlayerScope, PlayerFilter, RelativeTurnOrderAnchor,
@@ -250,14 +252,14 @@ fn choice_filter_implies(filter: &TargetFilter, noun: ChosenSetNoun) -> bool {
 enum LocalAction {
     Exile,
     Destroy,
+    GainControl(Option<TargetFilter>),
     Return,
 }
 
-fn local_reader(
-    input: &str,
-) -> nom::IResult<&str, (LocalAction, (ChosenSetQuantity, ChosenSetNoun)), E<'_>> {
-    use nom::combinator::map;
-    use nom::sequence::{delimited, preceded};
+fn local_reader<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> nom::IResult<&'a str, (LocalAction, (ChosenSetQuantity, ChosenSetNoun)), E<'a>> {
     alt((
         map(preceded(tag("exile "), chosen_set_reference), |r| {
             (LocalAction::Exile, r)
@@ -265,6 +267,14 @@ fn local_reader(
         map(preceded(tag("destroy "), chosen_set_reference), |r| {
             (LocalAction::Destroy, r)
         }),
+        |input| {
+            let (operand, _) = preceded(tag("you "), gain_control_prefix).parse(input)?;
+            let (end, reference) = chosen_set_reference(operand)?;
+            let (target, remaining) = parse_target_with_ctx(operand, &mut ctx.clone_throwaway());
+            // The printed noun must describe exactly the operand the ordinary reader consumed.
+            let target = (remaining == end).then_some(target);
+            Ok((end, (LocalAction::GainControl(target), reference)))
+        },
         map(
             terminated(
                 alt((
@@ -287,9 +297,7 @@ enum LocalChoicePair {
 /// Only claim the two instructions together. A foreign reader leaves both
 /// available to their ordinary grammar.
 fn local_pair(head: &str, tail: &str, ctx: &ParseContext) -> Option<LocalChoicePair> {
-    let (remaining, (action, (quantity, noun))) = local_reader(tail).ok()?;
-    use super::imperative::{parse_local_choice, LocalChoiceError};
-
+    let (remaining, (action, (quantity, noun))) = local_reader(tail, ctx).ok()?;
     let (guard, body) = super::strip_leading_general_conditional(head, &mut ctx.clone());
     let choice = match parse_local_choice(&body, ctx) {
         Err(LocalChoiceError::Foreign) => return None,
@@ -306,9 +314,17 @@ fn local_pair(head: &str, tail: &str, ctx: &ParseContext) -> Option<LocalChoiceP
         else {
             return None;
         };
-        let end = match action {
-            LocalAction::Destroy | LocalAction::Exile => remaining,
+        let end = match &action {
+            LocalAction::Destroy | LocalAction::Exile | LocalAction::GainControl(_) => {
+                if *zone != Zone::Battlefield || !choice_filter_implies(filter, noun) {
+                    return None;
+                }
+                remaining
+            }
             LocalAction::Return => {
+                if *zone != Zone::Graveyard || noun != ChosenSetNoun::Card {
+                    return None;
+                }
                 tag::<_, _, E>(" under your control")
                     .parse(remaining)
                     .ok()?
@@ -320,13 +336,14 @@ fn local_pair(head: &str, tail: &str, ctx: &ParseContext) -> Option<LocalChoiceP
         {
             return None;
         }
-        let change_zone = |destination, enters_under| Effect::ChangeZoneAll {
+        let target = TargetFilter::TrackedSet {
+            id: TrackedSetId(0),
+        };
+        let change_zone = |destination, enters_under, target| Effect::ChangeZoneAll {
             actor: crate::types::ability::LibraryInstructionActor::Controller,
             origin: Some(*zone),
             destination,
-            target: TargetFilter::TrackedSet {
-                id: TrackedSetId(0),
-            },
+            target,
             enters_under,
             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             enters_attacking: false,
@@ -339,32 +356,16 @@ fn local_pair(head: &str, tail: &str, ctx: &ParseContext) -> Option<LocalChoiceP
             host_restriction: None,
         };
         let reader = match action {
-            LocalAction::Destroy => {
-                if *zone != Zone::Battlefield || !choice_filter_implies(filter, noun) {
-                    return None;
-                }
-                Effect::DestroyAll {
-                    target: TargetFilter::TrackedSet {
-                        id: TrackedSetId(0),
-                    },
-                    cant_regenerate: false,
-                }
+            LocalAction::Destroy => Effect::DestroyAll {
+                target,
+                cant_regenerate: false,
+            },
+            LocalAction::Exile => change_zone(Zone::Exile, None, target),
+            LocalAction::GainControl(Some(target @ TargetFilter::TrackedSet { .. })) => {
+                Effect::GainControlAll { target }
             }
-            LocalAction::Exile => {
-                if *zone != Zone::Battlefield || !choice_filter_implies(filter, noun) {
-                    return None;
-                }
-                change_zone(Zone::Exile, None)
-            }
-            LocalAction::Return => {
-                if *zone != Zone::Graveyard || noun != ChosenSetNoun::Card {
-                    return None;
-                }
-                change_zone(
-                    Zone::Battlefield,
-                    Some(crate::types::ability::ControllerRef::You),
-                )
-            }
+            LocalAction::GainControl(_) => return None,
+            LocalAction::Return => change_zone(Zone::Battlefield, Some(ControllerRef::You), target),
         };
         Some([choice, reader])
     };
@@ -739,7 +740,8 @@ pub(super) fn enforce_local_pairs(ir: &mut EffectChainIr) {
             && [head, reader].into_iter().all(|c|
                 super::is_plain_effect_clause(c) && c.placement == ClausePlacement::Sibling &&
                 matches!(c.disposition, ClauseDisposition::Emit {followup: None, intrinsic: None}))
-            && matches!(reader.parsed.effect, Effect::DestroyAll {..} | Effect::ChangeZoneAll {..}));
+            && matches!(reader.parsed.effect,
+                Effect::DestroyAll {..} | Effect::ChangeZoneAll {..} | Effect::GainControlAll {..}));
         if !valid {
             for c in tail.iter_mut().take(2) {
                 c.replace_with_gap(LOCAL_PAIR_GAP);
@@ -875,6 +877,7 @@ const TRAILING_CLAUSE_GAP: &str = "per_opponent_choice_trailing_clause";
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
 
     #[test]
     fn whole_set_references_parse_with_their_quantity() {
@@ -987,8 +990,7 @@ mod tests {
     }
 
     #[test]
-    fn printed_chooser_local_pairs_and_their_five_neighbor_faces() {
-        use serde_json::{json, Value};
+    fn printed_chooser_local_pairs_and_their_four_neighbor_faces() {
         type Face<'a> = (
             &'a str,
             &'a str,
@@ -1019,7 +1021,7 @@ mod tests {
             } else {
                 &parsed["triggers"][0]["execute"]
             };
-            let positive = matches!(name, "Dredge the Mire" | "sAnS mERcY");
+            let positive = matches!(name, "Dredge the Mire" | "Riches" | "sAnS mERcY");
             let mut effects = Vec::new();
             while node.is_object() {
                 effects.push(node["effect"].clone());
@@ -1041,8 +1043,10 @@ mod tests {
                 assert_eq!(effects.len(), 2);
                 let (scope, zone) = if name == "Dredge the Mire" {
                     ("Opponents", "Graveyard")
-                } else {
+                } else if name == "sAnS mERcY" {
                     ("AllPlayers", "Battlefield")
+                } else {
+                    ("Opponents", "Battlefield")
                 };
                 let head = &effects[0];
                 assert_eq!(head["type"], "ChooseFromZone");
@@ -1055,7 +1059,10 @@ mod tests {
                 assert!(head["random"].is_null());
                 assert_eq!(head["filter"]["type_filters"], json!(["Creature"]));
                 assert_eq!(effects[1]["target"], json!({"type":"TrackedSet","id":0}));
-                if zone == "Graveyard" {
+                if name == "Riches" {
+                    assert_eq!(effects[1]["type"], "GainControlAll");
+                    assert!(parsed["abilities"][0]["sub_ability"]["duration"].is_null());
+                } else if zone == "Graveyard" {
                     assert_eq!(effects[1]["type"], "ChangeZoneAll");
                     assert_eq!(effects[1]["origin"], "Graveyard");
                     assert_eq!(effects[1]["destination"], "Battlefield");
@@ -1082,7 +1089,6 @@ mod tests {
                 ("Consuming Tide", json!([{"target":{"controller":"ScopedPlayer","properties":[],"type":"Typed","type_filters":["Permanent",{"Non":"Land"}]},"type":"TargetOnly"},{"description":"Return all nonland permanents not chosen this way to their owners' hands","name":"unparsed_verb_arguments","type":"Unimplemented"},{"count":{"qty":{"filter":{"attr":{"player":{"type":"ScopedPlayer"},"type":"HandSize"},"comparator":"GT","relation":{"type":"Opponent"},"type":"PlayerAttribute","value":{"qty":{"player":{"type":"Controller"},"type":"HandSize"},"type":"Ref"}},"type":"PlayerCount"},"type":"Ref"},"target":{"type":"Controller"},"type":"Draw"}])),
                 ("Divine Reckoning", json!([{"target":{"controller":"ScopedPlayer","properties":[],"type":"Typed","type_filters":["Creature"]},"type":"TargetOnly"},{"cant_regenerate":false,"target":{"id":0,"type":"TrackedSet"},"type":"Destroy"}])),
                 ("Fell Beast's Shriek", json!([{"target":{"controller":"ScopedPlayer","properties":[],"type":"Typed","type_filters":["Creature"]},"type":"TargetOnly"},{"scope":{"type":"Single"},"state":{"type":"Tap"},"target":{"type":"ParentTarget"},"type":"SetTapState"},{"target":{"type":"ParentTarget"},"type":"Goad"}])),
-                ("Riches", json!([{"target":{"controller":"ScopedPlayer","properties":[],"type":"Typed","type_filters":["Creature"]},"type":"TargetOnly"},{"target":{"id":0,"type":"TrackedSet"},"type":"GainControl"}])),
                 ("Summon: Valefor", json!([{"target":{"controller":null,"properties":[{"comparator":"EQ","type":"Cmc","value":{"qty":{"function":"Max","property":"ManaValue","source":{"filter":{"controller":"ScopedPlayer","properties":[],"type":"Typed","type_filters":["Creature"]},"type":"Objects"},"type":"PropertyAggregate"},"type":"Ref"}}],"type":"Typed","type_filters":["Creature"]},"type":"TargetOnly"},{"destination":null,"target":{"id":0,"type":"TrackedSet"},"type":"Bounce"}])),
             ].into_iter().find_map(|(face, baseline)| (face == name).then_some(baseline)).expect("neighbor baseline");
             assert_eq!(Value::Array(effects), expected, "{name}");

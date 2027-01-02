@@ -13629,6 +13629,61 @@ mod tests {
     }
 
     #[test]
+    fn riches_opponent_gives_up_the_less_valuable_creature() {
+        let db = shared_integration_card_db();
+        let mut config = create_config(AiDifficulty::Hard, Platform::Native);
+        config.search.time_budget_ms = None;
+        config.temperature = 0.0;
+        for strong_first in [false, true] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain).with_mana_pool(
+                P0,
+                (0..7)
+                    .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+                    .collect(),
+            );
+            let spell = scenario.add_real_card(P0, "Rags", Zone::Graveyard, db);
+            scenario.add_creature(P0, "Caster's creature", 2, 2);
+            let mut names = ["Memnite", "Gigantosaurus"];
+            if strong_first {
+                names.reverse();
+            }
+            let offered = names.map(|name| scenario.add_real_card(P1, name, Zone::Battlefield, db));
+            let [weak, strong] = if strong_first {
+                [offered[1], offered[0]]
+            } else {
+                offered
+            };
+            let mut runner = scenario.build();
+            runner.cast(spell).modal_back_face(true).resolve();
+            // CR 608.2d: the opponent is the chooser during resolution.
+            assert!(
+                matches!(&runner.state().waiting_for,
+                    WaitingFor::ChooseFromZoneChoice { player: P1, cards, count: 1, .. }
+                        if cards.as_slice() == offered.as_slice()),
+                "{:?}",
+                runner.state().waiting_for
+            );
+            let chosen = choose_action(
+                runner.state(),
+                P1,
+                &config,
+                &mut SmallRng::seed_from_u64(42),
+            );
+            assert_eq!(chosen, Some(GameAction::SelectCards { cards: vec![weak] }));
+            runner.act(chosen.unwrap()).unwrap();
+            assert_eq!(runner.state().objects[&weak].controller, P0);
+            assert_eq!(runner.state().objects[&strong].controller, P1);
+            assert_eq!(runner.state().objects[&spell].zone, Zone::Exile);
+            assert!(runner.state().stack.is_empty());
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+        }
+    }
+
+    #[test]
     fn battlefield_entry_chooser_settles_once_when_deadline_expires_mid_scoring() {
         let db = shared_integration_card_db();
         let mut scenario = GameScenario::new();

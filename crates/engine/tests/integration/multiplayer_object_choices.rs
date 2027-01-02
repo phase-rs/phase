@@ -19,7 +19,8 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    CastPaymentMode, GameRng, StackEntryKind, WaitingFor, ZoneOpponentChooserPurpose,
+    CastPaymentMode, GameRng, PersistedGameState, PersistedRestoreFinalization, StackEntryKind,
+    WaitingFor, ZoneOpponentChooserPurpose,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -268,6 +269,289 @@ fn dredge_the_mire_opponents_elect_their_choice_order() {
         &[P3, P2],
         true,
     );
+}
+
+fn riches_board(seats: &[PlayerId]) -> (GameScenario, ObjectId, Vec<ObjectId>, Vec<ObjectId>) {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for seat in [P0, P1, P2] {
+        scenario.with_library_top(seat, &["Island"]);
+    }
+    scenario.with_mana_pool(
+        P0,
+        (0..7)
+            .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let db = crate::support::shared_card_db().unwrap();
+    let spell = scenario.add_real_card(P0, "Rags", Zone::Graveyard, db);
+    if seats.contains(&P0) {
+        scenario.add_creature(P0, "First caster creature", 2, 2);
+        scenario.add_creature(P0, "Second caster creature", 2, 2);
+    }
+    let first = if seats.contains(&P1) {
+        vec![
+            scenario.add_creature(P1, "Other creature", 2, 2).id(),
+            scenario.add_creature(P1, "Second creature", 2, 2).id(),
+        ]
+    } else {
+        vec![]
+    };
+    let second = if seats.contains(&P2) {
+        vec![scenario.add_creature(P2, "Only creature", 2, 2).id()]
+    } else {
+        vec![]
+    };
+    (scenario, spell, first, second)
+}
+
+fn resolve_riches(runner: &mut GameRunner, spell: ObjectId) {
+    // CR 115.10a + CR 608.2d: Riches has no targets. Opponents choose creatures during resolution.
+    let cast = runner.cast(spell).modal_back_face(true).commit();
+    assert_eq!(cast.state().objects[&spell].name, "Riches");
+    let ability = cast.state().stack.last().unwrap().ability().unwrap();
+    assert!(ability.targets.is_empty());
+    cast.resolve();
+}
+
+fn assert_riches_finished(runner: &GameRunner, spell: ObjectId, taken: &[ObjectId]) {
+    assert_done(runner);
+    // CR 702.127a: aftermath exiles the spell after resolution.
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Exile);
+    for id in taken {
+        let object = &runner.state().objects[id];
+        assert_eq!((object.zone, object.controller), (Zone::Battlefield, P0));
+    }
+}
+
+#[test]
+fn riches_takes_the_hexproof_creature_and_the_other_pick_together() {
+    let (mut scenario, spell, _, _) = riches_board(&[]);
+    let db = crate::support::shared_card_db().unwrap();
+    let zidane = scenario.add_real_card(P2, "Zidane, Tantalus Thief", Zone::Battlefield, db);
+    // CR 603.10d: Each opponent's loss triggers an ability that retains its event observation.
+    let other = scenario.add_real_card(P1, "Zidane, Tantalus Thief", Zone::Battlefield, db);
+    let scout = scenario.add_real_card(P1, "Gladecover Scout", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    resolve_riches(&mut runner, spell);
+    assert_prompt(&runner.state().waiting_for, P1, &[other, scout], &[]);
+    // CR 101.4 + CR 702.11b: hexproof does not prevent a choice, and both
+    // opponents choose before either creature changes control.
+    let before = runner
+        .act(GameAction::SelectCards { cards: vec![scout] })
+        .unwrap();
+    assert_prompt(&before.waiting_for, P2, &[zidane], &[(P1, scout)]);
+    assert!(!before
+        .events
+        .iter()
+        .any(|event| matches!(event, GameEvent::ControllerChanged { .. })));
+    assert_eq!(runner.state().objects[&scout].controller, P1);
+    assert_eq!(runner.state().objects[&zidane].controller, P2);
+
+    let after = runner
+        .act(GameAction::SelectCards {
+            cards: vec![zidane],
+        })
+        .unwrap();
+    let changes: Vec<_> = after
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::ControllerChanged {
+                object_id,
+                old_controller,
+                new_controller,
+                evidence,
+            } => {
+                // CR 603.10d + CR 608.2e: Both events see the same pre-transfer controller.
+                let observation = runner
+                    .state()
+                    .control_change_observation(*evidence)
+                    .unwrap();
+                let watcher = observation
+                    .watchers
+                    .iter()
+                    .find(|watcher| watcher.identity.reference.object_id == zidane)
+                    .unwrap();
+                assert_eq!(watcher.lki.controller, P2);
+                Some((*object_id, *old_controller, *new_controller))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(changes.len(), 2);
+    assert!(changes.contains(&(scout, P1, P0)));
+    assert!(changes.contains(&(zidane, P2, P0)));
+    runner.advance_until_stack_empty();
+    assert_riches_finished(&runner, spell, &[scout, zidane]);
+    assert_eq!(runner.state().objects[&other].controller, P1);
+}
+
+#[test]
+fn riches_can_be_cast_without_a_creature_its_caster_controls() {
+    let (scenario, spell, first, second) = riches_board(&[P1, P2]);
+    let mut runner = scenario.build();
+    resolve_riches(&mut runner, spell);
+    assert_prompt(&runner.state().waiting_for, P1, &first, &[]);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![first[0]],
+        })
+        .unwrap();
+    assert_prompt(&runner.state().waiting_for, P2, &second, &[(P1, first[0])]);
+    runner
+        .act(GameAction::SelectCards {
+            cards: second.clone(),
+        })
+        .unwrap();
+    assert_riches_finished(&runner, spell, &[first[0], second[0]]);
+}
+
+#[test]
+fn riches_skips_empty_opponents_and_resolves_when_every_pool_is_empty() {
+    for seats in [&[P0, P2][..], &[P0][..]] {
+        let (scenario, spell, _, second) = riches_board(seats);
+        let mut runner = scenario.build();
+        let caster_creatures: Vec<_> = runner
+            .state()
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|id| runner.state().objects[id].controller == P0)
+            .collect();
+        resolve_riches(&mut runner, spell);
+        // CR 608.2d: an opponent with no legal option makes no choice.
+        if seats.contains(&P2) {
+            assert_prompt(&runner.state().waiting_for, P2, &second, &[]);
+            runner
+                .act(GameAction::SelectCards {
+                    cards: second.clone(),
+                })
+                .unwrap();
+        }
+        let still_controlled = [caster_creatures, second].concat();
+        assert_riches_finished(&runner, spell, &still_controlled);
+    }
+}
+
+#[test]
+fn riches_control_survives_cleanup_until_the_casters_next_turn() {
+    let (scenario, spell, first, second) = riches_board(&[P0, P1, P2]);
+    let mut runner = scenario.build();
+    let db = crate::support::shared_card_db().unwrap();
+    let riches = db.get_face_by_name("Riches").unwrap();
+    let parsed = phase_parser::parser::oracle::parse_oracle_text(
+        riches.oracle_text.as_deref().unwrap(),
+        &riches.name,
+        &["Aftermath".into()],
+        &["Sorcery".into()],
+        &[],
+    );
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&spell)
+        .unwrap()
+        .back_face
+        .as_mut()
+        .unwrap()
+        .abilities = parsed.abilities;
+    resolve_riches(&mut runner, spell);
+    assert_prompt(&runner.state().waiting_for, P1, &first, &[]);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![first[1]],
+        })
+        .unwrap();
+    assert_prompt(&runner.state().waiting_for, P2, &second, &[(P1, first[1])]);
+    runner
+        .act(GameAction::SelectCards {
+            cards: second.clone(),
+        })
+        .unwrap();
+    let taken = [first[1], second[0]];
+    assert_riches_finished(&runner, spell, &taken);
+    // CR 611.2a + CR 514.2: neither control effect expires at cleanup.
+    let next_turn = runner.state().turn_number + 3;
+    for _ in 0..120 {
+        if runner.state().turn_number == next_turn {
+            break;
+        }
+        match runner.state().waiting_for {
+            WaitingFor::DeclareAttackers { .. } => {
+                runner.declare_attackers(&[]).unwrap();
+            }
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().unwrap();
+            }
+            ref wait => panic!("unexpected turn-advance prompt: {wait:?}"),
+        }
+    }
+    assert_eq!(runner.state().turn_number, next_turn);
+    assert_eq!(runner.state().active_player, P0);
+    assert_riches_finished(&runner, spell, &taken);
+}
+
+#[test]
+fn riches_asks_the_active_opponent_first_when_cast_with_flash_permission() {
+    let (mut scenario, spell, first, second) = riches_board(&[P0, P1, P2]);
+    scenario.add_artifact_from_oracle(
+        P0,
+        "Vedalken Orrery",
+        "You may cast spells as though they had flash.",
+    );
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P2;
+    // CR 702.8a + CR 101.4: P0 has priority on P2's turn; P2 chooses first.
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    resolve_riches(&mut runner, spell);
+    assert_prompt(&runner.state().waiting_for, P2, &second, &[]);
+    runner
+        .act(GameAction::SelectCards {
+            cards: second.clone(),
+        })
+        .unwrap();
+    assert_prompt(&runner.state().waiting_for, P1, &first, &[(P2, second[0])]);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![first[0]],
+        })
+        .unwrap();
+    assert_riches_finished(&runner, spell, &[first[0], second[0]]);
+}
+
+#[test]
+fn riches_keeps_the_first_pick_across_a_save() {
+    let (scenario, spell, first, second) = riches_board(&[P0, P1, P2]);
+    let mut runner = scenario.build();
+    resolve_riches(&mut runner, spell);
+    assert_prompt(&runner.state().waiting_for, P1, &first, &[]);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![first[1]],
+        })
+        .unwrap();
+    assert_prompt(&runner.state().waiting_for, P2, &second, &[(P1, first[1])]);
+    let saved = serde_json::to_vec(&PersistedGameState::capture(runner.state().clone())).unwrap();
+    let state = serde_json::from_slice::<PersistedGameState>(&saved)
+        .unwrap()
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .unwrap()
+        .finalize_after_rehydration(|_| Ok(()))
+        .unwrap();
+    let mut restored = GameRunner::from_state(state);
+    let view = filter_state_for_viewer(restored.state(), P2);
+    assert_prompt(&view.waiting_for, P2, &second, &[(P1, first[1])]);
+    assert_eq!(restored.state().objects[&first[1]].controller, P1);
+    restored
+        .act(GameAction::SelectCards {
+            cards: second.clone(),
+        })
+        .unwrap();
+    assert_riches_finished(&restored, spell, &[first[1], second[0]]);
 }
 
 #[test]
