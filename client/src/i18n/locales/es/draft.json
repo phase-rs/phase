@@ -818,6 +818,7 @@
     "connection": "Error de conexión",
     "incompatible": "Este draft no es compatible con tu versión de protocolo.",
     "unreadable": "Este draft guardado no se puede leer, así que no se puede reanudar.",
+    "ending": "Este draft todavía se está cerrando. Vuelve a intentarlo en un momento.",
     "recoverySave": "No se pudieron guardar los datos de recuperación del draft",
     "selectSetFirst": "Selecciona primero un set.",
     "displayNameRequired": "Introduce un nombre visible.",

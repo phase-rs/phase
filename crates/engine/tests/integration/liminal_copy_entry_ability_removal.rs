@@ -744,6 +744,7 @@ fn drive_carried(
             | WaitingFor::ChooseAnnouncingOpponent { .. }
             | WaitingFor::ClashCardPlacement { .. }
             | WaitingFor::PhysicalContest { .. }
+            | WaitingFor::AuctionBid { .. }
             | WaitingFor::VoteChoice { .. }
             | WaitingFor::SeparatePilesChooseOpponent { .. }
             | WaitingFor::SeparatePilesPartition { .. }

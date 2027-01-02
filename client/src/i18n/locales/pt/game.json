@@ -570,11 +570,13 @@
     "splitAttacks": "Dividir Ataques",
     "confirmSplitAttacks": "Confirmar Divisão de Ataques",
     "attackWith_one": "Atacar <name/> com {{count}} criatura",
+    "attackWith_few": "Atacar <name/> com {{count}} criaturas",
+    "attackWith_many": "Atacar <name/> com {{count}} criaturas",
     "attackWith_other": "Atacar <name/> com {{count}} criaturas",
     "allTo": "Todos → <name>{{label}}</name>",
     "creatureFallback": "Criatura #{{id}}",
     "planeswalkerFallback": "Planeswalker #{{id}}",
-    "objectFallback": "Object #{{id}}",
+    "objectFallback": "Objeto #{{id}}",
     "playerTarget": "{{name}} (Jogador — {{life}} de vida)",
     "playerTargetProjected": "{{name}} (Jogador — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Jogador — {{life}} → {{projectedLife}} · Letal)",
@@ -604,7 +606,7 @@
     "assignRemaining_other": "Atribuir mais {{count}}",
     "confirmDistribute_one": "Declarar {{count}} Atacante",
     "confirmDistribute_other": "Declarar {{count}} Atacantes",
-    "noCommonTarget": "No shared target — switch to Distribute to aim each attacker.",
+    "noCommonTarget": "Nenhum alvo comum — mude para Distribuir para atribuir um alvo a cada atacante.",
     "totalsHeading": "Totais de ataque",
     "targetTotal_few": "{{count}} atacantes · {{damage}} de dano",
     "targetTotal_many": "{{count}} atacantes · {{damage}} de dano",
@@ -713,8 +715,12 @@
   "badges": {
     "hordeRulesAriaLabel": "Regras do baralho da Horda",
     "monarch": "Monarca",
+    "monarchAnnouncement": "{{name}} agora é o monarca.",
+    "monarchAnnouncementSelf": "Você é agora o monarca.",
     "monarchTooltip": "O Monarca — compra uma carta extra no fim do turno",
     "initiative": "Iniciativa",
+    "initiativeAnnouncement": "{{name}} tem a iniciativa.",
+    "initiativeAnnouncementSelf": "Você tem a iniciativa.",
     "initiativeTooltip": "Tem a Iniciativa — aventura-se na Subcidade no início da manutenção",
     "cityBlessing": "Bênção da Cidade",
     "cityBlessingTooltip": "Bênção da Cidade — controla dez ou mais permanentes (Ascender)",
@@ -1332,8 +1338,7 @@
     "actions": {
       "returnToMenu": "Voltar ao Menu",
       "returnToMenuLower": "Voltar ao menu",
-      "concedeGame": "Conceder jogo",
-      "ok": "OK"
+      "concedeGame": "Conceder jogo"
     },
     "toasts": {
       "playerDisconnected": "{{name}} desconectou",
@@ -1354,9 +1359,6 @@
     "opponentDisconnected": {
       "title": "Oponente Desconectado",
       "body": "Aguardando o oponente reconectar..."
-    },
-    "resumeReset": {
-      "message": "{{reason}} Um novo jogo foi iniciado."
     },
     "playDraw": {
       "title": "Jogo {{gameNumber}}: Escolha Jogar ou Comprar",
@@ -1587,8 +1589,10 @@
       "localSaveFailed": "Não foi possível salvar a partida atual."
     },
     "resumeReset": {
-      "appUpdated": "O aplicativo foi atualizado e seu jogo salvo é incompatível com a nova versão.",
-      "restoreFailed": "Não foi possível restaurar o jogo salvo: {{error}}"
+      "restoreFailed": "Não foi possível restaurar o jogo salvo: {{error}}",
+      "saveUnreadable": "Não foi possível ler o jogo salvo.",
+      "restoreUnavailable": "Não foi possível restaurar o jogo salvo.",
+      "cardDataUnavailable": "Não foi possível carregar os dados das cartas necessários para restaurar este jogo."
     },
     "notification": {
       "title": "Oponente entrou",
@@ -1769,6 +1773,10 @@
       "subtitleReveal": "Escolha uma carta para revelar ou recuse",
       "subtitleChoose": "Escolha uma carta",
       "subtitleRevealAnyNumber": "Escolha qualquer número de cartas para revelar",
+      "subtitleRevealCount_one": "Escolha {{count}} carta para revelar",
+      "subtitleRevealCount_few": "Escolha {{count}} cartas para revelar",
+      "subtitleRevealCount_many": "Escolha {{count}} cartas para revelar",
+      "subtitleRevealCount_other": "Escolha {{count}} cartas para revelar",
       "subtitleChooseCount": "Escolha {{count}} cartas"
     },
     "search": {
@@ -2327,7 +2335,9 @@
     "prototypeEyebrow": "Protótipo",
     "prototypeNormalLabel": "Conjurar Normalmente",
     "prototypeAltLabel": "Conjurar com Protótipo",
-    "prototypeSubtitle": "Conjure {{name}} normalmente, ou pague seu custo de Protótipo para conjurá-lo com seu poder, resistência e cor menores.",
+    "prototypeSubtitle": "Conjure {{name}} normalmente, ou conjure-o como mágica protótipo com seu custo de mana, poder e resistência menores e sua cor.",
+    "resolutionBaseManaCost": "Custo de mana base:",
+    "resolutionTotalNote": "Aumentos e reduções de custo podem mudar o total que você paga.",
     "spectacleEyebrow": "Espetáculo",
     "spectacleNormalLabel": "Conjurar Normalmente",
     "spectacleAltLabel": "Conjurar com Espetáculo",
@@ -2743,6 +2753,7 @@
     "unitCounter": "marcador {{counter}}",
     "unitDamage": "dano",
     "unitLife": "vida",
+    "unitPrevention": "dano a prevenir",
     "title": "Distribuir {{total}} de {{unit}}",
     "subtitle": "Atribua pelo menos 1 de {{unit}} a cada alvo. Restante: {{remaining}}",
     "subtitleAnyNumber": "Atribua pelo menos 1 de {{unit}} a cada um que escolher, entre qualquer número deles. Restante: {{remaining}}"
@@ -2808,7 +2819,9 @@
     "confirm": "Confirmar ({{selected}}/{{count}})",
     "confirmBudget": "Confirmar ({{spent}}/{{budget}} {P})",
     "clear": "Limpar",
-    "alreadyChosen": "(já escolhido)"
+    "alreadyChosen": "(já escolhido)",
+    "noLegalTargets": "(sem alvos válidos)",
+    "unavailable": "(indisponível)"
   },
   "namedChoice": {
     "title": {
@@ -2967,6 +2980,13 @@
       "lookAtTopPlayer_many": "Olhar {{count}} cards do topo do grimório de {{player}}",
       "lookAtTopPlayer_other": "Olhar {{count}} cards do topo do grimório de {{player}}"
     },
+    "searchQuestion": "Procurar em seu grimório?",
+    "searchPlayerQuestion": "Procurar no grimório de {{player}}?",
+    "searchBasicQuestion": "Procurar um terreno básico em seu grimório?",
+    "searchBasicPlayerQuestion": "Procurar um terreno básico no grimório de {{player}}?",
+    "search": "Procurar em seu grimório",
+    "searchPlayer": "Procurar no grimório de {{player}}",
+    "dontSearch": "Não procurar",
     "shuffleQuestion": "Embaralhar seu grimório?",
     "shufflePlayerQuestion": "Embaralhar o grimório de {{player}}?",
     "keepOrder": "Manter esta ordem",
@@ -3225,6 +3245,17 @@
     "reportTitle": "WaitingFor não tratado: {{type}}",
     "reportWhatHappened": "**O que aconteceu**\n_descreva brevemente o que você estava fazendo_\n\n**Diagnóstico**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "Leilão de pontos de vida",
+    "opening": "Escolha seu lance inicial",
+    "substitute": "Escolha o lance inicial de {{player}}",
+    "high": "Maior lance: {{amount}} de {{player}}",
+    "outstanding": "Aguardando resposta: {{players}}",
+    "minimum": "Dê um lance de pelo menos {{min}}",
+    "cannotRaise": "Não é possível superar este lance.",
+    "bid": "Dar lance",
+    "decline": "Passar"
+  },
   "voteChoice": {
     "subjectName": "Jogador {{number}}",
     "titleLabel": "Rotular Jogador",
@@ -3422,39 +3453,43 @@
     "chooseAttackers": "Escolha atacantes",
     "yourPriority": "Sua prioridade",
     "yourPriorityReason": "Sua prioridade — {{reason}}",
-    "waitingFor": "Waiting for <player/>",
-    "waitingForReason": "Waiting for <player/> — {{reason}}",
+    "waitingFor": "Aguardando <player/>",
+    "waitingForReason": "Aguardando <player/> — {{reason}}",
     "reason": {
-      "declareAttackers": "declaring attackers",
-      "declareBlockers": "declaring blockers",
-      "assigningDamage": "assigning combat damage",
-      "choosingTargets": "choosing targets",
-      "payingCost": "paying a cost",
-      "mulligan": "mulligan decision",
-      "discarding": "discarding",
-      "orderingTriggers": "ordering triggers",
-      "orderingCostReductions": "ordering cost reductions",
-      "respondingToStack": "responding to the stack",
-      "priorityCombat": "combat",
-      "priorityMain": "main phase",
-      "priority": "priority",
-      "thinking": "deciding"
+      "openingBid": "escolhendo o lance inicial",
+      "bidding": "dando um lance (maior lance: {{amount}})",
+      "declareAttackers": "declarando atacantes",
+      "declareBlockers": "declarando bloqueadores",
+      "assigningDamage": "atribuindo dano de combate",
+      "choosingTargets": "escolhendo alvos",
+      "payingCost": "pagando um custo",
+      "mulligan": "decisão de mulligan",
+      "discarding": "descartando",
+      "orderingTriggers": "ordenando habilidades desencadeadas",
+      "orderingCostReductions": "ordenando reduções de custo",
+      "respondingToStack": "respondendo à pilha",
+      "priorityCombat": "combate",
+      "priorityMain": "fase principal",
+      "priority": "prioridade",
+      "thinking": "decidindo"
     },
     "seat": {
-      "declareAttackers": "Declaring attackers",
-      "declareBlockers": "Declaring blockers",
-      "assigningDamage": "Assigning damage",
-      "choosingTargets": "Choosing targets",
-      "payingCost": "Paying a cost",
+      "openingBid": "Escolhendo o lance inicial",
+      "bidding": "Dando um lance (maior lance: {{amount}})",
+      "declareAttackers": "Atacando",
+      "declareBlockers": "Bloqueando",
+      "assigningDamage": "Atribuindo dano",
+      "choosingTargets": "Escolhendo alvos",
+      "payingCost": "Pagando um custo",
       "mulligan": "Mulligan",
-      "discarding": "Discarding",
-      "orderingTriggers": "Ordering triggers",
-      "orderingCostReductions": "Ordering cost reductions",
-      "respondingToStack": "Responding",
-      "priorityCombat": "Combat",
-      "priorityMain": "Main phase",
-      "priority": "Priority",
-      "thinking": "Thinking"
+      "discarding": "Descartando",
+      "orderingTriggers": "Ordenando habilidades desencadeadas",
+      "orderingCostReductions": "Ordenando reduções de custo",
+      "respondingToStack": "Respondendo",
+      "priorityCombat": "Combate",
+      "priorityMain": "Fase principal",
+      "priority": "Prioridade",
+      "thinking": "Pensando"
     }
   },
   "rippleReveal": {

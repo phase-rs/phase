@@ -2,16 +2,21 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState, WaitingFor } from "../../../adapter/types.ts";
+import { usePreviewDismiss } from "../../../hooks/usePreviewDismiss.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { CardChoiceModal } from "../CardChoiceModal.tsx";
+import { DialogPeekCtx } from "../dialogPeekContext.ts";
 import { ChoiceCards, ChoiceHeaderConfirm, type ChoiceCardEntry, ChoiceOverlay, ConfirmButton } from "../ChoiceOverlay.tsx";
 
 // Issue #11063: on a landscape phone (about 390 CSS px tall) the Search Library
@@ -276,6 +281,271 @@ afterEach(() => {
   setViewport(DEFAULT_WINDOW);
   useGameStore.setState(useGameStore.getInitialState(), true);
   useMultiplayerStore.setState(useMultiplayerStore.getInitialState(), true);
+});
+
+it("drops a retained search source when the prompt changes to scry", () => {
+  const state = tableState().searchChoice({ player: 0, cards: LIBRARY_IDS, count: 1 }).build();
+  const gameState = { ...state, derived: { choice_source: { name: "Previous spell", object_id: 6 } } };
+  showPrompt(gameState);
+  expect(screen.getByText("Previous spell")).toBeInTheDocument();
+  act(() => {
+    setGameStoreForTest({
+      gameMode: "online",
+      gameState: { ...gameState, waiting_for: { type: "ScryChoice", data: { player: 0, cards: LIBRARY_IDS } } },
+    });
+  });
+  expect(screen.getByText("Game Choice")).toBeInTheDocument();
+  expect(screen.queryByText("Previous spell")).toBeNull();
+});
+
+it("tabs to the compact confirm before the preview when no cards are selectable", async () => {
+  const user = userEvent.setup();
+  render(
+    <ChoiceOverlay title="Choose" source={{ name: "Source", object_id: 6 }}
+      headerActions={<ChoiceHeaderConfirm onClick={vi.fn()} />}>
+      <span>No cards</span>
+    </ChoiceOverlay>,
+  );
+  await user.tab();
+  expect(screen.getByRole("button", { name: "Confirm" })).toHaveFocus();
+  await user.tab();
+  expect(screen.getByText("Source")).toHaveFocus();
+  useUiStore.getState().dismissPreview();
+});
+
+it.each([true, false])("tabs to the source name only while its dialog is on screen, peeked %s", async (peeked) => {
+  const user = userEvent.setup();
+  render(
+    <DialogPeekCtx.Provider value={{ peeked, togglePeek: vi.fn(), setPeeked: vi.fn() }}>
+      <ChoiceOverlay title="Choose" source={{ name: "Source", object_id: 6 }}><span>No cards</span></ChoiceOverlay>
+    </DialogPeekCtx.Provider>,
+  );
+  const visited = new Set<Element | null>();
+  for (let i = 0; i < 5; i++) {
+    await user.tab();
+    visited.add(document.activeElement);
+  }
+  expect(visited.has(screen.getByText("Source"))).toBe(!peeked);
+  if (peeked) expect(useUiStore.getState().inspectedObjectId).toBeNull();
+  useUiStore.getState().dismissPreview();
+});
+
+it("lets a long compact instruction wrap beside an enabled confirm", () => {
+  setViewport({ width: 480, height: 320 });
+  const state = tableState().searchChoice({
+    player: 0, cards: LIBRARY_IDS, count: 2, up_to: true, constraint: { type: "MatchEachFilter", filters: [] },
+  }).build();
+  showPrompt({ ...state, derived: { choice_source: { name: "Long name ".repeat(20), object_id: 6 } } });
+  const instruction = screen.getByRole("heading");
+  expect(instruction).toHaveTextContent("Choose up to 2 cards matching the listed search requirements");
+  expect(instruction).toHaveClass("min-w-0", "flex-auto", "[overflow-wrap:anywhere]");
+  expect(instruction).not.toHaveClass("shrink-0");
+  expect(within(overlayHeader()).getByRole("button", { name: "Confirm" })).toBeEnabled();
+});
+
+it.each([LANDSCAPE_PHONE, DESKTOP])("keeps the source before the instruction at $height", async (viewport) => {
+  setViewport(viewport);
+  const name = "{{count}} $& \u2067" + "Long name ".repeat(20) + "!";
+  const state = tableState().searchChoice({ player: 0, cards: LIBRARY_IDS, count: 1 }).build();
+  showPrompt({ ...state, derived: { choice_source: { name, object_id: 6 } } });
+  const label = overlayHeader().querySelector("bdi")!;
+  expect(label.textContent).toBe(name);
+  expect(label).toHaveClass("truncate", "order-first");
+  const user = userEvent.setup();
+  await user.tab();
+  expect(screen.getByRole("searchbox")).toHaveFocus();
+  for (let i = 0; i < 20 && document.activeElement !== label; i++) await user.tab();
+  expect(label).toHaveFocus();
+  expect(screen.getByRole("dialog")).toHaveAccessibleName(/! Search Library/);
+  if (viewport === DESKTOP) expect(screen.getByRole("dialog")).toHaveAccessibleDescription("Choose 1 card");
+  expect(screen.queryByText("Game Choice")).toBeNull();
+  vi.useFakeTimers();
+  try {
+    const ui = useUiStore.getState;
+
+    // The check that closes a preview once the pointer leaves its card runs while this one is open.
+    const dismiss = renderHook(() => usePreviewDismiss());
+    act(() => vi.advanceTimersByTime(2000));
+    dismiss.unmount();
+    expect(ui().inspectedObjectId).toBe(6);
+    expect(ui().previewPlacement).toBe("side");
+    expect(ui().previewSource).toBe("pointerHover");
+    act(() => screen.getByRole("searchbox").focus());
+    act(() => vi.advanceTimersByTime(1000));
+    expect(ui().inspectedObjectId).toBeNull();
+    fireEvent.pointerOver(label, { pointerType: "mouse" });
+    act(() => vi.advanceTimersByTime(1000));
+    expect(ui().inspectedObjectId).toBe(6);
+    expect(ui().previewPlacement).toBe("side");
+    expect(ui().previewSource).toBe("pointerHover");
+    fireEvent.pointerDown(label, { pointerType: "touch", isPrimary: true, button: 0 });
+    act(() => vi.advanceTimersByTime(600));
+    expect(ui().previewSticky).toBe(true);
+    expect(ui().previewPlacement).toBe("side");
+    expect(dispatchMock).not.toHaveBeenCalled();
+  } finally {
+    useUiStore.getState().dismissPreview();
+    vi.useRealTimers();
+  }
+});
+
+it("holds only the focused source preview on pointer exit until blur or outside pointerdown", () => {
+  const state = tableState().searchChoice({ cards: LIBRARY_IDS }).build();
+  showPrompt({ ...state, derived: { choice_source: { name: "Source", object_id: 6 } } });
+  const label = screen.getByText("Source");
+  const backdrop = screen.getByRole("dialog").previousElementSibling!;
+  const filter = screen.getByRole("searchbox");
+  const card = cardButton("Hotel");
+  const ui = useUiStore.getState;
+  const mouse = { pointerType: "mouse" };
+  let hovered: Element | null = null;
+  const query = document.querySelector.bind(document);
+  vi.spyOn(document, "querySelector").mockImplementation((selector) =>
+    selector === "[data-card-hover]:hover" ? hovered : query(selector),
+  );
+  vi.spyOn(document, "elementFromPoint").mockReturnValue(backdrop);
+  vi.useFakeTimers();
+  const dismiss = renderHook(() => usePreviewDismiss());
+  function hoverCard() {
+    hovered = card;
+    fireEvent.pointerOver(card, mouse);
+    expect(ui().inspectedObjectId).toBe(8);
+  }
+  function leave(element: HTMLElement) {
+    hovered = null;
+    fireEvent.pointerOut(element, { ...mouse, relatedTarget: backdrop });
+    act(() => vi.advanceTimersByTime(60));
+  }
+  try {
+    // The pointer stays on the card while focus visits the name.
+    hoverCard();
+    act(() => label.focus());
+    expect(ui().inspectedObjectId).toBe(6);
+    act(() => filter.focus());
+    expect(ui().inspectedObjectId).toBeNull();
+    act(() => vi.advanceTimersByTime(650));
+    expect(ui().inspectedObjectId).toBeNull();
+
+    leave(card);
+    act(() => label.focus());
+    hoverCard();
+    act(() => filter.focus());
+    expect(ui().inspectedObjectId).toBe(8);
+    leave(card);
+
+    hovered = label;
+    fireEvent.pointerOver(label, mouse);
+    act(() => label.focus());
+    expect(label).toHaveFocus();
+    leave(label);
+    expect(ui().inspectedObjectId).toBe(6);
+    act(() => vi.advanceTimersByTime(650)); // The watchdog skips its first tick.
+    expect(ui().inspectedObjectId).toBe(6);
+
+    act(() => filter.focus());
+    expect(filter).toHaveFocus();
+    act(() => vi.advanceTimersByTime(60));
+    expect(ui().inspectedObjectId).toBeNull();
+
+    act(() => label.focus());
+    hoverCard();
+    leave(card);
+    expect(label).toHaveFocus();
+    expect(ui().inspectedObjectId).toBeNull();
+
+    act(() => filter.focus());
+    act(() => label.focus());
+    act(() => vi.advanceTimersByTime(1));
+    expect(ui().inspectedObjectId).toBe(6);
+    fireEvent.pointerDown(backdrop, { ...mouse, clientX: 10, clientY: 10 });
+    expect(ui().inspectedObjectId).toBeNull();
+  } finally {
+    dismiss.unmount();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+describe("replacing the search source", () => {
+  const ui = useUiStore.getState;
+  const state = tableState().searchChoice({ cards: LIBRARY_IDS }).build();
+
+  function replaceSource() {
+    const gameState = { ...state, derived: { choice_source: { name: "Next", object_id: 7 } } };
+    act(() => setGameStoreForTest({ gameState, gameMode: "online" }));
+    expect(screen.getByText("Next")).toBeInTheDocument();
+  }
+
+  beforeEach(() => {
+    showPrompt({ ...state, derived: { choice_source: { name: "Source", object_id: 6 } } });
+  });
+
+  afterEach(() => {
+    ui().dismissPreview();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("cancels the source's delayed hover before it opens", () => {
+    vi.useFakeTimers();
+    const matchMedia = window.matchMedia.bind(window);
+    const media = matchMedia("(hover: hover)");
+    vi.spyOn(media, "matches", "get").mockReturnValue(true);
+    vi.spyOn(window, "matchMedia").mockImplementation((q) => q === "(hover: hover)" ? media : matchMedia(q));
+    const { cardPreviewHoverDelayMs } = usePreferencesStore.getState();
+    usePreferencesStore.setState({ cardPreviewHoverDelayMs: 300 });
+    try {
+      fireEvent.pointerOver(screen.getByText("Source"), { pointerType: "mouse" });
+      expect(ui().isPreviewShownOrPending()).toBe(true);
+      expect(ui().inspectedObjectId).toBeNull();
+      replaceSource();
+      act(() => vi.advanceTimersByTime(500));
+      expect(ui().isPreviewShownOrPending()).toBe(false);
+    } finally {
+      usePreferencesStore.setState({ cardPreviewHoverDelayMs });
+    }
+  });
+
+  it("keeps an Alt-pinned preview on blur until the source changes", () => {
+    act(() => screen.getByText("Source").focus());
+    act(() => ui().setAltHeld(true));
+    act(() => screen.getByRole("searchbox").focus());
+    expect(ui().inspectedObjectId).toBe(6);
+    expect(ui().altHeld).toBe(true);
+    replaceSource();
+    expect(ui().inspectedObjectId).toBeNull();
+    expect(ui().altHeld).toBe(false);
+  });
+
+  it("cancels a pending touch hold and lets the new source open its own preview", () => {
+    vi.useFakeTimers();
+    const touch = { pointerType: "touch", isPrimary: true, button: 0 };
+    fireEvent.pointerDown(screen.getByText("Source"), touch);
+    act(() => vi.advanceTimersByTime(250));
+    replaceSource();
+    act(() => vi.advanceTimersByTime(500));
+    expect(ui().isPreviewShownOrPending()).toBe(false);
+
+    fireEvent.pointerDown(screen.getByText("Next"), touch);
+    act(() => vi.advanceTimersByTime(500));
+    expect(ui().inspectedObjectId).toBe(7);
+    expect(ui().previewSticky).toBe(true);
+  });
+
+  it("closes the focused source preview", () => {
+    act(() => screen.getByText("Source").focus());
+    expect(ui().inspectedObjectId).toBe(6);
+    replaceSource();
+    expect(ui().inspectedObjectId).toBeNull();
+  });
+
+  it("preserves a newer library card preview", () => {
+    act(() => screen.getByText("Source").focus());
+    fireEvent.pointerOver(cardButton("Hotel"), { pointerType: "mouse" });
+    expect(ui().inspectedObjectId).toBe(8);
+    replaceSource();
+    expect(ui().inspectedObjectId).toBe(8);
+  });
 });
 
 describe("Search Library on a landscape phone", () => {
