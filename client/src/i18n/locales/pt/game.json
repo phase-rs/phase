@@ -2577,7 +2577,7 @@
     "title": "Escolher oponente",
     "subtitle": "Escolha qual oponente faz a escolha.",
     "orderTitle": "Escolher próximo jogador",
-    "orderSubtitle": "Escolha de quem será a próxima seleção.",
+    "orderSubtitle": "Escolha o próximo jogador.",
     "substituteTitle": "Escolher jogador",
     "substituteSubtitle": "Escolha quem faz esta escolha."
   },
@@ -2901,6 +2901,9 @@
     "keep": "Não descartar um terreno"
   },
   "choicePrompt": {
+    "castQuestion": "Conjurar {{card}} sem pagar seu custo de mana?",
+    "cast": "Conjurar {{card}}",
+    "leaveExiled": "Deixar {{card}} no exílio",
     "move": {
       "hand": "Devolver {{card}} para sua mão",
       "handQuestion": "Devolver {{card}} para sua mão?",
@@ -3257,6 +3260,7 @@
     "decline": "Passar"
   },
   "voteChoice": {
+    "doneVoting": "Concluir votação",
     "subjectName": "Jogador {{number}}",
     "titleLabel": "Rotular Jogador",
     "titleVote": "Votar",

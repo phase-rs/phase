@@ -1881,19 +1881,19 @@ fn parse_comparative_hand_size_who_clause(
 ///     experience / ticket, so the whole counter class is handled, not one card).
 ///   - `with <N> or more cards in hand` → `HandSize` (Wolfcaller's Howl).
 ///
-/// All shapes are `GE`-against-`Fixed(N)` ("N or more"). The embedded
+/// Thresholds use GE. "No votes" uses EQ against zero. The embedded
 /// `PlayerScope` / `CountScope` is inert at runtime (`candidate_player_scalar`
 /// reads the candidate directly), so a neutral `ScopedPlayer` is emitted to
 /// document "their" / "each player's own" semantics.
-fn parse_player_attribute_predicate(input: &str) -> OracleResult<'_, PlayerFilter> {
+pub(crate) fn parse_player_attribute_predicate(input: &str) -> OracleResult<'_, PlayerFilter> {
     let (input, relation) = parse_player_population(input)?;
-    let (input, (attr, count)) = parse_player_attribute_attr_clause(input)?;
+    let (input, (attr, comparator, count)) = parse_player_attribute_attr_clause(input)?;
     Ok((
         input,
         PlayerFilter::PlayerAttribute {
             relation,
             attr: Box::new(attr),
-            comparator: Comparator::GE,
+            comparator,
             value: Box::new(QuantityExpr::Fixed { value: count }),
         },
     ))
@@ -2042,12 +2042,18 @@ fn parse_battlefield_entries_attr_clause(input: &str) -> OracleResult<'_, (Quant
 /// `parse_player_attribute_predicate` without the leading population word.
 pub(crate) fn parse_player_attribute_attr_clause(
     input: &str,
-) -> OracleResult<'_, (QuantityRef, i32)> {
+) -> OracleResult<'_, (QuantityRef, Comparator, i32)> {
     alt((
-        parse_player_counter_attr_clause,
-        parse_hand_size_attr_clause,
-        parse_cards_drawn_attr_clause,
-        parse_battlefield_entries_attr_clause,
+        nom_quantity::parse_received_no_votes_clause,
+        nom::combinator::map(
+            alt((
+                parse_player_counter_attr_clause,
+                parse_hand_size_attr_clause,
+                parse_cards_drawn_attr_clause,
+                parse_battlefield_entries_attr_clause,
+            )),
+            |(attr, count)| (attr, Comparator::GE, count),
+        ),
     ))
     .parse(input)
 }
@@ -4608,6 +4614,31 @@ mod tests {
                 "a '{clause}' population must not reach the 'this way' token context"
             );
         }
+    }
+
+    #[test]
+    fn vote_absence_is_equality_and_thresholds_stay_inclusive() {
+        for (phrase, expected, n) in [
+            ("player who received no votes", Comparator::EQ, 0),
+            (
+                "opponent with three or more cards in hand",
+                Comparator::GE,
+                3,
+            ),
+        ] {
+            let (
+                "",
+                PlayerFilter::PlayerAttribute {
+                    comparator, value, ..
+                },
+            ) = parse_player_attribute_predicate(phrase).unwrap()
+            else {
+                panic!("{phrase}")
+            };
+            assert_eq!(comparator, expected);
+            assert_eq!(*value, QuantityExpr::Fixed { value: n });
+        }
+        assert!(parse_player_attribute_predicate("player who received two or more votes").is_err());
     }
 
     /// DynQty subgroup D / Matrix #1 — the comparative hand-size producer builds the

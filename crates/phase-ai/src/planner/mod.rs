@@ -1407,16 +1407,17 @@ impl<'a> PlannerServices<'a> {
             // Skipping the clone+simulate eliminates ~2 state clones per mulligan step.
             engine::types::actions::GameAction::MulliganDecision { .. } => true,
             // CR 608.2d + CR 614.12a + CR 701.23a + CR 733.2a + CR 733.2b: a named-choice
-            // answer from the prompt's enumerated domain, a library search selection, or a
-            // loop-shortcut declaration or responder's answer is admitted by its submission guard
-            // without mutating the game; the engine decides that through the same authority
-            // `SimulationFilter` consults before its probe. Under
-            // `PromptAnswerValidation::AtSubmission` no state copy is
+            // answer from the prompt's enumerated domain, a library search selection, a
+            // hand-reveal selection, or a loop-shortcut declaration or responder's answer is
+            // admitted by its submission guard without mutating the game; the engine decides
+            // that through the same authority `SimulationFilter` consults before its probe.
+            // Under `PromptAnswerValidation::AtSubmission` no state copy is
             // made here: the root search simulates the answers in its beam until one fails, and
             // the caller the one answer it submits. A shape
             // the authority declines (a scoped search, a card name, a free-entry
-            // number, an answer given while a cast or activation is in progress),
-            // and every answer under `EachCandidate`, is simulated below.
+            // number, a mana ability's reveal, or any other answer given while a cast or
+            // activation is in progress), and every answer under `EachCandidate`, is
+            // simulated below.
             //
             // The shortcut arm must be listed HERE and not only in the authority: the arm is
             // gated on `admits_without_simulation`, so an unlisted shape still takes `_ =>
@@ -2304,8 +2305,8 @@ impl<'a> PlannerServices<'a> {
 }
 
 /// How the planner legality gate (`PlannerServices::candidate_is_valid`)
-/// validates a prompt answer, a named-choice answer, a library search selection
-/// or a loop-shortcut answer, that
+/// validates a prompt answer, a named-choice answer, a library search selection,
+/// a hand-reveal selection or a loop-shortcut answer, that
 /// `engine::ai_support::structurally_valid_prompt_answer` admits. Every other
 /// candidate is validated the same way under both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3883,11 +3884,12 @@ pub(crate) mod tests {
 
     // ------------------------------------------------------------------
     // Prompt-answer legality gate: `candidate_is_valid` admits a named-choice
-    // answer, a library search selection, or a loop-shortcut responder's answer
-    // through `engine::ai_support::structurally_valid_prompt_answer` instead of a
+    // answer, a library search selection, a hand-reveal selection, or a
+    // loop-shortcut responder's answer through
+    // `engine::ai_support::structurally_valid_prompt_answer` instead of a
     // state copy + simulation, and only at the `NamedChoice` / `SearchChoice` /
-    // `RespondToShortcut` windows. Every base board is reached through the real
-    // cast/play pipeline from the card's verbatim Oracle text.
+    // `RevealChoice` / `RespondToShortcut` windows. Every base board is reached
+    // through the real cast/play pipeline from the card's verbatim Oracle text.
     // ------------------------------------------------------------------
 
     const DISTANT_MELODY_ORACLE: &str =

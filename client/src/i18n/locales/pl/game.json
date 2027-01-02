@@ -2577,7 +2577,7 @@
     "title": "Wybierz przeciwnika",
     "subtitle": "Wybierz, który przeciwnik dokonuje wyboru.",
     "orderTitle": "Wybierz następnego gracza",
-    "orderSubtitle": "Wskaż gracza, którego wybór będzie następny.",
+    "orderSubtitle": "Wybierz następnego gracza.",
     "substituteTitle": "Wybierz gracza",
     "substituteSubtitle": "Wybierz, kto dokona tego wyboru."
   },
@@ -2901,6 +2901,9 @@
     "keep": "Nie odrzucaj lądu"
   },
   "choicePrompt": {
+    "castQuestion": "Rzucić {{card}} bez płacenia kosztu many?",
+    "cast": "Rzuć {{card}}",
+    "leaveExiled": "Zostaw {{card}} na wygnaniu",
     "move": {
       "hand": "Przywróć {{card}} na twoją rękę",
       "handQuestion": "Przywrócić {{card}} na twoją rękę?",
@@ -3257,6 +3260,7 @@
     "decline": "Pasuj"
   },
   "voteChoice": {
+    "doneVoting": "Zakończ głosowanie",
     "subjectName": "Gracz {{number}}",
     "titleLabel": "Oznacz gracza",
     "titleVote": "Głosuj",

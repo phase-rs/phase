@@ -2577,7 +2577,7 @@
     "title": "Gegner wählen",
     "subtitle": "Wähle, welcher Gegner die Wahl trifft.",
     "orderTitle": "Nächsten Spieler wählen",
-    "orderSubtitle": "Wähle, wessen Auswahl als Nächstes ansteht.",
+    "orderSubtitle": "Wähle, wer als Nächstes an der Reihe ist.",
     "substituteTitle": "Spieler wählen",
     "substituteSubtitle": "Wähle, wer diese Wahl trifft."
   },
@@ -2901,6 +2901,9 @@
     "keep": "Kein Land abwerfen"
   },
   "choicePrompt": {
+    "castQuestion": "{{card}} wirken, ohne seine Manakosten zu bezahlen?",
+    "cast": "{{card}} wirken",
+    "leaveExiled": "{{card}} im Exil lassen",
     "move": {
       "hand": "{{card}} auf deine Hand zurückbringen",
       "handQuestion": "{{card}} auf deine Hand zurückbringen?",
@@ -3257,6 +3260,7 @@
     "decline": "Passen"
   },
   "voteChoice": {
+    "doneVoting": "Abstimmung beenden",
     "subjectName": "Spieler {{number}}",
     "titleLabel": "Spieler kennzeichnen",
     "titleVote": "Abstimmen",

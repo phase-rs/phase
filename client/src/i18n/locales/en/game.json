@@ -2621,7 +2621,7 @@
     "title": "Choose Opponent",
     "subtitle": "Choose which opponent makes the choice.",
     "orderTitle": "Choose Next Player",
-    "orderSubtitle": "Choose whose selection comes next.",
+    "orderSubtitle": "Choose which player goes next.",
     "substituteTitle": "Choose Player",
     "substituteSubtitle": "Choose who makes this choice."
   },
@@ -2945,6 +2945,9 @@
     "keep": "Don't discard a land"
   },
   "choicePrompt": {
+    "castQuestion": "Cast {{card}} without paying its mana cost?",
+    "cast": "Cast {{card}}",
+    "leaveExiled": "Leave {{card}} in exile",
     "move": {
       "hand": "Return {{card}} to your hand",
       "handQuestion": "Return {{card}} to your hand?",
@@ -3301,6 +3304,7 @@
     "decline": "Decline"
   },
   "voteChoice": {
+    "doneVoting": "Done voting",
     "subjectName": "Player {{number}}",
     "titleLabel": "Label Player",
     "titleVote": "Vote",

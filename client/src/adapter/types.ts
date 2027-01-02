@@ -2825,6 +2825,7 @@ export type SearchedCard = { type: "BasicLand" };
 
 export type ChoiceQuestion =
   | { type: "SearchLibrary"; library: PlayerRef; find: SearchedCard | null }
+  | { type: "CastWithoutPaying"; card: VisibleCard }
   | { type: "MoveCard"; card: VisibleCard; from: MoveOrigin; to: MoveDestination }
   | { type: "ChooseCastingCost"; caster: PlayerRef; alternative: CastingCostOperand | null; otherwise: OtherwiseCost }
   | { type: "PayResolutionMana"; payer: PlayerRef; cost: ManaCost; description: string; consequence: PaymentConsequence | null }
@@ -2843,6 +2844,7 @@ export type ChoiceQuestion =
 export type ChoiceOutcomeLabel =
   | { type: "SearchLibrary"; library: PlayerRef }
   | { type: "DontSearch" }
+  | { type: "CastWithoutPaying"; answer: AutoMayChoice }
   | { type: "MoveCard"; answer: AutoMayChoice }
   | { type: "ResolutionPayment"; answer: AutoMayChoice }
   | { type: "Kick" | "DeclineKicker"; family: KickerFamily; damage_instruction?: { amount: number } }
@@ -3846,7 +3848,9 @@ export type WaitingFor =
       // non-empty, the modal dispatches `SubmitVoteCandidate { candidate_index }`
       // (index into this array) instead of `ChooseOption`.
       candidate_objects: ObjectId[];
-      // CR 608.2d: indices into `candidate_objects` that can no longer be
+      candidate_players?: PlayerId[];
+      player_filter?: { type: string };
+      // CR 608.2d: indices into either candidate list that can no longer be
       // voted for (a player left the game during the vote). Absent when none.
       withdrawn_candidates?: number[];
     } }
@@ -4300,7 +4304,7 @@ export type GameAction =
   | { type: "ChooseOption"; data: { choice: string } }
   | { type: "SubmitBid"; data: { amount: number | null } }
   // CR 701.38b: Cast a vote for one object candidate in an object-pool vote.
-  // `candidate_index` indexes `WaitingFor::VoteChoice.candidate_objects`.
+  // `candidate_index` indexes the active object or player list.
   | { type: "SubmitVoteCandidate"; data: { candidate_index: number } }
   | { type: "SubmitSpellbookDraft"; data: { card: string } }
   | { type: "SubmitPilePartition"; data: { pile_a: ObjectId[] } }

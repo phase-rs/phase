@@ -4092,49 +4092,22 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // (the AI already sees full hidden state for its own search). Multiplayer
     // human↔human secrecy IS enforced here.
     if let WaitingFor::VoteChoice {
-        player,
-        remaining_votes,
-        ref options,
-        ref option_labels,
-        ref remaining_voters,
-        ref tallies,
-        ref per_choice_effect,
-        controller,
-        source_id,
-        actor,
-        tally_mode,
-        ref candidate_objects,
-        ref outcome_template,
-        visibility,
-        ref chain_root_targets,
-        voter_scope,
-        ref candidate_filter,
-        ref withdrawn_candidates,
-        ballots: _,
-    } = state.waiting_for
+        visibility: crate::types::ability::VoteVisibility::Secret,
+        ballots,
+        tallies,
+        ..
+    } = &mut filtered.waiting_for
     {
-        if visibility == crate::types::ability::VoteVisibility::Secret {
-            filtered.waiting_for = WaitingFor::VoteChoice {
-                player,
-                remaining_votes,
-                options: options.clone(),
-                option_labels: option_labels.clone(),
-                remaining_voters: remaining_voters.clone(),
-                tallies: vec![0; tallies.len()],
-                ballots: crate::im::Vector::new(),
-                per_choice_effect: per_choice_effect.clone(),
-                controller,
-                source_id,
-                actor,
-                tally_mode,
-                candidate_objects: candidate_objects.clone(),
-                outcome_template: outcome_template.clone(),
-                visibility,
-                chain_root_targets: chain_root_targets.clone(),
-                voter_scope,
-                candidate_filter: candidate_filter.clone(),
-                withdrawn_candidates: withdrawn_candidates.clone(),
-            };
+        ballots.clear();
+        tallies.fill(0);
+    } else if let WaitingFor::ChooseFromZoneOpponentChooser {
+        suspended_vote: Some(round),
+        ..
+    } = &mut filtered.waiting_for
+    {
+        if round.visibility == crate::types::ability::VoteVisibility::Secret {
+            round.ballots.clear();
+            round.tallies.fill(0);
         }
     }
 
@@ -22095,6 +22068,7 @@ mod tests {
             filter: TargetFilter::Any,
             optional: false,
             decline_runs_continuation: false,
+            library_arranger: None,
             cardinality: ObjectSelectionCardinality::AnyNumber,
             purpose: crate::types::game_state::RevealChoicePurpose::SelectCardsToReveal,
             pending_mana_ability: None,

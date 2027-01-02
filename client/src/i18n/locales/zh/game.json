@@ -2606,6 +2606,9 @@
     "keep": "不弃地牌"
   },
   "choicePrompt": {
+    "castQuestion": "不支付法术力费用施放{{card}}吗？",
+    "cast": "施放{{card}}",
+    "leaveExiled": "将{{card}}留在放逐区",
     "move": {
       "hand": "将{{card}}移回你手上",
       "handQuestion": "将{{card}}移回你手上吗？",
@@ -3429,6 +3432,7 @@
     "decline": "放弃加价"
   },
   "voteChoice": {
+    "doneVoting": "结束投票",
     "subjectName": "牌手 {{number}}",
     "subtitleLabel": "为{{name}}选择一个标签",
     "subtitleVote": "投出你的一票",
@@ -3494,7 +3498,7 @@
     "zoneTitle": "{{zone}}（{{count}}）"
   },
   "zoneOpponentChooser": {
-    "orderSubtitle": "请选择接下来处理哪位玩家的选择。",
+    "orderSubtitle": "请选择下一位玩家。",
     "orderTitle": "选择下一位牌手",
     "substituteSubtitle": "选择由谁做出此选择。",
     "substituteTitle": "选择牌手",

@@ -111,6 +111,12 @@ pub mod returns {
         "/../engine/tests/integration/choice_presentation/graveyard_return/transport.rs"
     ));
 }
+pub mod suspend {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../engine/tests/integration/choice_presentation/suspended_cast/transport.rs"
+    ));
+}
 mod resolution {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -120,6 +126,7 @@ mod resolution {
 
 pub fn run(t: &mut impl Transport, db: &Arc<CardDatabase>) {
     returns::check(t, db);
+    suspend::check(t, db);
     resolution::check(t, db);
     elections::check(t, db);
     for (name, origin, color, budget, hidden, depth) in [

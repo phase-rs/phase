@@ -2010,7 +2010,18 @@ fn exceptional_priority_overfull_hands_restore_and_only_the_new_step_collects() 
     forged.waiting_for = order_prompt(P0, &[]);
     assert!(decode(wire(&forged)).is_err());
     assert!(!zero.objects[&bell].tapped);
-    runner.activate(bell, 0).resolve();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: bell,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .unwrap();
+    crate::support::pass_until_prompt(&mut runner);
+    for [a, b] in [[P0, P1], [P2, P3]] {
+        crate::support::draw_order(&runner, a, &[a, b]);
+        runner.act(crate::support::pick_drawer(a)).unwrap();
+    }
     assert_eq!(runner.state().players[0].hand.len(), 8);
     assert_eq!(runner.state().players[1].hand.len(), 8);
     assert_eq!(

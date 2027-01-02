@@ -1590,6 +1590,36 @@ pub fn candidate_actions_broad_with_probe(
             // "any number" (Metalworker) admits every subset, which the shared
             // any-size enumerator covers with none, all, and each single card.
             let mut variants = match cardinality {
+                // CR 608.2d: order only the selected subset, within the
+                // same overall candidate budget as an unordered selection.
+                ObjectSelectionCardinality::Exactly { count }
+                    if state.waiting_for.reveal_choice_is_ordered() =>
+                {
+                    bounded_combinations_for_sizes(
+                        cards,
+                        [*count as usize],
+                        SELECTION_POOL_CAP,
+                        SELECTION_CANDIDATE_CAP,
+                    )
+                    .into_iter()
+                    .flat_map(|subset| bounded_select_card_permutations(*player, &subset))
+                    .take(SELECTION_CANDIDATE_CAP)
+                    .collect()
+                }
+                // CR 608.2d: a pick of at most one card is linear, so every card is
+                // offered. The caps bound combinations only (see `SearchChoice`).
+                ObjectSelectionCardinality::Exactly {
+                    count: count @ 0..=1,
+                } => combinations_generic(cards, *count as usize)
+                    .into_iter()
+                    .map(|cards| {
+                        candidate(
+                            GameAction::SelectCards { cards },
+                            TacticalClass::Selection,
+                            Some(*player),
+                        )
+                    })
+                    .collect(),
                 ObjectSelectionCardinality::Exactly { count } => {
                     select_cards_variants(*player, cards, Some(*count as usize))
                 }
@@ -2253,11 +2283,16 @@ pub fn candidate_actions_broad_with_probe(
             actor,
             player,
             candidate_objects,
+            candidate_players,
             withdrawn_candidates,
             ..
         } => {
             let actor = actor.resolve(*player);
-            if candidate_objects.is_empty() {
+            let count = crate::types::game_state::vote_candidate_count(
+                candidate_objects,
+                candidate_players,
+            );
+            let mut actions: Vec<_> = if count == 0 {
                 // CR 701.38: named vote — each option is a legal ballot.
                 options
                     .iter()
@@ -2276,7 +2311,7 @@ pub fn candidate_actions_broad_with_probe(
                 // legal ballot, submitted by index (disambiguates same-named
                 // candidates that the string path cannot). CR 608.2d: a withdrawn
                 // candidate is no longer a legal ballot.
-                (0..candidate_objects.len() as u32)
+                (0..count as u32)
                     .filter(|index| !withdrawn_candidates.contains(index))
                     .map(|candidate_index| {
                         candidate(
@@ -2286,7 +2321,17 @@ pub fn candidate_actions_broad_with_probe(
                         )
                     })
                     .collect()
+            };
+            if crate::types::game_state::VoteRoundState::from_waiting_for(state.waiting_for.clone())
+                .is_some_and(|round| round.may_decline_votes())
+            {
+                actions.push(candidate(
+                    GameAction::DecideOptionalEffect { accept: false },
+                    TacticalClass::Selection,
+                    Some(actor),
+                ));
             }
+            actions
         }
         WaitingFor::ModeChoice {
             player,
@@ -11104,6 +11149,46 @@ mod tests {
             actions[0].action,
             GameAction::SelectCards { ref cards } if cards.is_empty()
         ));
+    }
+
+    /// CR 608.2d: a single pick offers every card, plus the decline when it is
+    /// optional. A pick of two cards stays capped.
+    #[test]
+    fn reveal_choice_caps_only_multi_card_picks() {
+        let cards: Vec<ObjectId> = (1..=14).map(ObjectId).collect();
+        let offered = |optional, count| -> Vec<Vec<ObjectId>> {
+            let mut state = GameState::new_two_player(42);
+            state.waiting_for = WaitingFor::RevealChoice {
+                player: PlayerId(0),
+                cards: cards.clone(),
+                filter: TargetFilter::Any,
+                optional,
+                decline_runs_continuation: false,
+                library_arranger: None,
+                cardinality: ObjectSelectionCardinality::Exactly { count },
+                purpose: crate::types::game_state::RevealChoicePurpose::PickFromRevealed,
+                pending_mana_ability: None,
+            };
+            candidate_actions(&state)
+                .into_iter()
+                .map(|candidate| match candidate.action {
+                    GameAction::SelectCards { cards } => cards,
+                    other => panic!("expected SelectCards, got {other:?}"),
+                })
+                .collect()
+        };
+
+        let mut singles: Vec<Vec<ObjectId>> = cards.iter().map(|&card| vec![card]).collect();
+        assert_eq!(offered(false, 1), singles);
+        singles.push(vec![]);
+        assert_eq!(offered(true, 1), singles);
+
+        let pairs = offered(false, 2);
+        assert_eq!(pairs.len(), SELECTION_CANDIDATE_CAP);
+        assert!(pairs
+            .iter()
+            .flatten()
+            .all(|card| cards[..SELECTION_POOL_CAP].contains(card)));
     }
 
     /// CR 107.3a: the AI must be able to CONSIDER every legal announced X for

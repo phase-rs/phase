@@ -4287,3 +4287,80 @@ fn spellpyre_phoenix_turn_history_two_layer() {
     insta::assert_json_snapshot!("spellpyre_phoenix_turn_history_ir", &ir);
     insta::assert_json_snapshot!("spellpyre_phoenix_turn_history_lowered", &lowered);
 }
+
+// SHAPE: CR 115.1a, CR 608.2d. Only the player is targeted at announcement.
+#[test]
+fn hand_choice_placement_binds_the_private_selection_in_both_layers() {
+    use crate::types::ability::LibraryPosition;
+
+    let mut shapes = Vec::new();
+    for (name, text, player, n) in [
+        ("Agonizing Memories", "Look at target player's hand and choose two cards from it. Put them on top of that player's library in any order.", TargetFilter::Player, 2),
+        ("Painful Memories", "Look at target opponent's hand and choose a card from it. Put that card on top of that player's library.", TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)), 1),
+    ] {
+        let (ir, lowered) = parse_two_layer(text, name, &["Sorcery"], &[]);
+        let OracleNodeIr::Spell(spell) = &ir.items[0].node else { panic!("{name}") };
+        let [look, put] = spell.body.clauses.as_slice() else { panic!("{ir:#?}") };
+        let [head] = lowered.abilities.as_slice() else { panic!("{lowered:#?}") };
+        let child = head.sub_ability.as_deref().expect("placement");
+        assert!(!ability_has_unimplemented(head));
+        assert!(look.declared_player_group.is_some() && put.declared_player_group.is_none());
+        for (layer, first, second) in [
+            ("IR", &look.parsed.effect, &put.parsed.effect),
+            ("lowered", head.effect.as_ref(), child.effect.as_ref()),
+        ] {
+            assert!(matches!(first, Effect::RevealHand {
+                target, card_filter: TargetFilter::Any, count: None, reveal: false, choice_optional: false,
+                choice_count: Some(QuantityExpr::Fixed { value }), ..
+            } if target == &player && *value == n), "{ir:#?}");
+            assert!(matches!(second, Effect::PutAtLibraryPosition {
+                target: TargetFilter::ParentTarget, count: QuantityExpr::Fixed { value }, position: LibraryPosition::Top, arranger
+            } if *value == n && *arranger == (n > 1).then_some(TargetFilter::Controller)));
+            if let (Effect::RevealHand { choice_count, .. }, Effect::PutAtLibraryPosition { target, count, arranger, .. }) = (first, second) {
+                shapes.push(format!("{name} {layer}: {choice_count:?} -> {target:?} {count:?} {arranger:?}"));
+            }
+        }
+    }
+    insta::assert_snapshot!(shapes.join("\n"), @r"
+    Agonizing Memories IR: Some(Fixed { value: 2 }) -> ParentTarget Fixed { value: 2 } Some(Controller)
+    Agonizing Memories lowered: Some(Fixed { value: 2 }) -> ParentTarget Fixed { value: 2 } Some(Controller)
+    Painful Memories IR: Some(Fixed { value: 1 }) -> ParentTarget Fixed { value: 1 } None
+    Painful Memories lowered: Some(Fixed { value: 1 }) -> ParentTarget Fixed { value: 1 } None
+    ");
+}
+
+#[test]
+fn hand_choice_placement_preserves_scroll_rack_exile_reference() {
+    let (_, lowered) = parse_two_layer(
+        "{1}, {T}: Exile any number of cards from your hand face down. Put that many cards from the top of your library into your hand. Then look at the exiled cards and put them on top of your library in any order.",
+        "Scroll Rack", &["Artifact"], &[],
+    );
+    let head = &lowered.abilities[0];
+    assert!(!ability_has_unimplemented(head));
+    let effects: Vec<_> = std::iter::successors(Some(head), |a| a.sub_ability.as_deref())
+        .map(|a| a.effect.as_ref())
+        .collect();
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::ChangeZone {
+                destination: crate::types::zones::Zone::Exile,
+                ..
+            }
+        )),
+        "{effects:?}"
+    );
+    assert!(
+        matches!(
+            effects.last(),
+            Some(Effect::PutAtLibraryPosition {
+                target: TargetFilter::ExiledBySource,
+                count: QuantityExpr::Ref {
+                    qty: QuantityRef::CardsExiledBySource { .. }
+                },
+                ..
+            })
+        ),
+        "{effects:?}"
+    );
+}

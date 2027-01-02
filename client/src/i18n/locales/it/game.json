@@ -2577,7 +2577,7 @@
     "title": "Scegli avversario",
     "subtitle": "Scegli quale avversario effettua la scelta.",
     "orderTitle": "Scegli il giocatore successivo",
-    "orderSubtitle": "Scegli a chi spetta la prossima selezione.",
+    "orderSubtitle": "Scegli il prossimo giocatore.",
     "substituteTitle": "Scegli giocatore",
     "substituteSubtitle": "Scegli chi effettua questa scelta."
   },
@@ -2901,6 +2901,9 @@
     "keep": "Non scartare una terra"
   },
   "choicePrompt": {
+    "castQuestion": "Vuoi lanciare {{card}} senza pagare il suo costo di mana?",
+    "cast": "Lancia {{card}}",
+    "leaveExiled": "Lascia {{card}} in esilio",
     "move": {
       "hand": "Riprendi {{card}} in mano",
       "handQuestion": "Vuoi riprendere {{card}} in mano?",
@@ -3257,6 +3260,7 @@
     "decline": "Passa"
   },
   "voteChoice": {
+    "doneVoting": "Termina il voto",
     "subjectName": "Giocatore {{number}}",
     "titleLabel": "Etichetta giocatore",
     "titleVote": "Vota",

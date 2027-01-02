@@ -740,7 +740,7 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "local.prompt-family-display-acks-unsupported",
         area: "prompts",
-        reason: "Corrected: the previous text claimed Phase has no matching WaitingFor for RevealCards. It does — WaitingFor::RevealChoice { cards, filter, optional, decline_runs_continuation } (game_state.rs). The mismatch is the response payload, not the state's existence. RevealChoice is answered by GameAction::SelectCards { cards }: a normal reveal picks exactly one card, and under `optional` an EMPTY selection is not a no-op but an explicit decline that runs the source's decline branch (CR 701.20a). RevealCardsOutput has exactly one variant, RevealCardsAcknowledged, a bare ack with no card payload — so routing RevealChoice through RevealCards would submit an empty selection every time, silently declining every optional reveal and submitting an illegal count for every mandatory one. Re-verified: this is a FIDELITY gap, not a coverage one. RevealChoice does NOT fall to local.prompt-unsupported. A selection that is itself the reveal (Blackmail, Metalworker) classifies as HumanResponseModel::Select and is served as cards through ChooseCards. A pick among already revealed cards classifies as HumanResponseModel::ExactCandidates (interaction.rs), so the generic projection serves it as ChooseFromSelection: one labelled option per revealable card at min/max 1, plus a third option carrying the empty decline when `optional`, each resolving back to the SelectCards above. What is lost is presentation — every card reaches the client as its name, where ChooseCards would carry the card itself. The card family is unreachable from here because only a Select schema is reclassified as cards (card_selection_candidates) and a one-of list is not one. Both halves are exhibited by a_mandatory_reveal_renders_as_a_selection_and_answers_with_the_chosen_card and an_optional_reveal_offers_the_decline_as_an_empty_selection rather than asserted here. DiceRolled is a separate case and is genuinely unreachable: none of the 127 WaitingFor variants reports a die roll, and game/effects/roll_die.rs sets no waiting_for at all — die results are applied inline, so there is no decision point to acknowledge.",
+        reason: "Corrected: the previous text claimed Phase has no matching WaitingFor for RevealCards. It does — WaitingFor::RevealChoice { cards, filter, optional, decline_runs_continuation } (game_state.rs). The mismatch is the response payload, not the state's existence. RevealChoice is answered by GameAction::SelectCards { cards }: a normal reveal picks exactly one card, and under `optional` an EMPTY selection is not a no-op but an explicit decline that runs the source's decline branch (CR 701.20a). RevealCardsOutput has exactly one variant, RevealCardsAcknowledged, a bare ack with no card payload — so routing RevealChoice through RevealCards would submit an empty selection every time, silently declining every optional reveal and submitting an illegal count for every mandatory one. Re-verified: this is a FIDELITY gap, not a coverage one. RevealChoice does NOT fall to local.prompt-unsupported. A selection that is itself the reveal (Blackmail, Metalworker) classifies as HumanResponseModel::Select and is served as cards through ChooseCards, and so is a mandatory pick of two or more cards whose order does not matter (Last Rites). A pick whose order matters (Agonizing Memories) is projected as a Sequence and served as ChooseFromSelection, whose chosen_indices keep the order. A pick of one card, or an optional pick, classifies as HumanResponseModel::ExactCandidates (interaction.rs), so the generic projection serves it as ChooseFromSelection: one labelled option per revealable card at min/max 1, plus a third option carrying the empty decline when `optional`, each resolving back to the SelectCards above. What is lost is presentation — every card reaches the client as its name, where ChooseCards would carry the card itself. The card family is unreachable from here because only a Select schema is reclassified as cards (card_selection_candidates) and a one-of list is not one. Both halves are exhibited by a_mandatory_reveal_renders_as_a_selection_and_answers_with_the_chosen_card and an_optional_reveal_offers_the_decline_as_an_empty_selection rather than asserted here. DiceRolled is a separate case and is genuinely unreachable: none of the 127 WaitingFor variants reports a die roll, and game/effects/roll_die.rs sets no waiting_for at all — die results are applied inline, so there is no decision point to acknowledge.",
         suggested_protocol_extension: "None needed upstream for reveals — the prompt is already answerable, and raising it from labels to cards is local work: either a bespoke ChooseCards arm here (as DiscardChoice has, with its matching gate entry) or an engine projection that classifies the reveal as a card selection. For DiceRolled, treat it as a display event with audience and sequencing metadata rather than a prompt, since no engine pause backs it.",
     },
     UnsupportedCapability {
@@ -2012,12 +2012,14 @@ fn interaction_prompt(
         },
         // An ordered subset of the same candidate list. `chosen_indices` is a
         // sequence, so the order the client sends survives to the engine, which
-        // fills its target slots in exactly that order.
+        // fills its target slots, or places the picked cards, in exactly that
+        // order.
         //
-        // Fidelity gap, recorded rather than hidden: this family cannot *tell*
-        // the client that order is significant — it renders as a selection. The
-        // ordering family, `Reorder`, is not a substitute, because it orders the
-        // whole list and a target sequence is usually a proper subset.
+        // Fidelity gap, recorded rather than hidden: this family has no field
+        // that says order is significant — it renders as a selection. When a hand
+        // pick is ordered, the title below says it. The ordering family,
+        // `Reorder`, is not a substitute, because it orders the whole list and a
+        // target sequence is usually a proper subset.
         InteractionOpportunityResponse::Schema {
             spec: InteractionResponseSpec::Sequence { min, max, .. },
             candidates,
@@ -2046,7 +2048,11 @@ fn interaction_prompt(
         }));
     }
     Ok(PromptInput::ChooseFromSelection(ChooseFromSelectionInput {
-        presentation: presentation("Choose"),
+        presentation: presentation(if waiting_for.reveal_choice_is_ordered() {
+            "Choose in order, first on top"
+        } else {
+            "Choose"
+        }),
         options: choices
             .iter()
             .map(|choice| selection_option(choice_label(choice)))
@@ -2219,9 +2225,9 @@ fn interaction_number_action(
 /// `WaitingFor` list:
 ///
 /// - **Not targeting.** CR 601.2c announces targets one slot at a time, and the
-///   engine projects that ordered fill as the `Sequence` schema. `Select` is the
-///   unordered subset schema, which cannot express a slot order, so a target
-///   choice never arrives in this shape.
+///   engine projects that ordered fill as the `Sequence` schema, which also
+///   carries an ordered card pick. `Select` is the unordered subset schema, so
+///   neither a target choice nor an ordered pick arrives in this shape.
 /// - **Cards.** Every candidate must be exactly one object and nothing else, per
 ///   [`candidate_object`]. A candidate carrying a player, an extra discriminator,
 ///   or a concealed object (whose object surface the engine withholds) fails the
@@ -5075,7 +5081,7 @@ mod tests {
     use engine::game::engine::apply_as_current;
     use engine::game::game_object::BackFaceData;
     use engine::game::interaction::bind_interaction_authority;
-    use engine::game::scenario::{GameScenario, P0};
+    use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
     use engine::game::zones::create_object;
     use engine::types::ability::{
         AbilityCost, CounterTriggerFilter, Effect, EffectKind, FreeEntry, ResolvedAbility,
@@ -5092,6 +5098,7 @@ mod tests {
     };
     use engine::types::identifiers::{CardId, ObjectIncarnationRef};
     use engine::types::interaction::InteractionSessionId;
+    use engine::types::mana::{parse_mtgjson_mana_cost, ManaUnit};
     use engine::types::triggers::TriggerMode;
     use engine::types::un_actions::{PhrasePace, SayPhrasePayment, SayPhraseReport};
     use pretty_assertions::assert_eq;
@@ -7810,12 +7817,15 @@ mod tests {
     /// A reveal is answerable today, and the answer is the reveal action.
     ///
     /// The exhibit behind `local.prompt-family-display-acks-unsupported`, which
-    /// is a *fidelity* entry rather than a coverage one. A `RevealChoice` over
-    /// already revealed cards classifies as `ExactCandidates` (a selection that
-    /// is itself the reveal, as for Blackmail, classifies as `Select`), so the
-    /// generic projection serves it: the engine materializes one candidate per
-    /// revealable card and the adapter renders them as labelled options. Both
-    /// halves of that entry are pinned here.
+    /// is a *fidelity* entry rather than a coverage one. A `RevealChoice` for one
+    /// card, or an optional one, classifies as `ExactCandidates`, so the generic
+    /// projection serves it: the engine materializes one candidate per
+    /// revealable card and the adapter renders them as labelled options. A
+    /// selection that is itself the reveal (Blackmail) and a mandatory pick of
+    /// two or more cards whose order does not matter (Last Rites) classify as
+    /// `Select` and are served through `ChooseCards`. A pick whose order matters
+    /// (Agonizing Memories) is a `Sequence`, served as `ChooseFromSelection`.
+    /// Both halves of that entry are pinned here.
     ///
     /// 1. The prompt is `ChooseFromSelection`, not `ChooseCards` — the residual
     ///    gap, since only the `Select` schema is reclassified as cards
@@ -7853,6 +7863,7 @@ mod tests {
             filter: TargetFilter::Any,
             optional: false,
             decline_runs_continuation: false,
+            library_arranger: None,
             cardinality: engine::types::ability::ObjectSelectionCardinality::SINGLE,
             purpose: engine::types::game_state::RevealChoicePurpose::PickFromRevealed,
             pending_mana_ability: None,
@@ -8007,6 +8018,87 @@ mod tests {
         }
     }
 
+    /// CR 608.2d: "in any order" is the caster's to announce. The same two cards
+    /// answered in opposite orders give opposite library tops.
+    #[test]
+    fn agonizing_memories_is_answered_in_order_through_the_adapter() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]); 4],
+        );
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Agonizing Memories",
+                false,
+                "Look at target player's hand and choose two cards from it. Put them on top \
+                 of that player's library in any order.",
+            )
+            .with_mana_cost(parse_mtgjson_mana_cost("{2}{B}{B}"))
+            .id();
+        let [island, swamp, forest] =
+            ["Island", "Swamp", "Forest"].map(|name| scenario.add_land_to_hand(P1, name).id());
+        let plains = scenario.add_land_to_library_top(P1, "Plains").id();
+        let mut paused = scenario.build();
+        paused.cast(spell).target_player(P1).resolve();
+        bind_interaction_authority(
+            paused.state_mut(),
+            InteractionSessionId("agonizing-memories".to_string()),
+        )
+        .expect("valid interaction authority binding");
+
+        let prepared = prepare_snapshot_with_prompt_id(paused.state(), P0, "game-a", 42).unwrap();
+        let prompt = build_prompt(&prepared, &lookup).unwrap().input;
+        let PromptInput::Upstream(UpstreamPromptInput::ChooseFromSelection(input)) = prompt else {
+            panic!("an ordered pick is served as an ordered selection, got {prompt:?}");
+        };
+        assert_eq!(input.presentation.title, "Choose in order, first on top");
+        assert_eq!(
+            (input.min_total, input.max_total, input.options.len()),
+            (2, 2, 3)
+        );
+        let answer = |names: [&str; 2]| {
+            let chosen_indices = names
+                .map(|name| {
+                    input
+                        .options
+                        .iter()
+                        .position(|option| option.label == name)
+                        .expect("the card is offered by name")
+                })
+                .to_vec();
+            translate_response(
+                42,
+                PromptOutput::ChooseFromSelection(ChooseFromSelectionOutput::SelectionDecision {
+                    chosen_indices,
+                }),
+                &prepared.prompt_context(),
+                paused.state(),
+            )
+        };
+        assert!(matches!(
+            answer(["Island", "Island"]),
+            Err(AdapterError::IllegalResponseForPrompt { .. })
+        ));
+
+        for (names, library) in [
+            (["Island", "Swamp"], [island, swamp, plains]),
+            (["Swamp", "Island"], [swamp, island, plains]),
+        ] {
+            let action = answer(names).expect("the ordered pick resolves back through the engine");
+            let mut runner = GameRunner::from_state(paused.state().clone());
+            runner.act(action).expect("the engine accepts the answer");
+
+            let state = runner.state();
+            assert!(state.players[1].library.iter().eq(&library));
+            assert!(state.players[1].hand.iter().eq([&forest]));
+            assert!(state.stack.is_empty());
+            assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        }
+    }
+
     /// The optional branch of the same prompt, which is what makes the
     /// `RevealCards` family actively wrong rather than merely low-fidelity.
     ///
@@ -8044,6 +8136,7 @@ mod tests {
             filter: TargetFilter::Any,
             optional: true,
             decline_runs_continuation: false,
+            library_arranger: None,
             cardinality: engine::types::ability::ObjectSelectionCardinality::SINGLE,
             purpose: engine::types::game_state::RevealChoicePurpose::PickFromRevealed,
             pending_mana_ability: None,

@@ -728,8 +728,15 @@ fn a_vote_ended_by_a_departure_asks_the_spells_controller_now() {
 fn a_vote_ended_by_its_last_ballot_asks_the_spells_controller_now() {
     let (mut runner, spell, elf, bird) = stolen_expropriate_board();
     let mut log = Vec::new();
+    let exile_controller = |runner: &GameRunner| {
+        let chain = &runner.state().active_ability_continuation().unwrap().chain;
+        assert_eq!(chain.source_id, spell);
+        chain.original_controller.unwrap_or(chain.controller)
+    };
     vote(&mut runner, P3, "time", &mut log);
+    assert_eq!(exile_controller(&runner), P3);
     concede(&mut runner, P3, &mut log);
+    assert_eq!(exile_controller(&runner), P0);
     vote(&mut runner, P0, "time", &mut log);
     vote(&mut runner, P1, "money", &mut log);
     vote(&mut runner, P2, "money", &mut log);
@@ -1156,6 +1163,9 @@ fn an_additional_vote_applies_to_an_actual_vote_only() {
         for (player, choice) in first {
             vote(&mut runner, *player, choice, &mut log);
         }
+        let decline = GameAction::DecideOptionalEffect { accept: false };
+        assert!(!engine::ai_support::legal_actions(runner.state()).contains(&decline));
+        assert!(runner.act(decline).is_err());
         match runner.state().waiting_for {
             WaitingFor::VoteChoice {
                 player: P1,
@@ -1167,6 +1177,10 @@ fn an_additional_vote_applies_to_an_actual_vote_only() {
     };
     assert_eq!(votes("Expropriate", EXPROPRIATE, &[(P0, "time")]), 2);
     assert_eq!(votes("Seize the Spotlight", SEIZE_THE_SPOTLIGHT, &[]), 1);
+    assert_eq!(
+        votes("Regna's Sanction", REGNAS_SANCTION, &[(P0, "friend")]),
+        1
+    );
 }
 
 /// Expropriate cast by P0 on a three-player board where `owner` owns Ballot
@@ -1375,6 +1389,7 @@ fn a_simultaneous_object_vote_keeps_its_candidates_after_the_first_ballot() {
                 vec![
                     GameAction::SubmitVoteCandidate { candidate_index: 0 },
                     GameAction::SubmitVoteCandidate { candidate_index: 1 },
+                    GameAction::DecideOptionalEffect { accept: false },
                 ]
             );
             vote_for(&mut runner, P2, birds, &mut log);
@@ -2053,6 +2068,13 @@ fn a_restored_object_vote_withdraws_what_a_departed_player_owned() {
     let (mut runner, spell, birds, elves) = councils_judgment_board();
     runner.cast(spell).resolve();
     vote_for(&mut runner, P0, elves, &mut Vec::new());
+    for kept in [0, 1] {
+        let [mut damaged, _, _] = saves(&runner);
+        let candidates = &mut damaged["state"]["waiting_for"]["data"]["candidate_objects"];
+        candidates.as_array_mut().unwrap().truncate(kept);
+        let error = restore(&damaged).expect_err("a candidate is missing");
+        assert!(error.contains("open vote cannot be restored"), "{error}");
+    }
     for save in saves(&runner) {
         let mut restored = GameRunner::from_state(restore(&save).expect("a current save restores"));
         let mut log = Vec::new();
@@ -2075,6 +2097,10 @@ fn a_restored_labeler_election_still_holds_the_round() {
     vote(&mut runner, P0, "friend", &mut Vec::new());
     concede(&mut runner, P0, &mut Vec::new());
     assert_eq!(substitute_election(&runner), (P1, vec![P1, P2, P3]));
+    let [mut damaged, _, _] = saves(&runner);
+    damaged["state"]["waiting_for"]["data"]["suspended_vote"]["ballots"][0][1] = 2.into();
+    let error = restore(&damaged).expect_err("the label names no choice");
+    assert!(error.contains("open vote cannot be restored"), "{error}");
     for save in saves(&runner) {
         let mut restored = GameRunner::from_state(restore(&save).expect("a current save restores"));
         assert_eq!(restored.state().waiting_for, runner.state().waiting_for);
