@@ -2621,6 +2621,74 @@ mod tests {
         ));
     }
 
+    /// CR 112.2: a spell the AI cast is a threat to it once an opponent has taken it with
+    /// Aethersnatch, and a grant against the AI's opponents answers it.
+    #[test]
+    fn the_ais_own_spell_is_a_threat_once_an_opponent_takes_it() {
+        use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+        use engine::types::actions::GameAction;
+        use engine::types::game_state::WaitingFor;
+        use engine::types::mana::ManaCost;
+        const AETHERSNATCH: &str = "Gain control of target spell. You may choose new targets for it. (If that spell becomes a permanent, it enters under your control.)";
+        let pass_until = |runner: &mut GameRunner, player, height| loop {
+            let action = match runner.state().waiting_for {
+                WaitingFor::Priority { player: holder }
+                    if holder == player && runner.state().stack.len() == height =>
+                {
+                    break
+                }
+                WaitingFor::OptionalEffectChoice { .. } => {
+                    GameAction::DecideOptionalEffect { accept: false }
+                }
+                _ => GameAction::PassPriority,
+            };
+            runner.act(action).expect("the game goes on");
+        };
+        for (name, oracle, targeted) in [
+            ("Doom Blade", "Destroy target nonblack creature.", true),
+            ("Day of Judgment", "Destroy all creatures.", false),
+        ] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let creature = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+            let mut free_spell = |player, name, instant, oracle| {
+                scenario
+                    .add_spell_to_hand_from_oracle(player, name, instant, oracle)
+                    .with_mana_cost(ManaCost::zero())
+                    .id()
+            };
+            let spell = free_spell(P0, name, targeted, oracle);
+            let snatch = free_spell(P1, "Aethersnatch", true, AETHERSNATCH);
+            let mut runner = scenario.build();
+            let cast = runner.cast(spell);
+            if targeted {
+                cast.target_object(creature).commit();
+            } else {
+                cast.commit();
+            }
+            assert!(!any_immediate_threat(runner.state(), P0), "{name}");
+            pass_until(&mut runner, P1, 1);
+            runner.cast(snatch).target_object(spell).commit();
+            pass_until(&mut runner, P0, 1);
+
+            let state = runner.state();
+            assert!(any_immediate_threat(state, P0), "{name}");
+            if targeted {
+                let grants = grant_from_static_mode(
+                    &StaticMode::CantBeTargeted {
+                        who: ProhibitionScope::Opponents,
+                    },
+                    P0,
+                );
+                assert!(any_stack_harmful_answerable_by_grants(
+                    &mut StackForecast::new(state),
+                    P0,
+                    &grants
+                ));
+            }
+        }
+    }
+
     /// CR 611.2c + CR 109.5 + CR 102.3: after the real Vines of Vastwood resolves
     /// (a transient rule effect, never grafted onto the creature), the restriction
     /// is already effective against an opponent but not against the caster's

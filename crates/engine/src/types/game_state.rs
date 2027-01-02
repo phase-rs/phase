@@ -23939,7 +23939,7 @@ fn restrict_restored_opponent_prompt(state: &mut GameState) -> Result<(), String
 fn partitions_each_opponent(ability: &ResolvedAbility) -> bool {
     matches!(
         ability.effect,
-        Effect::SeparateIntoPiles {
+        super::ability::Effect::SeparateIntoPiles {
             partition_subject: super::ability::VoterScope::EachOpponent,
             ..
         }
