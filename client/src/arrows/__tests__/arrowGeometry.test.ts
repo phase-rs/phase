@@ -373,12 +373,13 @@ describe("chooseBow", () => {
   });
 
   it.each([
-    ["well inside", 580],
-    ["a pixel inside a side", 506],
-  ])("counts nothing for a name under the stack panel, %s, without making an outline", (_, x) => {
+    ["well inside", 580, 190, 20, 100, 300],
+    ["a pixel inside a side", 506, 190, 20, 100, 300],
+    ["in a round corner", 509, 290, 10, 200, 340],
+  ])("counts nothing for a name under the stack panel, %s, without making an outline", (_, x, y, height, above, below) => {
     const panel = { left: 500, top: 80, width: 160, height: 220 };
-    const label: Label = { x, y: 190, width: 10, height: 20, turn: 0, ids: ["7"] };
-    const [start, end] = [{ x, y: 100 }, { x, y: 300 }];
+    const label: Label = { x, y, width: 10, height, turn: 0, ids: ["7"] };
+    const [start, end] = [{ x, y: above }, { x, y: below }];
     expect(chooseBow(start, end, [label], [], [])).not.toBe(0);
     vi.mocked(polygonOf).mockClear();
     expect(chooseBow(start, end, [label], [], [], panel)).toBe(0);

@@ -450,12 +450,13 @@ function shownParts(label: Box, cover: LiveRect | null): Point[][] {
   const [xs, ys] = [shape.map(({ x }) => x), shape.map(({ y }) => y)];
   if (!cover || Math.max(...xs) <= cover.left || Math.min(...xs) >= cover.left + cover.width
     || Math.max(...ys) <= cover.top || Math.min(...ys) >= cover.top + cover.height) return [shape];
-  // Inside the panel's box and clear of its corners across or down, the two strips a rounded
-  // box is made of: wholly under the panel, with nothing to cut.
-  const within = (at: number[], start: number, length: number, clear = 0) =>
-    Math.min(...at) >= start + clear && Math.max(...at) <= start + length - clear;
-  if (within(xs, cover.left, cover.width) && within(ys, cover.top, cover.height)
-    && (within(xs, cover.left, cover.width, PANEL_CORNER) || within(ys, cover.top, cover.height, PANEL_CORNER))) return [];
+  // A rounded box is its inner box grown by the corner radius, and convex: a name is wholly
+  // under the panel when each of its corners is, and then there is nothing to cut.
+  const radius = Math.min(PANEL_CORNER, cover.width / 2, cover.height / 2);
+  const beside = (at: number, start: number, length: number) =>
+    at - Math.min(Math.max(at, start + radius), start + length - radius);
+  if (shape.every(({ x, y }) =>
+    beside(x, cover.left, cover.width) ** 2 + beside(y, cover.top, cover.height) ** 2 <= radius ** 2)) return [];
   // With round corners a pixel tighter than the panel's, the outline holds the whole panel, so
   // nothing under it counts, though touching exactly on its edge does. A sliver under GRAZE
   // showing at a corner may count as covered.
