@@ -1343,7 +1343,6 @@ fn reject_pre_target_sweep_recording(
             ResolvedRulesCommand::StackEntryFinalize(finalize) => {
                 Some(finalize.resulting_kind.as_ref())
             }
-            ResolvedRulesCommand::StackEntryEdit(edit) => Some(&edit.resulting.kind),
             _ => None,
         })
         .filter_map(StackEntryKind::ability)
