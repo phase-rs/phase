@@ -583,6 +583,7 @@ mod issue_1301_cauldron_of_essence_sacrifice_target;
 mod issue_1302_final_parting;
 mod issue_1305_thalisse_tokens_created_this_turn;
 mod issue_1312_prepared_spell_cast_triggers;
+mod issue_13139_13150_adventure_face_offer;
 mod issue_1318_throne_god_pharaoh;
 mod issue_1319_ninjutsu_dead_attacker;
 mod issue_1322_murktide_delve;

@@ -3173,7 +3173,7 @@ fn uldaros_theorix_casts_fertile_footsteps_for_three_and_refuses_giant() {
             .iter()
             .any(|p| matches!(
                 p,
-                engine::types::ability::CastingPermission::AdventureCreature
+                engine::types::ability::CastingPermission::AdventureCreature { granted_to: None }
             )),
         "original Beanstalk Giant exiled by Uldaros has NO AdventureCreature permission"
     );

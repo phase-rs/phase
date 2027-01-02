@@ -1495,6 +1495,7 @@ fn deliver_resolved_spell_off_stack(
 fn finish_spell_stack_exit(
     state: &mut GameState,
     spell_id: ObjectId,
+    controller: PlayerId,
     casting_variant: CastingVariant,
     events: &mut Vec<GameEvent>,
 ) {
@@ -1508,9 +1509,8 @@ fn finish_spell_stack_exit(
     }
 
     // CR 716.3d: When an Adventure spell resolves to exile, grant the
-    // AdventureCreature permission: the player who exiled it may play the card
-    // from exile (the engine grants the owner; see the variant doc) — cast its
-    // permanent face, or play a land face as a land (CR 116.2a).
+    // AdventureCreature permission: the spell's controller, who exiled it, may
+    // cast the normal spell face or play the normal land face (CR 116.2a).
     // A Vengeance spell (Dark Tutor) states only "Then exile it." — it has no
     // Comprehensive Rules entry, so the Adventure follow-on cast (CR 716.3d,
     // which names "a spell that was cast as an Adventure") isn't granted.
@@ -1523,8 +1523,10 @@ fn finish_spell_stack_exit(
                     .any(|subtype| subtype == "Vengeance")
             });
             if !vengeance {
-                obj.casting_permissions
-                    .push(crate::types::ability::CastingPermission::AdventureCreature);
+                let granted_to = (controller != obj.owner).then_some(controller);
+                obj.casting_permissions.push(
+                    crate::types::ability::CastingPermission::AdventureCreature { granted_to },
+                );
             }
         }
     }
@@ -2936,7 +2938,7 @@ pub(super) fn finish_deferred_spell_resolution(
     let start = events.len();
     match deliver_resolved_spell_off_stack(state, entry.id, entry.controller, dest, events) {
         ZoneMoveTerminalResult::Completed(_) => {
-            finish_spell_stack_exit(state, entry.id, casting_variant, events);
+            finish_spell_stack_exit(state, entry.id, live_controller, casting_variant, events);
             let owed = take_final_part(state, entry.id);
             TerminalStackReport::without_chapter(owed.spell)
                 .publish(StackResolutionOutcome::Resolved, events);
@@ -2974,13 +2976,14 @@ fn finish_deferred_resolution_of_departed_spell(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> DeferredFinalPart {
-    let Some((spell_id, casting_variant, presence)) = owed_final_part(state)
+    let Some((spell_id, controller, casting_variant, presence)) = owed_final_part(state)
         .and(state.resolving_stack_entry.as_ref())
         .and_then(|entry| match &entry.kind {
             StackEntryKind::Spell {
                 casting_variant, ..
             } => Some((
                 entry.id,
+                entry.controller,
                 *casting_variant,
                 resolving_spell_presence(state, entry),
             )),
@@ -2999,7 +3002,7 @@ fn finish_deferred_resolution_of_departed_spell(
         // CR 608.2m: it keeps resolving fully, so it owes the stack-exit
         // bookkeeping of how it was cast; only the move is skipped (issue #323).
         ResolvingSpellPresence::LeftTheStack => {
-            finish_spell_stack_exit(state, spell_id, casting_variant, events);
+            finish_spell_stack_exit(state, spell_id, controller, casting_variant, events);
         }
         // CR 400.7 + CR 601.2a + CR 608.2g: its card was cast again during this
         // resolution. That spell is a new object with its own characteristics and
@@ -4287,7 +4290,7 @@ fn finish_stack_resolution(
             }
         }
 
-        finish_spell_stack_exit(state, entry.id, casting_variant, events);
+        finish_spell_stack_exit(state, entry.id, live_controller, casting_variant, events);
 
         // CR 608.3c: An Aura spell resolving becomes a permanent put onto the
         // battlefield attached to the player or object it was targeting.

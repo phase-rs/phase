@@ -120,7 +120,7 @@ fn stolen_goodies_can_be_cast_with_no_targets() {
     assert!(
         picnic
             .casting_permissions
-            .contains(&CastingPermission::AdventureCreature),
+            .contains(&CastingPermission::AdventureCreature { granted_to: None }),
         "a targetless Adventure still permits the creature face to be cast later"
     );
 }

@@ -12134,7 +12134,7 @@ fn resolve_guards_in_casting_permission(permission: &mut CastingPermission) {
                 resolve_guards_in_continuous_mod(modification);
             }
         }
-        CastingPermission::AdventureCreature
+        CastingPermission::AdventureCreature { .. }
         | CastingPermission::PlayFromExile { .. }
         | CastingPermission::ExileWithAltAbilityCost { .. }
         | CastingPermission::WarpExile { .. }

@@ -300,7 +300,7 @@ fn adventure_exile_on_resolve() {
     // Should have AdventureCreature permission
     assert!(
         obj.casting_permissions
-            .contains(&CastingPermission::AdventureCreature),
+            .contains(&CastingPermission::AdventureCreature { granted_to: None }),
         "Should have AdventureCreature permission after Adventure resolves"
     );
 
@@ -376,7 +376,7 @@ fn adventure_countered_to_graveyard() {
     );
     assert!(
         !obj.casting_permissions
-            .contains(&CastingPermission::AdventureCreature),
+            .contains(&CastingPermission::AdventureCreature { granted_to: None }),
         "Countered spell should NOT get AdventureCreature permission"
     );
 }
@@ -409,7 +409,7 @@ fn adventure_cast_creature_from_exile() {
         zones::move_to_zone(state, obj_id, Zone::Exile, &mut Vec::new());
         let obj = state.objects.get_mut(&obj_id).unwrap();
         obj.casting_permissions
-            .push(CastingPermission::AdventureCreature);
+            .push(CastingPermission::AdventureCreature { granted_to: None });
     }
 
     let card_id = runner.state().objects[&obj_id].card_id;
@@ -657,7 +657,7 @@ fn bonecrusher_full_flow() {
     );
     assert!(
         obj.casting_permissions
-            .contains(&CastingPermission::AdventureCreature),
+            .contains(&CastingPermission::AdventureCreature { granted_to: None }),
         "After Stomp resolves: should have AdventureCreature permission"
     );
     assert_eq!(
@@ -726,7 +726,7 @@ fn bonecrusher_full_flow() {
     // AdventureCreature permission should be cleared (cleared on zone change from exile)
     assert!(
         !obj.casting_permissions
-            .contains(&CastingPermission::AdventureCreature),
+            .contains(&CastingPermission::AdventureCreature { granted_to: None }),
         "AdventureCreature permission should be cleared after leaving exile"
     );
 }
@@ -842,7 +842,7 @@ fn lindblum_resolved_to_exile(
     );
     assert!(
         obj.casting_permissions
-            .contains(&CastingPermission::AdventureCreature),
+            .contains(&CastingPermission::AdventureCreature { granted_to: None }),
         "CR 716.3d: the resolved Adventure must carry its play-from-exile permission"
     );
     assert!(state.stack.is_empty(), "Mage Siege must have resolved");
@@ -941,7 +941,7 @@ fn land_front_adventure_is_playable_as_a_land_from_exile() {
     );
     assert!(
         !obj.casting_permissions
-            .contains(&CastingPermission::AdventureCreature),
+            .contains(&CastingPermission::AdventureCreature { granted_to: None }),
         "CR 400.7: the permission ends when the card leaves exile"
     );
     assert_eq!(state.lands_played_this_turn, 1);

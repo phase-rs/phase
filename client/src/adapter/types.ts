@@ -1978,7 +1978,7 @@ export type CastCostModifier = {
 };
 
 export type CastingPermission =
-  | { type: "AdventureCreature" }
+  | { type: "AdventureCreature"; granted_to?: PlayerId }
   | {
       type: "ExileWithAltCost";
       cost: ManaCost;

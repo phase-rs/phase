@@ -5563,12 +5563,15 @@ impl<'de> Deserialize<'de> for CastCostModifier {
 #[serde(tag = "type")]
 pub enum CastingPermission {
     /// CR 716.3d: An Adventure that resolved to exile; for as long as the card
-    /// remains exiled the spell's controller may play it (CR 716.3d "that
-    /// player"; the engine grants its owner, since this unit variant records no
-    /// controller) — cast its permanent face, or play a land face as a land
-    /// (CR 116.2a). The name predates land-front
-    /// Adventures and is serialized, so it is kept.
-    AdventureCreature,
+    /// remains exiled that player may cast its normal spell face or play its
+    /// normal land face (CR 116.2a). The variant name
+    /// predates land-front Adventures and is serialized, so it is kept.
+    AdventureCreature {
+        /// The spell's controller when that player isn't the card's owner.
+        /// `None` means the owner, which is also how older saves read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        granted_to: Option<PlayerId>,
+    },
     /// Card may be cast from exile for the specified cost by its owner.
     /// Building block for Airbending, Suspend, and similar "cast from exile" mechanics.
     /// `cast_transformed` causes the spell to resolve to its back face (CR 712.11a); used
@@ -5996,7 +5999,7 @@ impl CastingPermission {
                 graveyard_replacement,
                 ..
             } => graveyard_replacement.as_ref(),
-            Self::AdventureCreature
+            Self::AdventureCreature { .. }
             | Self::ExileWithAltAbilityCost { .. }
             | Self::WarpExile { .. }
             | Self::Plotted { .. }
@@ -6062,7 +6065,7 @@ impl CastingPermission {
             // castable on a LATER turn, so no turn/step window may end them.
             // The remaining two are exile-resident standing grants ended by
             // `zones::apply_zone_exit_cleanup` when the card leaves exile.
-            Self::AdventureCreature
+            Self::AdventureCreature { .. }
             | Self::WarpExile { .. }
             | Self::Plotted { .. }
             | Self::Foretold { .. } => PermissionLifetime {
@@ -6117,7 +6120,7 @@ impl CastingPermission {
                 let keyed = *granted_to;
                 (duration.as_mut(), keyed)
             }
-            Self::AdventureCreature
+            Self::AdventureCreature { .. }
             | Self::WarpExile { .. }
             | Self::Plotted { .. }
             | Self::Foretold { .. } => (None, None),
@@ -6158,7 +6161,7 @@ impl CastingPermission {
             // casting methods carry their own printed cost and no grant-scoped
             // rider slot — no printed card attaches a "cast this way costs
             // {N} more/less" rider to Adventure, Warp, Plot, or Foretell.
-            Self::AdventureCreature
+            Self::AdventureCreature { .. }
             | Self::WarpExile { .. }
             | Self::Plotted { .. }
             | Self::Foretold { .. } => None,
@@ -6202,7 +6205,7 @@ impl CastingPermission {
                     && !without_paying_mana_cost
                     && alt_ability_cost.is_none()
             }
-            Self::AdventureCreature
+            Self::AdventureCreature { .. }
             | Self::ExileWithAltAbilityCost { .. }
             | Self::WarpExile { .. }
             | Self::Plotted { .. }
@@ -62426,7 +62429,7 @@ mod cast_cost_modifier_serde_tests {
         };
         assert_eq!(alt_cost.cast_cost_modifier(), Some(&modifier));
         assert_eq!(
-            CastingPermission::AdventureCreature.cast_cost_modifier(),
+            CastingPermission::AdventureCreature { granted_to: None }.cast_cost_modifier(),
             None
         );
         assert_eq!(

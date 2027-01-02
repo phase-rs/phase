@@ -7185,7 +7185,7 @@ fn turn_stamps_keep_their_relation(prior: &GameState, current: &GameState) -> bo
         CastingPermission::WarpExile {
             castable_after_turn,
         } => Some(*castable_after_turn),
-        CastingPermission::AdventureCreature
+        CastingPermission::AdventureCreature { .. }
         | CastingPermission::ExileWithAltCost { .. }
         | CastingPermission::PlayFromExile { .. }
         | CastingPermission::ExileWithAltAbilityCost { .. } => None,

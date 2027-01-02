@@ -7,10 +7,10 @@ use crate::types::ability::{
 };
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
-    ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd, GameEndCause, GameState,
-    LeavingGameDeparture, PayCostKind, PayableResource, PendingCast, PendingCostMoveResume,
-    PendingSacrificeCostCompletion, SpellAlternativeCostElection, StackEntryKind, WaitingFor,
-    ZoneDeparture,
+    ActiveSearchDecisionAuthority, CastOfferKind, CostResume, EventLosses, GameEnd, GameEndCause,
+    GameState, LeavingGameDeparture, PayCostKind, PayableResource, PendingCast,
+    PendingCostMoveResume, PendingSacrificeCostCompletion, SpellAlternativeCostElection,
+    StackEntryKind, WaitingFor, ZoneDeparture,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::match_config::MatchPhase;
@@ -2119,6 +2119,30 @@ pub(crate) fn eliminate_players(
                     _ => None,
                 };
                 state.set_waiting_for(owed.unwrap_or(WaitingFor::Priority { player: next }));
+            }
+        }
+
+        // CR 800.4a: a departure can take away what a surviving player needs to
+        // cast either face they are choosing between (the card, its permission
+        // or their mana), which leaves the prompt no answer.
+        if let WaitingFor::CastOffer {
+            player,
+            kind: CastOfferKind::Adventure { object_id, .. },
+        } = state.waiting_for
+        {
+            let card_left_the_game = state
+                .objects
+                .get(&object_id)
+                .is_none_or(|obj| !players::is_alive(state, obj.owner));
+            let neither_face_castable = || {
+                [true, false].into_iter().all(|creature| {
+                    !super::casting::can_cast_adventure_face_now(state, player, object_id, creature)
+                })
+            };
+            if state.resolving_stack_entry.is_none()
+                && (card_left_the_game || neither_face_castable())
+            {
+                state.set_waiting_for(WaitingFor::Priority { player });
             }
         }
 

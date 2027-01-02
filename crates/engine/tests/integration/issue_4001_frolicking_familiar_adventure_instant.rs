@@ -146,7 +146,7 @@ fn issue_4001_exiled_adventure_creature_does_not_simulate_instant_face() {
         .get_mut(&obj_id)
         .unwrap()
         .casting_permissions
-        .push(CastingPermission::AdventureCreature);
+        .push(CastingPermission::AdventureCreature { granted_to: None });
 
     assert!(
         !can_cast_object_now(runner.state(), P0, obj_id),

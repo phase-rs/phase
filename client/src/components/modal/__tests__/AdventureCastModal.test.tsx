@@ -46,6 +46,25 @@ describe("AdventureCastModal", () => {
     dispatchMock.mockReset();
   });
 
+  it("does not call a sorcery normal half a creature", () => {
+    const card = gameObjectFactory.sorcery().withId(157).named("Twice Upon a Time").inHand().build();
+    const gameState = gameStateFactory
+      .withPlayers(0, 1)
+      .withObjects(card)
+      .waitingFor(
+        castOfferWaitingForFactory.forPlayer(0).adventure(card.id, card.card_id).build(),
+      )
+      .build();
+    setGameStoreForTest({ gameState, legalActions: [creatureAction, adventureAction] });
+
+    render(<AdventureCastModal />);
+
+    expect(screen.getByRole("button", { name: /^Cast Twice Upon a Time$/ })).toBeInTheDocument();
+    expect(
+      screen.queryByText("Cast as the creature or as the Adventure spell."),
+    ).not.toBeInTheDocument();
+  });
+
   it("renders and dispatches only the engine-authorized Adventure face from the graveyard", () => {
     const gameState = adventureState(0, "Graveyard");
     setGameStoreForTest({ gameState, legalActions: [adventureAction] });
