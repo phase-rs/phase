@@ -50,9 +50,12 @@ use crate::types::replay::{
     SOLVED_TRIGGER_FORMAT_VERSION, STACK_EXIT_EXILE_FORMAT_VERSION,
     STICKER_SELECTION_FORMAT_VERSION, STORED_FACE_CLEANUP_FORMAT_VERSION,
     SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION, TARGET_LIFE_CHECK_FORMAT_VERSION,
+    TARGET_SWEEP_DAMAGE_FORMAT_VERSION,
 };
 use crate::types::resolution::{PendingCoinFlipKind, ResolutionFrame};
-use crate::types::resolved_commands::{ResolvedFrameTransition, ResolvedRulesCommand};
+use crate::types::resolved_commands::{
+    ResolvedCommandOrdinal, ResolvedFrameTransition, ResolvedRulesCommand,
+};
 use crate::types::triggers::{TriggerEventKey, TriggerMode};
 use crate::types::zones::Zone;
 
@@ -463,6 +466,7 @@ impl ReplayPlayer {
                 .filter(|_| divides_among_cast_targets(&state))
                 .map(|entry| entry.id);
             let copies_to_cast_before = concedes_with_card_copies_to_cast(&state, &recorded.action);
+            let sweep_before = TargetSweepReplayStep::capture(self.log.format_version, &mut state);
             let stack_exit_before = StackExitReplayStep::capture(self.log.format_version, &state);
             let replay_action = |before: &mut GameState| {
                 apply_recorded(before, recorded)
@@ -576,6 +580,7 @@ impl ReplayPlayer {
                 &applied.events,
                 recorded.seq,
             )?;
+            reject_pre_target_sweep_recording(sweep_before, &mut state, recorded.seq)?;
             let after_action_count = start_idx + offset as u32 + 1;
             for boundary in self
                 .log
@@ -603,6 +608,8 @@ impl ReplayPlayer {
                 let flips_before = FlipStepContext::capture(&state);
                 let mut targetless_reruns =
                     TargetlessRerun::capture(self.log.format_version, &state);
+                let sweep_before =
+                    TargetSweepReplayStep::capture(self.log.format_version, &mut state);
                 let stack_exit_before =
                     StackExitReplayStep::capture(self.log.format_version, &state);
                 let replay_boundary = |before: &mut GameState| {
@@ -664,6 +671,7 @@ impl ReplayPlayer {
                     &fast_forward.events,
                     recorded.seq,
                 )?;
+                reject_pre_target_sweep_recording(sweep_before, &mut state, recorded.seq)?;
             }
         }
         Ok(state)
@@ -1279,6 +1287,75 @@ fn spell_effects(object: &GameObject) -> impl Iterator<Item = &Effect> {
         .iter()
         .filter(|ability| ability.kind == AbilityKind::Spell)
         .flat_map(ability_effects)
+}
+
+/// Whether `ability` or an instruction linked to it is such a sweep.
+fn sweeps_target_player(ability: &ResolvedAbility) -> bool {
+    ability.effect.target_player_sweep().is_some()
+        || ability
+            .child_links()
+            .any(|(_, child)| sweeps_target_player(child))
+}
+
+/// CR 608.2f: earlier formats did not deal damage to a target player or planeswalker and to that
+/// side's permanents (Flame Wave) as one event. Such a recording is refused in the step that puts
+/// the spell or ability onto the stack, or completes its announcement there. Automatic passes can
+/// also resolve it in that step, and its source can be gone or changed by then (CR 113.7a), so
+/// what went onto the stack is read from the journal of resolved commands.
+struct TargetSweepReplayStep {
+    journal_start: ResolvedCommandOrdinal,
+}
+
+impl TargetSweepReplayStep {
+    /// Also has `state` keep the journals that turn changes in the step empty.
+    fn capture(format_version: Option<u32>, state: &mut GameState) -> Option<Self> {
+        (format_version? < TARGET_SWEEP_DAMAGE_FORMAT_VERSION).then(|| {
+            state.emptied_journals = Some(Vec::new());
+            Self {
+                journal_start: state.resolved_rules_journal.next_command_ordinal(),
+            }
+        })
+    }
+}
+
+fn reject_pre_target_sweep_recording(
+    before: Option<TargetSweepReplayStep>,
+    state: &mut GameState,
+    index: u32,
+) -> Result<(), ReplayError> {
+    let Some(TargetSweepReplayStep { journal_start }) = before else {
+        return Ok(());
+    };
+    let emptied = state.emptied_journals.take().unwrap_or_default();
+    // The step started in the first of these journals. Each later one started empty.
+    let swept = emptied
+        .iter()
+        .chain([&state.resolved_rules_journal])
+        .enumerate()
+        .flat_map(|(nth, journal)| {
+            journal
+                .entries()
+                .iter()
+                .filter(move |entry| nth > 0 || entry.ordinal >= journal_start)
+        })
+        .filter_map(|entry| match entry.command.as_ref()? {
+            ResolvedRulesCommand::StackPush(push) => Some(&push.entry.kind),
+            ResolvedRulesCommand::StackEntryFinalize(finalize) => {
+                Some(finalize.resulting_kind.as_ref())
+            }
+            _ => None,
+        })
+        .filter_map(StackEntryKind::ability)
+        .any(sweeps_target_player);
+    if !swept {
+        return Ok(());
+    }
+    Err(ReplayError::Desync {
+        index,
+        message: format!(
+            "recording predates replay format version {TARGET_SWEEP_DAMAGE_FORMAT_VERSION}: damage to a target player or planeswalker and that side's permanents was not one event (CR 608.2f)"
+        ),
+    })
 }
 
 struct StackExitReplayStep {

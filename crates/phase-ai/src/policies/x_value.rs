@@ -638,7 +638,8 @@ mod tests {
     use super::*;
 
     use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
-    use engine::game::scenario::{GameScenario, P0};
+    use engine::game::scenario::{GameScenario, P0, P1};
+    use engine::game::scenario_db::GameScenarioDbExt;
     use engine::types::ability::{
         ContinuousModification, Effect as AbilityEffect, QuantityExpr, QuantityRef,
         ResolvedAbility, StaticDefinition, TargetFilter,
@@ -647,6 +648,7 @@ mod tests {
     use engine::types::identifiers::{CardId, ObjectId};
     use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
     use engine::types::phase::Phase;
+    use engine::types::zones::Zone;
     use engine::types::CounterType;
     use rand::rngs::SmallRng;
     use rand::SeedableRng;
@@ -1066,6 +1068,83 @@ mod tests {
                 assert!(value > 0, "AI must not choose X=0 for an X creature")
             }
             other => panic!("expected ChooseX action, got {other:?}"),
+        }
+    }
+
+    /// CR 107.3 + CR 120.8: Bonfire of the Damned and Lavalanche do nothing at X=0, so X=0 is
+    /// penalized while more can be paid, unless casting them pays off by itself (Guttersnipe).
+    #[test]
+    fn target_player_sweeps_avoid_x_zero() {
+        let db = crate::test_support::shared_integration_card_db();
+        let config = crate::config::AiConfig::default();
+        let ai_context = crate::context::AiContext::empty(&config.weights);
+        for name in ["Bonfire of the Damned", "Lavalanche"] {
+            for payoff in [false, true] {
+                let mut scenario = GameScenario::new();
+                scenario.at_phase(Phase::PreCombatMain);
+                scenario.add_vanilla(P1, 2, 2);
+                if payoff {
+                    scenario.add_real_card(P0, "Guttersnipe", Zone::Battlefield, db);
+                }
+                let spell = scenario.add_real_card(P0, name, Zone::Hand, db);
+                let pool = [ManaType::Black, ManaType::Red, ManaType::Green]
+                    .into_iter()
+                    .flat_map(|color| {
+                        std::iter::repeat_n(ManaUnit::new(color, ObjectId(0), false, vec![]), 2)
+                    })
+                    .collect();
+                scenario.with_mana_pool(P0, pool);
+                let mut runner = scenario.build();
+                let card_id = runner.state().objects[&spell].card_id;
+                runner
+                    .act(GameAction::CastSpell {
+                        object_id: spell,
+                        card_id,
+                        targets: Vec::new(),
+                        payment_mode: CastPaymentMode::Auto,
+                    })
+                    .expect("the cast reaches its target choice");
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Player(P1)),
+                    })
+                    .expect("the cast reaches its X choice");
+                let state = runner.state();
+                assert!(
+                    matches!(state.waiting_for, WaitingFor::ChooseXValue { max: 1.., .. }),
+                    "{name}: expected a choice of X"
+                );
+                let decision = AiDecisionContext {
+                    waiting_for: state.waiting_for.clone(),
+                    candidates: Vec::new(),
+                };
+                let scores = [0, 1].map(|value| {
+                    let candidate = CandidateAction {
+                        action: GameAction::ChooseX { value },
+                        metadata: ActionMetadata::for_actor(Some(P0), TacticalClass::Selection),
+                    };
+                    XValuePolicy.verdict(&make_ctx(
+                        state,
+                        &decision,
+                        &candidate,
+                        &config,
+                        &ai_context,
+                    ))
+                });
+                let penalized = scores.map(|verdict| {
+                    matches!(verdict, PolicyVerdict::Score { reason, .. }
+                        if reason.kind == "x_zero_cast_does_nothing")
+                });
+                assert_eq!(penalized, [!payoff, false], "{name}, payoff: {payoff}");
+                if !payoff {
+                    let mut rng = SmallRng::seed_from_u64(710);
+                    let choice = crate::choose_action(state, P0, &config, &mut rng);
+                    assert!(
+                        matches!(choice, Some(GameAction::ChooseX { value: 1.. })),
+                        "{name}: {choice:?}"
+                    );
+                }
+            }
         }
     }
 

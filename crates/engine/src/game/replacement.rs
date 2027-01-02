@@ -24361,6 +24361,18 @@ pub(crate) fn any_damage_static(
         }
 }
 
+/// What the replacement and prevention effects that may apply to a damage event do to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DamageForecast {
+    /// It is dealt as it is.
+    Unchanged,
+    /// Protection (CR 702.16e) or a shield counter (CR 122.1c) prevents it, and nothing else
+    /// may apply, so no other recipient's damage changes.
+    Prevented,
+    /// It may be dealt in another amount, to another recipient, or not at all.
+    MayChange,
+}
+
 /// The immutable starting board for independent damage probes. A replacement
 /// index belongs to one board and is intentionally reset by GameState::clone.
 /// Only this owner can seed a probe from its own pristine snapshot.
@@ -24432,8 +24444,39 @@ impl<'a> PreparedDamageReplacements<'a> {
         board: &GameState,
         event: &ProposedEvent,
     ) -> bool {
+        !self.resolution_replacements(board, event).is_empty()
+    }
+
+    /// What the effects that may apply to the damage of `event` do to it.
+    pub(crate) fn damage_forecast(
+        &self,
+        board: &GameState,
+        event: &ProposedEvent,
+    ) -> DamageForecast {
+        let mut applicable = self.resolution_replacements(board, event);
+        // CR 122.1c + CR 615.12: a shield counter is still removed when the damage can't be
+        // prevented, and the damage stays as it is.
+        if is_prevention_disabled(board, event, Some(self.damage_statics())) {
+            applicable.retain(|&rid| !is_shield_counter_damage_replacement(rid));
+        }
+        if applicable.is_empty() {
+            DamageForecast::Unchanged
+        } else if applicable.into_iter().all(|rid| {
+            protection_quality_from_rid(rid).is_some() || is_shield_counter_damage_replacement(rid)
+        }) {
+            DamageForecast::Prevented
+        } else {
+            DamageForecast::MayChange
+        }
+    }
+
+    fn resolution_replacements(
+        &self,
+        board: &GameState,
+        event: &ProposedEvent,
+    ) -> Vec<ReplacementId> {
         debug_assert!(matches!(event, ProposedEvent::Damage { .. }));
-        !find_applicable_replacements_for_batch(
+        find_applicable_replacements_for_batch(
             board,
             event,
             replacement_registry(),
@@ -24441,7 +24484,6 @@ impl<'a> PreparedDamageReplacements<'a> {
             &[],
             Some(self.damage_statics()),
         )
-        .is_empty()
     }
 
     /// CR 120.4b + CR 616.1f: share initial discovery only. Each application

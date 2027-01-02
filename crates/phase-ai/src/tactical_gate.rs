@@ -2647,6 +2647,7 @@ mod tests {
     use engine::ai_support::{ActionMetadata, TacticalClass};
     use engine::game::combat::{AttackerInfo, CombatState};
     use engine::game::deck_loading::DeckEntry;
+    use engine::game::effects::stack_reach::stack_entry_node_reach;
     use engine::game::game_object::BackFaceData;
     use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
     use engine::game::zones::create_object;
@@ -12475,6 +12476,208 @@ mod tests {
                 ability: Box::new(ability),
             },
         });
+    }
+
+    /// CR 608.2f + CR 120.3c + CR 120.3e: Flame Wave deals 4 damage once to Chandra, Torch of
+    /// Defiance as a 4/4 artifact creature with five loyalty. She keeps one loyalty, so Giant
+    /// Growth saves her (CR 704.5g), and the AI doesn't reject it on the opponent's main phase.
+    /// Silver Knight's protection from red leaves out Silver Knight alone, and so does a shield
+    /// counter (CR 122.1c).
+    #[test]
+    fn issued_giant_growth_saves_a_creature_planeswalker_from_flame_wave() {
+        let db = crate::test_support::shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let chandra =
+            scenario.add_real_card(P0, "Chandra, Torch of Defiance", Zone::Battlefield, db);
+        let bystander = scenario.add_vanilla(P0, 2, 2);
+        let protected = scenario.add_real_card(P0, "Silver Knight", Zone::Battlefield, db);
+        let shielded = scenario.add_vanilla(P0, 2, 2);
+        scenario.with_counter(shielded, CounterType::Shield, 1);
+        let growth = scenario.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+        let coating = scenario.add_real_card(P1, "Liquimetal Coating", Zone::Battlefield, db);
+        let karn = scenario.add_real_card(P1, "Karn, Silver Golem", Zone::Battlefield, db);
+        let flame_wave = scenario.add_real_card(P1, "Flame Wave", Zone::Hand, db);
+        scenario.with_mana_pool(P0, pooled_mana(ManaType::Green, 1));
+        scenario.with_mana_pool(P1, pooled_mana(ManaType::Red, 8));
+        let mut runner = scenario.build();
+        // "+1: Add {R}{R}." takes her from four loyalty to five.
+        runner.activate(chandra, 1).resolve();
+        let state = runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+        runner.activate(coating, 0).target_object(chandra).resolve();
+        runner.activate(karn, 0).target_object(chandra).resolve();
+        runner.cast(flame_wave).target_object(chandra).commit();
+        runner
+            .pass_holding_team()
+            .expect("P1 passes so P0 can respond");
+
+        let state = runner.state();
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        assert_eq!(state.objects[&chandra].loyalty(Reader::Outside), Some(5));
+        let entry = state.stack.back().expect("Flame Wave on the stack");
+        for (hit, expected) in [
+            (chandra, vec![Some(4)]),
+            (bystander, vec![Some(4)]),
+            (protected, vec![]),
+            (shielded, vec![]),
+        ] {
+            let hit = TargetRef::Object(hit);
+            let amounts: Vec<_> = stack_entry_node_reach(state, entry)
+                .iter()
+                .filter(|reach| reach.acted_on.contains(&hit))
+                .map(|reach| reach.damage_to(&hit))
+                .collect();
+            assert_eq!(amounts, expected, "hits on {hit:?}");
+        }
+        assert!(pump_can_save_from_hostile_stack(state, P0, 3));
+        assert!(cast_is_retained_from_issued(
+            state,
+            growth,
+            engine::ai_support::candidate_actions(state)
+        ));
+
+        for pumped in [false, true] {
+            let mut branch = GameRunner::from_state(state.clone());
+            if pumped {
+                branch.cast(growth).target_object(chandra).commit();
+            }
+            branch.advance_until_stack_empty();
+            let object = &branch.state().objects[&chandra];
+            if pumped {
+                assert_eq!(object.zone, Zone::Battlefield);
+                assert_eq!(object.loyalty(Reader::Outside), Some(1));
+                assert_eq!(object.damage_marked(Reader::Outside), 4);
+            } else {
+                assert_eq!(object.zone, Zone::Graveyard);
+            }
+        }
+    }
+
+    /// CR 122.1c + CR 615.12: under Leyline of Punishment the shield counter on Rigo, Streetwise
+    /// Mentor is removed and the damage is dealt all the same, so Giant Growth saves Rigo from
+    /// Flame Wave and from Lightning Bolt. Without Leyline the shield counter prevents it.
+    #[test]
+    fn issued_giant_growth_saves_a_shielded_creature_from_unpreventable_damage() {
+        let db = crate::test_support::shared_integration_card_db();
+        for (name, damage) in [("Flame Wave", 4), ("Lightning Bolt", 3)] {
+            for unpreventable in [false, true] {
+                let mut scenario = GameScenario::new();
+                scenario.at_phase(Phase::PreCombatMain);
+                let rigo =
+                    scenario.add_real_card(P0, "Rigo, Streetwise Mentor", Zone::Battlefield, db);
+                let bystander = scenario.add_vanilla(P0, 2, 7);
+                let growth = scenario.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+                if unpreventable {
+                    scenario.add_real_card(P1, "Leyline of Punishment", Zone::Battlefield, db);
+                }
+                let spell = scenario.add_real_card(P1, name, Zone::Hand, db);
+                scenario.with_mana_pool(P0, pooled_mana(ManaType::Green, 1));
+                scenario.with_mana_pool(P1, pooled_mana(ManaType::Red, 7));
+                let mut runner = scenario.build();
+                assert_eq!(
+                    runner.state().objects[&rigo]
+                        .counters(Reader::Outside)
+                        .get(&CounterType::Shield),
+                    Some(&1)
+                );
+                let state = runner.state_mut();
+                state.active_player = P1;
+                state.priority_player = P1;
+                state.waiting_for = WaitingFor::Priority { player: P1 };
+                let cast = runner.cast(spell);
+                if name == "Flame Wave" {
+                    cast.target_player(P0).commit();
+                } else {
+                    cast.target_object(rigo).commit();
+                }
+                runner
+                    .pass_holding_team()
+                    .expect("P1 passes so P0 can respond");
+
+                let state = runner.state();
+                let entry = state.stack.back().expect("the spell on the stack");
+                let hits = |object: ObjectId| -> Vec<_> {
+                    let hit = TargetRef::Object(object);
+                    stack_entry_node_reach(state, entry)
+                        .iter()
+                        .filter(|reach| reach.acted_on.contains(&hit))
+                        .map(|reach| reach.damage_to(&hit))
+                        .collect()
+                };
+                let expected = if unpreventable {
+                    vec![Some(damage)]
+                } else {
+                    vec![]
+                };
+                assert_eq!(hits(rigo), expected, "{name}, {unpreventable}");
+                if name == "Flame Wave" {
+                    assert_eq!(hits(bystander), vec![Some(damage)]);
+                }
+                assert_eq!(
+                    pump_can_save_from_hostile_stack(state, P0, 3),
+                    unpreventable
+                );
+                assert_eq!(
+                    cast_is_retained_from_issued(
+                        state,
+                        growth,
+                        engine::ai_support::candidate_actions(state)
+                    ),
+                    unpreventable
+                );
+
+                for pumped in [false, true] {
+                    let mut branch = GameRunner::from_state(state.clone());
+                    if pumped {
+                        branch.cast(growth).target_object(rigo).commit();
+                    }
+                    branch.advance_until_stack_empty();
+                    let object = &branch.state().objects[&rigo];
+                    let survives = pumped || !unpreventable;
+                    assert_eq!(object.zone == Zone::Battlefield, survives);
+                }
+            }
+        }
+    }
+
+    /// CR 614.9: Pariah turns the 4 damage to P0 into 4 more to the enchanted 4/4, so Giant Growth
+    /// can't save it from Flame Wave, and the forecast doesn't promise a single hit of 4.
+    #[test]
+    fn a_redirected_flame_wave_has_no_forecast() {
+        let db = crate::test_support::shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bearer = scenario.add_vanilla(P0, 4, 4);
+        let pariah = scenario.add_real_card(P0, "Pariah", Zone::Battlefield, db);
+        let growth = scenario.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+        let flame_wave = scenario.add_real_card(P1, "Flame Wave", Zone::Hand, db);
+        scenario.with_mana_pool(P0, pooled_mana(ManaType::Green, 1));
+        scenario.with_mana_pool(P1, pooled_mana(ManaType::Red, 7));
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        engine::game::effects::attach::attach_to(state, pariah, bearer);
+        state.active_player = P1;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+        runner.cast(flame_wave).target_player(P0).commit();
+        runner
+            .pass_holding_team()
+            .expect("P1 passes so P0 can respond");
+
+        let state = runner.state();
+        let entry = state.stack.back().expect("Flame Wave on the stack");
+        assert!(stack_entry_node_reach(state, entry)
+            .iter()
+            .all(|reach| reach.damage_to(&TargetRef::Object(bearer)).is_none()));
+        assert!(!pump_can_save_from_hostile_stack(state, P0, 3));
+
+        let mut branch = GameRunner::from_state(state.clone());
+        branch.cast(growth).target_object(bearer).commit();
+        branch.advance_until_stack_empty();
+        assert_eq!(branch.state().objects[&bearer].zone, Zone::Graveyard);
     }
 
     /// CR 704.5g + CR 120.3d + CR 704.5f: the last ping is lethal, whether

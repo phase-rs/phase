@@ -6,13 +6,13 @@
 //!
 //! CR 601.2c + CR 603.3d: the opponent-or-planeswalker target is announced
 //! when the trigger goes on the stack, before the may-pay resolves.
-//! CR 608.2c: the sweep leg inherits that bound target and reads its
-//! controller back branch-correctly — a player answers itself, a
-//! planeswalker answers its controller (`parent_target_controller`, LKI
-//! when the primary already destroyed it).
+//! CR 608.2c: the creature population inherits that bound target and reads its
+//! controller back branch-correctly — a player answers itself, a planeswalker
+//! answers its controller (`parent_target_controller`).
+//! CR 608.2f: the target and the creatures are dealt the X in one event.
 //!
-//! Revert-to-red: drop the sweep-leg synthesis — the document gaps
-//! (scheme_face asserts). Bind the sweep to `TargetPlayer` instead of
+//! Revert-to-red: deal the creatures' damage in a second instruction — Chandra
+//! Nalaar as an artifact creature is dealt X twice and dies. Bind the creatures to `TargetPlayer` instead of
 //! `ParentTargetController` — the planeswalker branch sweeps nothing (its
 //! creature survives). Drop target propagation — both sweeps fizzle.
 
@@ -20,6 +20,7 @@ use engine::database::synthesis::synthesize_archenemy;
 use engine::game::deck_loading::create_scheme_deck_card;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::parser::parse_oracle_text;
 use engine::types::ability::TargetRef;
@@ -33,6 +34,8 @@ use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const WHICH_OF_YOU_BURNS_BRIGHTEST: &str = "When you set this scheme in motion, you may pay {X}. If you do, this scheme deals X damage to target opponent or planeswalker and each creature that player or that planeswalker's controller controls.";
 
@@ -104,9 +107,8 @@ struct BurnsBoard {
     p2_walker: ObjectId,
 }
 
-/// Build the 3-player game: a 2/2 for each opponent, a 5-loyalty walker for
-/// P2. Returns the runner parked at precombat main with the scheme fired.
-fn setup_burns() -> (GameRunner, BurnsBoard) {
+/// The 3-player game in P0's draw step: a 2/2 for each opponent, a 5-loyalty walker for P2.
+fn burns_scenario() -> (GameScenario, BurnsBoard) {
     let mut format = FormatConfig::archenemy();
     format.archenemy_player = Some(P0);
     let mut scenario = GameScenario::new_with_format(format, 3, 42);
@@ -121,8 +123,24 @@ fn setup_burns() -> (GameRunner, BurnsBoard) {
     let p2_walker = scenario
         .add_planeswalker_from_oracle(P2, "P2 Walker", "Test", 5, "+1: You gain 1 life.")
         .id();
-    let mut runner = scenario.build();
+    (
+        scenario,
+        BurnsBoard {
+            p1_creature,
+            p2_creature,
+            p2_walker,
+        },
+    )
+}
 
+/// The runner parked at precombat main with the scheme fired.
+fn setup_burns() -> (GameRunner, BurnsBoard) {
+    let (scenario, board) = burns_scenario();
+    (fire_scheme(scenario.build()), board)
+}
+
+/// Advance from the draw step to precombat main, where the scheme is set in motion.
+fn fire_scheme(mut runner: GameRunner) -> GameRunner {
     let face = scheme_face(
         "Which of You Burns Brightest?",
         WHICH_OF_YOU_BURNS_BRIGHTEST,
@@ -143,14 +161,7 @@ fn setup_burns() -> (GameRunner, BurnsBoard) {
             ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
         );
     }
-    (
-        runner,
-        BurnsBoard {
-            p1_creature,
-            p2_creature,
-            p2_walker,
-        },
-    )
+    runner
 }
 
 #[derive(Default)]
@@ -254,9 +265,9 @@ fn burns_brightest_player_branch_burns_player_and_sweeps_their_creatures() {
         "single-step: the amount prompt follows the may directly"
     );
     assert_eq!(prompts.x_choices, 1, "one X choice");
-    // The primary: P1 takes 3.
+    // The target: P1 takes 3.
     assert_eq!(life_of(&runner, P1), p1_life - 3, "P1 takes the X");
-    // The sweep: P1's 2/2 takes 3 and dies; P2's board is untouched.
+    // The creatures: P1's 2/2 takes 3 and dies; P2's board is untouched.
     assert_eq!(
         zone_of(&runner, board.p1_creature),
         Zone::Graveyard,
@@ -294,13 +305,13 @@ fn burns_brightest_planeswalker_branch_burns_walker_and_sweeps_controller_creatu
         "single-step: the amount prompt follows the may directly"
     );
     assert_eq!(prompts.x_choices, 1, "one X choice");
-    // The primary: the walker loses 2 loyalty.
+    // The target: the walker loses 2 loyalty.
     assert_eq!(
         loyalty_of(&runner, board.p2_walker),
         Some(3),
         "the walker takes the X"
     );
-    // The sweep: its controller's 2/2 takes 2 and dies; P1 is untouched.
+    // The creatures: its controller's 2/2 takes 2 and dies; P1 is untouched.
     assert_eq!(
         zone_of(&runner, board.p2_creature),
         Zone::Graveyard,
@@ -319,6 +330,44 @@ fn burns_brightest_planeswalker_branch_burns_walker_and_sweeps_controller_creatu
             && matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
         "the chain must resolve back to priority with an empty stack"
     );
+}
+
+/// CR 608.2f + CR 120.3c + CR 120.3e: Chandra Nalaar, animated into a 5/5 artifact creature, is
+/// both the target and one of her controller's creatures, and is dealt the X once.
+#[test]
+fn burns_brightest_deals_its_damage_once_to_a_creature_planeswalker() {
+    let db = shared_card_db().expect("integration card fixture");
+    let (mut scenario, board) = burns_scenario();
+    let coating = scenario.add_real_card(P0, "Liquimetal Coating", Zone::Battlefield, db);
+    let karn = scenario.add_real_card(P0, "Karn, Silver Golem", Zone::Battlefield, db);
+    let chandra = scenario.add_real_card(P2, "Chandra Nalaar", Zone::Battlefield, db);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        )],
+    );
+    let mut runner = scenario.build();
+    runner.activate(coating, 0).target_object(chandra).resolve();
+    runner.activate(karn, 0).target_object(chandra).resolve();
+    let mut runner = fire_scheme(runner);
+    let types = &runner.state().objects[&chandra].card_types.core_types;
+    assert!(types.contains(&CoreType::Creature) && types.contains(&CoreType::Planeswalker));
+
+    resolve_burns(&mut runner, TargetRef::Object(chandra), true, 4);
+    runner.advance_until_stack_empty();
+
+    assert_eq!(zone_of(&runner, chandra), Zone::Battlefield);
+    assert_eq!(loyalty_of(&runner, chandra), Some(2));
+    assert_eq!(
+        runner.state().objects[&chandra].damage_marked(Reader::Outside),
+        4
+    );
+    assert_eq!(zone_of(&runner, board.p2_creature), Zone::Graveyard);
+    assert_eq!(zone_of(&runner, board.p1_creature), Zone::Battlefield);
 }
 
 #[test]

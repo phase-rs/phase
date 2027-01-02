@@ -15,10 +15,9 @@
 //! Arachnus Spinner is not claimed here: its parse still carries an extra battlefield move
 //! (`confirmed-misparses.toml`: `extra_effect`). `reported_card_regressions.rs` covers its search.
 //!
-//! Gideon's Resolve, Liberating Combustion and Chandra's Outburst are not claimed either: their
-//! printed found planeswalkers (Gideon, Martial Paragon; Chandra, Pyrogenius; Chandra, Bold
-//! Pyromancer) carry `Unimplemented` effects in the production card data, so their rows are omitted
-//! rather than written against parser-gap cards.
+//! Gideon's Resolve is not claimed either: Gideon, Martial Paragon carries an `Unimplemented`
+//! effect in the production card data. Liberating Combustion and Chandra's Outburst have no row
+//! here yet.
 
 use engine::game::effects::search_library::is_zone_choice;
 use engine::game::object_reads::Reader;

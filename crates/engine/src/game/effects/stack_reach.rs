@@ -10,7 +10,7 @@ use crate::game::ability_utils::{
 use crate::game::functioning_abilities::{active_replacements, replacement_functions_in_zone};
 use crate::game::replacement::{
     find_applicable_replacements, is_stack_exit_exile_replacement, live_floating_replacements,
-    replacement_registry,
+    replacement_registry, DamageForecast,
 };
 use crate::game::{stack, targeting};
 use crate::types::ability::{
@@ -82,7 +82,8 @@ pub fn stack_entry_node_reach<'a>(state: &GameState, entry: &'a StackEntry) -> V
 /// nothing (CR 614.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReplacementGate {
-    /// A node a replacement may apply to answers nothing.
+    /// A node a replacement may apply to answers nothing. Where only protection or a shield
+    /// counter prevents a sweep's damage, that recipient alone is left out.
     Applies,
     /// A node answers what its resolver acts on whatever replacement may apply.
     ReadThrough,
@@ -476,12 +477,24 @@ impl Walk<'_, '_> {
         if names_resolution_product(&bound.effect) || names_unbound_referent(board, bound) {
             return Vec::new();
         }
-        let acted_on: Vec<TargetRef> = node_acted_on(board, declared, bound)
+        let mut acted_on: Vec<TargetRef> = node_acted_on(board, declared, bound)
             .into_iter()
             .filter(|target| {
                 !matches!(target, TargetRef::Object(id) if self.resolves_first.contains(id))
             })
             .collect();
+        // CR 608.2f + CR 615.1: preventing the damage dealt to one creature (Silver Knight's
+        // protection from red) leaves the rest of the sweep as it is.
+        if self.gate == ReplacementGate::Applies && matches!(bound.effect, Effect::DamageAll { .. })
+        {
+            acted_on.retain(|target| {
+                let hits = proposed_events(board, bound, std::slice::from_ref(target));
+                hits.is_empty()
+                    || !hits.iter().all(|hit| {
+                        self.replacements.damage_forecast(board, hit) == DamageForecast::Prevented
+                    })
+            });
+        }
         match self.gate {
             ReplacementGate::Applies
                 if replacement_may_apply(board, bound, &acted_on, self.replacements) =>
@@ -573,7 +586,7 @@ fn instruction_writes(
         Effect::Pump { .. } => Some(Written::changed()),
         // CR 120.3: damage marks damage, adds or removes counters and changes
         // life totals. A damage node is answered only where
-        // `replacement_may_apply` finds no replacement effect for its damage.
+        // `replacement_may_apply` finds no replacement effect that may change its damage.
         Effect::DealDamage { .. } if !acted_on.is_empty() => Some(Written::changed()),
         // CR 701.19a: regeneration creates a replacement effect for its
         // permanent's next destruction.
@@ -804,7 +817,7 @@ fn replacement_may_apply(
     hidden_move_replaced
         || proposed_events(board, bound, acted_on).iter().any(|event| {
             if matches!(event, ProposedEvent::Damage { .. }) {
-                replacements.resolution_has_replacement(board, event)
+                replacements.damage_forecast(board, event) != DamageForecast::Unchanged
             } else {
                 find_applicable_replacements(board, event, replacement_registry())
                     .into_iter()
@@ -1035,14 +1048,16 @@ fn proposed_events(
     match &bound.effect {
         // Damage from each object the resolver deals it from to each
         // recipient, the object itself among them ("and X damage to itself").
-        Effect::DealDamage { .. } => super::deal_damage::damage_sources(board, bound)
-            .into_iter()
-            .flat_map(|source_id| {
-                acted_on
-                    .iter()
-                    .map(move |target| damage(source_id, target.clone()))
-            })
-            .collect(),
+        Effect::DealDamage { .. } | Effect::DamageAll { .. } => {
+            super::deal_damage::damage_sources(board, bound)
+                .into_iter()
+                .flat_map(|source_id| {
+                    acted_on
+                        .iter()
+                        .map(move |target| damage(source_id, target.clone()))
+                })
+                .collect()
+        }
         // CR 701.14a + CR 701.14c: each fighter deals damage to the other, and
         // a creature that fights itself deals damage to itself.
         Effect::Fight { .. } => super::fight::resolve_fight_fighters(board, bound)
@@ -1199,7 +1214,8 @@ fn objects(ids: Vec<ObjectId>) -> Vec<TargetRef> {
 /// before any targets are handed to it.
 ///
 /// NOTE: the `_` arm answers nothing. It covers every effect without an arm
-/// here, the mass-population family among them. An effect a stack reader
+/// here, the mass-population family among them, except a `DamageAll` that also
+/// hits its ability's target player. An effect a stack reader
 /// inspects must be given an arm that calls its resolver's binding.
 fn node_acted_on(
     state: &GameState,
@@ -1213,6 +1229,11 @@ fn node_acted_on(
             .map(|(subject, fought)| vec![TargetRef::Object(subject), TargetRef::Object(fought)])
             .unwrap_or_default(),
         Effect::DealDamage { .. } => super::deal_damage::damage_recipients(state, bound),
+        // CR 608.2f: damage to the ability's target player or planeswalker and to that
+        // side's permanents is one event (Flame Wave), so its target is dealt it once.
+        Effect::DamageAll { .. } if bound.effect.target_player_sweep().is_some() => {
+            super::deal_damage::mass_damage_recipients(state, bound)
+        }
         Effect::Counter { .. } => super::counter::countered_targets(state, bound),
         Effect::Destroy { .. } => super::destroy::destroyed_targets(state, bound),
         Effect::Bounce { target, .. } => targeting::resolved_targets(bound, target, state)

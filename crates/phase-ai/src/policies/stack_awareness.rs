@@ -30,7 +30,9 @@ use crate::features::DeckFeatures;
 use super::activation::turn_only;
 use super::chalice_avoidance::spell_can_be_countered;
 use super::context::{collect_resolved_abilities, PolicyContext, PolicySweep};
-use super::effect_classify::{effect_polarity, is_spell_beneficial, EffectPolarity};
+use super::effect_classify::{
+    effect_polarity, is_spell_beneficial, target_player_sweep_amount, EffectPolarity,
+};
 use super::effect_legs::{slot_reading, SlotReading};
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 use super::removal_lethality::{outcome_is_lethal, DamageOutcome};
@@ -936,7 +938,7 @@ pub(crate) fn removal_step(effect: &Effect) -> Option<RemovalStep> {
         Effect::Destroy { .. } => Some(RemovalStep::Destroy),
         Effect::Counter { .. } => Some(RemovalStep::Counter),
         Effect::Bounce { .. } => Some(RemovalStep::Bounce),
-        Effect::DealDamage { .. } => Some(RemovalStep::Damage),
+        _ if is_damage(effect) => Some(RemovalStep::Damage),
         // CR 608.2c: the engine's classification of a move of the object(s) a
         // node acts on, the selected-object library move (Chaos Warp) included.
         _ => bound_object_move_destination(effect)
@@ -988,10 +990,10 @@ fn is_counter(effect: &Effect) -> bool {
     matches!(effect, Effect::Counter { .. })
 }
 
-/// The effect whose damage
-/// `self_protection_classify::any_stack_harmful_answerable_by_grants` totals.
+/// The effects whose damage to an object the stack readers total: a `DealDamage`, and a
+/// sweep that also hits its target player ([`target_player_sweep_amount`], Flame Wave).
 pub(crate) fn is_damage(effect: &Effect) -> bool {
-    matches!(effect, Effect::DealDamage { .. })
+    matches!(effect, Effect::DealDamage { .. }) || target_player_sweep_amount(effect).is_some()
 }
 
 /// Whether another stack entry has a harmful node that acts on this object
@@ -1099,7 +1101,7 @@ pub(crate) fn stack_damage<'a>(
         .collect()
 }
 
-/// CR 120.3: what a `DealDamage` node with a known amount does to `object`, on
+/// CR 120.3: what a damage node ([`is_damage`]) with a known amount does to `object`, on
 /// the scale [`outcome_is_lethal`] judges.
 ///
 /// CR 702.16e + CR 120.3d + CR 702.2b: use the bound dealer for protection

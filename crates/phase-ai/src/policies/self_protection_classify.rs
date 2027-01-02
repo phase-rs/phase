@@ -40,7 +40,8 @@ use crate::eval::threat_level;
 use crate::features::landfall::ability_searches_library_for_land;
 use crate::features::mana_ramp::target_filter_references_land;
 use crate::policies::effect_classify::{
-    effect_polarity, extract_target_filter, lethal_to_creature, EffectPolarity,
+    effect_polarity, extract_target_filter, lethal_to_creature, target_player_sweep_amount,
+    EffectPolarity,
 };
 use crate::policies::redundancy_avoidance::object_has_live_regen_shield;
 use crate::policies::stack_awareness::{
@@ -575,7 +576,7 @@ fn grant_answers_harmful_effect(
                 ..
             }
         ),
-        DefensiveGrant::PreventDamage => matches!(effect, Effect::DealDamage { .. }),
+        DefensiveGrant::PreventDamage => is_damage(effect),
     }
 }
 
@@ -599,7 +600,8 @@ fn effect_targets(effect: &Effect, object: ObjectId, declared_targets: &[TargetR
         && harmful_effect_uses_object_targeting(effect)
 }
 
-/// True for a targeted effect (CR 702.16b) and for a `DealDamage` its own source deals, targeted or not (CR 702.16e).
+/// True for a targeted effect (CR 702.16b) and for damage the effect's own source deals, targeted or not (CR 702.16e):
+/// a `DealDamage`, or a sweep that also hits its target player ([`target_player_sweep_amount`]).
 fn protection_stops(effect: &Effect, targeted: bool) -> bool {
     targeted
         || matches!(
@@ -609,6 +611,7 @@ fn protection_stops(effect: &Effect, targeted: bool) -> bool {
                 ..
             }
         )
+        || target_player_sweep_amount(effect).is_some()
 }
 
 /// Whether `effect` has a target filter that is not `Player`. A filter does

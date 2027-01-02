@@ -54,8 +54,8 @@ use super::copy_value::{
 use super::effect_classify::{
     aggregate_player_impact, aura_polarity, effect_polarity, effect_targets_object,
     exact_pending_player_impact, extract_target_filter, filter_admits_creature,
-    is_spell_beneficial, lethal_to_creature, targeted_object_impact, targeted_player_impact,
-    targets_creatures, EffectPolarity, PLAYER_IMPACT_PREFERENCE_BAND,
+    is_spell_beneficial, lethal_to_creature, target_player_sweep_amount, targeted_object_impact,
+    targeted_player_impact, targets_creatures, EffectPolarity, PLAYER_IMPACT_PREFERENCE_BAND,
 };
 use super::effect_legs::{
     is_player_graveyard_exile, opponent_wants_card_in_graveyard, slot_reading, slot_targets,
@@ -2134,15 +2134,19 @@ fn cost_includes_sacrifice_self(cost: &AbilityCost) -> bool {
     }
 }
 
-/// Extract the fixed damage amount from the pending spell's DealDamage effect.
+/// Extract the fixed damage amount the pending spell deals to its target: a `DealDamage`, or a
+/// `DamageAll` that also hits its target player (Flame Wave).
 /// Returns None for variable damage or non-damage spells.
 pub(crate) fn extract_damage_amount(effects: &[&Effect]) -> Option<i32> {
-    effects.iter().find_map(|effect| match effect {
-        Effect::DealDamage {
-            amount: QuantityExpr::Fixed { value },
-            ..
-        } => Some(*value),
-        _ => None,
+    effects.iter().find_map(|effect| {
+        let amount = match effect {
+            Effect::DealDamage { amount, .. } => Some(amount),
+            _ => target_player_sweep_amount(effect),
+        };
+        match amount {
+            Some(QuantityExpr::Fixed { value }) => Some(*value),
+            _ => None,
+        }
     })
 }
 
@@ -8106,6 +8110,50 @@ mod tests {
             config.policy_penalties.lethal_burn_bonus,
             "known fixed lethal still overrides ordinary threat ranking"
         );
+    }
+
+    /// CR 120.3a + CR 104.3b: Flame Wave aims at a player its 4 damage kills, ahead of Chandra Nalaar.
+    #[test]
+    fn flame_wave_prefers_the_player_only_when_its_damage_is_lethal() {
+        let abilities = parsed_abilities(
+            "Flame Wave",
+            "Flame Wave deals 4 damage to target player or planeswalker and each creature that player or that planeswalker's controller controls.",
+            &[],
+            &["Sorcery"],
+        );
+        let [flame_wave] = abilities.as_slice() else {
+            panic!("expected one spell ability, got {abilities:?}");
+        };
+        // Scores for P1 and for P1's Chandra Nalaar.
+        let scores = |life: i32| {
+            let mut state = make_state();
+            state.players[1].life = life;
+            let chandra = create_object(
+                &mut state,
+                CardId(500),
+                PlayerId(1),
+                "Chandra Nalaar".to_string(),
+                Zone::Battlefield,
+            );
+            let object = state.objects.get_mut(&chandra).unwrap();
+            object.card_types.core_types.push(CoreType::Planeswalker);
+            object.mana_cost = engine::types::mana::parse_mtgjson_mana_cost("{3}{R}{R}");
+            let targets = [TargetRef::Player(PlayerId(1)), TargetRef::Object(chandra)];
+            targets.clone().map(|target| {
+                score_delta(&target_verdict_for_definition(
+                    &mut state,
+                    "Flame Wave",
+                    flame_wave,
+                    targets.to_vec(),
+                    target,
+                ))
+            })
+        };
+
+        let [player, chandra] = scores(4);
+        assert!(player > chandra, "4 life: {player} vs {chandra}");
+        let [player, chandra] = scores(5);
+        assert!(player < chandra, "5 life: {player} vs {chandra}");
     }
 
     /// Build a white creature-only Destroy spell ("Murder"-style) in the AI's

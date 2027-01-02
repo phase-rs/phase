@@ -902,6 +902,8 @@ mod tests {
     use crate::context::AiContext;
     use crate::policies::context::SearchDepth;
     use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
+    use engine::game::scenario::{GameScenario, P0, P1};
+    use engine::game::scenario_db::GameScenarioDbExt;
     use engine::game::zones::create_object;
     use engine::types::ability::{
         AbilityCondition, ChooseOneOfKind, CommanderOwnership, Comparator, ContinuousModification,
@@ -915,6 +917,7 @@ mod tests {
     use engine::types::identifiers::{CardId, ObjectId, TrackedSetId};
     use engine::types::keywords::Keyword;
     use engine::types::mana::{ManaCost, ManaPipId, ManaType, ManaUnit};
+    use engine::types::phase::Phase;
     use engine::types::replacements::ReplacementEvent;
     use engine::types::zones::Zone;
     use std::sync::Arc;
@@ -2049,6 +2052,42 @@ mod tests {
             let mut state = base_state();
             let source = activated_source(&mut state, "Drain Maker", with_x_cost(ability));
             assert_reject(&verdict_for_activate(&state, source), "x_cast_zero_no_op");
+        }
+    }
+
+    /// CR 107.3 + CR 120.8: at X=0 Bonfire of the Damned and Lavalanche deal no damage, so
+    /// neither is cast while no mana is left for X.
+    #[test]
+    fn target_player_sweeps_with_no_mana_for_x_are_rejected() {
+        let db = crate::test_support::shared_integration_card_db();
+        for (name, colors) in [
+            ("Bonfire of the Damned", &[ManaType::Red][..]),
+            (
+                "Lavalanche",
+                &[ManaType::Black, ManaType::Red, ManaType::Green][..],
+            ),
+        ] {
+            for extra in [0, 2] {
+                let mut scenario = GameScenario::new();
+                scenario.at_phase(Phase::PreCombatMain);
+                scenario.add_vanilla(P1, 2, 2);
+                let spell = scenario.add_real_card(P0, name, Zone::Hand, db);
+                let pool = colors
+                    .iter()
+                    .copied()
+                    .chain(std::iter::repeat_n(ManaType::Red, extra))
+                    .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+                    .collect();
+                scenario.with_mana_pool(P0, pool);
+                let runner = scenario.build();
+                let state = runner.state();
+                let verdict = verdict_for_cast(state, spell, state.objects[&spell].card_id);
+                if extra == 0 {
+                    assert_reject(&verdict, "x_cast_zero_no_op");
+                } else {
+                    assert_not_reject(&verdict);
+                }
+            }
         }
     }
 

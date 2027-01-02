@@ -1548,7 +1548,9 @@ pub(super) fn bound_stack_damage_source(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> Option<DamageContextSnapshot> {
-    let Effect::DealDamage { damage_source, .. } = &ability.effect else {
+    let (Effect::DealDamage { damage_source, .. } | Effect::DamageAll { damage_source, .. }) =
+        &ability.effect
+    else {
         return None;
     };
     let context = match damage_source {
@@ -7905,7 +7907,8 @@ pub(super) fn pending_damage_shares(
     ability: &ResolvedAbility,
     recipients: &[TargetRef],
 ) -> Vec<(TargetRef, u32)> {
-    let Effect::DealDamage { amount, .. } = &ability.effect else {
+    let (Effect::DealDamage { amount, .. } | Effect::DamageAll { amount, .. }) = &ability.effect
+    else {
         return Vec::new();
     };
     if recipients.is_empty() {
@@ -8844,28 +8847,49 @@ pub fn division_source_has_deathtouch(state: &GameState, scope: &DistributionSco
         .is_some_and(|source| source.has_deathtouch)
 }
 
-/// CR 120.2b: the objects that may deal a `DealDamage` node's damage: the one
-/// `resolve` binds for a single-source node, and every source target of a
-/// multi-source one. Shared with `stack_reach`, which proposes the node's
+/// CR 120.2b: the objects that may deal a `DealDamage` or `DamageAll` node's damage:
+/// the one its resolver binds for a single-source node, and every source target of
+/// a multi-source `DealDamage`. Shared with `stack_reach`, which proposes the node's
 /// damage events from them.
 pub(super) fn damage_sources(state: &GameState, ability: &ResolvedAbility) -> Vec<ObjectId> {
-    let Effect::DealDamage {
-        damage_source,
-        target: target_filter,
-        ..
-    } = &ability.effect
-    else {
-        return Vec::new();
+    let damage_source = match &ability.effect {
+        Effect::DealDamage {
+            damage_source: Some(DamageSource::EachTarget),
+            target,
+            ..
+        } => {
+            return each_target_damage_split(state, ability, target)
+                .map(|(_, sources)| sources)
+                .unwrap_or_default();
+        }
+        Effect::DealDamage { damage_source, .. } | Effect::DamageAll { damage_source, .. } => {
+            damage_source
+        }
+        _ => return Vec::new(),
     };
-    if matches!(damage_source, Some(DamageSource::EachTarget)) {
-        return each_target_damage_split(state, ability, target_filter)
-            .map(|(_, sources)| sources)
-            .unwrap_or_default();
-    }
     single_damage_source(state, ability, *damage_source)
         .map(|ctx| ctx.source_id)
         .into_iter()
         .collect()
+}
+
+/// CR 608.2f: everything a `DamageAll` node deals damage to in its one event, as
+/// `resolve_all` collects it. Shared with `stack_reach`.
+pub(super) fn mass_damage_recipients(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Vec<TargetRef> {
+    collect_all_damage(state, ability)
+        .ok()
+        .flatten()
+        .map(|collected| {
+            collected
+                .recipient_amounts
+                .into_iter()
+                .map(|(target, _)| target)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// CR 120.3: the recipients of a `DealDamage` node. Shared by `resolve` and
@@ -9538,13 +9562,7 @@ fn collect_all_damage(
     // CR 120.3: Collect matching player IDs when the effect also targets players.
     // The player set is part of the same damage event as the object set.
     let matching_players: Vec<PlayerId> = match player_filter {
-        Some(pf) => collect_matching_players(
-            state,
-            pf,
-            ability.controller,
-            ability.source_id,
-            ability.context.granting_object,
-        ),
+        Some(pf) => collect_matching_players(state, pf, ability),
         None => Vec::new(),
     };
 
@@ -9597,10 +9615,11 @@ fn players_in_apnap_order(
 fn collect_matching_players(
     state: &GameState,
     player_filter: PlayerFilter,
-    source_controller: PlayerId,
-    source_id: crate::types::identifiers::ObjectId,
-    granting_object: Option<crate::types::identifiers::ObjectIncarnationRef>,
+    ability: &ResolvedAbility,
 ) -> Vec<PlayerId> {
+    let source_controller = ability.controller;
+    let source_id = ability.source_id;
+    let granting_object = ability.context.granting_object;
     // CR 616.1: in APNAP order, as `resolve_each_player` collects them.
     players_in_apnap_order(state)
         .filter(|p| {
@@ -9608,10 +9627,10 @@ fn collect_matching_players(
                 && match player_filter {
                     PlayerFilter::Controller => p.id == source_controller,
                     PlayerFilter::All => true,
-                    // CR 608.2c + CR 109.4: all players except the anchor's set.
-                    // The generic predicate authority is used here; ability-target
-                    // anchors are resolved by the player_scope driver, not by this
-                    // damage-population helper.
+                    // CR 608.2c + CR 109.4: all players except the anchor's set. The
+                    // generic predicate authority is used here; it does not read an
+                    // anchor among the ability's targets, which the player_scope driver
+                    // resolves.
                     PlayerFilter::AllExcept {
                         ref exclude,
                         relation,
@@ -9796,17 +9815,23 @@ fn collect_matching_players(
                         .last_vote_ballots
                         .iter()
                         .any(|(voter, idx)| *voter == p.id && *idx == choice_index),
-                    // CR 109.4 + CR 108.3 + CR 601.2a + CR 115.1: the parent-object-target
-                    // anchors, the declared-player-target anchor, the resolution-scoped
-                    // chosen-player anchor and the unlatched granter caster have no
-                    // meaning for a damage-each-player effect (none is in scope
-                    // here); never matches.
+                    // CR 109.4 + CR 108.3 + CR 115.1 + CR 608.2c: players named by this
+                    // ability's own targets or choices (Flame Wave: "4 damage to target
+                    // player or planeswalker"), read through the ability-aware authority.
                     PlayerFilter::ParentObjectTargetController
                     | PlayerFilter::ParentObjectTargetOwner
                     | PlayerFilter::TargetPlayer
                     | PlayerFilter::DeclaredPlayers { .. }
-                    | PlayerFilter::GrantingObjectCaster
-                    | PlayerFilter::ChosenPlayer { .. } => false,
+                    | PlayerFilter::ChosenPlayer { .. } => {
+                        crate::game::effects::speed_effects::players_for_filter(
+                            state,
+                            &player_filter,
+                            ability,
+                        )
+                        .contains(&p.id)
+                    }
+                    // CR 201.5a: an unlatched caster names nobody.
+                    PlayerFilter::GrantingObjectCaster => false,
                     // CR 109.4 + CR 109.5: "each [player class] who controls
                     // [comparator] [count] [filter]" — candidate satisfies both
                     // `relation` and the controlled-permanent count comparison.
@@ -10252,17 +10277,23 @@ fn collect_each_player_damage<'a>(
                         .last_vote_ballots
                         .iter()
                         .any(|(voter, idx)| *voter == p.id && *idx == *choice_index),
-                    // CR 109.4 + CR 108.3 + CR 601.2a + CR 115.1: the parent-object-target
-                    // anchors, the declared-player-target anchor, the resolution-scoped
-                    // chosen-player anchor and the unlatched granter caster have no
-                    // meaning for a damage-each-player effect (none is in scope
-                    // here); never matches.
+                    // CR 109.4 + CR 108.3 + CR 115.1 + CR 608.2c: players named by this
+                    // ability's own targets or choices (Flame Wave: "4 damage to target
+                    // player or planeswalker"), read through the ability-aware authority.
                     PlayerFilter::ParentObjectTargetController
                     | PlayerFilter::ParentObjectTargetOwner
                     | PlayerFilter::TargetPlayer
                     | PlayerFilter::DeclaredPlayers { .. }
-                    | PlayerFilter::GrantingObjectCaster
-                    | PlayerFilter::ChosenPlayer { .. } => false,
+                    | PlayerFilter::ChosenPlayer { .. } => {
+                        crate::game::effects::speed_effects::players_for_filter(
+                            state,
+                            &player_filter,
+                            ability,
+                        )
+                        .contains(&p.id)
+                    }
+                    // CR 201.5a: an unlatched caster names nobody.
+                    PlayerFilter::GrantingObjectCaster => false,
                     // CR 109.4 + CR 109.5: "each [player class] who controls
                     // [comparator] [count] [filter]" — candidate satisfies both
                     // `relation` and the controlled-permanent count comparison.
@@ -18812,14 +18843,19 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
         state.current_trigger_event = Some(entered);
         state.objects.get_mut(&creature).unwrap().controller = PlayerId(0);
 
+        let ability = ResolvedAbility::new(
+            Effect::DamageAll {
+                amount: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::None,
+                player_filter: Some(PlayerFilter::TriggeringSourceController),
+                damage_source: None,
+            },
+            vec![],
+            ObjectId(100),
+            PlayerId(1),
+        );
         let collect = |state: &GameState| {
-            collect_matching_players(
-                state,
-                PlayerFilter::TriggeringSourceController,
-                PlayerId(1),
-                ObjectId(100),
-                None,
-            )
+            collect_matching_players(state, PlayerFilter::TriggeringSourceController, &ability)
         };
         assert_eq!(collect(&state), vec![PlayerId(0)]);
 
@@ -18846,19 +18882,21 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
         let p2 = PlayerId(2);
         let p3 = PlayerId(3);
 
-        let both = |state: &GameState, filter: PlayerFilter, controller: PlayerId| {
-            let matching =
-                collect_matching_players(state, filter.clone(), controller, ObjectId(900), None);
+        let both = |state: &GameState,
+                    filter: PlayerFilter,
+                    controller: PlayerId,
+                    targets: Vec<TargetRef>| {
             let ability = ResolvedAbility::new(
                 Effect::DamageEachPlayer {
                     amount: QuantityExpr::Fixed { value: 1 },
-                    player_filter: filter,
+                    player_filter: filter.clone(),
                     damage_source: None,
                 },
-                vec![],
+                targets,
                 ObjectId(900),
                 controller,
             );
+            let matching = collect_matching_players(state, filter, &ability);
             let each = collect_each_player_damage(state, &ability)
                 .expect("DamageEachPlayer collection succeeds")
                 .expect("None damage_source yields a damage context")
@@ -18869,7 +18907,7 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
                            filter: PlayerFilter,
                            controller: PlayerId,
                            expected: &[PlayerId]| {
-            let (matching, each) = both(state, filter.clone(), controller);
+            let (matching, each) = both(state, filter.clone(), controller, vec![]);
             assert_eq!(
                 matching, expected,
                 "collect_matching_players: {filter:?} controller {controller:?}"
@@ -18911,6 +18949,18 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
             &[p2],
         );
         assert_both(&state, PlayerFilter::All, p0, &[p0, p1, p2, p3]);
+        // CR 115.1: both collectors read the ability's declared player target. No printed
+        // `DamageEachPlayer` names that player alone; the nearest is The Fate of the Flammable,
+        // which excludes them: "this scheme deals 3 damage to each of your other opponents."
+        assert_eq!(
+            both(
+                &state,
+                PlayerFilter::TargetPlayer,
+                p0,
+                vec![TargetRef::Player(p2)]
+            ),
+            (vec![p2], vec![p2])
+        );
         // Controller binding: an opposite-team controller (P2) excludes its
         // teammate P3 and names P0 and P1; APNAP order starts at active P0.
         assert_both(&state, PlayerFilter::Opponent, p2, &[p0, p1]);

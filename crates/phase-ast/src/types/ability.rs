@@ -33967,7 +33967,33 @@ pub enum CopyRetargetPermission {
     Specified { referent: CopyTargetReferent },
 }
 
+/// What the readers of a target-player sweep need of it ([`Effect::target_player_sweep`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TargetPlayerSweep<'a> {
+    pub amount: &'a QuantityExpr,
+    /// CR 120.1: an object other than the ability's source that deals the damage.
+    pub damage_source: Option<&'a DamageSource>,
+}
+
 impl Effect {
+    /// CR 608.2f: a `DamageAll` that also hits the player its ability targets, in one event
+    /// (Flame Wave: "4 damage to target player or planeswalker and each creature that player or
+    /// that planeswalker's controller controls"). `None` for every other sweep.
+    pub fn target_player_sweep(&self) -> Option<TargetPlayerSweep<'_>> {
+        match self {
+            Self::DamageAll {
+                amount,
+                player_filter: Some(PlayerFilter::TargetPlayer),
+                damage_source,
+                target: _,
+            } => Some(TargetPlayerSweep {
+                amount,
+                damage_source: damage_source.as_ref(),
+            }),
+            _ => None,
+        }
+    }
+
     /// CR 707.10e: The object a copy made by this effect must target, if any.
     pub fn specified_copy_target(&self) -> Option<CopyTargetReferent> {
         let Self::CopySpell { retarget, .. } = self else {

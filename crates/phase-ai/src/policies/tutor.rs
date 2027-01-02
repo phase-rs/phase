@@ -15,6 +15,7 @@ use crate::features::DeckFeatures;
 
 use super::activation::turn_only;
 use super::context::PolicyContext;
+use super::effect_classify::ability_sweeps_target_player;
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 #[cfg(test)]
 use engine::types::game_state::CastPaymentMode;
@@ -228,13 +229,16 @@ fn is_push_card(card: &engine::types::card::CardFace) -> bool {
             || card.keywords.iter().any(|keyword| {
                 matches!(keyword, Keyword::Flying | Keyword::Haste | Keyword::Trample)
             })))
-        || card.abilities.iter().any(|ability| {
-            matches!(
-                *ability.effect,
-                engine::types::ability::Effect::DealDamage { .. }
-                    | engine::types::ability::Effect::Destroy { .. }
-            )
-        })
+        || card.abilities.iter().any(ability_pushes_lethal)
+}
+
+/// Burn or destruction, which helps to close out the game. Read for cards and for objects.
+fn ability_pushes_lethal(ability: &engine::types::ability::AbilityDefinition) -> bool {
+    matches!(
+        *ability.effect,
+        engine::types::ability::Effect::DealDamage { .. }
+            | engine::types::ability::Effect::Destroy { .. }
+    ) || ability_sweeps_target_player(ability)
 }
 
 fn tutor_object_score(
@@ -332,6 +336,7 @@ fn effect_text_value(ability: &engine::types::ability::AbilityDefinition) -> f64
         | engine::types::ability::Effect::Counter { .. } => 0.22,
         engine::types::ability::Effect::Draw { .. } => 0.16,
         engine::types::ability::Effect::SearchLibrary { .. } => 0.14,
+        _ if ability_sweeps_target_player(ability) => 0.22,
         _ => 0.0,
     }
 }
@@ -388,13 +393,7 @@ fn is_push_object(object: &GameObject) -> bool {
             || object.keywords.iter().any(|keyword| {
                 matches!(keyword, Keyword::Flying | Keyword::Haste | Keyword::Trample)
             })))
-        || object.abilities.iter().any(|ability| {
-            matches!(
-                *ability.effect,
-                engine::types::ability::Effect::DealDamage { .. }
-                    | engine::types::ability::Effect::Destroy { .. }
-            )
-        })
+        || object.abilities.iter().any(ability_pushes_lethal)
 }
 
 #[cfg(test)]
@@ -692,5 +691,64 @@ mod tests {
             ballista_score > titan_score,
             "expected combo-piece bonus to outscore generic threat; ballista={ballista_score}, titan={titan_score}"
         );
+    }
+
+    /// Flame Wave is worth tutoring for as burn, as a card and as an object; Pyroclasm, which hits no player, is not.
+    #[test]
+    fn flame_wave_is_tutored_for_as_burn() {
+        let sorcery = |name: &str, cost: &str, oracle: &str| CardFace {
+            name: name.to_string(),
+            mana_cost: engine::types::mana::parse_mtgjson_mana_cost(cost),
+            card_type: CardType {
+                supertypes: Vec::new(),
+                core_types: vec![CoreType::Sorcery],
+                subtypes: Vec::new(),
+            },
+            abilities: engine::parser::oracle::parse_oracle_text(
+                oracle,
+                name,
+                &[],
+                &["Sorcery".to_string()],
+                &[],
+            )
+            .abilities,
+            ..Default::default()
+        };
+        let intent = StrategicIntent::PushLethal;
+        let scores = |face: &CardFace| {
+            let mut state = GameState::new_two_player(42);
+            let id = create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(0),
+                face.name.clone(),
+                Zone::Library,
+            );
+            let object = state.objects.get_mut(&id).unwrap();
+            object.card_types = face.card_type.clone();
+            object.mana_cost = face.mana_cost.clone();
+            object.abilities = Arc::new(face.abilities.clone());
+            [
+                ("card", tutor_face_score(face, 7, intent, false)),
+                ("object", tutor_object_score(object, 7, intent, false)),
+            ]
+        };
+        let flame_wave = sorcery(
+            "Flame Wave",
+            "{3}{R}{R}{R}{R}",
+            "Flame Wave deals 4 damage to target player or planeswalker and each creature that player or that planeswalker's controller controls.",
+        );
+        let pyroclasm = sorcery(
+            "Pyroclasm",
+            "{1}{R}",
+            "Pyroclasm deals 2 damage to each creature.",
+        );
+        for ((form, burn), (_, sweep)) in scores(&flame_wave).into_iter().zip(scores(&pyroclasm)) {
+            // 0.22 for the text and 0.16 for pushing lethal.
+            assert!(
+                (burn - sweep - 0.38).abs() < 1e-9,
+                "{form}: Flame Wave {burn}, Pyroclasm {sweep}"
+            );
+        }
     }
 }

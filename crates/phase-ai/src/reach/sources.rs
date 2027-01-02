@@ -42,6 +42,7 @@ use engine::types::mana::{ManaCost, ManaCostShard};
 use engine::types::player::PlayerId;
 
 use super::LineStep;
+use crate::policies::effect_classify::target_player_sweep_amount;
 use crate::search::MAX_ACTIVATIONS_PER_SOURCE_PER_TURN;
 
 /// A life change of `fixed + per_x * X`, where X is the value announced for the
@@ -864,9 +865,12 @@ fn chain_loss<'a>(
     let mut targeted = Linear::default();
     let mut loss = LifeLoss::default();
     let mut reaches = false;
+    let mut declared_target = None;
 
     for node in nodes {
         match node.effect {
+            // CR 115.1: the slot that a later `PlayerFilter::TargetPlayer` reads.
+            Effect::TargetOnly { target } => declared_target = Some(target),
             // CR 120.3a: damage dealt to a player costs that player that much
             // life. A `damage_source` override makes some other object the
             // source (CR 120.3), whose characteristics are not priced here.
@@ -895,6 +899,23 @@ fn chain_loss<'a>(
             } if targetable(target) => {
                 reaches = true;
                 loss.controller_gain = Gain::Unread;
+            }
+            // CR 608.2f + CR 120.3a: one event for the target and the creatures on that side
+            // (Flame Wave: "4 damage to target player or planeswalker and each creature that
+            // player or that planeswalker's controller controls"). Its player is the target, so
+            // this is a targeted amount and never lands on the AI.
+            Effect::DamageAll { amount, .. }
+                if target_player_sweep_amount(node.effect).is_some() =>
+            {
+                if damage_reaches_opponent(damage) && declared_target.is_some_and(targetable) {
+                    reaches = true;
+                    if lifelink {
+                        loss.controller_gain = Gain::Unread;
+                    }
+                    if let Some(amount) = read(amount, &node) {
+                        targeted = targeted.max(amount);
+                    }
+                }
             }
             Effect::DamageAll {
                 player_filter: Some(player_filter),
@@ -1076,6 +1097,7 @@ mod tests {
     use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
     use engine::types::format::FormatConfig;
     use engine::types::game_state::WaitingFor;
+    use engine::types::keywords::Keyword;
     use engine::types::mana::{ManaType, ManaUnit};
     use engine::types::phase::Phase;
 
@@ -1092,6 +1114,11 @@ When this creature enters, you gain protection from the color of your choice unt
         "Whenever you cast an instant or sorcery spell, this creature deals 2 damage to each opponent.";
 
     const OPT_ORACLE: &str = "Scry 1.\nDraw a card.";
+
+    const FLAME_WAVE: &str = "Flame Wave deals 4 damage to target player or planeswalker and each creature that player or that planeswalker's controller controls.";
+
+    const LEYLINE_OF_SANCTITY: &str = "If this card is in your opening hand, you may begin the game with it on the battlefield.\n\
+You have hexproof. (You can't be the target of spells or abilities your opponents control.)";
 
     const KEDISS_ORACLE: &str = "Whenever a commander you control deals combat damage to an opponent, it deals that much damage to each other opponent.\n\
 Partner (You can have two commanders if both have partner.)";
@@ -1406,5 +1433,63 @@ Partner (You can have two commanders if both have partner.)";
             ),
             "Kediss pending trigger in 2-player duel has empty OpponentOtherThanTriggering scope"
         );
+    }
+
+    /// CR 120.3a: Flame Wave takes 4 life from a player it can target, and none from one with hexproof (CR 702.11c)
+    /// or if it has infect (CR 120.3b). With lifelink, what the AI gains is left unread (CR 702.15b).
+    #[test]
+    fn flame_wave_reaches_the_player_it_can_target() {
+        let sources = |keyword: Option<Keyword>, opponent_has_hexproof: bool| {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            if opponent_has_hexproof {
+                scenario.add_enchantment_from_oracle(
+                    P1,
+                    "Leyline of Sanctity",
+                    LEYLINE_OF_SANCTITY,
+                );
+            }
+            let mut spell =
+                scenario.add_spell_to_hand_from_oracle(P0, "Flame Wave", false, FLAME_WAVE);
+            spell.with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red; 4],
+                generic: 3,
+            });
+            if let Some(keyword) = keyword {
+                spell.with_keyword(keyword);
+            }
+            let spell = spell.id();
+            scenario.with_mana_pool(P0, mana_units(&[ManaType::Red; 7]));
+            let runner = scenario.build();
+            let state = runner.state();
+            let cast = GameAction::CastSpell {
+                object_id: spell,
+                card_id: state.objects[&spell].card_id,
+                targets: Vec::new(),
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            };
+            reach_sources(&mut CombatDamageForecast::new(state), P0, P1, &[cast])
+        };
+        let four = LifeLoss {
+            opponent: Linear { fixed: 4, per_x: 0 },
+            ..LifeLoss::default()
+        };
+
+        let [plain] = &sources(None, false)[..] else {
+            panic!("expected one source");
+        };
+        assert_eq!(plain.loss, four);
+        let [lifelink] = &sources(Some(Keyword::Lifelink), false)[..] else {
+            panic!("expected one source with lifelink");
+        };
+        assert_eq!(
+            lifelink.loss,
+            LifeLoss {
+                controller_gain: Gain::Unread,
+                ..four
+            }
+        );
+        assert!(sources(None, true).is_empty(), "P1 has hexproof");
+        assert!(sources(Some(Keyword::Infect), false).is_empty(), "infect");
     }
 }

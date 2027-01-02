@@ -111,8 +111,8 @@ use super::oracle_nom::quantity as nom_quantity;
 use super::oracle_nom::target as nom_target;
 use super::oracle_nom::target::{controller_phrase_among, ControllerPhrase, ControllerSubject};
 use super::oracle_quantity::{
-    parse_for_each_clause, parse_for_each_clause_expr_with_context,
-    parse_for_each_object_filter_clause_with_context,
+    kinds_census_pronoun_self_antecedent, parse_for_each_clause,
+    parse_for_each_clause_expr_with_context, parse_for_each_object_filter_clause_with_context,
 };
 use super::oracle_target::{
     exiled_caused_tracked_set, exiled_caused_tracked_set_matching, history_clause_subject,
@@ -129,7 +129,8 @@ use super::oracle_target::{
 use super::oracle_util::{
     contains_possessive, first_sentence, has_unconsumed_conditional, parse_count_expr,
     parse_count_slot, parse_equal_to_count, parse_mana_symbols, parse_number, split_around,
-    starts_with_possessive, strip_after, CountSlot, TextPair,
+    starts_with_possessive, strip_after, CountSlot, TextPair, SELF_REF_PARSE_ONLY_PHRASES,
+    SELF_REF_TYPE_PHRASES,
 };
 use crate::parser::oracle_effect::subject::parse_subject_application;
 use crate::parser::oracle_ir::diagnostic::{ClauseGapKind, OracleDiagnostic};
@@ -25806,6 +25807,7 @@ fn lower_clause_ast_with_damage_context(
             // clause's own fragment is the authority for a printed
             // "up to N target …" count; the AST keeps that trimmed fragment.
             apply_optional_target_fixup(&mut clause, &text);
+            reject_player_sweep_from_another_dealer(&mut clause, &text, ctx);
             clause
         }
         ClauseAst::SubjectPredicate { subject, predicate } => {
@@ -25828,6 +25830,7 @@ fn lower_clause_ast_with_damage_context(
             // subject-form clause lowers through its own path, so the fixup
             // runs here on the text this clause was asked to lower.
             apply_optional_target_fixup(&mut clause, original_clause);
+            reject_player_sweep_from_another_dealer(&mut clause, original_clause, ctx);
             clause
         }
         ClauseAst::Conditional {
@@ -28305,21 +28308,9 @@ enum PossessiveRelation {
 /// names no controller at all.
 fn parse_anaphoric_possessive_suffix(phrase: &str) -> Option<(&str, PossessiveRelation)> {
     let mut suffix = alt((
-        pair(
-            recognize(many_till(
-                anychar,
-                peek(preceded(
-                    tag(" "),
-                    controller_phrase_among(&[ControllerPhrase::THEY_CONTROL]),
-                )),
-            )),
-            value(
-                PossessiveRelation::Controls,
-                preceded(
-                    tag(" "),
-                    controller_phrase_among(&[ControllerPhrase::THEY_CONTROL]),
-                ),
-            ),
+        map(
+            closing_controller_phrase(&[ControllerPhrase::THEY_CONTROL]),
+            |bare| (bare, PossessiveRelation::Controls),
         ),
         pair(
             take_until(" those players control"),
@@ -28337,6 +28328,20 @@ fn parse_anaphoric_possessive_suffix(phrase: &str) -> Option<(&str, PossessiveRe
         return None;
     }
     Some((bare_object_phrase, relation))
+}
+
+/// Scan to the first word-bounded controller phrase that is one of `admitted` and
+/// consume it, returning the text before it. The caller checks what may follow.
+fn closing_controller_phrase<'a>(
+    admitted: &'static [ControllerPhrase],
+) -> impl Parser<&'a str, Output = &'a str, Error = OracleError<'a>> {
+    terminated(
+        recognize(many_till(
+            anychar,
+            peek(preceded(tag(" "), controller_phrase_among(admitted))),
+        )),
+        preceded(tag(" "), controller_phrase_among(admitted)),
+    )
 }
 
 /// Apply a resolved anaphoric possessive to every `Typed` leaf of an object
@@ -29847,9 +29852,12 @@ fn parse_bare_damage_continuation<'a>(
             Some(TargetFilter::Typed(_)) => {
                 parse_parent_target_controller_population(after_to, ctx, primary_damage_target)
             }
-            Some(TargetFilter::Or { .. }) => {
-                parse_target_sweep_population(after_to, ctx).map(|filter| (filter, ""))
-            }
+            Some(TargetFilter::Or { .. }) => parse_target_sweep_population(
+                after_to,
+                SweepPossessive::PlayerOrPermanentController,
+                ctx,
+            )
+            .map(|filter| (filter, "")),
             _ => None,
         }
         .unwrap_or_else(|| parse_target_with_ctx(after_to, ctx));
@@ -30008,51 +30016,169 @@ fn try_split_copy_cast_compound(text: &str, ctx: &mut ParseContext) -> Option<Pa
     })
 }
 
-/// CR 120.2b + CR 608.2c: a verbless "and each …" recipient shares the
-/// primary's damage source and amount, including any binding of X.
-fn try_synthesize_target_sweep_damage_leg(
+/// CR 608.2f + CR 115.10a + CR 109.4: one amount dealt to an announced player (or
+/// planeswalker) and to each object on that side is one simultaneous action, and only
+/// the announced recipient is a target. Flame Wave: "Flame Wave deals 4 damage to
+/// target player or planeswalker and each creature that player or that planeswalker's
+/// controller controls."
+///
+/// Lowers to a `TargetOnly` head over one `DamageAll`: `PlayerFilter::TargetPlayer` is
+/// the announced player, and the population's `ParentTarget` leg, present when the head
+/// admits a permanent, is the announced permanent. `None` leaves `ctx` unchanged, and
+/// the caller parses the tail as its own clause.
+fn try_fold_targeted_player_sweep_damage(
     primary: &Effect,
-    sub_text: &str,
+    tail: &str,
     ctx: &ParseContext,
-) -> Option<Effect> {
+) -> Option<ParsedEffectClause> {
     let Effect::DealDamage {
         amount,
-        damage_source,
-        ..
+        target,
+        damage_source: None,
+        excess: None,
     } = primary
     else {
         return None;
     };
-    // CR 601.2c: the sweep's controller anaphor binds the primary's ANNOUNCED
-    // target — without one there is nothing to inherit.
     if !effect_has_stack_target_declaration(primary) {
         return None;
     }
-    Some(Effect::DamageAll {
-        target: parse_target_sweep_population(sub_text, ctx)?,
-        amount: amount.clone(),
-        player_filter: None,
-        damage_source: *damage_source,
-    })
+    let possessive = if declared_player_controller_ref(target).is_some() {
+        SweepPossessive::Player
+    } else if matches!(target, TargetFilter::Or { .. })
+        && target_filter_is_explicit_player_target(target)
+    {
+        SweepPossessive::PlayerOrPermanentController
+    } else {
+        return None;
+    };
+    let population = parse_target_sweep_population(tail, possessive, ctx)?;
+    // CR 115.1 + CR 608.2b: with an earlier player slot in the chain and a planeswalker
+    // announced here, `TargetPlayer` would name that earlier player. Fail closed.
+    if !(earlier_slots_name_only_objects(ctx) && ctx.declared_player_scope.is_none()) {
+        return Some(parsed_clause(Effect::unimplemented(
+            "targeted_player_sweep_shadowed",
+            tail,
+        )));
+    }
+    let recipients = match possessive {
+        SweepPossessive::PlayerOrPermanentController => TargetFilter::Or {
+            filters: vec![TargetFilter::ParentTarget, population],
+        },
+        SweepPossessive::Player => population,
+    };
+    Some(imperative::target_head_over_mass_effect(
+        target.clone(),
+        Effect::DamageAll {
+            amount: amount.clone(),
+            target: recipients,
+            player_filter: Some(PlayerFilter::TargetPlayer),
+            damage_source: None,
+        },
+        None,
+    ))
+}
+
+/// CR 120.1: the object that deals damage is its source, and the fold of
+/// `try_fold_targeted_player_sweep_damage` names no `damage_source`, so the ability's
+/// source deals it. Replaces a folded clause whose printed dealer is not that source with
+/// a gap: a dealer that is itself a target would be a second announced target, and the
+/// fold's `ParentTarget` leg could then name the dealer.
+///
+/// Both leaf arms of `lower_clause_ast_with_damage_context` call this with the clause's own
+/// text, because the fold itself does not see a subject that was already split off.
+fn reject_player_sweep_from_another_dealer(
+    clause: &mut ParsedEffectClause,
+    text: &str,
+    ctx: &ParseContext,
+) {
+    if is_folded_player_sweep(clause) && !ability_source_deals_damage(text, ctx) {
+        *clause = parsed_clause(Effect::unimplemented(
+            "targeted_player_sweep_damage_source",
+            text,
+        ));
+    }
+}
+
+/// Whether `clause` is the output of `try_fold_targeted_player_sweep_damage`, alone or
+/// under the `TargetOnly` that a possessive subject ("target creature's controller") adds.
+fn is_folded_player_sweep(clause: &ParsedEffectClause) -> bool {
+    let mut effect = &clause.effect;
+    let mut next = clause.sub_ability.as_deref();
+    while let (Effect::TargetOnly { .. }, Some(node)) = (effect, next) {
+        effect = &node.effect;
+        next = node.sub_ability.as_deref();
+    }
+    effect
+        .target_player_sweep()
+        .is_some_and(|sweep| sweep.damage_source.is_none())
+}
+
+/// CR 201.5 + CR 608.2k: whether `text` opens with the ability's own source as the dealer
+/// ("~ deals", "this scheme deals", "have ~ deal"). A pronoun counts only where
+/// `kinds_census_pronoun_self_antecedent` establishes the source as its antecedent ("When
+/// this creature enters, it deals"). Every other subject, and an elided one, is `false`.
+fn ability_source_deals_damage(text: &str, ctx: &ParseContext) -> bool {
+    let lower = strip_leading_sequence_connector(text).trim().to_lowercase();
+    let dealt_by = |dealer: &str| {
+        (
+            opt(tag::<_, _, OracleError<'_>>("have ")),
+            tag(dealer),
+            alt((tag(" deals "), tag(" deal "))),
+        )
+            .parse(lower.as_str())
+            .is_ok()
+    };
+    std::iter::once("~")
+        .chain(SELF_REF_TYPE_PHRASES.iter().copied())
+        .chain(SELF_REF_PARSE_ONLY_PHRASES.iter().copied())
+        .any(dealt_by)
+        || (["it", "he", "she"].into_iter().any(dealt_by)
+            && kinds_census_pronoun_self_antecedent(ctx).is_some())
+}
+
+/// Which anaphor closes "each <objects> …" after an announced damage target.
+#[derive(Clone, Copy)]
+enum SweepPossessive {
+    /// "that player or that <type>'s controller controls": player-or-permanent head.
+    PlayerOrPermanentController,
+    /// "that player controls" / "they control": player-only head.
+    Player,
 }
 
 /// CR 115.10a + CR 608.2h: the sweep inherits the announced target.
 /// At resolution the player supplies their own creatures, and a permanent
 /// supplies its current controller's creatures. No creature is targeted.
-/// The same population applies whether the sweep has its own amount or
-/// shares the primary's.
-fn parse_target_sweep_population(sub_text: &str, ctx: &ParseContext) -> Option<TargetFilter> {
-    // "each <bare> that player or that <type>'s controller controls[.]". The
-    // middle term is ONE type word ("planeswalker"): a nested disjunction or
-    // anaphor in it leaves text before "'s controller", so the closing tag
-    // fails and the grammar declines.
+/// `possessive` is the closing anaphor that the announced head admits.
+fn parse_target_sweep_population(
+    sub_text: &str,
+    possessive: SweepPossessive,
+    ctx: &ParseContext,
+) -> Option<TargetFilter> {
     let tail_lower = sub_text.trim().to_lowercase();
     let (_, bare) = all_consuming(|input| {
         let (input, _) = tag("each ").parse(input)?;
-        let (input, bare) = take_until(" that player or that ").parse(input)?;
-        let (input, _) = tag(" that player or that ").parse(input)?;
-        let (input, _) = crate::parser::oracle_nom::target::parse_type_filter_word(input)?;
-        let (input, _) = tag("'s controller controls").parse(input)?;
+        let (input, bare) = match possessive {
+            // "each <bare> that player or that <type>'s controller controls[.]". The
+            // middle term is ONE type word ("planeswalker"): a nested disjunction or
+            // anaphor in it leaves text before "'s controller", so the closing tag
+            // fails and the grammar declines.
+            SweepPossessive::PlayerOrPermanentController => terminated(
+                take_until(" that player or that "),
+                (
+                    tag(" that player or that "),
+                    crate::parser::oracle_nom::target::parse_type_filter_word,
+                    tag("'s controller controls"),
+                ),
+            )
+            .parse(input)?,
+            // "each <bare> that player controls[.]" / "each <bare> they control[.]".
+            SweepPossessive::Player => closing_controller_phrase(&[
+                ControllerPhrase::THAT_PLAYER_CONTROLS,
+                ControllerPhrase::THEY_CONTROL,
+            ])
+            .parse(input)?,
+        };
         let (input, _) = opt(tag(".")).parse(input)?;
         Ok((input, bare))
     })
@@ -30161,6 +30287,16 @@ fn try_split_damage_compound_with_damage_context(
         return None;
     }
 
+    // CR 608.2f: a verbless "and each <objects> <that player> controls" tail shares the
+    // primary's amount and source, so the target and the objects are dealt one event. Runs
+    // before the tail is parsed as a clause of its own.
+    if primary_damage_multi_target.is_none() {
+        if let Some(clause) = try_fold_targeted_player_sweep_damage(&primary_effect, sub_text, ctx)
+        {
+            return Some(clause);
+        }
+    }
+
     // CR 601.2c + CR 115.1: This compound continuation has its own target
     // phrase, so it starts with the controller as chooser unless it explicitly
     // provides an override.
@@ -30198,15 +30334,11 @@ fn try_split_damage_compound_with_damage_context(
     // here or it is lost.
     ctx.pending_damage_multi_target = None;
 
-    // Guard: if the sub-text parsed to Unimplemented, it's likely a target phrase
-    // continuation ("each creature and planeswalker they control") rather than an
-    // independent clause. Bail out and let the damage parser handle the full text.
+    // Guard: if the sub-text parsed to Unimplemented, it is likely a recipient phrase that
+    // no fold above reads, rather than an independent clause. Bail out and let the damage
+    // parser handle the full text.
     if matches!(sub_clause.effect, Effect::Unimplemented { .. }) {
-        // CR 120.1 + CR 608.2c: before bailing, try the targeted-primary
-        // sweep tail ("…and each <objs> that player or that <T>'s controller
-        // controls") — a verbless recipient phrase sharing the primary's verb,
-        // amount, and source, synthesized from the primary rather than parsed.
-        sub_clause.effect = try_synthesize_target_sweep_damage_leg(&primary_effect, sub_text, ctx)?;
+        return None;
     }
 
     // If the remainder contains anaphoric references ("it", "that creature", "them"),
@@ -31260,12 +31392,7 @@ fn try_parse_each_player_other_than_target(
     // :34073): `TargetPlayer` reads the FIRST declared player slot, so an
     // earlier player slot (or an indeterminate registry, or an already-declared
     // player) would shadow the head's own slot. Fail closed with a named gap.
-    let earlier_slots_name_only_objects = matches!(
-        &ctx.chain_declared_slots,
-        DeclaredSlotRegistry::Known(entries)
-            if entries.iter().all(|entry| entry.filter.denotes_battlefield_objects())
-    );
-    if !(earlier_slots_name_only_objects && ctx.declared_player_scope.is_none()) {
+    if !(earlier_slots_name_only_objects(ctx) && ctx.declared_player_scope.is_none()) {
         return Some(parsed_clause(Effect::unimplemented(
             "excluded_target_player_shadowed",
             text,
@@ -39492,6 +39619,18 @@ fn player_scope_from_parent_target_subject(affected: &TargetFilter) -> Option<Pl
     }
 }
 
+/// CR 115.1 + CR 608.2b: true when every target slot the chain has already declared
+/// names battlefield objects. `PlayerFilter::TargetPlayer` reads the first declared
+/// player slot, so an earlier player slot would shadow the caller's own. An
+/// indeterminate registry answers false.
+fn earlier_slots_name_only_objects(ctx: &ParseContext) -> bool {
+    matches!(
+        &ctx.chain_declared_slots,
+        DeclaredSlotRegistry::Known(entries)
+            if entries.iter().all(|entry| entry.filter.denotes_battlefield_objects())
+    )
+}
+
 /// CR 109.5 + CR 115.1 + CR 608.2c: The single authority mapping the second
 /// conjunct of "you and <conjunct> each <body>" to the `PlayerFilter` member of
 /// the coordinated set `AnyOf[Controller, member]` ("you" is the `Controller`
@@ -39506,12 +39645,7 @@ fn coordinated_player_member(second: &TargetFilter, ctx: &ParseContext) -> Optio
             // Decline whenever the chain may hold such a slot: an earlier slot
             // that does not provably name battlefield objects, an indeterminate
             // registry, or a player the chain already declared.
-            let earlier_slots_name_only_objects = matches!(
-                &ctx.chain_declared_slots,
-                DeclaredSlotRegistry::Known(entries)
-                    if entries.iter().all(|entry| entry.filter.denotes_battlefield_objects())
-            );
-            (earlier_slots_name_only_objects && ctx.declared_player_scope.is_none())
+            (earlier_slots_name_only_objects(ctx) && ctx.declared_player_scope.is_none())
                 .then_some(PlayerFilter::TargetPlayer)
         }
         TargetFilter::ScopedPlayer => {

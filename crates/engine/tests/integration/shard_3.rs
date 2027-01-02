@@ -292,6 +292,7 @@ mod first_creature_spell_flash;
 mod first_family_union_color_count;
 mod fixture_deck_size_conformance;
 mod flame_spill_excess_damage;
+mod flame_wave_single_event;
 mod flames_of_the_blood_hand_unpreventable_damage;
 mod flamewar_intel_counter_return;
 mod flamewar_mtmte_export;

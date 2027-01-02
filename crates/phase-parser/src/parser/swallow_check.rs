@@ -7218,9 +7218,9 @@ fn parse_player_noun(input: &str) -> nom::IResult<&str, (), OracleError<'_>> {
 ///
 /// Nested by prefix dispatch: "each " is matched once and hands off to the noun
 /// / partitive sub-grammar, rather than being repeated across full-phrase
-/// literals. `target`/`that`/anaphoric openers are deliberately INCLUDED even
-/// though no current fix handles them — the detector reports position, so it must
-/// see the families that remain deferred.
+/// literals. `target`/`that`/anaphoric openers are deliberately INCLUDED whether or not
+/// the parser represents them — the detector reports position, so it must see the
+/// families that remain deferred.
 fn parse_player_shaped_conjunct(input: &str) -> nom::IResult<&str, (), OracleError<'_>> {
     alt((
         // "each [other] player/opponent/foe[s]" and the partitive
@@ -7425,9 +7425,8 @@ fn unit_represents_both_damage_audiences(parsed: &ParsedAbilities) -> bool {
 ///
 /// The detector is POSITION-based, not spelling-based: it classifies each
 /// conjunct by shape rather than matching known phrases, so it reports every
-/// family of this defect including the ones deferred to later work (announced
-/// targets, anaphors, qualified player sets), not only the ones a given fix
-/// happens to repair.
+/// family of this defect including the ones deferred to later work (anaphors,
+/// qualified player sets), not only the ones a given fix happens to repair.
 ///
 /// The separately-amounted CHAIN form needs no escape here: its second conjunct
 /// classifies as `ChainSegment`, so such a clause produces no qualifying anchor
@@ -18000,17 +17999,23 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
         );
     }
 
-    /// The detector reports POSITION, not spelling — so the families this fix
-    /// defers (an announced target, an anaphor) must still be visible. Without
-    /// this, deferring them would be silent rather than merely incomplete.
+    /// The detector reports POSITION, not spelling — so a family that is still deferred (an
+    /// anaphoric player, Cerebral Eruption) must stay visible. Without this, deferring it
+    /// would be silent rather than merely incomplete. The announced-target family is
+    /// represented, so Chandra's Flame Wave is the paired silent row.
     #[test]
     fn damage_subject_conjunction_detector_sees_the_deferred_families() {
         assert!(
             damage_conjunction_fires(
-                "This spell deals 3 damage to target player and each creature that player controls.",
+                "Cerebral Eruption deals damage equal to the revealed card's mana value to that player and each creature that player controls.",
                 &["Sorcery"],
             ),
-            "the announced-target family must be reported even though this change defers it"
+            "the anaphoric-player family must be reported while it is deferred"
+        );
+        assert_silent_with_anchor_present(
+            "This spell deals 2 damage to target player and each creature that player controls.",
+            &["Sorcery"],
+            "Chandra's Flame Wave represents both audiences in one DamageAll; a fire here means that fold regressed",
         );
     }
 

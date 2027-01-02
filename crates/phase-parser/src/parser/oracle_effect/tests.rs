@@ -16633,14 +16633,11 @@ fn great_work_chapter_three_lowers_to_a_grant_then_a_self_flicker() {
     assert!(!tree_has_unimplemented(execute));
 }
 
-/// CR 608.2c: The Great Work chapter I (verbatim) stays HONESTLY gapped: the
-/// "and each creature they control" continuation is a target-anchored fan-out
-/// no splitter consumes, and the `try_parse_damage` compound-connector guard
-/// declines the half-parse instead of dealing 3 to the opponent while
-/// silently sparing their creatures. Reclaimed by the same future
-/// target-plus-each fan-out as Burns.
+/// CR 608.2f + CR 115.10a: The Great Work chapter I (verbatim) deals one event to the
+/// target opponent and each creature they control. The head can only name a player, so
+/// the population has no `ParentTarget` leg.
 #[test]
-fn great_work_chapter_one_fails_closed_on_creature_continuation() {
+fn great_work_chapter_one_deals_one_event_to_the_opponent_and_their_creatures() {
     let parsed = parse_oracle_text(
         "(As this Saga enters and after your draw step, add a lore counter.)\n\
          I — This Saga deals 3 damage to target opponent and each creature they control.\n\
@@ -16660,9 +16657,27 @@ fn great_work_chapter_one_fails_closed_on_creature_continuation() {
         .execute
         .as_deref()
         .expect("chapter I trigger executes");
-    assert!(
-        tree_has_unimplemented(execute),
-        "chapter I's dropped continuation must fail closed, got {execute:?}"
+    assert!(!tree_has_unimplemented(execute), "{execute:?}");
+    assert_eq!(
+        *execute.effect,
+        Effect::TargetOnly {
+            target: TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)),
+        }
+    );
+    let damage = execute
+        .sub_ability
+        .as_deref()
+        .expect("the damage under the head");
+    assert_eq!(
+        *damage.effect,
+        Effect::DamageAll {
+            amount: QuantityExpr::Fixed { value: 3 },
+            target: TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::ParentTargetController),
+            ),
+            player_filter: Some(PlayerFilter::TargetPlayer),
+            damage_source: None,
+        }
     );
 }
 
@@ -16670,10 +16685,9 @@ fn great_work_chapter_one_fails_closed_on_creature_continuation() {
 /// controls a white creature" is a qualified player set no splitter consumes,
 /// and the `try_parse_damage` compound-connector guard now declines the
 /// half-parse (2 to the white creatures while silently sparing the players)
-/// instead of representing one audience and reporting the other. Reclaimed by
-/// a future qualified-scope fan-out — the same DamageAll-with-player_filter
-/// shape as the Burns/Great Work target-plus-each work, hung off a scope
-/// anchor rather than an announced target.
+/// instead of representing one audience and reporting the other. Reclaimed by a
+/// future qualified-scope fan-out: one `DamageAll` with a `player_filter`, hung
+/// off a scope anchor rather than an announced target.
 #[test]
 fn disorder_fails_closed_on_qualified_player_continuation() {
     let parsed = parse_oracle_text(
@@ -125774,12 +125788,10 @@ fn power_without_equal_full_oracle_parses_draw_no_max_hand_free_casts() {
     assert_eq!(*rhs, QuantityExpr::Fixed { value: 6 });
 }
 
-/// CR 120.1 + CR 608.2c + CR 109.4: Which of You Burns Brightest?,
-/// verbatim Oracle. The may-pay X gates a targeted-primary compound damage
-/// instruction: X to the chosen opponent-or-planeswalker, then X to each
-/// creature that player (or that planeswalker's controller) controls — the
-/// sweep leg shares the primary's amount/source and binds its controller
-/// anaphor to the inherited target.
+/// CR 608.2f + CR 115.10a + CR 109.4: Which of You Burns Brightest?, verbatim Oracle.
+/// The may-pay X gates one damage event: X to the chosen opponent or planeswalker and to
+/// each creature that player (or that planeswalker's controller) controls. The head
+/// declares the only target; the `DamageAll` under it deals all of the damage.
 #[test]
 fn which_of_you_burns_brightest_full_oracle_parses_pay_x_compound_damage() {
     const TEXT: &str = "When you set this scheme in motion, you may pay {X}. If you do, this scheme deals X damage to target opponent or planeswalker and each creature that player or that planeswalker's controller controls.";
@@ -125813,57 +125825,459 @@ fn which_of_you_burns_brightest_full_oracle_parses_pay_x_compound_damage() {
         "may-pay must be {{X}}, got {cost:?}"
     );
     assert!(execute.optional, "the pay must be optional");
-    // DealDamage primary to the opponent-or-planeswalker disjunction.
-    let primary = execute.sub_ability.as_ref().expect("damage must chain");
-    let Effect::DealDamage {
-        amount,
-        target,
-        damage_source,
-        ..
-    } = primary.effect.as_ref()
-    else {
-        panic!("primary must be DealDamage, got: {:?}", primary.effect);
-    };
+    // The head declares the opponent-or-planeswalker target and deals nothing.
+    let head = execute.sub_ability.as_ref().expect("damage must chain");
     assert_eq!(
-        *amount,
-        QuantityExpr::Ref {
-            qty: QuantityRef::Variable {
-                name: "X".to_string()
-            }
+        *head.effect,
+        Effect::TargetOnly {
+            target: TargetFilter::Or {
+                filters: vec![
+                    TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)),
+                    TargetFilter::Typed(TypedFilter::new(TypeFilter::Planeswalker)),
+                ],
+            },
+        }
+    );
+    // One event: the target player, the target planeswalker, and the creatures on that side.
+    let damage = head
+        .sub_ability
+        .as_ref()
+        .expect("the damage under the head");
+    assert_eq!(
+        *damage.effect,
+        Effect::DamageAll {
+            amount: QuantityExpr::Ref {
+                qty: QuantityRef::Variable {
+                    name: "X".to_string()
+                }
+            },
+            target: TargetFilter::Or {
+                filters: vec![
+                    TargetFilter::ParentTarget,
+                    TargetFilter::Typed(
+                        TypedFilter::creature().controller(ControllerRef::ParentTargetController),
+                    ),
+                ],
+            },
+            player_filter: Some(PlayerFilter::TargetPlayer),
+            damage_source: None,
+        }
+    );
+    assert!(damage.sub_ability.is_none());
+}
+
+/// The one `TargetOnly` head over a `DamageAll` in `parsed`: its target filter and that effect.
+fn folded_player_sweep(parsed: &ParsedAbilities) -> (&TargetFilter, &Effect) {
+    let folds: Vec<_> = parsed
+        .abilities
+        .iter()
+        .chain(parsed.triggers.iter().filter_map(|t| t.execute.as_deref()))
+        .flat_map(guard_chain_nodes)
+        .filter_map(|node| {
+            let Effect::TargetOnly { target } = &*node.effect else {
+                return None;
+            };
+            let sweep = &*node.sub_ability.as_deref()?.effect;
+            matches!(sweep, Effect::DamageAll { .. }).then_some((target, sweep))
+        })
+        .collect();
+    let [fold] = folds.as_slice() else {
+        panic!("expected one folded sweep, got {folds:?} in {parsed:?}");
+    };
+    *fold
+}
+
+/// Name, card type, subtype and verbatim Oracle text of each card that deals one amount to a
+/// player or planeswalker and to the creatures on that side.
+const PLAYER_OR_PLANESWALKER_SWEEPS: [(&str, &str, &str, &str); 7] = [
+    ("Flame Wave", "Sorcery", "", "Flame Wave deals 4 damage to target player or planeswalker and each creature that player or that planeswalker's controller controls."),
+    ("Lavalanche", "Sorcery", "", "Lavalanche deals X damage to target player or planeswalker and each creature that player or that planeswalker's controller controls."),
+    ("Bonfire of the Damned", "Sorcery", "", "Bonfire of the Damned deals X damage to target player or planeswalker and each creature that player or that planeswalker's controller controls.\nMiracle {X}{R} (You may cast this card for its miracle cost when you draw it if it's the first card you drew this turn.)"),
+    ("Chandra Nalaar", "Planeswalker", "Chandra", "[+1]: Chandra Nalaar deals 1 damage to target player or planeswalker.\n[−X]: Chandra Nalaar deals X damage to target creature.\n[−8]: Chandra Nalaar deals 10 damage to target player or planeswalker and each creature that player or that planeswalker's controller controls."),
+    ("Chandra, Pyrogenius", "Planeswalker", "Chandra", "[+2]: Chandra deals 2 damage to each opponent.\n[−3]: Chandra deals 4 damage to target creature.\n[−10]: Chandra deals 6 damage to target player or planeswalker and each creature that player or that planeswalker's controller controls."),
+    ("Which of You Burns Brightest?", "Scheme", "", "When you set this scheme in motion, you may pay {X}. If you do, this scheme deals X damage to target opponent or planeswalker and each creature that player or that planeswalker's controller controls."),
+    ("Angrath, Minotaur Pirate", "Planeswalker", "Angrath", "[+2]: Angrath deals 1 damage to target opponent or planeswalker and each creature that player or that planeswalker's controller controls.\n[−3]: Return target Pirate card from your graveyard to the battlefield.\n[−11]: Destroy all creatures target opponent controls. Angrath deals damage to that player equal to their total power."),
+];
+
+fn parse_sweep_card(name: &str, card_type: &str, subtype: &str, oracle: &str) -> ParsedAbilities {
+    let subtypes: Vec<String> = (!subtype.is_empty())
+        .then(|| subtype.to_string())
+        .into_iter()
+        .collect();
+    parse_oracle_text(oracle, name, &[], &[card_type.to_string()], &subtypes)
+}
+
+/// CR 608.2f: a "target player or planeswalker" head and "each creature that player or
+/// that planeswalker's controller controls" share one `DamageAll`. Chandra's Fury prints
+/// two amounts and keeps two nodes.
+#[test]
+fn player_or_planeswalker_sweeps_fold_into_one_damage_all() {
+    let x = || QuantityExpr::Ref {
+        qty: QuantityRef::Variable {
+            name: "X".to_string(),
         },
-        "primary amount is the paid X"
-    );
+    };
+    let fixed = |value| QuantityExpr::Fixed { value };
+    let player = || TargetFilter::Player;
+    let opponent =
+        || TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent));
+    let expected = [
+        (fixed(4), player()),
+        (x(), player()),
+        (x(), player()),
+        (fixed(10), player()),
+        (fixed(6), player()),
+        (x(), opponent()),
+        (fixed(1), opponent()),
+    ];
+    for ((name, card_type, subtype, oracle), (amount, player)) in
+        PLAYER_OR_PLANESWALKER_SWEEPS.into_iter().zip(expected)
+    {
+        let parsed = parse_sweep_card(name, card_type, subtype, oracle);
+        let (head, sweep) = folded_player_sweep(&parsed);
+        assert_eq!(
+            *head,
+            TargetFilter::Or {
+                filters: vec![
+                    player,
+                    TargetFilter::Typed(TypedFilter::new(TypeFilter::Planeswalker)),
+                ],
+            },
+            "{name}"
+        );
+        assert_eq!(
+            *sweep,
+            Effect::DamageAll {
+                amount,
+                target: TargetFilter::Or {
+                    filters: vec![
+                        TargetFilter::ParentTarget,
+                        TargetFilter::Typed(
+                            TypedFilter::creature()
+                                .controller(ControllerRef::ParentTargetController),
+                        ),
+                    ],
+                },
+                player_filter: Some(PlayerFilter::TargetPlayer),
+                damage_source: None,
+            },
+            "{name}"
+        );
+    }
+}
+
+/// CR 608.2f: the same fold under a head that can only name a player, closed by "that
+/// player controls" or "they control". Chandra, Bold Pyromancer's "each creature and
+/// planeswalker they control" binds the controller on both legs.
+#[test]
+fn player_only_sweeps_fold_into_one_damage_all() {
+    let controlled = |type_filter| {
+        TargetFilter::Typed(
+            TypedFilter::new(type_filter).controller(ControllerRef::ParentTargetController),
+        )
+    };
+    for (name, card_type, subtype, oracle, amount, population) in [
+        (
+            "Chandra's Flame Wave",
+            "Sorcery",
+            "",
+            "Chandra's Flame Wave deals 2 damage to target player and each creature that player controls. Search your library and/or graveyard for a card named Chandra, Flame's Fury, reveal it, and put it into your hand. If you search your library this way, shuffle.",
+            2,
+            controlled(TypeFilter::Creature),
+        ),
+        (
+            "Chandra, Flame's Fury",
+            "Planeswalker",
+            "Chandra",
+            "[+1]: Chandra deals 2 damage to any target.\n[−2]: Chandra deals 4 damage to target creature and 2 damage to that creature's controller.\n[−8]: Chandra deals 10 damage to target player and each creature that player controls.",
+            10,
+            controlled(TypeFilter::Creature),
+        ),
+        (
+            "Chandra, Bold Pyromancer",
+            "Planeswalker",
+            "Chandra",
+            "[+1]: Add {R}{R}. Chandra deals 2 damage to target player.\n[−3]: Chandra deals 3 damage to target creature or planeswalker.\n[−7]: Chandra deals 10 damage to target player and each creature and planeswalker they control.",
+            10,
+            TargetFilter::Or {
+                filters: vec![
+                    controlled(TypeFilter::Creature),
+                    controlled(TypeFilter::Planeswalker),
+                ],
+            },
+        ),
+    ] {
+        let parsed = parse_sweep_card(name, card_type, subtype, oracle);
+        assert_no_parse_gap(name, &parsed);
+        let (head, sweep) = folded_player_sweep(&parsed);
+        assert_eq!(*head, TargetFilter::Player, "{name}");
+        assert_eq!(
+            *sweep,
+            Effect::DamageAll {
+                amount: QuantityExpr::Fixed { value: amount },
+                target: population,
+                player_filter: Some(PlayerFilter::TargetPlayer),
+                damage_source: None,
+            },
+            "{name}"
+        );
+    }
+}
+
+fn assert_no_parse_gap(name: &str, parsed: &ParsedAbilities) {
     assert!(
-        matches!(target, TargetFilter::Or { .. }),
-        "primary target must be the opponent-or-planeswalker disjunction, got {target:?}"
+        parsed.parse_warnings.is_empty(),
+        "{name}: {:?}",
+        parsed.parse_warnings
     );
-    // Sweep leg: same X, same source, creatures of the inherited target.
-    let sweep = primary.sub_ability.as_ref().expect("sweep must chain");
-    let Effect::DamageAll {
-        amount: sweep_amount,
-        target: sweep_target,
-        player_filter,
-        damage_source: sweep_source,
-    } = sweep.effect.as_ref()
-    else {
-        panic!("sweep must be DamageAll, got: {:?}", sweep.effect);
+    for trigger in &parsed.triggers {
+        assert!(
+            !matches!(trigger.mode, TriggerMode::Unknown(_)),
+            "{name}: {:?}",
+            trigger.mode
+        );
+    }
+    let executes = parsed.triggers.iter().filter_map(|t| t.execute.as_deref());
+    for ability in parsed.abilities.iter().chain(executes) {
+        assert!(!tree_has_unimplemented(ability), "{name}: {ability:?}");
+    }
+}
+
+/// Each printed card of the player-or-planeswalker family has no coverage gap.
+#[test]
+fn player_or_planeswalker_sweeps_have_no_gap() {
+    // Angrath, Minotaur Pirate keeps the gap of its last ability.
+    for (name, card_type, subtype, oracle) in PLAYER_OR_PLANESWALKER_SWEEPS
+        .into_iter()
+        .filter(|(name, ..)| *name != "Angrath, Minotaur Pirate")
+    {
+        assert_no_parse_gap(name, &parse_sweep_card(name, card_type, subtype, oracle));
+    }
+}
+
+/// CR 115.1 + CR 608.2b: Flame Wave's fold reads the first declared player slot, so it fails closed
+/// after any slot that could hold a player, and binds after a creature slot. CR 601.2c: a head with
+/// its own target count does not fold. That last text is synthetic; the nearest printed card is
+/// Chandra's Flame Wave, with one target player.
+#[test]
+fn targeted_player_sweep_fold_fails_closed_after_a_player_capable_slot() {
+    const FLAME_WAVE: &str = "Flame Wave deals 4 damage to target player or planeswalker and each creature that player or that planeswalker's controller controls.";
+    let known = |filter: TargetFilter| {
+        DeclaredSlotRegistry::Known(vec![DeclaredSlotEntry {
+            index: Some(0),
+            filter,
+        }])
     };
-    assert_eq!(sweep_amount, amount, "sweep shares the primary X");
-    assert_eq!(sweep_source, damage_source, "sweep shares the source");
-    assert_eq!(*player_filter, None, "no player scope on the sweep");
-    let TargetFilter::Typed(tf) = sweep_target else {
-        panic!("sweep must target creatures, got {sweep_target:?}");
+    let declared = ControllerRef::DeclaredPlayer {
+        group: ChosenGroupId::declared_player(0),
     };
-    assert_eq!(
-        tf.type_filters,
-        TypedFilter::creature().type_filters,
-        "sweep population is creatures"
+    let empty = || DeclaredSlotRegistry::Known(vec![]);
+    for (label, chain_declared_slots, declared_player_scope, folds) in [
+        ("a player slot", known(TargetFilter::Player), None, false),
+        ("any target", known(TargetFilter::Any), None, false),
+        (
+            "an indeterminate registry",
+            DeclaredSlotRegistry::Indeterminate,
+            None,
+            false,
+        ),
+        ("a declared player", empty(), Some(declared), false),
+        (
+            "a creature slot",
+            known(TargetFilter::Typed(TypedFilter::creature())),
+            None,
+            true,
+        ),
+        ("no earlier slot", empty(), None, true),
+    ] {
+        let mut ctx = ParseContext {
+            chain_declared_slots,
+            declared_player_scope,
+            ..Default::default()
+        };
+        let clause = try_split_damage_compound(FLAME_WAVE, &mut ctx).expect(label);
+        if folds {
+            assert!(
+                matches!(clause.effect, Effect::TargetOnly { .. }),
+                "{label}: {:?}",
+                clause.effect
+            );
+            let sweep = clause.sub_ability.as_deref().expect("the damage");
+            assert!(
+                matches!(*sweep.effect, Effect::DamageAll { .. }),
+                "{label}: {:?}",
+                sweep.effect
+            );
+        } else {
+            assert!(
+                matches!(
+                    &clause.effect,
+                    Effect::Unimplemented { name, .. } if name == "targeted_player_sweep_shadowed"
+                ),
+                "{label}: {:?}",
+                clause.effect
+            );
+        }
+    }
+
+    let counted =
+        "Flame Wave deals 4 damage to each of two target players and each creature they control.";
+    let mut ctx = ParseContext::default();
+    let lower = counted.to_lowercase();
+    let (primary, remainder) =
+        try_parse_damage_with_remainder(counted, &lower, &mut ctx).expect("the counted head");
+    assert!(
+        matches!(
+            primary,
+            Effect::DealDamage {
+                target: TargetFilter::Player,
+                ..
+            }
+        ),
+        "{primary:?}"
     );
-    assert_eq!(
-        tf.controller,
-        Some(ControllerRef::ParentTargetController),
-        "sweep binds the inherited target's controller"
+    assert!(remainder.starts_with(" and "), "{remainder:?}");
+    assert!(ctx.pending_damage_multi_target.is_some());
+    let clause = try_split_damage_compound(counted, &mut ParseContext::default());
+    assert!(
+        !clause
+            .as_ref()
+            .is_some_and(|clause| matches!(clause.effect, Effect::TargetOnly { .. })),
+        "{clause:?}"
     );
+}
+
+/// CR 120.1: the folded sweep is dealt by the ability's source, so a clause with another
+/// dealer stays a gap. Every text here is synthetic; the nearest printed card with another
+/// dealer is Chandra's Ignition: "Target creature you control deals damage equal to its power
+/// to each other creature and each opponent."
+#[test]
+fn player_sweep_from_another_dealer_stays_a_gap() {
+    const PLAYER: &str = "target player and each creature they control.";
+    const PLAYER_OR_PLANESWALKER: &str = "target player or planeswalker and each creature that player or that planeswalker's controller controls.";
+    let parse = |head: &str, recipients: &str, card_type: &str| {
+        let oracle = format!("{head} {recipients}");
+        let parsed = parse_sweep_card("Synthetic Sweep", card_type, "", &oracle);
+        (oracle, parsed)
+    };
+    for (head, recipients, card_type) in [
+        // A targeted dealer, with a printed amount and with its own power.
+        (
+            "Target creature you control deals 4 damage to",
+            PLAYER_OR_PLANESWALKER,
+            "Sorcery",
+        ),
+        (
+            "Target creature you control deals damage equal to its power to",
+            PLAYER,
+            "Sorcery",
+        ),
+        // The controller of a target, whose lowering adds an outer `TargetOnly`.
+        (
+            "Target creature's controller deals 3 damage to",
+            PLAYER,
+            "Sorcery",
+        ),
+        // A dealer named by an earlier instruction, by pronoun, noun or elision.
+        (
+            "Target creature you control gets +1/+1 until end of turn. It deals 3 damage to",
+            PLAYER,
+            "Sorcery",
+        ),
+        (
+            "Untap target creature you control and it deals 3 damage to",
+            PLAYER,
+            "Sorcery",
+        ),
+        (
+            "Create a 1/1 red Goblin creature token. That token deals 2 damage to",
+            PLAYER,
+            "Sorcery",
+        ),
+        (
+            "Target creature you control gets +1/+1 until end of turn and deals 3 damage to",
+            PLAYER,
+            "Sorcery",
+        ),
+        // An untargeted dealer, and a subject the parser does not read.
+        (
+            "Each creature you control deals 1 damage to",
+            PLAYER,
+            "Sorcery",
+        ),
+        (
+            "A source of your choice deals 3 damage to",
+            PLAYER,
+            "Sorcery",
+        ),
+        // The object of the trigger event, and the object an Aura enchants.
+        (
+            "Whenever a creature you control attacks, that creature deals 2 damage to",
+            PLAYER_OR_PLANESWALKER,
+            "Enchantment",
+        ),
+        (
+            "Whenever a creature you control enters, it deals 1 damage to",
+            PLAYER,
+            "Enchantment",
+        ),
+        (
+            "Whenever a creature you control becomes blocked, it deals 2 damage to",
+            PLAYER,
+            "Enchantment",
+        ),
+        (
+            "Whenever enchanted creature is dealt damage, it deals that much damage to",
+            PLAYER,
+            "Enchantment",
+        ),
+        (
+            "At the beginning of your upkeep, enchanted creature deals 3 damage to",
+            PLAYER,
+            "Enchantment",
+        ),
+        (
+            "Whenever a creature you control enters, you may have it deal 2 damage to",
+            PLAYER,
+            "Enchantment",
+        ),
+    ] {
+        let (oracle, parsed) = parse(head, recipients, card_type);
+        let gaps: Vec<_> = parsed
+            .abilities
+            .iter()
+            .chain(parsed.triggers.iter().filter_map(|t| t.execute.as_deref()))
+            .flat_map(guard_chain_gaps)
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(
+            gaps,
+            ["targeted_player_sweep_damage_source"],
+            "{oracle}: {parsed:?}"
+        );
+    }
+    // The ability's source still deals the folded sweep: by a self-reference, through "have",
+    // and by a pronoun whose only antecedent is that source.
+    for (head, card_type) in [
+        ("Synthetic Sweep deals 4 damage to", "Sorcery"),
+        ("This spell deals 4 damage to", "Sorcery"),
+        (
+            "Draw a card, then Synthetic Sweep deals 4 damage to",
+            "Sorcery",
+        ),
+        (
+            "When this creature enters, it deals 2 damage to",
+            "Creature",
+        ),
+        (
+            "When this creature enters, you may have this creature deal 2 damage to",
+            "Creature",
+        ),
+    ] {
+        let (oracle, parsed) = parse(head, PLAYER, card_type);
+        assert_no_parse_gap(&oracle, &parsed);
+        folded_player_sweep(&parsed);
+    }
 }
 
 /// SHAPE: CR 120.2b + CR 608.2c: the spell deals both printed amounts,

@@ -24,7 +24,8 @@
 //!
 //! **Burn-to-player detection**: walks `DealDamage` effects for targets that can
 //! hit players (`TargetFilter::Any`, `Player`, `Opponent`, or an `Or` containing
-//! those). `DamageAll` against creatures only (Pyroclasm shape) does NOT qualify.
+//! those), and `DamageAll` effects that also hit their target player (Flame Wave).
+//! `DamageAll` against creatures only (Pyroclasm shape) does NOT qualify.
 
 use engine::game::DeckEntry;
 use engine::types::ability::{
@@ -39,6 +40,7 @@ use engine::types::triggers::TriggerMode;
 use crate::ability_chain::collect_chain_effects;
 use crate::features::commitment;
 use crate::features::control::is_card_draw_parts;
+use crate::policies::effect_classify::target_player_sweep_amount;
 
 /// Maximum mana value to qualify as "low curve". CR 202.3b.
 pub const CHEAP_SPELL_MV: u32 = 2;
@@ -338,18 +340,20 @@ pub(crate) fn is_cantrip(face: &CardFace) -> bool {
     is_instant_or_sorcery_parts(&face.card_type.core_types) && is_card_draw_parts(&face.abilities)
 }
 
-/// True if any `AbilityKind::Spell` ability in the chain contains
-/// `Effect::DealDamage` targeting a player (Any, Player, Opponent, or an Or
-/// containing those). CR 120.3: damage to players.
+/// True if any `AbilityKind::Spell` ability in the chain deals damage to a chosen player:
+/// `Effect::DealDamage` targeting a player (Any, Player, Opponent, or an Or containing
+/// those), or an `Effect::DamageAll` that also hits its target player (Flame Wave: "4
+/// damage to target player or planeswalker and each creature that player or that
+/// planeswalker's controller controls"). CR 120.3: damage to players.
 ///
-/// Pyroclasm-shape (`DealDamage` to creatures only, or `DamageAll`) is excluded —
-/// those are board-wipes, not player-reach burn.
+/// Pyroclasm-shape (`DealDamage` to creatures only, or any other `DamageAll`) is
+/// excluded — those are board-wipes, not player-reach burn.
 pub(crate) fn is_burn_to_player_parts(abilities: &[AbilityDefinition]) -> bool {
     abilities.iter().any(|ability| {
         ability.kind == AbilityKind::Spell
             && collect_chain_effects(ability).iter().any(|e| match e {
                 Effect::DealDamage { target, .. } => filter_can_target_player(target),
-                _ => false,
+                _ => target_player_sweep_amount(e).is_some(),
             })
     })
 }
@@ -813,6 +817,26 @@ mod tests {
         c.abilities.push(spell_ability(deal_damage_creature_only()));
         let f = detect(&[entry(c, 2)]);
         assert_eq!(f.burn_player_count, 0);
+    }
+
+    /// Flame Wave is burn to a player; Pyroclasm is not.
+    #[test]
+    fn flame_wave_is_burn_to_a_player() {
+        let is_burn = |name: &str, oracle: &str| {
+            let parsed = engine::parser::oracle::parse_oracle_text(
+                oracle,
+                name,
+                &[],
+                &["Sorcery".to_string()],
+                &[],
+            );
+            is_burn_to_player_parts(&parsed.abilities)
+        };
+        assert!(is_burn("Flame Wave", "Flame Wave deals 4 damage to target player or planeswalker and each creature that player or that planeswalker's controller controls."));
+        assert!(!is_burn(
+            "Pyroclasm",
+            "Pyroclasm deals 2 damage to each creature."
+        ));
     }
 
     #[test]
