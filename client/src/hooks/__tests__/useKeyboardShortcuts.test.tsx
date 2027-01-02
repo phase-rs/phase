@@ -472,6 +472,16 @@ describe("useKeyboardShortcuts F (priority mode)", () => {
     expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
   });
 
+  it("leaves Ctrl, Meta and Alt chords to the browser", () => {
+    render(<KeyboardHarness />);
+    for (const chord of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      const event = new KeyboardEvent("keydown", { key: "f", cancelable: true, ...chord });
+      act(() => void window.dispatchEvent(event));
+      expect(event.defaultPrevented).toBe(false);
+      expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
+    }
+  });
+
   it("enters Full Control from every other selected mode", () => {
     render(<KeyboardHarness />);
     act(() => usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" }));

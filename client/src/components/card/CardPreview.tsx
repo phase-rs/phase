@@ -731,9 +731,16 @@ function CardPreviewInner({
       if (event.key === "Control") setCtrlHeld(false);
     }
 
+    // Ctrl+Tab leaves the page before its keyup, as in useShiftHeld.
+    function handleBlur() {
+      setCtrlHeld(false);
+    }
+
     window.addEventListener("keydown", handleKeyDown, true);
     window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("blur", handleBlur);
     return () => {
+      window.removeEventListener("blur", handleBlur);
       window.removeEventListener("keydown", handleKeyDown, true);
       window.removeEventListener("keyup", handleKeyUp);
     };

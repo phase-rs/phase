@@ -318,6 +318,8 @@ export function useKeyboardShortcuts({
 
         case "f":
         case "F":
+          // Plain F only: Ctrl/Cmd+F is the browser's find in page.
+          if (e.ctrlKey || e.metaKey || e.altKey) break;
           // The mode is saved per player: a spectator has no priority, no
           // control on screen, and no business rewriting the one they play with.
           if (isSpectatorModeNow()) break;
