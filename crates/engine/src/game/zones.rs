@@ -3538,6 +3538,15 @@ fn sever_battlefield_attachment_graph_on_exit(
     // CR 702.26b treats a phased-out permanent as though it does not exist. So
     // a phased-out attachment is severed SILENTLY — only phased-in attachments
     // are returned for `GameEvent::Unattached` emission.
+    //
+    // CR 608.2h: a phased-out attachment keeps which object it lost, before the move
+    // makes the host a new object, so its pending abilities can still name it. A
+    // phased-out host is treated as though it doesn't exist (CR 702.26b).
+    let lost_host = state
+        .objects
+        .get(&object_id)
+        .filter(|host| host.is_phased_in())
+        .map(ObjectIncarnationRef::from_object);
     let mut severed_and_announced = Vec::new();
     for attachment_id in severed_attachments {
         let Some(attachment) = state.objects.get_mut(&attachment_id) else {
@@ -3549,6 +3558,8 @@ fn sever_battlefield_attachment_graph_on_exit(
         attachment.attached_to = None;
         if attachment.is_phased_in() {
             severed_and_announced.push(attachment_id);
+        } else {
+            attachment.host_lost_while_phased_out = lost_host;
         }
     }
     crate::game::layers::mark_layers_full(state);
@@ -9744,6 +9755,41 @@ mod tests {
 
     #[test]
     fn host_exit_severing_is_reproduced_by_resolved_command_replay() {
+        assert_host_exit_replays(crate::game::game_object::PhaseStatus::PhasedIn);
+    }
+
+    /// CR 702.26i + CR 608.2h + CR 400.7: an attachment phased out as its host left keeps
+    /// the host's incarnation from before the move, until it phases in or leaves itself.
+    #[test]
+    fn host_lost_while_phased_out_is_reproduced_by_resolved_command_replay() {
+        use crate::game::game_object::{PhaseOutCause, PhaseStatus};
+
+        let (live, equipment) = assert_host_exit_replays(PhaseStatus::PhasedOut {
+            cause: PhaseOutCause::Directly,
+        });
+
+        let mut phased_in = live.clone();
+        crate::game::phasing::phase_in_object(&mut phased_in, equipment, &mut Vec::new());
+        assert!(phased_in.objects[&equipment].is_phased_in());
+        assert_eq!(
+            phased_in.objects[&equipment].host_lost_while_phased_out,
+            None
+        );
+
+        let mut departed = live;
+        move_to_zone(&mut departed, equipment, Zone::Exile, &mut Vec::new());
+        assert_eq!(departed.objects[&equipment].zone, Zone::Exile);
+        assert_eq!(
+            departed.objects[&equipment].host_lost_while_phased_out,
+            None
+        );
+    }
+
+    /// Exiles the host of an Equipment with `phase_status`, live and by replaying the
+    /// recorded command. Returns the live state and the Equipment.
+    fn assert_host_exit_replays(
+        phase_status: crate::game::game_object::PhaseStatus,
+    ) -> (GameState, ObjectId) {
         // The live transition severs the attachment graph BEFORE delegating to
         // `resolve_and_apply_zone_change`, and `ResolvedZoneChangeCommand`
         // carries no attachment payload. If replay did not re-run the same
@@ -9779,6 +9825,10 @@ mod tests {
             obj.card_types.subtypes.push("Equipment".to_string());
         }
         attach_to(&mut live, equipment, host);
+        live.objects.get_mut(&equipment).unwrap().phase_status = phase_status;
+        let lost_host = live.objects[&equipment]
+            .is_phased_out()
+            .then(|| ObjectIncarnationRef::from_object(&live.objects[&host]));
 
         // Clone BEFORE the move: this is the pre-cleanup shape replay starts from.
         let mut replayed = live.clone();
@@ -9813,6 +9863,13 @@ mod tests {
             replayed.objects[&host].attachments, live.objects[&host].attachments,
             "replay must reproduce the emptied host attachment list"
         );
+        for state in [&live, &replayed] {
+            assert_eq!(
+                state.objects[&equipment].host_lost_while_phased_out,
+                lost_host
+            );
+        }
+        (live, equipment)
     }
 
     #[test]

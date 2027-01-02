@@ -7930,6 +7930,20 @@ fn damage_shares<'a>(
         }))
 }
 
+/// CR 120.1 + CR 608.2h: the amount a `DealDamage` node would deal each of `recipients` as the
+/// board stands, 0 included, computed as its resolver does.
+pub(super) fn proposed_damage_shares(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    recipients: &[TargetRef],
+) -> Vec<(TargetRef, u32)> {
+    let Effect::DealDamage { amount, .. } = &ability.effect else {
+        return Vec::new();
+    };
+    let uniform = resolve_amount_with_targets(state, amount, ability);
+    damage_shares(ability, recipients, Some(uniform)).collect()
+}
+
 /// CR 601.2d: retain the prepared node's amounts before the resolution board
 /// is dropped. Undivided nonconstant quantities remain unknown.
 pub(super) fn pending_damage_shares(

@@ -59,6 +59,10 @@ const PRODIGAL_PYROMANCER: &str = "{T}: This creature deals 1 damage to any targ
 const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
 const SHOCK: &str = "Shock deals 2 damage to any target.";
 const PREY_UPON: &str = "Target creature you control fights target creature you don't control. (Each deals damage equal to its power to the other.)";
+const RIVALS_DUEL: &str = "Choose two target creatures that share no creature types. Those creatures fight each other. (Each deals damage equal to its power to the other.)";
+const RABID_BITE: &str = "Target creature you control deals damage equal to its power to target creature you don't control.";
+const AMBUSCADE: &str = "Target creature you control gets +1/+0 until end of turn. It deals damage equal to its power to target creature an opponent controls.";
+const DIVINE_PRESENCE: &str = "If a source would deal 4 or more damage to a permanent or player, that source deals 3 damage to that permanent or player instead.";
 const UNSUMMON: &str = "Return target creature to its owner's hand.";
 const DISENCHANT: &str = "Destroy target artifact or enchantment.";
 const JACE_BELEREN: &str = "[+2]: Each player draws a card.\n[−1]: Target player draws a card.\n[−10]: Target player mills twenty cards.";
@@ -323,13 +327,20 @@ fn lives(runner: &GameRunner) -> [i32; 3] {
     [P0, P1, P2].map(|player| runner.life(player))
 }
 
-/// The kinds of the shields that are not used up, oldest first.
+/// The kinds of the shields that are not used up: those on players, oldest first, then those
+/// on objects.
 fn unspent(runner: &GameRunner) -> Vec<ShieldKind> {
-    runner
-        .state()
+    let state = runner.state();
+    state
         .pending_damage_replacements
         .iter()
-        .filter(|shield| !shield.is_consumed)
+        .chain(
+            state
+                .objects
+                .values()
+                .flat_map(|object| object.replacement_definitions.as_slice()),
+        )
+        .filter(|shield| shield.shield_kind.is_shield() && !shield.is_consumed)
         .map(|shield| shield.shield_kind)
         .collect()
 }
@@ -1164,14 +1175,19 @@ fn martyrs_cause_protects_only_its_target() {
     assert_eq!(damage_on(&runner, giant), 2);
 }
 
-/// Everything the top of the stack is forecast to act on.
-fn forecast_recipients(runner: &GameRunner) -> Vec<TargetRef> {
+/// What each instruction of the top of the stack is forecast to act on.
+fn forecast_nodes(runner: &GameRunner) -> Vec<Vec<TargetRef>> {
     let state = runner.state();
     let entry = state.stack.last().expect("something on the stack");
     stack_entry_node_reach(state, entry)
         .into_iter()
-        .flat_map(|node| node.acted_on)
+        .map(|node| node.acted_on)
         .collect()
+}
+
+/// Everything the top of the stack is forecast to act on.
+fn forecast_recipients(runner: &GameRunner) -> Vec<TargetRef> {
+    forecast_nodes(runner).concat()
 }
 
 /// CR 609.7a + CR 701.14a: a pending spell's or fighter's damage is forecast against a shield
@@ -1256,6 +1272,210 @@ fn a_pending_hit_is_forecast_against_the_shield_for_its_source() {
             );
         }
     }
+}
+
+/// P0 activates Martyr's Cause, sacrificing `fodder`, to protect `protected` from `source`. The
+/// spell it responds to still waits.
+fn protect(
+    runner: &mut GameRunner,
+    cause: ObjectId,
+    fodder: ObjectId,
+    protected: ObjectId,
+    source: ObjectId,
+) {
+    announce(runner, P0, cause);
+    choose_target(runner, TargetRef::Object(protected));
+    act(
+        runner,
+        GameAction::SelectCards {
+            cards: vec![fodder],
+        },
+    );
+    resolve_top(runner);
+    choose_source(runner, source);
+    assert_eq!(unspent(runner).len(), 1);
+    assert_eq!(runner.state().stack.len(), 1);
+}
+
+/// A creature as (name, power, toughness, creature type).
+type Creature = (&'static str, i32, i32, &'static str);
+const SAVANNAH_LIONS: Creature = ("Savannah Lions", 2, 1, "Cat");
+const ORNITHOPTER: Creature = ("Ornithopter", 0, 2, "Thopter");
+const MEMNITE: Creature = ("Memnite", 1, 1, "Construct");
+const FLYING_MEN: Creature = ("Flying Men", 1, 1, "Human");
+const HILL_GIANT: Creature = ("Hill Giant", 3, 3, "Giant");
+const RUMBLING_BALOTH: Creature = ("Rumbling Baloth", 4, 4, "Beast");
+
+fn creature(scenario: &mut GameScenario, player: PlayerId, card: Creature) -> ObjectId {
+    let (name, power, toughness, subtype) = card;
+    scenario
+        .add_creature(player, name, power, toughness)
+        .with_subtypes(vec![subtype])
+        .id()
+}
+
+/// P0's `spell` waits on the stack, aimed at P0's `mine` and then P1's `theirs`, with `enchantment`
+/// and `fodder` on P0's battlefield. Returns (runner, mine, theirs, enchantment, fodder).
+fn aimed_spell(
+    (spell, text): (&str, &str),
+    mine: Creature,
+    theirs: Creature,
+    enchantment: (&str, &str),
+    fodder: Creature,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = board();
+    let enchantment = scenario
+        .add_enchantment_from_oracle(P0, enchantment.0, enchantment.1)
+        .id();
+    let mine = creature(&mut scenario, P0, mine);
+    let fodder = creature(&mut scenario, P0, fodder);
+    let theirs = creature(&mut scenario, P1, theirs);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, spell, false, text)
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(spell).target_objects(&[mine, theirs]).commit();
+    assert_eq!(runner.state().stack.len(), 1);
+    (runner, mine, theirs, enchantment, fodder)
+}
+
+/// CR 120.8 + CR 701.14a: Ornithopter fights and deals no damage, so a shield for it has no event
+/// to prevent: the forecast keeps both fighters and the shield stays.
+fn assert_powerless_fighter_keeps_the_forecast(fight: (&str, &str)) {
+    let (mut runner, lions, thopter, cause, memnite) = aimed_spell(
+        fight,
+        SAVANNAH_LIONS,
+        ORNITHOPTER,
+        ("Martyr's Cause", MARTYRS_CAUSE),
+        MEMNITE,
+    );
+    let fighters = [TargetRef::Object(lions), TargetRef::Object(thopter)];
+    assert_eq!(forecast_recipients(&runner), fighters, "before the shield");
+
+    protect(&mut runner, cause, memnite, lions, thopter);
+    assert_eq!(forecast_recipients(&runner), fighters, "with the shield");
+
+    resolve_top(&mut runner);
+    assert_quiet(&runner);
+    assert_eq!(zone_of(&runner, thopter), Zone::Graveyard);
+    assert_eq!(zone_of(&runner, lions), Zone::Battlefield);
+    assert_eq!(damage_on(&runner, lions), 0);
+    assert_eq!(unspent(&runner).len(), 1);
+}
+
+#[test]
+fn prey_upon_against_a_powerless_creature_is_forecast_through_its_shield() {
+    assert_powerless_fighter_keeps_the_forecast(("Prey Upon", PREY_UPON));
+}
+
+#[test]
+fn rivals_duel_with_a_powerless_creature_is_forecast_through_its_shield() {
+    assert_powerless_fighter_keeps_the_forecast(("Rivals' Duel", RIVALS_DUEL));
+}
+
+/// CR 120.8: Rabid Bite from a creature with 0 power deals no damage, so a shield for that
+/// creature has nothing to prevent. With 1 power it does.
+#[test]
+fn rabid_bite_is_forecast_by_the_power_of_its_dealer() {
+    for (dealer, blocked) in [(MEMNITE, true), (ORNITHOPTER, false)] {
+        let label = dealer.0;
+        let (mut runner, dealer, lions, cause, fodder) = aimed_spell(
+            ("Rabid Bite", RABID_BITE),
+            dealer,
+            SAVANNAH_LIONS,
+            ("Martyr's Cause", MARTYRS_CAUSE),
+            FLYING_MEN,
+        );
+        let bitten = vec![TargetRef::Object(lions)];
+        assert_eq!(forecast_recipients(&runner), bitten, "{label}: no shield");
+
+        protect(&mut runner, cause, fodder, lions, dealer);
+        let expected = if blocked { vec![] } else { bitten };
+        assert_eq!(forecast_recipients(&runner), expected, "{label}: shield");
+
+        resolve_top(&mut runner);
+        assert_quiet(&runner);
+        assert_eq!(zone_of(&runner, lions), Zone::Battlefield, "{label}");
+        assert_eq!(damage_on(&runner, lions), 0, "{label}");
+        assert_eq!(unspent(&runner).len(), usize::from(!blocked), "{label}");
+    }
+}
+
+/// CR 608.2c + CR 608.2h: Ambuscade raises Ornithopter's power before it deals damage, so the
+/// damage a shield would prevent is 1, not the 0 the board shows.
+#[test]
+fn ambuscade_from_a_powerless_creature_is_forecast_against_its_shield() {
+    for shielded in [false, true] {
+        let (mut runner, thopter, giant, cause, fodder) = aimed_spell(
+            ("Ambuscade", AMBUSCADE),
+            ORNITHOPTER,
+            HILL_GIANT,
+            ("Martyr's Cause", MARTYRS_CAUSE),
+            FLYING_MEN,
+        );
+        let pumped = vec![TargetRef::Object(thopter)];
+        let mut nodes = vec![pumped.clone(), vec![TargetRef::Object(giant)]];
+        assert_eq!(forecast_nodes(&runner), nodes, "no shield yet");
+        if shielded {
+            protect(&mut runner, cause, fodder, giant, thopter);
+            nodes = vec![pumped, vec![]];
+            assert_eq!(forecast_nodes(&runner), nodes, "with the shield");
+        }
+
+        resolve_top(&mut runner);
+        assert_quiet(&runner);
+        assert_eq!(damage_on(&runner, giant), u32::from(!shielded));
+        assert!(unspent(&runner).is_empty(), "shielded: {shielded}");
+    }
+}
+
+/// CR 614.1: Divine Presence replaces a hit of 4 or more, so a pending spell is forecast against
+/// the damage it would deal. A 3-power dealer is below that.
+fn assert_divine_presence_reads_the_amount(spell: (&str, &str), dealer: Creature, fight: bool) {
+    let (mut runner, mine, giant, _, _) = aimed_spell(
+        spell,
+        dealer,
+        HILL_GIANT,
+        ("Divine Presence", DIVINE_PRESENCE),
+        MEMNITE,
+    );
+    let mut expected = Vec::new();
+    if dealer.1 < 4 {
+        expected.extend(fight.then_some(TargetRef::Object(mine)));
+        expected.push(TargetRef::Object(giant));
+    }
+    assert_eq!(forecast_recipients(&runner), expected);
+
+    let events = resolve_top(&mut runner);
+    assert_quiet(&runner);
+    let dealt: Vec<u32> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt { target, amount, .. }
+                if *target == TargetRef::Object(giant) =>
+            {
+                Some(*amount)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dealt, [3]);
+}
+
+#[test]
+fn divine_presence_leaves_three_damage_hits_forecast() {
+    assert_divine_presence_reads_the_amount(("Prey Upon", PREY_UPON), HILL_GIANT, true);
+    assert_divine_presence_reads_the_amount(("Rabid Bite", RABID_BITE), HILL_GIANT, false);
+}
+
+#[test]
+fn divine_presence_applies_to_a_pending_four_power_fight() {
+    assert_divine_presence_reads_the_amount(("Prey Upon", PREY_UPON), RUMBLING_BALOTH, true);
+}
+
+#[test]
+fn divine_presence_applies_to_a_pending_four_power_bite() {
+    assert_divine_presence_reads_the_amount(("Rabid Bite", RABID_BITE), RUMBLING_BALOTH, false);
 }
 
 /// CR 608.2b: with its only target gone, Sanctum Guardian's ability does not resolve: no source

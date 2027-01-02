@@ -36,6 +36,8 @@ const ENSLAVE_MANA: [ManaType; 6] = [ManaType::Black; 6];
 const AURA_GRAFT_MANA: [ManaType; 2] = [ManaType::Blue; 2];
 const NATURALIZE_MANA: [ManaType; 2] = [ManaType::Green; 2];
 const BOLT_BEND_MANA: [ManaType; 4] = [ManaType::Red; 4];
+const CLEVER_CONCEALMENT_MANA: [ManaType; 4] = [ManaType::White; 4];
+const DOOM_BLADE_MANA: [ManaType; 2] = [ManaType::Black; 2];
 
 const MARTYRS_CAUSE: &str = "Sacrifice a creature: The next time a source of your choice would deal damage to any target this turn, prevent that damage.";
 
@@ -189,6 +191,29 @@ fn respond(runner: &mut GameRunner, spell: ObjectId, mana: &[ManaType], target: 
     let waiting = runner.state().stack.len();
     cast_at(runner, P0, spell, mana, target);
     resolve_top(runner);
+    assert_eq!(runner.state().stack.len(), waiting);
+}
+
+/// P0 responds with Clever Concealment on `aura` alone, and its host stays: a permanent takes
+/// what is attached to it along (CR 702.26g), not what it is attached to.
+fn phase_out_aura(runner: &mut GameRunner, concealment: ObjectId, aura: ObjectId, host: ObjectId) {
+    respond(runner, concealment, &CLEVER_CONCEALMENT_MANA, aura);
+    assert!(!runner.state().objects[&aura].is_phased_in());
+    assert!(runner.state().objects[&host].is_phased_in());
+    assert_eq!(attached_to(runner, aura), Some(AttachTarget::Object(host)));
+}
+
+/// P0 passes, and P1 destroys `victim` with Doom Blade while something else waits below it.
+fn p1_destroys(runner: &mut GameRunner, doom_blade: ObjectId, victim: ObjectId) {
+    let waiting = runner.state().stack.len();
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    cast_at(runner, P1, doom_blade, &DOOM_BLADE_MANA, victim);
+    resolve_top(runner);
+    assert_eq!(zone(runner, victim), Zone::Graveyard);
     assert_eq!(runner.state().stack.len(), waiting);
 }
 
@@ -395,6 +420,70 @@ fn pain_for_all_without_its_aura_and_with_a_phased_out_host() {
     }
 }
 
+/// What happens to Hill Giant after its Pain for All phased out.
+#[derive(Clone, Copy, PartialEq)]
+enum HostFate {
+    Stays,
+    Dies,
+    IsBlinked,
+}
+
+/// CR 608.2h + CR 702.26b + CR 702.26i: with Pain for All phased out and its trigger waiting,
+/// Hill Giant deals the damage as it is, or as it was when it left. CR 400.7: a Hill Giant that
+/// returned is another object.
+fn assert_host_of_a_phased_out_aura_deals_the_damage(fate: HostFate) {
+    let mut scenario = main_phase();
+    let giant = printed(&mut scenario, P0, "Hill Giant", Zone::Battlefield);
+    let aura = printed(&mut scenario, P0, "Pain for All", Zone::Hand);
+    let concealment = printed(&mut scenario, P0, "Clever Concealment", Zone::Hand);
+    let cloudshift = printed(&mut scenario, P0, "Cloudshift", Zone::Hand);
+    let doom_blade = printed(&mut scenario, P1, "Doom Blade", Zone::Hand);
+    let mut runner = scenario.build();
+    pain_for_all_trigger(&mut runner, aura, giant, TargetRef::Player(P1));
+    let first = incarnation(&runner, giant);
+
+    phase_out_aura(&mut runner, concealment, aura, giant);
+    match fate {
+        HostFate::Stays => {}
+        HostFate::Dies => p1_destroys(&mut runner, doom_blade, giant),
+        HostFate::IsBlinked => {
+            respond(&mut runner, cloudshift, &[ManaType::White], giant);
+            assert_eq!(zone(&runner, giant), Zone::Battlefield);
+        }
+    }
+    assert_eq!(
+        incarnation(&runner, giant) == first,
+        fate == HostFate::Stays
+    );
+    assert!(!runner.state().objects[&aura].is_phased_in());
+
+    let entry = runner.state().stack.last().expect("the trigger waits");
+    let reach = stack_entry_node_reach(runner.state(), entry);
+    assert_eq!(reach[0].acted_on, vec![TargetRef::Player(P1)]);
+
+    let events = settle(&mut runner);
+    assert_eq!(
+        hits(&events),
+        vec![(giant, Some(first), TargetRef::Player(P1), 3)]
+    );
+    assert_eq!(runner.life(P1), 17);
+}
+
+#[test]
+fn pain_for_all_phased_out_aura_keeps_its_live_host() {
+    assert_host_of_a_phased_out_aura_deals_the_damage(HostFate::Stays);
+}
+
+#[test]
+fn pain_for_all_phased_out_aura_keeps_a_host_that_died() {
+    assert_host_of_a_phased_out_aura_deals_the_damage(HostFate::Dies);
+}
+
+#[test]
+fn pain_for_all_phased_out_aura_keeps_the_host_that_left_not_the_one_that_returned() {
+    assert_host_of_a_phased_out_aura_deals_the_damage(HostFate::IsBlinked);
+}
+
 /// V7. CR 608.2b: "other" is checked again on resolution against the current host.
 #[test]
 fn pain_for_all_target_that_became_the_host_is_illegal() {
@@ -484,17 +573,17 @@ fn to_next_upkeep(runner: &mut GameRunner) {
 }
 
 /// P0's Enslave on P1's `creature`, with Enslave's trigger on the stack at P0's next
-/// upkeep. `extra` is put onto P0's battlefield and `response` into P0's hand.
-fn enslave_at_upkeep(
+/// upkeep. `extra` is put onto P0's battlefield and `responses` into P0's hand.
+fn enslave_at_upkeep<const N: usize>(
     creature: &str,
     extra: Option<&str>,
-    response: Option<&str>,
+    responses: [&str; N],
 ) -> (
     GameRunner,
     ObjectId,
     ObjectId,
     Option<ObjectId>,
-    Option<ObjectId>,
+    [ObjectId; N],
 ) {
     let mut scenario = main_phase();
     for player in [P0, P1] {
@@ -502,7 +591,7 @@ fn enslave_at_upkeep(
     }
     let host = printed(&mut scenario, P1, creature, Zone::Battlefield);
     let extra = extra.map(|name| printed(&mut scenario, P0, name, Zone::Battlefield));
-    let response = response.map(|name| printed(&mut scenario, P0, name, Zone::Hand));
+    let responses = responses.map(|name| printed(&mut scenario, P0, name, Zone::Hand));
     let enslave = printed(&mut scenario, P0, "Enslave", Zone::Hand);
     let mut runner = scenario.build();
     cast_at(&mut runner, P0, enslave, &ENSLAVE_MANA, host);
@@ -520,7 +609,7 @@ fn enslave_at_upkeep(
         WaitingFor::Priority { player: P0 }
     ));
     assert_eq!((runner.life(P0), runner.life(P1)), (20, 20));
-    (runner, enslave, host, extra, response)
+    (runner, enslave, host, extra, responses)
 }
 
 /// CR 108.3 + CR 608.2h: the pending Enslave trigger's forecast names this incarnation of
@@ -545,7 +634,7 @@ fn assert_enslave_forecast(runner: &GameRunner, host: ObjectId, host_incarnation
 #[test]
 fn enslave_host_deals_damage_to_its_owner() {
     for (creature, controller_life) in [("Hill Giant", 20), ("Gifted Aetherborn", 21)] {
-        let (mut runner, _, host, _, _) = enslave_at_upkeep(creature, None, None);
+        let (mut runner, _, host, _, _) = enslave_at_upkeep(creature, None, []);
         let host_incarnation = incarnation(&runner, host);
         assert_enslave_forecast(&runner, host, host_incarnation);
         let events = settle(&mut runner);
@@ -561,10 +650,10 @@ fn enslave_host_deals_damage_to_its_owner() {
 /// V8c. CR 608.2h: the dealer and "its owner" are the host that left.
 #[test]
 fn enslave_departed_host_still_damages_its_owner() {
-    let (mut runner, enslave, giant, _, unsummon) =
-        enslave_at_upkeep("Hill Giant", None, Some("Unsummon"));
+    let (mut runner, enslave, giant, _, [unsummon]) =
+        enslave_at_upkeep("Hill Giant", None, ["Unsummon"]);
     let first = incarnation(&runner, giant);
-    respond(&mut runner, unsummon.unwrap(), &[ManaType::Blue], giant);
+    respond(&mut runner, unsummon, &[ManaType::Blue], giant);
     assert_eq!(zone(&runner, giant), Zone::Hand);
     assert!(runner.state().players[1].hand.contains(&giant));
     assert_eq!(zone(&runner, enslave), Zone::Graveyard);
@@ -578,13 +667,33 @@ fn enslave_departed_host_still_damages_its_owner() {
     assert_eq!((runner.life(P0), runner.life(P1)), (20, 19));
 }
 
+/// CR 608.2h + CR 702.26i: the same when Enslave had phased out before its host left.
+#[test]
+fn enslave_phased_out_before_its_host_left_still_damages_its_owner() {
+    let (mut runner, enslave, giant, _, [concealment, unsummon]) =
+        enslave_at_upkeep("Hill Giant", None, ["Clever Concealment", "Unsummon"]);
+    let first = incarnation(&runner, giant);
+    phase_out_aura(&mut runner, concealment, enslave, giant);
+    respond(&mut runner, unsummon, &[ManaType::Blue], giant);
+    assert!(runner.state().players[1].hand.contains(&giant));
+    assert!(!runner.state().objects[&enslave].is_phased_in());
+    assert_enslave_forecast(&runner, giant, first);
+
+    let events = settle(&mut runner);
+    assert_eq!(
+        hits(&events),
+        vec![(giant, Some(first), TargetRef::Player(P1), 1)]
+    );
+    assert_eq!((runner.life(P0), runner.life(P1)), (20, 19));
+}
+
 /// V8d. CR 608.2h: after Enslave moves, both are the new host's.
 #[test]
 fn enslave_moved_onto_another_creature_damages_that_creatures_owner() {
-    let (mut runner, enslave, _, memnite, aura_graft) =
-        enslave_at_upkeep("Hill Giant", Some("Memnite"), Some("Aura Graft"));
+    let (mut runner, enslave, _, memnite, [aura_graft]) =
+        enslave_at_upkeep("Hill Giant", Some("Memnite"), ["Aura Graft"]);
     let memnite = memnite.unwrap();
-    graft(&mut runner, aura_graft.unwrap(), enslave, memnite);
+    graft(&mut runner, aura_graft, enslave, memnite);
 
     let memnite_incarnation = incarnation(&runner, memnite);
     let events = settle(&mut runner);
@@ -750,6 +859,38 @@ fn dizzying_gaze_phased_out_host_forecasts_and_deals_nothing() {
         assert_eq!(hits(&events), expected, "phased out: {phased_out}");
         assert_eq!(zone(&runner, flier), end_zone, "phased out: {phased_out}");
     }
+}
+
+/// CR 608.2h + CR 702.26i: an activated ability's dealer is also the creature that was
+/// enchanted when it died with Dizzying Gaze phased out.
+#[test]
+fn dizzying_gaze_phased_out_before_its_host_died_keeps_the_dealer() {
+    let mut scenario = main_phase();
+    let giant = printed(&mut scenario, P0, "Hill Giant", Zone::Battlefield);
+    let flier = printed(&mut scenario, P1, "Flying Men", Zone::Battlefield);
+    let gaze = printed(&mut scenario, P0, "Dizzying Gaze", Zone::Hand);
+    let concealment = printed(&mut scenario, P0, "Clever Concealment", Zone::Hand);
+    let doom_blade = printed(&mut scenario, P1, "Doom Blade", Zone::Hand);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+    );
+    let mut runner = scenario.build();
+    cast_at(&mut runner, P0, gaze, &[ManaType::Red], giant);
+    settle(&mut runner);
+    activate_gaze(&mut runner, gaze, flier);
+    let first = incarnation(&runner, giant);
+    phase_out_aura(&mut runner, concealment, gaze, giant);
+    p1_destroys(&mut runner, doom_blade, giant);
+
+    let target = TargetRef::Object(flier);
+    assert_eq!(
+        forecast(&runner, flier),
+        (vec![target.clone()], Some(1), true)
+    );
+    let events = settle(&mut runner);
+    assert_eq!(hits(&events), vec![(giant, Some(first), target, 1)]);
+    assert_eq!(zone(&runner, flier), Zone::Graveyard);
 }
 
 /// P1 responds to the one ability on the stack with Martyr's Cause, sacrificing `fodder` to

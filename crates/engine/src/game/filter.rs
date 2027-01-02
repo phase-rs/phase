@@ -16711,12 +16711,12 @@ fn object_shares_quality_with_reference_filter(
     }
 
     // CR 608.2h: "shares a creature type with enchanted creature" (Call to the Kindred)
-    // reads the host's characteristics, so once the source has left they are the host's
-    // current or last known ones. A returned host is a new object (CR 400.7).
+    // reads the host's characteristics, current or last known. The host authority decides
+    // which host that is; a returned host is a new object (CR 400.7).
     if reference_filter.contains_source_attachment_host()
         && (source.attached_to.is_some() || source.source_is_aura || source.source_is_equipment)
     {
-        if let Some(ability) = departed_source_ability(state, source) {
+        if let Some(ability) = source.ability.filter(|_| source.trigger_source.is_some()) {
             return crate::game::targeting::source_attachment_host_as_last_existed(state, ability)
                 .and_then(|host| incarnation_shared_quality_values(state, host, quality))
                 .is_some_and(|values| {

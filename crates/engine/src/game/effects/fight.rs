@@ -1,4 +1,6 @@
-use crate::game::effects::deal_damage::{run_object_damage_batch, DamageContext, DamageTail};
+use crate::game::effects::deal_damage::{
+    run_object_damage_batch, DamageContext, DamagePortion, DamageTail,
+};
 use crate::game::game_object::{AttachTarget, ObjectIncarnationRefExt};
 use crate::game::object_reads::Reader;
 use crate::types::ability::{
@@ -282,6 +284,34 @@ fn fight_eligible(state: &GameState, id: ObjectId) -> bool {
     })
 }
 
+/// CR 701.14a: the damage each fighter would deal the other, from the powers they have now,
+/// a direction of 0 included. CR 701.14c: a creature fighting itself deals twice its power to
+/// itself as a single damage instance. CR 701.14d + CR 120.2b: fight damage is not combat
+/// damage. Shared by the resolver and `stack_reach`.
+pub(super) fn fight_portions(
+    state: &GameState,
+    subject: ObjectId,
+    fought: ObjectId,
+) -> Vec<DamagePortion> {
+    let portion = |dealer: ObjectId, recipient: ObjectId, times: u32| {
+        let object = state.objects.get(&dealer)?;
+        let power = object.power(Reader::Ability).unwrap_or(0).max(0) as u32;
+        let ctx = DamageContext::from_source(state, dealer)
+            .unwrap_or_else(|| DamageContext::fallback(dealer, object.controller));
+        Some((
+            ctx,
+            TargetRef::Object(recipient),
+            power.saturating_mul(times),
+        ))
+    };
+    let portions = if subject == fought {
+        vec![portion(subject, subject, 2)]
+    } else {
+        vec![portion(subject, fought, 1), portion(fought, subject, 1)]
+    };
+    portions.into_iter().flatten().collect()
+}
+
 /// CR 701.14a: Fight — each creature deals damage equal to its power to the other.
 ///
 /// CR 701.14a + CR 608.2f: both directions are one simultaneous damage event, so they
@@ -361,65 +391,19 @@ fn resolve_fight(
         }
     }
 
-    // Read power and controller for both creatures before mutable damage phase.
-    let (source_power, source_controller) = {
-        let obj = state
-            .objects
-            .get(&source_id)
-            .ok_or(EffectError::ObjectNotFound(source_id))?;
-        (obj.power(Reader::Ability).unwrap_or(0), obj.controller)
-    };
-    let (target_power, target_controller) = {
-        let obj = state
-            .objects
-            .get(&target_id)
-            .ok_or(EffectError::ObjectNotFound(target_id))?;
-        (obj.power(Reader::Ability).unwrap_or(0), obj.controller)
-    };
+    for id in [source_id, target_id] {
+        if !state.objects.contains_key(&id) {
+            return Err(EffectError::ObjectNotFound(id));
+        }
+    }
 
     // CR 701.14a + CR 608.2f + CR 700.1: "Each of those creatures deals damage equal to its
     // power to the other creature": both directions are one simultaneous damage event, so the
     // batch owner applies every replacement to both before dealing either, and asks their
-    // CR 616.1 choices in APNAP order, and the fight completes once, after both. CR 701.14c: a
-    // creature fighting itself deals twice its power to itself as a single damage instance.
-    // CR 701.14d + CR 120.2b: fight damage is not combat damage.
-    let portion = |state: &GameState, dealer: ObjectId, controller, recipient: ObjectId, amount| {
-        let ctx = DamageContext::from_source(state, dealer)
-            .unwrap_or_else(|| DamageContext::fallback(dealer, controller));
-        (ctx, TargetRef::Object(recipient), amount)
-    };
-    let mut portions = Vec::new();
-    if source_id == target_id {
-        if source_power > 0 {
-            let amount = (source_power as u32).saturating_mul(2);
-            portions.push(portion(
-                state,
-                source_id,
-                source_controller,
-                source_id,
-                amount,
-            ));
-        }
-    } else {
-        if source_power > 0 {
-            portions.push(portion(
-                state,
-                source_id,
-                source_controller,
-                target_id,
-                source_power as u32,
-            ));
-        }
-        if target_power > 0 {
-            portions.push(portion(
-                state,
-                target_id,
-                target_controller,
-                source_id,
-                target_power as u32,
-            ));
-        }
-    }
+    // CR 616.1 choices in APNAP order, and the fight completes once, after both.
+    // CR 120.8: a fighter that would deal 0 damage deals none.
+    let mut portions = fight_portions(state, source_id, target_id);
+    portions.retain(|(_, _, amount)| *amount > 0);
     run_object_damage_batch(
         state,
         ability,
