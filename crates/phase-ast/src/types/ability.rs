@@ -42483,7 +42483,8 @@ pub struct AbilityDefinition {
     pub unlowered_guard: Option<UnloweredGuard>,
     /// CR 607.2a: see [`LinkedExileReturn`]. Always `None` on a finished parse.
     pub linked_exile_return: Option<LinkedExileReturn>,
-    /// Typed intent for SearchLibrary clauses that exile the found card face down.
+    /// CR 406.3: whether this instruction exiles its cards face down. Concealment
+    /// only: permission to look at them is a separate grant.
     /// This is deliberately separate from `FaceDownProfile`, which describes
     /// battlefield characteristics only.
     pub face_down_in_exile: ExileConcealment,
