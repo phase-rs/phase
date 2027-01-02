@@ -5,6 +5,7 @@
 //! Pilgrimage (search count); Peregrination pins the split delivery they share.
 //! Oracle text is verbatim from MTGJSON.
 
+use engine::game::engine::apply;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::types::actions::GameAction;
@@ -13,16 +14,22 @@ use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 const CARAVAN_VIGIL: &str = "Search your library for a basic land card, reveal it, put it into your hand, then shuffle.\nMorbid — You may put that card onto the battlefield instead of putting it into your hand if a creature died this turn.";
 const SEE_THE_UNWRITTEN: &str = "Reveal the top eight cards of your library. You may put a creature card from among them onto the battlefield. Put the rest into your graveyard.\nFerocious — If you control a creature with power 4 or greater, you may put two creature cards onto the battlefield instead of one.";
 const NISSAS_PILGRIMAGE: &str = "Search your library for up to two basic Forest cards, reveal those cards, and put one onto the battlefield tapped and the rest into your hand. Then shuffle.\nSpell mastery — If there are two or more instant and/or sorcery cards in your graveyard, search your library for up to three basic Forest cards instead of two.";
 const PEREGRINATION: &str = "Search your library for up to two basic land cards, reveal those cards, and put one onto the battlefield tapped and the other into your hand. Shuffle, then scry 1. (Look at the top card of your library. You may put that card on the bottom.)";
+const COMMANDEER: &str = "You may exile two blue cards from your hand rather than pay this spell's mana cost.\nGain control of target noncreature spell. You may choose new targets for it. (If that spell is an artifact, enchantment, or planeswalker, the permanent enters under your control.)";
 const SOUL_WARDEN: &str = "Whenever another creature enters, you gain 1 life.";
 
 fn scenario_with_mana(mana: &[(ManaType, usize)]) -> GameScenario {
-    let mut scenario = GameScenario::new();
+    table_with_mana(2, mana)
+}
+
+fn table_with_mana(players: u8, mana: &[(ManaType, usize)]) -> GameScenario {
+    let mut scenario = GameScenario::new_n_player(players, 42);
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_mana_pool(
         P0,
@@ -214,7 +221,11 @@ struct Vigil {
 /// Caravan Vigil in hand and Evolving Wilds on top of the library, above a Forest if
 /// `forest`. With `morbid`, a cast Lightning Bolt has already killed a creature.
 fn vigil_setup(morbid: bool, forest: bool) -> Vigil {
-    let mut scenario = scenario_with_mana(&[(ManaType::Green, 1), (ManaType::Red, 1)]);
+    vigil_table(2, morbid, forest)
+}
+
+fn vigil_table(players: u8, morbid: bool, forest: bool) -> Vigil {
+    let mut scenario = table_with_mana(players, &[(ManaType::Green, 1), (ManaType::Red, 1)]);
     let vigil = scenario
         .add_spell_to_hand_from_oracle(P0, "Caravan Vigil", false, CARAVAN_VIGIL)
         .with_mana_cost(ManaCost::Cost {
@@ -498,7 +509,11 @@ struct Pilgrimage {
 /// Nissa's Pilgrimage in hand, `graveyard` (name, is an instant) in P0's graveyard, and
 /// `forests` Forests with one Plains in the library.
 fn pilgrimage_setup(graveyard: &[(&str, bool)], forests: usize) -> Pilgrimage {
-    let mut scenario = scenario_with_mana(&[(ManaType::Green, 3)]);
+    pilgrimage_table(2, graveyard, forests)
+}
+
+fn pilgrimage_table(players: u8, graveyard: &[(&str, bool)], forests: usize) -> Pilgrimage {
+    let mut scenario = table_with_mana(players, &[(ManaType::Green, 3)]);
     let spell = scenario
         .add_spell_to_hand_from_oracle(P0, "Nissa's Pilgrimage", false, NISSAS_PILGRIMAGE)
         .with_mana_cost(ManaCost::Cost {
@@ -508,6 +523,10 @@ fn pilgrimage_setup(graveyard: &[(&str, bool)], forests: usize) -> Pilgrimage {
         .id();
     for &(name, is_instant) in graveyard {
         scenario.add_spell_to_graveyard(P0, name, is_instant);
+    }
+    // "Your graveyard": an opponent's cards never count.
+    for (name, is_instant) in SPELL_MASTERY {
+        scenario.add_spell_to_graveyard(P1, name, is_instant);
     }
     let forests: Vec<_> = (0..forests)
         .map(|_| scenario.add_basic_land(P0, ManaColor::Green))
@@ -650,4 +669,181 @@ fn peregrination_splits_the_found_lands_then_shuffles_and_scries() {
         assert_zones(&runner, &[other], Zone::Library);
         assert_eq!(shuffle_count(&events), 1);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Another controller, and players who leave
+// ---------------------------------------------------------------------------
+
+/// CR 608.2c + CR 109.5: a player who takes the spell with Commandeer is its "you".
+/// Their graveyard is checked for spell mastery, their library is searched, and the
+/// cards go to them; the caster's own library is left alone.
+#[test]
+fn nissas_pilgrimage_taken_with_commandeer_reads_the_new_controllers_zones() {
+    let mut scenario = scenario_with_mana(&[(ManaType::Green, 3)]);
+    scenario.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 7],
+    );
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Nissa's Pilgrimage", false, NISSAS_PILGRIMAGE)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 2,
+            shards: vec![ManaCostShard::Green],
+        })
+        .id();
+    let commandeer = scenario
+        .add_spell_to_hand_from_oracle(P1, "Commandeer", true, COMMANDEER)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 5,
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+        })
+        .id();
+    // With Commandeer itself, P1 has two such cards; P0 has none.
+    scenario.add_spell_to_graveyard(P1, "Divination", false);
+    let casters_forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let forests: Vec<_> = (0..3)
+        .map(|_| scenario.add_basic_land(P1, ManaColor::Green))
+        .collect();
+    let mut runner = scenario.build();
+    move_to_library(&mut runner, &[casters_forest]);
+    move_to_library(&mut runner, &forests);
+
+    runner.cast(spell).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(commandeer).target_object(spell).commit();
+    let mut events = Vec::new();
+    pass_to_pause(&mut runner, &mut events);
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P1, .. }
+    ) {
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: false })
+            .unwrap();
+        pass_to_pause(&mut runner, &mut events);
+    }
+    let WaitingFor::SearchChoice {
+        player: P1,
+        cards,
+        count: 3,
+        up_to: true,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected P1's upgraded search, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(sorted(cards), sorted(&forests));
+    select(&mut runner, &mut events, &forests);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::SearchPartitionChoice { player: P1, .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    select(&mut runner, &mut events, &forests[..1]);
+    assert_settled(&runner);
+    assert_zones(&runner, &forests[..1], Zone::Battlefield);
+    assert_eq!(runner.state().objects[&forests[0]].controller, P1);
+    assert!(runner.state().objects[&forests[0]].tapped);
+    assert_zones(&runner, &forests[1..], Zone::Hand);
+    assert_eq!(hand_size(&runner), 0);
+    assert_zones(&runner, &[casters_forest], Zone::Library);
+    assert!(runner.state().players[0].graveyard.contains(&spell));
+}
+
+fn concede(runner: &mut GameRunner, player: PlayerId) {
+    apply(
+        runner.state_mut(),
+        player,
+        GameAction::Concede { player_id: player },
+    )
+    .expect("CR 104.3a: a player may concede at any time");
+}
+
+/// CR 104.3a + CR 800.4a: the caster may leave at each choice these spells open. The
+/// spell and its choice leave too, and the other two players play on.
+#[test]
+fn caster_conceding_at_any_choice_leaves_a_playable_game() {
+    let vigil = |choices: usize| {
+        let mut table = vigil_table(3, true, true);
+        let forest = table.forest.unwrap();
+        let mut events = cast_to_pause(&mut table.runner, table.vigil);
+        search_prompt(&table.runner, &[forest]);
+        if choices > 0 {
+            select(&mut table.runner, &mut events, &[forest]);
+            assert!(matches!(
+                table.runner.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { player: P0, .. }
+            ));
+        }
+        table.runner
+    };
+    let unwritten = || {
+        let mut scenario = table_with_mana(3, &[(ManaType::Green, 6)]);
+        scenario.add_creature(P0, "Rumbling Baloth", 4, 4);
+        let mut table = unwritten_setup(scenario, &[WARDEN, WARDEN]);
+        cast_to_pause(&mut table.runner, table.spell);
+        assert_eq!(dig_limit(&table), 2);
+        table.runner
+    };
+    let pilgrimage = |choices: usize| {
+        let mut table = pilgrimage_table(3, &SPELL_MASTERY, 3);
+        let forests = table.forests.clone();
+        let mut events = cast_to_pause(&mut table.runner, table.spell);
+        assert_eq!(search_prompt(&table.runner, &forests), (3, true));
+        if choices > 0 {
+            select(&mut table.runner, &mut events, &forests);
+            assert!(matches!(
+                table.runner.state().waiting_for,
+                WaitingFor::SearchPartitionChoice { player: P0, .. }
+            ));
+        }
+        table.runner
+    };
+    for (choice, mut runner) in [
+        ("Caravan Vigil's search", vigil(0)),
+        ("Caravan Vigil's optional put", vigil(1)),
+        ("See the Unwritten's keep", unwritten()),
+        ("Nissa's Pilgrimage's search", pilgrimage(0)),
+        ("Nissa's Pilgrimage's split", pilgrimage(1)),
+    ] {
+        concede(&mut runner, P0);
+        pass_to_pause(&mut runner, &mut Vec::new());
+        assert_settled(&runner);
+        let state = runner.state();
+        assert!(state.players[0].is_eliminated, "{choice}");
+        assert!(
+            matches!(state.waiting_for, WaitingFor::Priority { player } if player != P0),
+            "{choice}: {:?}",
+            state.waiting_for
+        );
+        assert!(
+            state
+                .objects
+                .values()
+                .all(|object| object.zone != Zone::Stack && object.zone != Zone::Battlefield),
+            "{choice}"
+        );
+    }
+}
+
+/// CR 800.4a: an opponent leaving at the optional put does not cost the caster that choice.
+#[test]
+fn caravan_vigil_keeps_its_choice_when_an_opponent_concedes() {
+    let mut table = vigil_table(3, true, true);
+    let forest = table.forest.unwrap();
+    let mut events = cast_to_pause(&mut table.runner, table.vigil);
+    search_prompt(&table.runner, &[forest]);
+    select(&mut table.runner, &mut events, &[forest]);
+    concede(&mut table.runner, P1);
+    decide(&mut table.runner, &mut events, true);
+    assert_settled(&table.runner);
+    assert_zones(&table.runner, &[forest], Zone::Battlefield);
+    assert_eq!(hand_size(&table.runner), 0);
 }
