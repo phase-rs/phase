@@ -1198,8 +1198,8 @@ fn dependent_own_static_is_marked_unsupported_for_the_entry_projection() {
 }
 
 /// N4 — CR 613.1c + CR 614.12: an own rename plus an own colour static keyed on the new
-/// name. Neither is on the allowlist, so the face carries the gap marker and Curator
-/// Beastie (a colour reader) sees no projection: the entrant reads as staged, colorless.
+/// name. Neither is on the allowlist, so the face carries the gap marker. Curator Beastie
+/// (a colour reader) still reads the entrant as it will exist on the battlefield: blue.
 /// Without the rename the named filter never matches the Mimic.
 #[test]
 fn renamed_entrant_is_marked_unsupported_for_the_entry_projection() {
@@ -1217,15 +1217,15 @@ fn renamed_entrant_is_marked_unsupported_for_the_entry_projection() {
     let (mut runner, mimic) = beastie_mimic_board(vec![rename, named_blue.clone()]);
     assert!(has_gap(&face_of(&runner, mimic), ENTRY_PROJECTION_GAP));
     cast(&mut runner, mimic);
-    drive(&mut runner, &["Angel"], Some("Metallic Mimic"));
+    drive(&mut runner, &["Angel"], None);
     let obj = &runner.state().objects[&mimic];
     assert_eq!(obj.zone, Zone::Battlefield);
     assert_eq!(obj.name, "Projected Mimic", "reach: the rename applies");
     assert!(obj.color.contains(&ManaColor::Blue), "reach: so it's blue");
     assert_eq!(
         p1p1(&runner, mimic),
-        2,
-        "no projection for a colour reader: Beastie sees it as staged"
+        0,
+        "it enters blue, so Beastie does not apply"
     );
 
     // Control: without the rename the named colour static never matches.

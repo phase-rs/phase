@@ -6736,13 +6736,14 @@ impl BattlefieldEntrantProjection {
     /// simultaneous "is/has" effect, as it would exist on the battlefield. It is placed on a scratch
     /// battlefield as the new object (CR 400.7) under the controller it enters under (CR 110.2a), with
     /// the characteristics the event already gives it installed by delivery's own authority (face
-    /// down, as-enters choices, enter as a copy, CR 616.1; counters and the tapped status the event
-    /// carries are not staged, so type effects that read counters are a known gap: under
-    /// Bramblewood Paragon and The Flesh Is Weak, an opponent's Manglehorn still reads an entering
-    /// Elvish Warrior as a nonartifact), turned back face up when it enters transformed
+    /// down, as-enters choices, enter as a copy, CR 616.1), turned back face up when it enters transformed
     /// (CR 712.10 and 701.27j for a resolving spell; CR 712.11a from another zone),
     /// the carried effect installed on it, and the
     /// full layer pass run (CR 613.1, 613.3, 613.6, 613.7), which a detached applier cannot reproduce.
+    /// The counters the event carries are left out on purpose: the entrant has them only once it has
+    /// entered, so an effect conditional on them doesn't apply yet. By the 2020-08-07 ruling,
+    /// replacement effects see Arixmethes, Slumbering Isle "entering as a creature rather than a
+    /// land", whatever slumber counters it will have. The tapped status isn't staged either.
     /// `None` when the event carries no such effect, is not a battlefield entry, or its entrant can't
     /// be placed (a liminal entrant keeps its liminal read; a refused placement keeps today's read).
     /// CR 614.4: the entrant is placed on the board before the event, so a member of the same
@@ -7503,15 +7504,21 @@ pub(crate) const ENTRY_CONSUMER_READS: CharacteristicKinds = CharacteristicKinds
 pub(crate) fn entry_projection_reads_choices(
     entrant: &crate::game::game_object::GameObject,
 ) -> bool {
-    entrant.static_definitions.as_slice().iter().any(|def| {
-        entry_projection_allowlisted(def)
-            && def.modifications.iter().any(|modification| {
-                matches!(
-                    modification,
-                    ContinuousModification::AddChosenSubtype { .. }
-                        | ContinuousModification::AddChosenColor { .. }
-                )
-            })
+    entrant
+        .static_definitions
+        .as_slice()
+        .iter()
+        .any(|def| entry_projection_allowlisted(def) && static_adds_its_choice(def))
+}
+
+/// Whether `definition` adds the subtype or colour chosen for its source (CR 613.1d, 613.1e).
+fn static_adds_its_choice(definition: &crate::types::ability::StaticDefinition) -> bool {
+    definition.modifications.iter().any(|modification| {
+        matches!(
+            modification,
+            ContinuousModification::AddChosenSubtype { .. }
+                | ContinuousModification::AddChosenColor { .. }
+        )
     })
 }
 
@@ -7768,8 +7775,6 @@ impl<'a> EntryScan<'a> {
         entrant: ObjectId,
         filter: &TargetFilter,
     ) -> bool {
-        const TYPE_OR_COLOR: CharacteristicKinds =
-            CharacteristicKinds::CARD_TYPES.union(CharacteristicKinds::COLOR);
         fn writes_type_or_color(modification: &ContinuousModification) -> bool {
             crate::game::layers::modification_characteristic_writes(modification)
                 .intersects(TYPE_OR_COLOR)
@@ -7860,7 +7865,80 @@ impl<'a> EntryScan<'a> {
             })
             .intersects(reads)
     }
+
+    /// CR 614.12: whether the entrant's own static abilities could change `filter`'s answer for the
+    /// scanned zone change's entrant once it is on the battlefield: one of them writes a part of
+    /// the type line (CR 613.1d) or the color (CR 613.1e) that the filter reads. Heliod,
+    /// Sun-Crowned with too little devotion isn't a creature. An ability that turns out not to
+    /// apply, as one that needs counters on the entrant, only costs a projection. A
+    /// characteristic-defining ability already applies in every zone (CR 604.3).
+    pub(crate) fn own_static_can_change_entry_match(&self, filter: &TargetFilter) -> bool {
+        self.own_statics_write_what_filter_reads(filter, |_| true)
+    }
+
+    /// CR 614.12 + CR 616.1e: [`Self::own_static_can_change_entry_match`] for the statics that add
+    /// the entrant's as-enters choice, so the answer depends on whether it has been made: once
+    /// Painter's Servant's color is chosen, Curator Beastie's "colorless creatures" stops
+    /// matching it.
+    pub(crate) fn own_choice_can_change_entry_match(&self, filter: &TargetFilter) -> bool {
+        self.own_statics_write_what_filter_reads(filter, static_adds_its_choice)
+    }
+
+    fn own_statics_write_what_filter_reads(
+        &self,
+        filter: &TargetFilter,
+        counted: fn(&crate::types::ability::StaticDefinition) -> bool,
+    ) -> bool {
+        fn writes<'d>(
+            definitions: impl IntoIterator<Item = &'d crate::types::ability::StaticDefinition>,
+            counted: fn(&crate::types::ability::StaticDefinition) -> bool,
+        ) -> CharacteristicKinds {
+            definitions
+                .into_iter()
+                .filter(|definition| !definition.characteristic_defining && counted(definition))
+                .flat_map(|definition| &definition.modifications)
+                .fold(CharacteristicKinds::EMPTY, |writes, modification| {
+                    writes.union(crate::game::layers::modification_characteristic_writes(
+                        modification,
+                    ))
+                })
+        }
+        let ProposedEvent::ZoneChange {
+            object_id,
+            to: Zone::Battlefield,
+            enter_transformed,
+            // CR 708.2a: a face-down permanent has no abilities.
+            face_down_profile: None,
+            enter_as_copy,
+            ..
+        } = self.event
+        else {
+            return false;
+        };
+        let reads = target_filter_characteristic_reads(filter).intersection(TYPE_OR_COLOR);
+        if reads.is_empty() {
+            return false;
+        }
+        // CR 707.2: a copy has the copied abilities.
+        if let Some(copy) = enter_as_copy {
+            return writes(copy.values.static_definitions.iter(), counted).intersects(reads);
+        }
+        let Some(object) = self.state.entering_or_live_object(*object_id) else {
+            return false;
+        };
+        // CR 712.11a: a transformed entrant has its back face's abilities.
+        match (*enter_transformed && !object.transformed, &object.back_face) {
+            (true, Some(back)) => writes(back.static_definitions.iter_unchecked(), counted),
+            _ => writes(object.base_static_definitions.iter(), counted),
+        }
+        .intersects(reads)
+    }
 }
+
+/// The characteristics an effect can change for an entry filter before abilities apply: the type
+/// line (CR 613.1d) and the color (CR 613.1e).
+const TYPE_OR_COLOR: CharacteristicKinds =
+    CharacteristicKinds::CARD_TYPES.union(CharacteristicKinds::COLOR);
 
 /// CR 614.12: an entry replacement of ANOTHER source (Hallowed Moonlight, Containment
 /// Priest) applies according to the entrant as it would exist on the battlefield, with the
@@ -7868,8 +7946,10 @@ impl<'a> EntryScan<'a> {
 /// creature). The single authority for that reading: a liminal `TokenEntry`
 /// is projected on the board without the tokens entering in the same event, and a `CreateToken`
 /// batch view or an outside-the-game card on the board as it is. A zone change is projected on
-/// the board before its event when it carries an effect, or when an existing effect could change
-/// the answer (`EntryScan::existing_effect_can_change_entry_match`);
+/// the board before its event when it carries an effect, or when an existing effect or the
+/// entrant's own static abilities could change the answer
+/// (`EntryScan::existing_effect_can_change_entry_match`,
+/// `EntryScan::own_static_can_change_entry_match`);
 /// a transformed or melded entrant can't be placed and keeps its liminal read. Every other
 /// entry, a reference to the replacement's own source, and every entry replacement of the
 /// entrant's own (whose retention is checked through the same projection) read
@@ -7898,6 +7978,7 @@ pub(crate) fn matches_target_filter_on_projected_battlefield_entry(
             // CR 611.2e: the projection includes an effect the entry carries.
             (with_entry_effect.is_some() && !filter_verdict_is_identity_only(filter))
                 || scan.existing_effect_can_change_entry_match(*object_id, filter)
+                || scan.own_static_can_change_entry_match(filter)
         }
         _ => false,
     };

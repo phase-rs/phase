@@ -135,6 +135,96 @@ fn inherited_battlefield_search_carries_the_parsed_counter_list() {
     }
 }
 
+/// CR 122.6: a self-search whose own put clause has a counter rider lowers to one
+/// delivery carrying it (Captain Jean-Luc Picard, Neoform).
+#[test]
+fn self_search_put_carries_its_counter_rider() {
+    let put_counters = |oracle: &str, name: &str, card_type: &str| {
+        let parsed = parse_card(oracle, name, &[], &[card_type]);
+        assert!(
+            parsed.parse_warnings.is_empty(),
+            "{name}: {:?}",
+            parsed.parse_warnings
+        );
+        let [ability] = parsed.abilities.as_slice() else {
+            panic!("{name}: one ability: {:?}", parsed.abilities);
+        };
+        let chain: Vec<&Effect> =
+            std::iter::successors(Some(ability), |def| def.sub_ability.as_deref())
+                .map(|def| def.effect.as_ref())
+                .collect();
+        let [Effect::SearchLibrary { .. }, Effect::ChangeZone {
+            origin: Some(Zone::Library),
+            destination: Zone::Battlefield,
+            enter_with_counters,
+            ..
+        }, Effect::Shuffle { .. }] = chain.as_slice()
+        else {
+            panic!("{name}: search, one put, shuffle: {chain:?}");
+        };
+        enter_with_counters.clone()
+    };
+    for (oracle, name, card_type, expected) in [
+        (
+            "Other creatures you control get +1/+1.\nWhenever you cast a creature or Spacecraft spell, create a 1/1 red Officer creature token.\nTap seven untapped Officers you control: Search your library for a Spacecraft card, put it onto the battlefield with seven charge counters on it, then shuffle.",
+            "Captain Jean-Luc Picard",
+            "Creature",
+            (CounterType::Generic("charge".to_string()), QuantityExpr::Fixed { value: 7 }),
+        ),
+        (
+            "As an additional cost to cast this spell, sacrifice a creature.\nSearch your library for a creature card with mana value equal to 1 plus the sacrificed creature's mana value, put that card onto the battlefield with an additional +1/+1 counter on it, then shuffle.",
+            "Neoform",
+            "Sorcery",
+            (CounterType::Plus1Plus1, QuantityExpr::Fixed { value: 1 }),
+        ),
+    ] {
+        assert_eq!(put_counters(oracle, name, card_type), [expected], "{name}");
+    }
+}
+
+/// CR 608.2c: The Legend of Arena states its counters in the sentence after the
+/// search. The put does not take them, and that sentence stays unsupported.
+#[test]
+fn search_put_does_not_read_counters_from_the_next_sentence() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "The Legend of Arena can be your commander.\nI, II — Create a 2/1 red Human Wizard creature token. Spells you cast this turn cost {1} less to cast for each Wizard you control.\nIII — Search your library for a planeswalker card, put it onto the battlefield, then shuffle your library. It enters with an additional loyalty counter on it for each Wizard you control.",
+        "The Legend of Arena",
+        &[],
+        &["Enchantment".to_string()],
+        &["Saga".to_string()],
+    );
+    let chapter = parsed
+        .triggers
+        .iter()
+        .find(|trigger| trigger.saga_chapter == Some(3))
+        .and_then(|trigger| trigger.execute.as_deref())
+        .expect("chapter III");
+    let chain: Vec<&Effect> =
+        std::iter::successors(Some(chapter), |def| def.sub_ability.as_deref())
+            .map(|def| def.effect.as_ref())
+            .collect();
+    let puts: Vec<_> = chain
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::ChangeZone {
+                enter_with_counters,
+                ..
+            } => Some(enter_with_counters),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(puts.as_slice(), [counters] if counters.is_empty()),
+        "one put without counters: {chain:?}"
+    );
+    assert!(
+        chain
+            .iter()
+            .any(|effect| matches!(effect, Effect::Unimplemented { .. })),
+        "the counter sentence stays unsupported: {chain:?}"
+    );
+}
+
 #[test]
 fn inherited_battlefield_search_represents_only_the_ordinary_adjacent_delivery() {
     let parse = |body: &str| {

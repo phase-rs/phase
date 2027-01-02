@@ -9418,6 +9418,14 @@ pub(super) fn parse_intrinsic_continuation_ast(
             .unwrap_or(full_lower.as_str());
             // CR 701.23a: No stated destination means the found card is not moved.
             let destination = super::search::parse_stated_search_destination(from_search)?;
+            // CR 122.6: read this clause's own chunk only. A put in its own clause
+            // (Magmatic Hellkite) is folded in by `commit_inherited_search_delivery`,
+            // which requires this to be empty.
+            let entry_counters = if destination == Zone::Battlefield {
+                parse_battlefield_put_entry_counters(&lower)
+            } else {
+                Vec::new()
+            };
             Some(ContinuationAst::SearchDestination {
                 destination,
                 enter_tapped,
@@ -9440,7 +9448,7 @@ pub(super) fn parse_intrinsic_continuation_ast(
                 reveal: *reveal,
                 attach_host,
                 actor: Default::default(),
-                entry_counters: Vec::new(),
+                entry_counters,
             })
         }
         _ => None,
@@ -9575,7 +9583,7 @@ pub(super) fn parse_dig_from_among(
     // CR 122.6 + CR 614.1c: entry counters from a "with ... counter(s) on it"
     // tail on this keep clause — moved (not cloned) into whichever return
     // below fires; exactly one can.
-    let enter_with_counters = parse_dig_keep_entry_counters(lower);
+    let enter_with_counters = parse_battlefield_put_entry_counters(lower);
 
     // CR 701.17c + CR 608.2c: "return a card milled this way to your hand"
     // is the same tracked-set continuation as "from among the milled cards",
@@ -10172,18 +10180,18 @@ fn parse_dig_destination_tail(input: &str) -> Option<(Option<Zone>, bool, bool)>
     None
 }
 
-/// CR 122.6 + CR 614.1c: entry counters on a dig keep — a "with [N] [type]
-/// counter(s) on it" tail after "onto the battlefield" in a from-among keep
-/// clause ("... onto the battlefield with an indestructible counter on it" —
-/// Wakanda Forever!). Scoped to the post-battlefield tail of THIS sentence so
+/// CR 122.6: counters an instruction gives a card as it puts it onto the
+/// battlefield, read from the "with [N] [type] counter(s) on it" tail after
+/// "onto the battlefield". Shared by dig keeps (Wakanda Forever!: "… onto the
+/// battlefield with an indestructible counter on it") and library searches
+/// (Neoform: "put that card onto the battlefield with an additional +1/+1
+/// counter on it"). Scoped to the post-battlefield tail of THIS sentence so
 /// a filter-side "with a +1/+1 counter" ("put a creature with a +1/+1 counter
 /// from among them onto the battlefield") is never misread as an entry
-/// counter. Tail-scoping also makes a non-battlefield keep with counters
-/// unreachable by construction (counters require the battlefield phrase the
-/// destination arms key on), so no fail-closed gate is needed here; the
-/// resolver additionally applies entry counters on battlefield entry only.
-/// Returns empty when the keep has no counter tail.
-fn parse_dig_keep_entry_counters(lower: &str) -> Vec<(CounterType, QuantityExpr)> {
+/// counter. The search caller reads this tail only for a battlefield
+/// destination.
+/// Returns empty when there is no counter tail.
+fn parse_battlefield_put_entry_counters(lower: &str) -> Vec<(CounterType, QuantityExpr)> {
     // Mirror `parse_dig_destination_tail`'s battlefield arms: both "onto the
     // battlefield" and "to the battlefield" spellings route here (longest
     // first — "to the battlefield" is a substring of "onto the battlefield"),
@@ -17806,7 +17814,7 @@ mod tests {
     #[test]
     fn dig_keep_entry_counters_reads_battlefield_tail() {
         use crate::types::keywords::KeywordKind;
-        let counters = parse_dig_keep_entry_counters(
+        let counters = parse_battlefield_put_entry_counters(
             "you may put a permanent card from among them onto the battlefield with an indestructible counter on it",
         );
         assert_eq!(counters.len(), 1);
@@ -17816,7 +17824,7 @@ mod tests {
                 if *kind == KeywordKind::Indestructible
         ));
 
-        let counters = parse_dig_keep_entry_counters(
+        let counters = parse_battlefield_put_entry_counters(
             "you may put a permanent card from among them onto the battlefield with a shield counter on it",
         );
         assert_eq!(counters.len(), 1);
@@ -17825,7 +17833,7 @@ mod tests {
             (CounterType::Shield, QuantityExpr::Fixed { value: 1 })
         ));
 
-        let counters = parse_dig_keep_entry_counters(
+        let counters = parse_battlefield_put_entry_counters(
             "put all creature cards from among them onto the battlefield with two +1/+1 counters on each of them",
         );
         // Distributive plural: each kept object enters with two.
@@ -17842,7 +17850,7 @@ mod tests {
     /// kept cards enter with. Likewise a non-battlefield keep has no tail.
     #[test]
     fn dig_keep_entry_counters_ignores_filter_side_and_non_battlefield() {
-        let counters = parse_dig_keep_entry_counters(
+        let counters = parse_battlefield_put_entry_counters(
             "put a creature card with a +1/+1 counter on it from among them onto the battlefield",
         );
         assert!(
@@ -17850,10 +17858,36 @@ mod tests {
             "filter-side counter must not read as entry counters, got {counters:?}"
         );
 
-        let counters = parse_dig_keep_entry_counters(
+        let counters = parse_battlefield_put_entry_counters(
             "you may put a permanent card from among them into your hand",
         );
         assert!(counters.is_empty());
+    }
+
+    /// CR 122.6: a library search's put clause uses the same tail. Captain
+    /// Jean-Luc Picard and Neoform state their counters there. The Legend of
+    /// Arena states its own in the next sentence, past the tail's end.
+    #[test]
+    fn search_put_entry_counters_stop_at_the_sentence_end() {
+        for (text, expected) in [
+            (
+                "search your library for a spacecraft card, put it onto the battlefield with seven charge counters on it, then shuffle.",
+                vec![(
+                    CounterType::Generic("charge".to_string()),
+                    QuantityExpr::Fixed { value: 7 },
+                )],
+            ),
+            (
+                "search your library for a creature card with mana value equal to 1 plus the sacrificed creature's mana value, put that card onto the battlefield with an additional +1/+1 counter on it, then shuffle.",
+                vec![(CounterType::Plus1Plus1, QuantityExpr::Fixed { value: 1 })],
+            ),
+            (
+                "search your library for a planeswalker card, put it onto the battlefield, then shuffle your library. it enters with an additional loyalty counter on it for each wizard you control.",
+                vec![],
+            ),
+        ] {
+            assert_eq!(parse_battlefield_put_entry_counters(text), expected, "{text}");
+        }
     }
 
     fn dig_from_among_patch(destination: Option<Zone>, quantity: PutCount) -> ContinuationAst {
