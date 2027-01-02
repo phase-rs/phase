@@ -24,6 +24,9 @@ const STUPEFYING_TOUCH: &str = "Enchant creature\nWhen this Aura enters, draw a 
 const HOBBLE: &str = "Enchant creature\nWhen this Aura enters, draw a card.\nEnchanted creature can't attack.\nEnchanted creature can't block if it's black.";
 const KIRTARS_DESIRE: &str = "Enchant creature\nEnchanted creature can't attack.\nThreshold \u{2014} Enchanted creature can't block as long as there are seven or more cards in your graveyard.";
 
+const MIND_STONE: &str = "{T}: Add {C}.\n{1}, {T}, Sacrifice this artifact: Draw a card.";
+const DISENCHANT: &str = "Destroy target artifact or enchantment.";
+const JUMP: &str = "Target creature gains flying until end of turn.";
 const ARCANIS: &str = "{T}: Draw three cards.\n{2}{U}{U}: Return Arcanis to its owner's hand.";
 const SKYSHROUD_ELF: &str = "{T}: Add {G}.\n{1}: Add {R} or {W}.";
 
@@ -65,18 +68,35 @@ fn may_activate(runner: &GameRunner, source: ObjectId, index: usize) -> bool {
         .is_ok()
 }
 
-fn may_attack(runner: &GameRunner, attacker: ObjectId) -> bool {
+/// A copy of the game passed, by priority, out of the precombat main phase and
+/// the beginning of combat. The engine asks for attackers only if someone can
+/// attack, so a caller that finds no prompt has no legal attacker.
+fn at_attacks(runner: &GameRunner) -> GameRunner {
     let mut probe = GameRunner::from_state(runner.state().clone());
-    probe.advance_to_combat();
+    while matches!(probe.state().waiting_for, WaitingFor::Priority { .. })
+        && matches!(
+            probe.state().phase,
+            Phase::PreCombatMain | Phase::BeginCombat
+        )
+    {
+        probe.act(GameAction::PassPriority).expect("pass priority");
+    }
     probe
+}
+
+fn may_attack(runner: &GameRunner, attacker: ObjectId) -> bool {
+    let mut probe = at_attacks(runner);
+    matches!(
+        probe.state().waiting_for,
+        WaitingFor::DeclareAttackers { .. }
+    ) && probe
         .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
         .is_ok()
 }
 
 /// P0 attacks with `attacker`; reports whether P1 may block it with `blocker`.
 fn may_block(runner: &GameRunner, attacker: ObjectId, blocker: ObjectId) -> bool {
-    let mut probe = GameRunner::from_state(runner.state().clone());
-    probe.advance_to_combat();
+    let mut probe = at_attacks(runner);
     probe
         .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
         .expect("the attacker is unrestricted");
@@ -229,6 +249,8 @@ fn kirtars_desire_stops_blocking_only_at_threshold() {
         let attacker = scenario.add_vanilla(P0, 2, 2);
         let host = scenario.add_creature(P1, "Host", 2, 2).id();
         scenario.with_graveyard(P0, &vec!["Plains"; graveyard]);
+        // "your graveyard" is the Aura controller's, not the host controller's.
+        scenario.with_graveyard(P1, &["Plains"; 7]);
         let desire = aura(&mut scenario, "Kirtar's Desire", KIRTARS_DESIRE);
         let mut runner = scenario.build();
 
@@ -240,4 +262,144 @@ fn kirtars_desire_stops_blocking_only_at_threshold() {
             "{graveyard} cards"
         );
     }
+}
+
+/// Passes priority until the next turn's precombat main phase.
+fn next_turn(runner: &mut GameRunner) {
+    let turn = runner.state().turn_number;
+    for _ in 0..200 {
+        if runner.state().turn_number > turn && runner.state().phase == Phase::PreCombatMain {
+            return;
+        }
+        match runner.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner.declare_attackers(&[]).expect("no attacks");
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).expect("no blocks");
+            }
+            ref other => panic!("unexpected prompt {other:?}"),
+        }
+    }
+    panic!("the turn never ended");
+}
+
+/// A noncreature artifact the opponent controls: the lock follows the enchanted
+/// permanent, not the Aura's controller, and ends when the Aura leaves.
+#[test]
+fn stasis_cocoon_locks_an_opponents_mana_rock_until_it_leaves() {
+    let mut scenario = scenario();
+    let theirs = scenario
+        .add_artifact_from_oracle(P1, "Mind Stone", MIND_STONE)
+        .id();
+    let mine = scenario
+        .add_artifact_from_oracle(P0, "Mind Stone", MIND_STONE)
+        .id();
+    // Pays {1} for either Mind Stone's draw and {1}{W} for Disenchant.
+    for _ in 0..2 {
+        scenario.add_basic_land(P0, ManaColor::White);
+        scenario.add_basic_land(P1, ManaColor::White);
+    }
+    let disenchant = scenario
+        .add_spell_to_hand_from_oracle(P0, "Disenchant", true, DISENCHANT)
+        .id();
+    let cocoon = aura(&mut scenario, "Stasis Cocoon", STASIS_COCOON);
+    let mut runner = scenario.build();
+
+    enchant(&mut runner, cocoon, theirs);
+
+    assert!(may_activate(&runner, mine, 0), "my Mind Stone is free");
+    runner.act(GameAction::PassPriority).expect("pass to P1");
+    assert!(!may_activate(&runner, theirs, 0), "mana ability");
+    assert!(!may_activate(&runner, theirs, 1), "non-mana ability");
+    runner.act(GameAction::PassPriority).expect("pass back");
+
+    runner.cast(disenchant).target_object(cocoon).resolve();
+    runner.act(GameAction::PassPriority).expect("pass to P1");
+
+    assert!(may_activate(&runner, theirs, 0));
+    assert!(may_activate(&runner, theirs, 1));
+}
+
+#[test]
+fn detainment_spell_moved_frees_the_old_host_and_locks_the_new_one() {
+    let mut scenario = scenario();
+    let first = pinger(&mut scenario, P0, "First").id();
+    let second = pinger(&mut scenario, P0, "Second").id();
+    // Pays {1}{W} for the move.
+    scenario.add_basic_land(P0, ManaColor::White);
+    scenario.add_basic_land(P0, ManaColor::White);
+    let spell = aura(&mut scenario, "Detainment Spell", DETAINMENT_SPELL);
+    let mut runner = scenario.build();
+
+    enchant(&mut runner, spell, first);
+    assert!(!may_activate(&runner, first, 0));
+    assert!(may_activate(&runner, second, 0));
+
+    runner.activate(spell, 0).target_object(second).resolve();
+
+    assert!(runner.state().objects[&second].attachments.contains(&spell));
+    assert!(may_activate(&runner, first, 0), "old host freed");
+    assert!(!may_activate(&runner, second, 0), "new host locked");
+}
+
+#[test]
+fn katabatic_winds_follows_flying_gained_and_lost() {
+    let mut scenario = scenario();
+    let walker = pinger(&mut scenario, P0, "Walker").id();
+    scenario.add_basic_land(P0, ManaColor::Blue);
+    let jump = scenario
+        .add_spell_to_hand_from_oracle(P0, "Jump", true, JUMP)
+        .id();
+    scenario.add_enchantment_from_oracle(P1, "Katabatic Winds", KATABATIC_WINDS);
+    for _ in 0..4 {
+        scenario.add_card_to_library_top(P0, "Plains");
+        scenario.add_card_to_library_top(P1, "Plains");
+    }
+    let mut runner = scenario.build();
+
+    assert!(may_attack(&runner, walker));
+    assert!(may_activate(&runner, walker, 0));
+
+    runner.cast(jump).target_object(walker).resolve();
+    assert!(!may_attack(&runner, walker), "flying now");
+    assert!(!may_activate(&runner, walker, 0), "flying now");
+
+    next_turn(&mut runner);
+    next_turn(&mut runner);
+    assert!(may_attack(&runner, walker), "flying ended");
+    assert!(may_activate(&runner, walker, 0), "flying ended");
+}
+
+#[test]
+fn katabatic_winds_does_nothing_while_phased_out() {
+    let mut scenario = scenario();
+    let flyer = pinger(&mut scenario, P0, "Flyer").flying().id();
+    let winds = scenario
+        .add_enchantment_from_oracle(P1, "Katabatic Winds", "")
+        .from_oracle_text_with_keywords(&["Phasing"], KATABATIC_WINDS)
+        .id();
+    for _ in 0..4 {
+        scenario.add_card_to_library_top(P0, "Plains");
+        scenario.add_card_to_library_top(P1, "Plains");
+    }
+    let mut runner = scenario.build();
+
+    assert!(!may_activate(&runner, flyer, 0));
+
+    // P1's untap step phases Winds out; look on P0's following turn.
+    next_turn(&mut runner);
+    next_turn(&mut runner);
+    assert!(runner.state().objects[&winds].is_phased_out());
+    assert!(may_attack(&runner, flyer));
+    assert!(may_activate(&runner, flyer, 0));
+
+    next_turn(&mut runner);
+    next_turn(&mut runner);
+    assert!(!runner.state().objects[&winds].is_phased_out());
+    assert!(!may_attack(&runner, flyer));
+    assert!(!may_activate(&runner, flyer, 0));
 }
