@@ -6612,10 +6612,10 @@ fn batched_records_grow_stale(prior: &GameState, current: &GameState) -> bool {
 }
 
 /// CR 608.2h + CR 111.7: the period only added last-known records, each of an object that exists
-/// in neither frame, and the floating replacements not yet used up (CR 614.3, CR 615.3) that can
-/// name an object, which no comparison compares and which read a record by the id they hold, are
-/// the same in both frames. A caller whose comparison also drops the stack asks only while both
-/// stacks are empty.
+/// in neither frame, or rewrote only the zone of one that no stack entry or carrier can still read,
+/// and the floating replacements not yet used up (CR 614.3, CR 615.3) that can name an object, which
+/// no comparison compares and which read a record by the id they hold, are the same in both frames.
+/// A caller whose comparison also drops the stack asks only while both stacks are empty.
 fn last_known_records_grow_unread(prior: &GameState, current: &GameState) -> bool {
     let gone = |id: &ObjectId| !prior.objects.contains_key(id) && !current.objects.contains_key(id);
     // CR 615.5: each frame's definitions are compared as their by-value views, so two frames
@@ -6627,10 +6627,38 @@ fn last_known_records_grow_unread(prior: &GameState, current: &GameState) -> boo
             .map(|def| frame.split_replacement_rider(def))
             .collect::<Vec<_>>()
     };
-    prior
+    // CR 400.7 + CR 608.2h: a spell copy is recorded leaving exile as it is cast and the stack
+    // as it resolves, so a frame between the two holds the zone the next one overwrites.
+    let rezoned: HashSet<ObjectId> = prior
         .lki_cache
         .iter()
-        .all(|(id, record)| current.lki_cache.get(id) == Some(record))
+        .filter(|(id, record)| {
+            gone(id)
+                && current.lki_cache.get(id).is_some_and(|later| {
+                    later != *record
+                        && LKISnapshot {
+                            zone: record.zone,
+                            ..later.clone()
+                        } == **record
+                })
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    // A stack entry or a carrier can still read such a record (CR 113.7a).
+    let unread = |frame: &GameState| {
+        frame.stack.is_empty()
+            && frame.resolving_stack_entry.is_none()
+            && frame
+                .clone()
+                .carrier_referenced_lki()
+                .iter()
+                .all(|read| !rezoned.contains(&read.object_id))
+    };
+    (rezoned.is_empty() || (unread(prior) && unread(current)))
+        && prior
+            .lki_cache
+            .iter()
+            .all(|(id, record)| current.lki_cache.get(id) == Some(record) || rezoned.contains(id))
         && prior
             .lki_copiable_values
             .iter()
@@ -30712,6 +30740,72 @@ mod tests {
             &prior,
             &floating_rider_frame(1, 9)
         ));
+    }
+
+    /// CR 400.7 + CR 608.2h: a gone object's record whose zone alone was rewritten is unread,
+    /// unless its characteristics changed too, the object is still there, the stack is not empty,
+    /// or a carrier names it.
+    #[test]
+    fn rezoned_record_of_a_gone_object_grows_unread() {
+        let mut board = GameState::new_two_player(42);
+        let copy = crate::game::zones::create_object(
+            &mut board,
+            CardId(1),
+            PlayerId(0),
+            "Seething Song".to_string(),
+            Zone::Stack,
+        );
+        let mut record = board.objects[&copy].snapshot_public_characteristics();
+        board.stack.clear();
+        crate::game::zones::remove_from_zone(&mut board, copy, Zone::Stack, PlayerId(0));
+        let object = board.objects.remove(&copy).expect("just created");
+
+        let mut current = board.clone();
+        current.lki_cache.insert(copy, record.clone());
+        record.zone = Some(Zone::Exile);
+        let mut prior = board;
+        prior.lki_cache.insert(copy, record);
+        assert!(last_known_records_grow_unread(&prior, &current));
+
+        let mut changed = current.clone();
+        changed.lki_cache.get_mut(&copy).unwrap().mana_value += 1;
+        assert!(!last_known_records_grow_unread(&prior, &changed));
+
+        let mut present = current.clone();
+        present.objects.insert(copy, object);
+        assert!(!last_known_records_grow_unread(&prior, &present));
+
+        let mut working = current.clone();
+        working
+            .stack
+            .push_back(crate::types::game_state::StackEntry {
+                id: ObjectId(900),
+                source_id: copy,
+                controller: PlayerId(0),
+                kind: StackEntryKind::ActivatedAbility {
+                    source_id: copy,
+                    ability: Box::new(ResolvedAbility::new(
+                        Effect::GainLife {
+                            amount: QuantityExpr::Fixed { value: 1 },
+                            player: TargetFilter::Controller,
+                        },
+                        vec![],
+                        copy,
+                        PlayerId(0),
+                    )),
+                },
+            });
+        assert!(!last_known_records_grow_unread(&prior, &working));
+
+        let mut carried = current.clone();
+        carried.current_trigger_event = Some(crate::types::events::GameEvent::PermanentTapped {
+            object_id: copy,
+            player: None,
+            caused_by: None,
+            incarnation: Some(0),
+            origin: None,
+        });
+        assert!(!last_known_records_grow_unread(&prior, &carried));
     }
 
     /// CR 733.2a + CR 615.5: a live shield's history reads include those of the runtime

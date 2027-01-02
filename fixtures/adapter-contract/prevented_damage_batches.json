@@ -309,7 +309,8 @@
                     "supertypes": [],
                     "tapped": false,
                     "toughness": 3,
-                    "was_prepared": false
+                    "was_prepared": false,
+                    "zone": "Battlefield"
                   },
                   "mana_cost": {
                     "generic": 3,
@@ -616,7 +617,8 @@
                     "supertypes": [],
                     "tapped": true,
                     "toughness": 3,
-                    "was_prepared": false
+                    "was_prepared": false,
+                    "zone": "Battlefield"
                   },
                   "mana_cost": {
                     "generic": 3,
@@ -1155,7 +1157,8 @@
                     "supertypes": [],
                     "tapped": false,
                     "toughness": 3,
-                    "was_prepared": false
+                    "was_prepared": false,
+                    "zone": "Battlefield"
                   },
                   "mana_cost": {
                     "generic": 3,
@@ -1596,7 +1599,8 @@
                     "supertypes": [],
                     "tapped": true,
                     "toughness": 2,
-                    "was_prepared": false
+                    "was_prepared": false,
+                    "zone": "Battlefield"
                   },
                   "mana_cost": {
                     "generic": 1,
@@ -2177,7 +2181,8 @@
                     "supertypes": [],
                     "tapped": true,
                     "toughness": 2,
-                    "was_prepared": false
+                    "was_prepared": false,
+                    "zone": "Battlefield"
                   },
                   "mana_cost": {
                     "generic": 0,
@@ -2567,7 +2572,8 @@
                     "supertypes": [],
                     "tapped": true,
                     "toughness": 3,
-                    "was_prepared": false
+                    "was_prepared": false,
+                    "zone": "Battlefield"
                   },
                   "mana_cost": {
                     "generic": 3,
@@ -3069,7 +3075,8 @@
                     "supertypes": [],
                     "tapped": true,
                     "toughness": 3,
-                    "was_prepared": false
+                    "was_prepared": false,
+                    "zone": "Battlefield"
                   },
                   "mana_cost": {
                     "generic": 3,
@@ -3209,7 +3216,8 @@
                     "supertypes": [],
                     "tapped": false,
                     "toughness": 3,
-                    "was_prepared": false
+                    "was_prepared": false,
+                    "zone": "Battlefield"
                   },
                   "mana_cost": {
                     "generic": 0,
@@ -4026,7 +4034,8 @@
                     "supertypes": [],
                     "tapped": true,
                     "toughness": 3,
-                    "was_prepared": false
+                    "was_prepared": false,
+                    "zone": "Battlefield"
                   },
                   "mana_cost": {
                     "generic": 3,
@@ -4367,7 +4376,8 @@
                     "supertypes": [],
                     "tapped": true,
                     "toughness": 3,
-                    "was_prepared": false
+                    "was_prepared": false,
+                    "zone": "Battlefield"
                   },
                   "mana_cost": {
                     "generic": 3,
@@ -4519,7 +4529,8 @@
                     "supertypes": [],
                     "tapped": false,
                     "toughness": 2,
-                    "was_prepared": false
+                    "was_prepared": false,
+                    "zone": "Battlefield"
                   },
                   "mana_cost": {
                     "generic": 1,
@@ -7389,7 +7400,8 @@
                     "supertypes": [],
                     "tapped": false,
                     "toughness": null,
-                    "was_prepared": false
+                    "was_prepared": false,
+                    "zone": "Stack"
                   },
                   "mana_cost": {
                     "generic": 0,
@@ -10637,7 +10649,8 @@
                     "supertypes": [],
                     "tapped": false,
                     "toughness": 2,
-                    "was_prepared": false
+                    "was_prepared": false,
+                    "zone": "Battlefield"
                   },
                   "mana_cost": {
                     "generic": 1,
@@ -11670,7 +11683,8 @@
                     "supertypes": [],
                     "tapped": true,
                     "toughness": 5,
-                    "was_prepared": false
+                    "was_prepared": false,
+                    "zone": "Battlefield"
                   },
                   "mana_cost": {
                     "generic": 3,
@@ -12010,7 +12024,8 @@
                     "supertypes": [],
                     "tapped": false,
                     "toughness": null,
-                    "was_prepared": false
+                    "was_prepared": false,
+                    "zone": "Stack"
                   },
                   "mana_cost": {
                     "generic": 0,
@@ -12195,7 +12210,8 @@
                     "supertypes": [],
                     "tapped": false,
                     "toughness": null,
-                    "was_prepared": false
+                    "was_prepared": false,
+                    "zone": "Stack"
                   },
                   "mana_cost": {
                     "generic": 0,

@@ -3362,7 +3362,8 @@
                 "supertypes": [],
                 "tapped": false,
                 "toughness": null,
-                "was_prepared": false
+                "was_prepared": false,
+                "zone": "Stack"
               },
               "mana_cost": {
                 "generic": 0,
