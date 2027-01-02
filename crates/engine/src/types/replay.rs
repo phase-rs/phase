@@ -137,7 +137,11 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// treats Hinder's unsupported redirect as a parse gap. `ReplayPlayer` rejects
 /// earlier recordings at new stack-exit choices and affected moves, and
 /// conservatively rejects casts from another player's graveyard or library.
-/// Version 24 deals "N damage to target player or planeswalker and each creature that player or
+/// Version 24 asks for life bids during resolution (CR 608.2d). Illicit Auction
+/// and Mages' Contest also require targets (CR 601.2c). Earlier recordings
+/// skipped bidding and cast these spells without targets. `ReplayPlayer`
+/// rejects them at the first changed cast, offer, priority stop, or bid.
+/// Version 25 deals "N damage to target player or planeswalker and each creature that player or
 /// that planeswalker's controller controls" (Flame Wave) as one event (CR 608.2f). Earlier formats
 /// dealt Flame Wave's in two, so a planeswalker that is also a creature was dealt it twice, and
 /// could not read some of these instructions (Chandra, Bold Pyromancer). `ReplayPlayer` rejects an
@@ -146,7 +150,10 @@ pub const REPLAY_FORMAT_VERSION: u32 = TARGET_SWEEP_DAMAGE_FORMAT_VERSION;
 
 /// First format version in which damage to a target player or planeswalker and that side's
 /// permanents is one event.
-pub const TARGET_SWEEP_DAMAGE_FORMAT_VERSION: u32 = 24;
+pub const TARGET_SWEEP_DAMAGE_FORMAT_VERSION: u32 = 25;
+
+/// First format version with life auctions and their targets.
+pub const LIFE_AUCTION_FORMAT_VERSION: u32 = 24;
 
 /// First format version with stack-exit exile handled by replacement ordering.
 pub const STACK_EXIT_EXILE_FORMAT_VERSION: u32 = 23;

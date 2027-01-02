@@ -598,6 +598,7 @@ pub(crate) fn effect_polarity(effect: &Effect) -> EffectPolarity {
         | Effect::Dig { .. }
         | Effect::Discard { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Double { .. }
         | Effect::ModifyAnnouncedX { .. }

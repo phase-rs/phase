@@ -693,6 +693,7 @@ fn scoped_players(scope: &PlayerFilter) -> Option<&'static [PlayerId]> {
         | PlayerFilter::OpponentDealtDamage { .. }
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::AllExcept { .. }
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
@@ -711,6 +712,7 @@ fn scoped_players(scope: &PlayerFilter) -> Option<&'static [PlayerId]> {
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::AnyOf { .. }
+        | PlayerFilter::AllOf { .. }
         | PlayerFilter::TargetPlayer
         | PlayerFilter::DeclaredPlayers { .. }
         | PlayerFilter::TrackedSetPossessor { .. } => None,
@@ -1499,6 +1501,7 @@ fn effect_projection(effect: &Effect, scope: &NodeScope) -> Projection {
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -1625,7 +1628,9 @@ fn trigger_halves(trig: &TriggerDefinition) -> Vec<(AxisKey, Option<&TargetFilte
 /// Every mode with no modeled producer returns `None` as an explicit arm.
 fn trigger_axis(trig: &TriggerDefinition) -> Option<AxisKey> {
     match &trig.mode {
-        // CR 601.2a: cast/copy triggers (storm, magecraft) consume the cast axis.
+        // CR 601.2i + CR 701.18b: Spell casts also feed play-a-card triggers.
+        TriggerMode::PlayCard => Some(AxisKey::Casts),
+        // CR 601.2i + CR 707.10: Cast and copy triggers share the cast axis.
         TriggerMode::SpellCast
         | TriggerMode::SpellCopy
         | TriggerMode::SpellCastOrCopy
@@ -1761,7 +1766,6 @@ fn trigger_axis(trig: &TriggerDefinition) -> Option<AxisKey> {
         | TriggerMode::Enlisted
         | TriggerMode::ManaExpend
         | TriggerMode::LandPlayed
-        | TriggerMode::PlayCard
         | TriggerMode::Attached
         | TriggerMode::Unattach
         | TriggerMode::Adapt

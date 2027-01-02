@@ -19,11 +19,8 @@
 //! - `Effect::Draw { count }` / `Effect::Dig { .. }` — card draw. CR 121.1.
 //! - `Effect::DealDamage { amount, target, .. }` at `ability.rs:2085`. CR 120.3.
 //!
-//! **Magecraft note**: Magecraft (CR 207.2c: ability word, no dedicated TriggerMode)
-//! is detected as a cast-payoff trigger: mode in
-//! `{SpellCast, SpellCastOrCopy, SpellAbilityCast, SpellAbilityCopy}` with
-//! `valid_target` being `None` or `Some(Controller)` and `valid_card` matching
-//! Instant/Sorcery or unset.
+//! Magecraft (CR 207.2c) is an ability word. Its triggers are included in
+//! cast-payoff detection alongside other abilities that reward casting spells.
 //!
 //! **Burn-to-player detection**: walks `DealDamage` effects for targets that can
 //! hit players (`TargetFilter::Any`, `Player`, `Opponent`, or an `Or` containing
@@ -69,8 +66,8 @@ pub struct SpellslingerProwessFeature {
     pub instant_sorcery_count: u32,
     /// Cards with `Keyword::Prowess`. CR 702.108a.
     pub prowess_count: u32,
-    /// Cast-payoff triggers: SpellCast/SpellCastOrCopy/SpellAbilityCast/
-    /// SpellAbilityCopy scoped to the caster (valid_target = None or Controller)
+    /// Cast-payoff triggers: PlayCard/SpellCast/SpellCastOrCopy/SpellAbilityCast/
+    /// SpellAbilityCopy for any player or the ability's controller
     /// with a valid_card filter that permits Instant/Sorcery (or unset).
     /// CR 601.2i + CR 603.1. Includes magecraft-shaped triggers.
     pub cast_payoff_count: u32,
@@ -252,24 +249,26 @@ pub(crate) fn has_prowess_parts(keywords: &[Keyword]) -> bool {
     keywords.contains(&Keyword::Prowess)
 }
 
-/// Parts-based cast-payoff classifier. CR 601.2i + CR 603.1 + CR 707.10.
+/// Parts-based cast-payoff classifier. CR 601.2i + CR 603.1 + CR 701.18b + CR 707.10.
 ///
 /// Qualifies when ALL of:
-/// 1. `mode` is in `{SpellCast, SpellCastOrCopy, SpellAbilityCast, SpellAbilityCopy}`.
-/// 2. `valid_target` is `None` or `Some(Controller)` — caster-scoped only.
-///    Opponent-scoped triggers (Esper Sentinel shape) are NOT your payoffs.
+/// 1. `mode` is `PlayCard`, `SpellCast`, `SpellCastOrCopy`, `SpellAbilityCast`,
+///    or `SpellAbilityCopy`.
+/// 2. `valid_target` allows any player (`None`) or the ability's controller
+///    (`Some(Controller)`).
 /// 3. `valid_card` is `None` (any spell) OR matches Instant/Sorcery via filter walk.
+/// 4. A `PlayCard` trigger has an effect beyond solely sacrificing its source.
 pub(crate) fn is_cast_payoff_parts<'a>(
     triggers: impl IntoIterator<Item = &'a TriggerDefinition>,
 ) -> bool {
     triggers.into_iter().any(trigger_is_cast_payoff)
 }
 
-fn trigger_is_cast_payoff(t: &TriggerDefinition) -> bool {
-    // 1. Mode must be a spell-cast trigger shape.
+pub(crate) fn trigger_is_cast_payoff(t: &TriggerDefinition) -> bool {
     let mode_ok = matches!(
         t.mode,
-        TriggerMode::SpellCast
+        TriggerMode::PlayCard
+            | TriggerMode::SpellCast
             | TriggerMode::SpellCastOrCopy
             | TriggerMode::SpellAbilityCast
             | TriggerMode::SpellAbilityCopy
@@ -278,12 +277,26 @@ fn trigger_is_cast_payoff(t: &TriggerDefinition) -> bool {
         return false;
     }
 
-    // 2. Scope: caster-scoped only (valid_target = None or Controller).
     if !matches!(&t.valid_target, None | Some(TargetFilter::Controller)) {
         return false;
     }
 
-    // 3. valid_card: None (any spell) or a filter that allows Instant/Sorcery.
+    // CR 701.21a: A play trigger that only sacrifices its source is a drawback.
+    if t.mode == TriggerMode::PlayCard
+        && !t.execute.as_deref().is_some_and(|ability| {
+            ability.sub_ability.is_some()
+                || !matches!(
+                    ability.effect.as_ref(),
+                    Effect::Sacrifice {
+                        target: TargetFilter::SelfRef,
+                        ..
+                    }
+                )
+        })
+    {
+        return false;
+    }
+
     match &t.valid_card {
         None => true,
         Some(filter) => filter_matches_instant_or_sorcery(filter),

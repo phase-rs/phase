@@ -151,6 +151,7 @@ const ANSWERED_BY: { [T in WaitingFor["type"]]: DataField<T> | "nobody" } = {
   ChooseGiftRecipient: "player",
   ClashCardPlacement: "player",
   PhysicalContest: "nobody",
+  AuctionBid: "player",
   VoteChoice: "actor",
   ChooseDungeon: "player",
   ChooseDungeonRoom: "player",
