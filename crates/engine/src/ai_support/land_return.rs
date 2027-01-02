@@ -9,11 +9,12 @@ use crate::game::{
 };
 use crate::types::{
     ability::{
-        AbilityKind, BounceSelection, ControllerRef, Effect, EffectKind, TargetFilter, TypedFilter,
+        AbilityKind, BounceSelection, ControllerRef, Effect, EffectKind, TargetFilter,
+        TriggerDefinition, TriggerDefinitionRef, TypedFilter,
     },
     actions::GameAction,
     card_type::CoreType,
-    game_state::{GameState, StackEntryKind, WaitingFor},
+    game_state::{GameState, StackEntry, StackEntryKind, WaitingFor},
     identifiers::{ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION},
     player::PlayerId,
     triggers::TriggerMode,
@@ -90,37 +91,20 @@ pub fn mandatory_land_return_prompt(
     }
     // CR 603.3 + CR 603.6a: authenticate the self-entry occurrence on the stack.
     let entry = state.resolving_stack_entry.as_ref()?;
-    let StackEntryKind::TriggeredAbility {
-        source_id: trigger_id,
-        ability,
-        condition: None,
-        ..
-    } = &entry.kind
-    else {
-        return None;
+    let entering = return_occurrence(entry, owner, *source_id, usize::MAX)?.source;
+    Some(LandReturnPrompt {
+        state,
+        owner,
+        pool: cards,
+        entering,
+    })
+}
+
+/// CR 603.6a: recognize the definition, independent of any particular entry.
+pub fn is_mandatory_land_return_trigger(trigger: &TriggerDefinition) -> bool {
+    let Some(head) = trigger.execute.as_deref() else {
+        return false;
     };
-    let snapshot = ability.trigger_source.as_ref()?;
-    // CR 113.7a + CR 400.7: entry identity survives departure, including a later return.
-    let entering = snapshot.identity.reference;
-    // An unknown incarnation cannot tell the entering land from an earlier or later one.
-    if entering.incarnation == LEGACY_INCARNATION
-        || entering.object_id != *source_id
-        || entry.source_id != *source_id
-        || trigger_id != source_id
-        || ability.source_id != *source_id
-        || ability.trigger_definition_ref.as_ref()?.source != entering
-        || ability
-            .source_incarnation
-            .is_some_and(|i| i != entering.incarnation)
-        || entry.controller != owner
-        || ability.controller != owner
-        || snapshot.identity.expected_zone != Zone::Battlefield
-        || !snapshot.lki.card_types.contains(&CoreType::Land)
-    {
-        return None;
-    }
-    let trigger = ability.triggered_definition()?;
-    let head = trigger.execute.as_deref()?;
     if trigger.mode != TriggerMode::ChangesZone
         || trigger.valid_card != Some(TargetFilter::SelfRef)
         || trigger.origin.is_some()
@@ -138,6 +122,62 @@ pub fn mandatory_land_return_prompt(
         || head.multi_target.is_some()
         || head.condition.is_some()
         || head.unless_pay.is_some()
+    {
+        return false;
+    }
+    // CR 115.1d + CR 608.2c: match the untargeted head, allowing subsequent instructions.
+    let Effect::Bounce {
+        target: TargetFilter::Typed(filter),
+        selection: BounceSelection::AtResolution,
+        destination: None | Some(Zone::Hand),
+    } = head.effect.as_ref()
+    else {
+        return false;
+    };
+    *filter == TypedFilter::land().controller(ControllerRef::You)
+}
+
+/// The live prompt has no forecast budget. Only speculative callers may
+/// decline a lookup when the entering source has too many definitions.
+pub(super) fn return_occurrence(
+    entry: &StackEntry,
+    owner: PlayerId,
+    source_id: ObjectId,
+    limit: usize,
+) -> Option<&TriggerDefinitionRef> {
+    let StackEntryKind::TriggeredAbility {
+        source_id: trigger_id,
+        ability,
+        condition: None,
+        ..
+    } = &entry.kind
+    else {
+        return None;
+    };
+    let snapshot = ability.trigger_source.as_ref()?;
+    // CR 113.7a + CR 400.7: entry identity survives departure, including a later return.
+    let entering = snapshot.identity.reference;
+    // An unknown incarnation cannot tell the entering land from an earlier or later one.
+    if snapshot.trigger_entries.len() > limit
+        || entering.incarnation == LEGACY_INCARNATION
+        || entering.object_id != source_id
+        || entry.source_id != source_id
+        || *trigger_id != source_id
+        || ability.source_id != source_id
+        || ability.trigger_definition_ref.as_ref()?.source != entering
+        || ability
+            .source_incarnation
+            .is_some_and(|i| i != entering.incarnation)
+        || entry.controller != owner
+        || ability.controller != owner
+        || snapshot.identity.expected_zone != Zone::Battlefield
+        || !snapshot.lki.card_types.contains(&CoreType::Land)
+    {
+        return None;
+    }
+    let trigger = ability.triggered_definition()?;
+    let head = trigger.execute.as_deref()?;
+    if !is_mandatory_land_return_trigger(trigger)
         || ability.kind != AbilityKind::Spell
         || ability.optional
         || ability.optional_targeting
@@ -149,21 +189,7 @@ pub fn mandatory_land_return_prompt(
     {
         return None;
     }
-    // CR 115.1d + CR 608.2c: match the untargeted head, allowing subsequent instructions.
-    let Effect::Bounce {
-        target: TargetFilter::Typed(filter),
-        selection: BounceSelection::AtResolution,
-        destination: None | Some(Zone::Hand),
-    } = &ability.effect
-    else {
-        return None;
-    };
-    (*filter == TypedFilter::land().controller(ControllerRef::You)).then_some(LandReturnPrompt {
-        state,
-        owner,
-        pool: cards,
-        entering,
-    })
+    ability.trigger_definition_ref.as_ref()
 }
 
 impl<'a> LandReturnPrompt<'a> {

@@ -1,0 +1,133 @@
+Frozen released-writer save fixture: the persisted save the released v0.153.0
+engine writes with a spell another player helped to pay for on the stack, under a
+trigger that counts the mana spent on it.
+
+Never regenerate this file with a newer engine: its value is that it is what
+v0.153.0 wrote, byte for byte. It is written by the generator below, which runs
+on a clean checkout of the tag.
+
+Each player starts with two Islands on the battlefield, P0 also with Aetherflux
+Conduit, and with Huddle Up in hand. P0 casts Huddle Up targeting both players; P1
+pays {1} of it and P0 the other two mana. The save is taken there: turn 2, P0 has
+priority, and Aetherflux Conduit's trigger is on the stack above Huddle Up.
+Huddle Up's record of the mana spent on it says two, because v0.153.0 did not
+record an assisting player's mana.
+
+Generating tag and commit: v0.153.0, b0426e07d890f4064c8de2a241d5fec1fa9bf189
+Toolchain: the tag's `rust-toolchain.toml` (nightly-2026-11-19), rustc
+1.102.0-nightly (65ce8611f 2026-11-18).
+Writer: serde_json::to_string(&PersistedGameState::capture(state)), the released
+  engine's persisted save. The starting board is set up with `GameScenario`; from
+  there on, public actions only, no Debug action. Card data: v0.153.0's committed
+  integration fixture, except for Aetherflux Conduit, which that
+  fixture lacks: the tag's own parser (`CardDatabase::from_mtgjson`) reads
+  it from MTGJSON 5.3.0+20261230.
+
+MTGJSON entries, cut from AtomicCards.json (SHA-256
+1254fa4864bbacd23bac3bccd7b35d07e37272bb23c496b66502e816863c47d9):
+
+  jq -c '{meta, data: (.data | {"Aetherflux Conduit", "Dwarven Lightsmith"})}' \
+    AtomicCards.json > <out>/mtgjson_entries.json
+
+  mtgjson_entries.json: 8873 bytes,
+  SHA-256 9351e5361c810ea915292e395202009bde1fe907d9becaacd4ce1761b80d5d49
+
+Command, in a clean checkout of the tag, with the generator below saved as
+crates/engine/examples/rain_of_riches_v0_153_helped_cast_gen.rs:
+
+  cargo run --locked -p phase-engine --features test-support \
+    --example rain_of_riches_v0_153_helped_cast_gen -- \
+    <out>/rain_of_riches_v0_153_helped_cast_save.json \
+    <out>/mtgjson_entries.json
+
+Output fixture: copy `<out>/rain_of_riches_v0_153_helped_cast_save.json` to
+  crates/engine/tests/fixtures/rain_of_riches_v0_153_helped_cast_save.json.gz after
+`gzip -9n` (the size and SHA-256 below are of the uncompressed JSON)
+Result of the run:
+
+  turn=2 phase=PreCombatMain priority=PlayerId(0)
+    stack=[(ObjectId(30), "Huddle Up"), (ObjectId(31), "Aetherflux Conduit")]
+    huddle=ObjectId(30) zone=Stack mana_spent_to_cast_amount=2
+    spent_this_turn={PlayerId(0): 2}
+  rain_of_riches_v0_153_helped_cast_save.json: 156844 bytes,
+  SHA-256 44f59a1f845b0fb517fc420c954863351f88b13e1136dd7e1ee7e59b197a2062
+
+Do not edit the JSON save by hand.
+
+Generator:
+
+//! v0.153.0 save made with a spell that P1 helped to pay for on the stack, under a trigger
+//! that counts its mana. The arguments are the output path and MTGJSON's entry for the card
+//! the tag's fixture lacks.
+use engine::database::card_db::CardDatabase;
+use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
+use engine::types::actions::GameAction;
+use engine::types::game_state::{CastPaymentMode, PersistedGameState, WaitingFor};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let out = args.next().expect("output path");
+    let entries = args.next().expect("MTGJSON entries");
+    let db = CardDatabase::from_integration_fixture_cached().expect("the tag's card fixture");
+    let parsed = CardDatabase::from_mtgjson(entries.as_ref()).expect("the entries parse");
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        for _ in 0..12 {
+            scenario.add_real_card(player, "Island", Zone::Library, &db);
+        }
+        for _ in 0..2 {
+            scenario.add_real_card(player, "Island", Zone::Battlefield, &db);
+        }
+    }
+    scenario.add_real_card(P0, "Aetherflux Conduit", Zone::Battlefield, &parsed);
+    let huddle = scenario.add_real_card(P0, "Huddle Up", Zone::Hand, &db);
+    let mut runner = scenario.build();
+    let card_id = runner.state().objects[&huddle].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: huddle,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Huddle Up");
+    loop {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => GameAction::SelectTargets {
+                targets: vec![TargetRef::Player(P0), TargetRef::Player(P1)],
+            },
+            WaitingFor::AssistChoosePlayer { .. } => {
+                GameAction::ChooseAssistPlayer { player: Some(P1) }
+            }
+            WaitingFor::AssistPayment { .. } => GameAction::CommitAssistPayment { generic: 1 },
+            _ => break,
+        };
+        runner.act(action).expect("answer the cast's prompt");
+    }
+    let state = runner.state();
+    let WaitingFor::Priority { player } = state.waiting_for else {
+        panic!("{:?}", state.waiting_for);
+    };
+    let spell = &state.objects[&huddle];
+    let stack: Vec<_> = state
+        .stack
+        .iter()
+        .map(|entry| (entry.id, &state.objects[&entry.source_id].name))
+        .collect();
+    eprintln!(
+        "turn={} phase={:?} priority={player:?} stack={stack:?} huddle={huddle:?} zone={:?} mana_spent_to_cast_amount={} spent_this_turn={:?}",
+        state.turn_number,
+        state.phase,
+        spell.zone,
+        spell.mana_spent_to_cast_amount,
+        state.mana_spent_on_spells_this_turn,
+    );
+    let save = PersistedGameState::capture(state.clone());
+    std::fs::write(out, serde_json::to_string(&save).expect("serialize")).expect("write");
+}

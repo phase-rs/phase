@@ -161,7 +161,8 @@ pub const DEBUG_CENSUS: &[(&str, PositionRead, &str)] = &[
     (
         "ManaPool",
         PositionRead::Through(&["ManaShape", "ManaPipId"]),
-        "omits provenance, compared through is_verified, and next_slot, a slot allocator",
+        "omits provenance, compared through is_verified, next_slot, a slot allocator, and sources, \
+         what made each unit",
     ),
     ("ObjectMap", PositionRead::Fieldwise, "renders every entry"),
     (
@@ -239,7 +240,7 @@ pub const PARTIAL_EQ_CENSUS: &[(&str, PositionRead, &str)] = &[
     (
         "ManaPool",
         PositionRead::Through(&["ManaShape", "ManaPipId"]),
-        "skips each unit's pip",
+        "skips each unit's pip, and sources, what made each unit",
     ),
     (
         "ResolvedAbility",
@@ -3211,6 +3212,7 @@ impl AdvanceOperands for SpellCastRecord {
             was_kicked: _,
             spell_object_id,
             prepared_copy_source,
+            mana_source_types: _,
         } = self;
         linked_exile.operands(f);
         spell_object_id.operands(f);
@@ -4611,6 +4613,7 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
             controller: _,
             original_controller: _,
             scoped_player: _,
+            scoped_player_target_slot: _,
             kind: _,
             sub_ability,
             else_ability,
@@ -4639,6 +4642,7 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
             forward_result: _,
             unless_pay: _,
             distribution,
+            distribution_order: _,
             distribute: _,
             player_scope: _,
             starting_with: _,
@@ -5910,6 +5914,7 @@ impl AdvanceOperands for WaitingFor {
             | WaitingFor::ChooseAnnouncingOpponent { .. }
             | WaitingFor::ClashCardPlacement { .. }
             | WaitingFor::PhysicalContest { .. }
+            | WaitingFor::AuctionBid { .. }
             | WaitingFor::VoteChoice { .. }
             | WaitingFor::SeparatePilesChooseOpponent { .. }
             | WaitingFor::SeparatePilesPartition { .. }
@@ -6007,6 +6012,7 @@ impl AdvanceOperands for GameAction {
             | GameAction::ChooseStartingPlayer { .. }
             | GameAction::ChooseDrawStepPlayer { .. }
             | GameAction::ChooseOption { .. }
+            | GameAction::SubmitBid { .. }
             | GameAction::SubmitVoteCandidate { .. }
             | GameAction::SubmitSpellbookDraft { .. }
             | GameAction::SubmitPilePartition { .. }
@@ -7937,7 +7943,7 @@ fn pool_positional(slice: &RepetitionSlice, start: &GameState) -> Vec<PoolPositi
             Some(ResolvedRulesCommand::ManaInsert(command)) => {
                 inserted.insert(command.unit.pip_id);
                 if let Some(pool) = pools.get_mut(&command.player) {
-                    pool.insert_journaled(command.unit.clone());
+                    pool.insert_journaled(command.unit.clone(), None);
                 }
             }
             Some(ResolvedRulesCommand::ManaSpend(command)) => {
@@ -8003,7 +8009,7 @@ fn pool_successors(
         match &record.command {
             Some(ResolvedRulesCommand::ManaInsert(command)) => {
                 if let Some(pool) = pools.get_mut(&command.player) {
-                    pool.insert_journaled(minted(entry, &command.unit)?);
+                    pool.insert_journaled(minted(entry, &command.unit)?, None);
                 }
             }
             Some(ResolvedRulesCommand::ManaSpend(command)) => {

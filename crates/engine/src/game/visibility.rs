@@ -297,6 +297,7 @@ fn redact_paid_cast_cleanup_authority(waiting_for: &mut WaitingFor) {
         | WaitingFor::ChooseAnnouncingOpponent { .. }
         | WaitingFor::ClashCardPlacement { .. }
         | WaitingFor::PhysicalContest { .. }
+        | WaitingFor::AuctionBid { .. }
         | WaitingFor::VoteChoice { .. }
         | WaitingFor::SeparatePilesChooseOpponent { .. }
         | WaitingFor::SeparatePilesPartition { .. }
@@ -2012,6 +2013,7 @@ pub(super) fn begin_foreign_library_look_boundary(
         | GameAction::ChooseStartingPlayer { .. }
         | GameAction::ChooseDrawStepPlayer { .. }
         | GameAction::ChooseOption { .. }
+        | GameAction::SubmitBid { .. }
         | GameAction::SubmitVoteCandidate { .. }
         | GameAction::SubmitSpellbookDraft { .. }
         | GameAction::SubmitPilePartition { .. }
@@ -2846,6 +2848,12 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             obj.devour.devoured.clear();
         }
     }
+    // CR 106.3 + CR 400.2: a pool names the sources of its mana too.
+    for player in filtered.players.iter_mut() {
+        for source in player.mana_pool.sources_mut() {
+            redact_payment_source_snapshots(std::slice::from_mut(source), &hidden_zone_change_ids);
+        }
+    }
     // CR 400.2 + CR 402.3: stack trigger events retain independent LKI records.
     // Apply the same hidden-object decision used by the zone-change journal
     // before either the state or its derived stack context reaches a client.
@@ -2947,6 +2955,19 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         .union(&face_down_observed_ids)
         .copied()
         .collect();
+    // CR 400.2 + CR 406.3a: a form choice made during a resolution comes before the
+    // card is turned face up or shown, and it can be cancelled. Its costs would
+    // identify a card this viewer can't see, so everyone but the submitter still
+    // sees ordinary priority.
+    let hidden_card_chooser =
+        crate::game::casting::resolution_owned_election_permission(state, &state.waiting_for)
+            .filter(|(card, _)| hidden_identity_ids.contains(card))
+            .and_then(|_| state.waiting_for.acting_player());
+    if let Some(player) = hidden_card_chooser {
+        if viewer != Some(turn_control::authorized_submitter_for_player(state, player)) {
+            filtered.waiting_for = WaitingFor::Priority { player };
+        }
+    }
     // CR 708.5: mask the printed card_id carried by a face-down or hidden spell's stack entry.
     for entry in filtered
         .stack
@@ -6565,7 +6586,7 @@ fn redact_ability_triggered_causes(event: &mut GameEvent, hidden_ids: &HashSet<O
 }
 
 /// CR 601.2h + CR 106.3 + CR 400.2 (and, for the linked-exile vector, CR 406.3 + CR 406.3a +
-/// CR 607.2a): a spell's payment snapshots name the source of each mana spent, as that source existed when the mana was paid. The cast object stays public,
+/// CR 607.2a): a spell's payment snapshots name the source of each mana spent, as that source was when it made the mana. The cast object stays public,
 /// but a source that has since moved into a zone the viewer cannot see is a hidden card: its
 /// entry keeps `source_id` and its slot (vector length and order are payment facts), and
 /// only its last-known identity (`lki`) is blanked. Entries naming a visible source are
@@ -7620,6 +7641,8 @@ fn redact_spell_cast_record(record: &mut crate::types::game_state::SpellCastReco
         spell_object_id,
         // An id-only link kept as-is; stable-id tracking is out of scope.
         prepared_copy_source: _,
+        // Type lines with no id or name, public when the mana was made.
+        mana_source_types: _,
     } = record;
     *name = HIDDEN_CARD_NAME.to_string();
     *spell_object_id = None;
@@ -10768,6 +10791,7 @@ mod tests {
                     purpose: Default::default(),
                     outside_game_subset: None,
                     suspended_vote: None,
+                    suspended_auction: None,
                 }),
             ),
             (
@@ -22089,6 +22113,7 @@ mod tests {
             optional: false,
             decline_runs_continuation: false,
             cardinality: ObjectSelectionCardinality::AnyNumber,
+            purpose: crate::types::game_state::RevealChoicePurpose::SelectCardsToReveal,
             pending_mana_ability: None,
         };
 

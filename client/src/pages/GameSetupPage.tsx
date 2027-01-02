@@ -144,10 +144,17 @@ export function GameSetupPage() {
     setPileFormat(selectedFormat);
     setPile(DEFAULT_PILE_CHOICE);
   }
-  const [setupError, setSetupError] = useState<string | null>(() => {
-    const state = location.state as { setupError?: string } | null;
-    return state?.setupError ?? null;
-  });
+  // The reason is the shown history entry's: Back and Forward between two setup
+  // entries keep this page mounted. A format pick hides it until the entry changes.
+  const [reasonHidden, setReasonHidden] = useState(false);
+  const [reasonKey, setReasonKey] = useState(location.key);
+  if (reasonKey !== location.key) {
+    setReasonKey(location.key);
+    setReasonHidden(false);
+  }
+  const setupError = reasonHidden
+    ? null
+    : (location.state as { setupError?: string } | null)?.setupError ?? null;
 
   // Preferences (persisted)
   const lastFormat = usePreferencesStore((s) => s.lastFormat);
@@ -217,7 +224,7 @@ export function GameSetupPage() {
       setMatchType("Bo1");
       setLastMatchType("Bo1");
     }
-    setSetupError(null);
+    setReasonHidden(true);
   }
 
   function handleHordeDeckChange(deck: ChallengeDeck) {
@@ -458,6 +465,15 @@ export function GameSetupPage() {
           {/* Sidebar */}
           <div className="order-first md:sticky md:top-8 md:order-last md:self-start">
             <MenuPanel className="flex flex-col gap-4 px-4 py-4">
+              {setupError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 [overflow-wrap:anywhere]"
+                >
+                  {setupError}
+                </div>
+              )}
+
               {/* Primary CTA — single dominant action on this page */}
               <button
                 onClick={handleStartAI}
@@ -823,12 +839,6 @@ export function GameSetupPage() {
                 onCandidateCountChange={setLegalAiDeckCount}
                 catalog={aiCatalog}
               />
-
-              {setupError && (
-                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-                  {setupError}
-                </div>
-              )}
 
               {noLegalAiDecks && (
                 <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">

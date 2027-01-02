@@ -677,3 +677,41 @@ fn deck_data_and_player_deck_list_serialize_the_same_fields() {
     assert!(deck_data.iter().any(|i| i == "companion"));
     assert_eq!(deck_data, player_deck_list);
 }
+
+/// The one archenemy (CR 904.2a) is a player, and the lobby keeps the pick on that
+/// player: a removal below them moves the designation with their seat.
+#[test]
+fn remove_moves_the_designated_archenemy_with_its_seat() {
+    let archenemy_after_removal = |archenemy: u8, removed: u8| {
+        let mut format = FormatConfig::archenemy();
+        format.archenemy_player = Some(engine::types::player::PlayerId(archenemy));
+        let mut state = SeatState {
+            seats: vec![
+                SeatKind::HostHuman,
+                SeatKind::WaitingHuman,
+                SeatKind::WaitingHuman,
+                SeatKind::WaitingHuman,
+            ],
+            tokens: vec![String::new(); 4],
+            format,
+            game_started: false,
+        };
+        crate::apply(
+            &mut state,
+            SeatMutation::Remove {
+                seat_index: removed,
+            },
+            &ctx(),
+        )
+        .expect("three seats are enough for Archenemy");
+        state.format.archenemy_player.unwrap().0
+    };
+
+    assert_eq!(archenemy_after_removal(0, 1), 0, "the host keeps the role");
+    assert_eq!(archenemy_after_removal(1, 2), 1, "a seat below is unmoved");
+    assert_eq!(archenemy_after_removal(2, 1), 1, "a middle seat moves down");
+    assert_eq!(archenemy_after_removal(3, 1), 2, "the last seat moves down");
+    // The designated seat itself: the next seat takes the role, else the last.
+    assert_eq!(archenemy_after_removal(2, 2), 2);
+    assert_eq!(archenemy_after_removal(3, 3), 2);
+}
