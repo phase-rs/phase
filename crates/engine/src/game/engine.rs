@@ -22210,11 +22210,13 @@ fn apply_retarget(
         },
     )?;
     let entry_id = state.stack[stack_entry_index].id;
+    let previous = super::casting::stack_entry_target_entries(state, entry_id);
     super::stack::edit_stack_entry(state, entry_id, |entry| {
         if let Some(stack_ability_mut) = entry.ability_mut() {
             *stack_ability_mut = mutated;
         }
     });
+    super::casting::emit_retargeted_events(state, entry_id, &previous, events);
 
     complete_retarget(state, events, player)
 }

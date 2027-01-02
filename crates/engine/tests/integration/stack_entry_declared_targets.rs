@@ -4236,13 +4236,26 @@ fn muck_drubbs_trigger_changes_all_three_targets_of_one_spell() {
     pass_until(&mut runner, |state| {
         pending_trigger_of(state, drubb).is_some()
     });
-    pass_until(&mut runner, |state| {
+    let events = pass_until(&mut runner, |state| {
         pending_trigger_of(state, drubb).is_none()
     });
     assert_eq!(
         declared_of(runner.state(), seeds),
         vec![TargetRef::Object(drubb); 3]
     );
+    // CR 115.7a + CR 603.2e: three positions now name Muck Drubb, which
+    // becomes a target of Seeds of Strength once.
+    let became_target = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::BecomesTarget { target, source_id, .. }
+                    if *target == TargetRef::Object(drubb) && *source_id == seeds
+            )
+        })
+        .count();
+    assert_eq!(became_target, 1);
     pass_until(&mut runner, |state| state.stack.is_empty());
     let power = |id: ObjectId| runner.state().objects[&id].power(Reader::Outside);
     assert_eq!((power(drubb), power(bear)), (Some(6), Some(2)));

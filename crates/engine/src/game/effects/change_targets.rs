@@ -98,7 +98,7 @@ pub fn resolve(
                 // Each of those targets changes, or none does.
                 RetargetScope::Single => {
                     for new_target in new_targets {
-                        if change_every_target(state, stack_entry_index, &new_target) {
+                        if change_every_target(state, stack_entry_index, &new_target, events) {
                             break;
                         }
                     }
@@ -122,7 +122,7 @@ pub fn resolve(
     if let Some(prompt) = prompt {
         // CR 800.4a: an instruction can still be waiting when its controller
         // leaves the game. That player chooses nothing, so the targets stay.
-        if !change_only_replaceable_target(state, &prompt)
+        if !change_only_replaceable_target(state, &prompt, events)
             && crate::game::players::is_alive(state, ability.controller)
         {
             state.set_waiting_for(prompt);
@@ -141,16 +141,23 @@ pub fn resolve(
 
 /// Write `picks`, one per position, to the stack entry when the retarget
 /// validator accepts them. Reports whether it did.
-fn write_retarget(state: &mut GameState, stack_entry_index: usize, picks: &[RetargetPick]) -> bool {
+fn write_retarget(
+    state: &mut GameState,
+    stack_entry_index: usize,
+    picks: &[RetargetPick],
+    events: &mut Vec<GameEvent>,
+) -> bool {
     let Some(post) = RetargetSearch::for_stack_entry(state, stack_entry_index)
         .and_then(|search| search.validate(picks).ok())
     else {
         return false;
     };
     let entry_id = state.stack[stack_entry_index].id;
+    let previous = crate::game::casting::stack_entry_target_entries(state, entry_id);
     crate::game::stack::edit_stack_entry(state, entry_id, |entry| post.write_to(entry))
         .expect("the retargeted entry is on the stack")
         .expect("retarget completion belongs to the same stack entry");
+    crate::game::casting::emit_retargeted_events(state, entry_id, &previous, events);
     true
 }
 
@@ -161,6 +168,7 @@ fn change_every_target(
     state: &mut GameState,
     stack_entry_index: usize,
     new_target: &TargetRef,
+    events: &mut Vec<GameEvent>,
 ) -> bool {
     let positions = state.stack[stack_entry_index]
         .ability()
@@ -171,12 +179,17 @@ fn change_every_target(
         state,
         stack_entry_index,
         &vec![Some(new_target.clone()); positions],
+        events,
     )
 }
 
 /// CR 115.7b: when just one target can be changed to the named object, there is
 /// nothing to choose and it changes. `false` when the prompt has to be answered.
-fn change_only_replaceable_target(state: &mut GameState, prompt: &WaitingFor) -> bool {
+fn change_only_replaceable_target(
+    state: &mut GameState,
+    prompt: &WaitingFor,
+    events: &mut Vec<GameEvent>,
+) -> bool {
     let WaitingFor::RetargetChoice {
         stack_entry_index,
         scope: RetargetScope::ForcedTo(new_target),
@@ -194,6 +207,7 @@ fn change_only_replaceable_target(state: &mut GameState, prompt: &WaitingFor) ->
         state,
         *stack_entry_index,
         &one_new_target(slot_pools.len(), position, new_target),
+        events,
     )
 }
 

@@ -36,11 +36,11 @@ use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::parse_oracle_text;
 use engine::types::ability::TargetRef;
-use engine::types::ability::{Effect, QuantityExpr};
+use engine::types::ability::{Effect, QuantityExpr, StackAbilityKind};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
-use engine::types::events::{GameEvent, StackResolutionOutcome};
+use engine::types::events::{AbilityTargeter, GameEvent, StackResolutionOutcome, Targeter};
 use engine::types::game_state::{
     CastPaymentMode, PersistedGameState, RetargetScope, StackEntryKind, WaitingFor,
 };
@@ -702,12 +702,31 @@ fn deflecting_swat_uses_the_selected_rangers_event_with_two_triggers() {
     .expect("keep the selected countered Rangers trigger's original target");
     keep.advance_until_stack_empty();
     assert_eq!(keep.state().objects[&board.initial].controller, P0);
-    board
+    let retargeted = board
         .runner
         .act(GameAction::RetargetSpell {
             new_targets: vec![Some(TargetRef::Object(board.equal))],
         })
         .expect("countered Rangers trigger may retarget to the 3/3 creature");
+    // CR 115.7 + CR 603.2e: the new target's event names the changed trigger,
+    // not the other Rangers trigger on the stack.
+    let targeters: Vec<Option<Targeter>> = retargeted
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::BecomesTarget {
+                target, targeter, ..
+            } if *target == TargetRef::Object(board.equal) => Some(*targeter),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        targeters,
+        vec![Some(Targeter::Ability(AbilityTargeter {
+            kind: StackAbilityKind::Triggered,
+            stack_entry: Some(second_trigger),
+        }))]
+    );
     board.runner.advance_until_stack_empty();
     assert_eq!(board.runner.state().objects[&board.equal].controller, P0);
 }

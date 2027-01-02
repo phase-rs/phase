@@ -878,6 +878,70 @@ pub(crate) fn emit_targeting_events(
     }
 }
 
+/// The targets the stack entry `entry_id` declares, each with the incarnation it
+/// was chosen as.
+pub(crate) fn stack_entry_target_entries(
+    state: &GameState,
+    entry_id: ObjectId,
+) -> Vec<super::ability_utils::DeclaredTargetEntry> {
+    state
+        .stack
+        .iter()
+        .find(|entry| entry.id == entry_id)
+        .and_then(|entry| entry.ability())
+        .map_or_else(
+            Vec::new,
+            super::ability_utils::declared_target_entries_in_chain,
+        )
+}
+
+/// CR 115.7 + CR 603.2e: an effect changed the targets of the spell or ability
+/// `entry_id` from `previous`. Each object or player it did not target before
+/// becomes its target now, once; a target it keeps does not become one again.
+pub(crate) fn emit_retargeted_events(
+    state: &mut GameState,
+    entry_id: ObjectId,
+    previous: &[super::ability_utils::DeclaredTargetEntry],
+    events: &mut Vec<GameEvent>,
+) {
+    use crate::types::ability::StackAbilityKind;
+    use crate::types::events::{AbilityTargeter, Targeter};
+
+    let mut targets: Vec<TargetRef> = Vec::new();
+    for declared in stack_entry_target_entries(state, entry_id) {
+        if !previous.contains(&declared) && !targets.contains(&declared.target) {
+            targets.push(declared.target);
+        }
+    }
+    let Some(entry) = state.stack.iter().find(|entry| entry.id == entry_id) else {
+        return;
+    };
+    let ability_targeter = |kind| {
+        Some(Targeter::Ability(AbilityTargeter {
+            kind,
+            stack_entry: Some(entry_id),
+        }))
+    };
+    let targeter = match entry.kind {
+        StackEntryKind::Spell { .. } => spell_targeter(state, entry_id),
+        StackEntryKind::TriggeredAbility { .. } => ability_targeter(StackAbilityKind::Triggered),
+        StackEntryKind::ActivatedAbility { .. } => ability_targeter(StackAbilityKind::Activated),
+        // Neither declares an ability chain, so no target of theirs is changed.
+        StackEntryKind::KeywordAction { .. } | StackEntryKind::CombatDamage { .. } => return,
+    };
+    let source_id = entry.source_id;
+    let controller = super::stack::stack_object_controller(state, entry);
+    let start = events.len();
+    emit_targeting_events(state, &targets, source_id, controller, targeter, events);
+
+    // CR 603.2c + CR 603.3: the instruction that changed the targets can go on
+    // to a prompt, so collect here. Placement waits for the next priority.
+    let span = super::announcement_triggers::take_inline_trigger_span(state, events, start);
+    if !span.is_empty() {
+        super::triggers::collect_paused_exit_triggers(state, &events[..span.end], span.start);
+    }
+}
+
 /// CR 602.2a + CR 603.3d + CR 113.7a: the ability of `source_id` whose targets
 /// were declared before it had a stack entry is now the entry `placed` names;
 /// record that on `event` if it is one of that declaration's `BecomesTarget`

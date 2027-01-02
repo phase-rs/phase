@@ -1151,27 +1151,6 @@ impl TriggerCollectionSession {
         );
     }
 
-    fn targeting_source_controller(
-        &self,
-        state: &GameState,
-        source_id: ObjectId,
-    ) -> Option<PlayerId> {
-        self.overlay
-            .targeting_source_controller(source_id)
-            .or_else(|| {
-                state.stack.iter().rev().find_map(|entry| {
-                    (entry.id == source_id || entry.source_id == source_id)
-                        .then_some(entry.controller)
-                })
-            })
-            .or_else(|| {
-                state
-                    .objects
-                    .get(&source_id)
-                    .map(|source| source.controller)
-            })
-    }
-
     fn apply(
         &mut self,
         state: &mut GameState,
@@ -10257,15 +10236,27 @@ fn collect_pending_triggers_with_collection(
                 if let GameEvent::BecomesTarget {
                     target: TargetRef::Object(targeted_id),
                     source_id: targeting_source_id,
-                    ..
+                    source_controller: recorded_controller,
+                    targeter,
                 } = event
                 {
                     if *targeted_id == obj_id {
-                        // Prefer the prepared activation's virtual authority.
-                        // A committed spell/ability still resolves through its
-                        // physical stack entry, then the live source fallback.
-                        let source_controller =
-                            session.targeting_source_controller(state, *targeting_source_id);
+                        // CR 702.21a + CR 601.2a: "an opponent controls" is asked of
+                        // the spell or ability as it targeted, and "that player" stays
+                        // that opponent, so read what the event recorded. The card
+                        // being cast is not a safe source: a spell can change
+                        // controllers later, and another player's card is still its
+                        // owner's until it reaches the stack. A prepared activation
+                        // answers for itself, and an event without a targeter falls
+                        // back to the object authority on its source.
+                        let targeter_controller = session
+                            .overlay
+                            .targeting_source_controller(*targeting_source_id)
+                            .or_else(|| match targeter {
+                                Some(_) => None,
+                                None => super::targeting::event_referent_controller(state, event),
+                            })
+                            .unwrap_or(*recorded_controller);
 
                         // CR 702.21a + CR 611.3 + CR 613.11: An active
                         // `SuppressTriggers { events ∋ BecomesTargeted }` static
@@ -10282,54 +10273,54 @@ fn collect_pending_triggers_with_collection(
                             obj_id,
                             &active_suppress_triggers,
                         );
-                        if let Some(src_ctrl) = source_controller {
-                            if super::players::is_opponent(state, controller, src_ctrl)
-                                && !ward_suppressed
-                            {
-                                for ward in &ward_costs {
-                                    // CR 702.21a + CR 118.12: Ward generates a counter
-                                    // effect with an unless-pay modifier. Post-fold, the
-                                    // modifier lives on `ResolvedAbility.unless_pay` and
-                                    // is intercepted by the unified runtime pipeline.
-                                    let unless_cost = ward_cost_to_ability_cost(ward);
-                                    let counter_effect = Effect::Counter {
-                                        target: TargetFilter::TriggeringSource,
-                                        source_rider: None,
-                                        // CR 701.6a: Ward's counter uses the
-                                        // default graveyard destination.
-                                        countered_spell_zone: None,
-                                    };
-                                    let mut ward_ability = ResolvedAbility::new(
-                                        counter_effect,
-                                        Vec::new(),
-                                        obj_id,
-                                        controller,
-                                    );
-                                    ward_ability.unless_pay =
-                                        Some(crate::types::ability::UnlessPayModifier {
-                                            kind: crate::types::ability::UnlessPaymentKind::Ward,
-                                            cost: unless_cost,
-                                            payer: TargetFilter::TriggeringSpellController,
-                                        });
-                                    pending.push(PendingTriggerContext::single(PendingTrigger {
-                                        source_id: obj_id,
-                                        controller,
-                                        condition: None,
-                                        ability: Box::new(ward_ability),
-                                        timestamp,
-                                        target_constraints: Vec::new(),
-                                        distribute: None,
-                                        trigger_event: Some(event.clone()),
-                                        modal: None,
-                                        mode_abilities: vec![],
-                                        description: Some("Ward".to_string()),
-                                        may_trigger_origin: None,
-                                        subject_match_count: None,
-                                        damage_total: None,
-                                        die_result: None,
-                                        provenance: None,
-                                    }));
-                                }
+                        if super::players::is_opponent(state, controller, targeter_controller)
+                            && !ward_suppressed
+                        {
+                            for ward in &ward_costs {
+                                // CR 702.21a + CR 118.12: Ward generates a counter
+                                // effect with an unless-pay modifier. Post-fold, the
+                                // modifier lives on `ResolvedAbility.unless_pay` and
+                                // is intercepted by the unified runtime pipeline.
+                                let unless_cost = ward_cost_to_ability_cost(ward);
+                                let counter_effect = Effect::Counter {
+                                    target: TargetFilter::TriggeringSource,
+                                    source_rider: None,
+                                    // CR 701.6a: Ward's counter uses the
+                                    // default graveyard destination.
+                                    countered_spell_zone: None,
+                                };
+                                let mut ward_ability = ResolvedAbility::new(
+                                    counter_effect,
+                                    Vec::new(),
+                                    obj_id,
+                                    controller,
+                                );
+                                ward_ability.unless_pay =
+                                    Some(crate::types::ability::UnlessPayModifier {
+                                        kind: crate::types::ability::UnlessPaymentKind::Ward,
+                                        cost: unless_cost,
+                                        payer: TargetFilter::SpecificPlayer {
+                                            id: targeter_controller,
+                                        },
+                                    });
+                                pending.push(PendingTriggerContext::single(PendingTrigger {
+                                    source_id: obj_id,
+                                    controller,
+                                    condition: None,
+                                    ability: Box::new(ward_ability),
+                                    timestamp,
+                                    target_constraints: Vec::new(),
+                                    distribute: None,
+                                    trigger_event: Some(event.clone()),
+                                    modal: None,
+                                    mode_abilities: vec![],
+                                    description: Some("Ward".to_string()),
+                                    may_trigger_origin: None,
+                                    subject_match_count: None,
+                                    damage_total: None,
+                                    die_result: None,
+                                    provenance: None,
+                                }));
                             }
                         }
                     }
