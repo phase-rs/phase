@@ -141,7 +141,7 @@ fn resolve_log_entries_inner(
                 let token_image_ref = first_named_token_image(&segments, &batch, index + 1, after);
                 match (declarations.as_mut(), event) {
                     (Some(range), GameEvent::BecomesTarget { .. }) => {
-                        if range.is_empty() {
+                        if range.start == range.end {
                             range.start = index;
                         }
                         range.end = index + 1;
@@ -154,7 +154,7 @@ fn resolve_log_entries_inner(
                             cast_incarnation,
                             ..
                         },
-                    ) if !range.is_empty() => {
+                    ) if range.start != range.end => {
                         // Payment may follow the declaration, but never split its run.
                         let run = &events[std::mem::take(range)];
                         if let Some(spell) = after.objects.get(object_id).filter(|spell| {
