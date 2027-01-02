@@ -25,10 +25,10 @@ fn words_of_worship_does_not_erase_the_next_players_aurora_count() {
     let db = shared_card_db().expect("integration card fixture");
     let aurora = scenario.add_real_card(P0, "The Great Aurora", Zone::Hand, db);
     let words = scenario.add_real_card(P0, "Words of Worship", Zone::Battlefield, db);
-    scenario.with_mana_pool(
-        P0,
-        vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 10],
-    );
+    let roil = scenario.add_real_card(P0, "Into the Roil", Zone::Hand, db);
+    let mut mana = vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 11];
+    mana.push(ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]));
+    scenario.with_mana_pool(P0, mana);
     for _ in 0..2 {
         scenario.add_real_card(P1, "Forest", Zone::Hand, db);
     }
@@ -48,6 +48,9 @@ fn words_of_worship_does_not_erase_the_next_players_aurora_count() {
     runner.activate(words, ability).resolve();
     runner.advance_until_stack_empty();
     assert!(runner.state().stack.is_empty());
+    runner.cast(roil).target_object(words).resolve();
+    assert_eq!(runner.state().objects[&words].zone, Zone::Hand);
+    assert!(runner.state().players[0].hand.contains(&words));
 
     let events = runner
         .cast(aurora)
@@ -58,7 +61,7 @@ fn words_of_worship_does_not_erase_the_next_players_aurora_count() {
         .to_vec();
     assert!(events.iter().any(|event| matches!(
         event,
-        GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), to: Zone::Library, .. }
+        GameEvent::ZoneChanged { object_id, from: Some(Zone::Hand), to: Zone::Library, .. }
             if *object_id == words
     )));
     assert_eq!(runner.state().players[0].life, life + 5);
@@ -77,7 +80,7 @@ fn three_players_draw_their_local_zero_two_four_moved_counts() {
         P0,
         vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]); 9],
     );
-    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Hand, db);
     for (player, hand_count) in [(P0, 0), (P1, 1), (P2, 4)] {
         for _ in 0..hand_count {
             scenario.add_real_card(player, "Forest", Zone::Hand, db);
@@ -194,7 +197,7 @@ fn three_players_draw_their_local_zero_two_four_moved_counts() {
     assert!(events.iter().any(|event| matches!(
         event,
         GameEvent::ZoneChanged {
-            object_id, from: Some(Zone::Battlefield), to: Zone::Library, ..
+            object_id, from: Some(Zone::Hand), to: Zone::Library, ..
         } if *object_id == bears
     )));
     let land_enters = events
