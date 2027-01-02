@@ -74,6 +74,7 @@ mod algorithmic_ferocity;
 mod all_creature_types_layer4_grant;
 mod all_creatures_chosen_type_static_9566;
 mod all_player_library_wheel;
+mod altcast_opt_in_instances;
 mod altcast_plural_instances;
 mod alternative_cost_defiler_offers;
 mod alternative_cost_paid_after_kicker;

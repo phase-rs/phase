@@ -157,7 +157,7 @@ fn amazing_spider_man_grants_web_slinging_to_a_big_legendary_creature_in_hand() 
             hand_object: niv,
             card_id: niv_card_id,
             creature_to_return: mana_dork,
-
+            web_slinging_cost: None,
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("web-sling cast accepted");

@@ -3886,9 +3886,9 @@ fn finish_stack_resolution(
             // permanent BEFORE the ETB replacement pipeline runs so a
             // `ReplacementCondition::CastVariantPaid` gate (Scarlet Spider's
             // "Sensational Save" enters-with-counters replacement) can read it.
-            // `cast_variant_paid` is also written post-resolution for other
-            // variants (Sneak/Evoke/Escape), but those have no ETB-replacement
-            // gate; web-slinging does, so its write must precede `replace_event`.
+            // Other variants (Sneak/Evoke/Escape) have no ETB-replacement gate, so
+            // they are only tagged after the entry. Web-slinging is tagged again
+            // there, because the entry clears this tag.
             if let CastingVariant::WebSlinging { .. } = casting_variant {
                 stamp_cast_variant_paid(
                     state,
@@ -4440,9 +4440,17 @@ fn finish_stack_resolution(
                 }
             }
 
-            // CR 702.188a: Web-slinging's `cast_variant_paid` tag is written
-            // before `replace_event` above (so the ETB-replacement gate can
-            // read it) — no post-resolution write is needed here.
+            // CR 400.7d + CR 603.4: the tag written before `replace_event` above
+            // served the ETB-replacement gate, and `reset_for_battlefield_entry`
+            // then cleared it. Re-apply it for the permanent's own "if they were
+            // cast using web-slinging" triggers (Spiders-Man, Heroic Horde).
+            if let CastingVariant::WebSlinging { .. } = casting_variant {
+                stamp_cast_variant_paid(
+                    state,
+                    entry.id,
+                    crate::types::ability::CastVariantPaid::WebSlinging,
+                );
+            }
 
             // CR 702.74a: Evoke-cast permanent gets the `cast_variant_paid` tag
             // so the synthesized intervening-if ETB sacrifice trigger fires.

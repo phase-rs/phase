@@ -459,6 +459,7 @@ mod tests {
                 hand_object: object_id,
                 card_id,
                 creature_to_return: ObjectId(9),
+                web_slinging_cost: None,
                 payment_mode: CastPaymentMode::Auto,
             },
         ];

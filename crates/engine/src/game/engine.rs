@@ -468,6 +468,7 @@ fn priority_announcement_to_action(announcement: PriorityAnnouncement) -> GameAc
                 hand_object: announcement.hand_object(&_access),
                 card_id: announcement.card_id(&_access),
                 creature_to_return: announcement.creature_to_return(&_access),
+                web_slinging_cost: Some(announcement.web_slinging_cost(&_access)),
                 payment_mode: announcement.payment_mode(&_access),
             }
         }
@@ -20183,6 +20184,7 @@ fn dispatch_remaining_action(
                 hand_object,
                 card_id,
                 creature_to_return,
+                web_slinging_cost,
                 payment_mode,
             },
         ) => super::casting::handle_cast_spell_as_web_slinging_with_payment_mode(
@@ -20191,6 +20193,7 @@ fn dispatch_remaining_action(
             hand_object,
             card_id,
             creature_to_return,
+            web_slinging_cost.as_ref(),
             payment_mode,
             &mut events,
         )?,

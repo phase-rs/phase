@@ -731,6 +731,16 @@ pub fn guard_game_action_payload(action: &GameAction) -> Result<(), String> {
                 bound_list("EndContinuousEffect.cost.shards", shards.len())?;
             }
         }
+        GameAction::CastSpellAsWebSlinging {
+            web_slinging_cost, ..
+        } => {
+            if let Some(engine::types::mana::ManaCost::Cost { shards, .. }) = web_slinging_cost {
+                bound_list(
+                    "CastSpellAsWebSlinging.web_slinging_cost.shards",
+                    shards.len(),
+                )?;
+            }
+        }
         GameAction::SubmitSpellbookDraft { card } => {
             bound_string("SubmitSpellbookDraft.card", card)?;
         }
@@ -787,7 +797,6 @@ pub fn guard_game_action_payload(action: &GameAction) -> Result<(), String> {
         | GameAction::ChoosePermanentTypeSlot { .. }
         | GameAction::ActivateNinjutsu { .. }
         | GameAction::CastSpellAsSneak { .. }
-        | GameAction::CastSpellAsWebSlinging { .. }
         | GameAction::CastSpellForFree { .. }
         | GameAction::CastSpellAsMiracle { .. }
         | GameAction::CastSpellAsMadness { .. }
@@ -902,6 +911,22 @@ mod tests {
         ] {
             assert_eq!(guard_game_action_payload(&action), Ok(()));
         }
+    }
+
+    #[test]
+    fn web_slinging_cost_payload_is_bounded() {
+        let action = |symbols| GameAction::CastSpellAsWebSlinging {
+            hand_object: engine::types::identifiers::ObjectId(1),
+            card_id: engine::types::identifiers::CardId(1),
+            creature_to_return: engine::types::identifiers::ObjectId(2),
+            web_slinging_cost: Some(ManaCost::Cost {
+                shards: vec![ManaCostShard::White; symbols],
+                generic: 0,
+            }),
+            payment_mode: Default::default(),
+        };
+        assert_eq!(guard_game_action_payload(&action(3)), Ok(()));
+        assert!(guard_game_action_payload(&action(MAX_ACTION_LIST_LEN + 1)).is_err());
     }
 
     #[test]

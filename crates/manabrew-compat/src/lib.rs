@@ -2335,6 +2335,10 @@ fn interaction_cards_action(
 /// spell that way. Taking only the object name would render those two as the
 /// same label, and the client picks by label even though it answers by index.
 ///
+/// A casting cost is part of the label for the same reason: a spell with two evoke
+/// costs offers both, and only the cost tells them apart. The engine names a cast
+/// that pays no mana "NoCost", which has no symbols to show.
+///
 /// The engine's cancel choice is named by a code alone.
 fn choice_label(choice: &InteractionChoice) -> String {
     let parts = choice
@@ -2349,6 +2353,18 @@ fn choice_label(choice: &InteractionChoice) -> String {
             InteractionPresentationSurface::Summary {
                 code: InteractionSummaryCode::Cancel,
             } => Some("Cancel".to_string()),
+            InteractionPresentationSurface::Mana {
+                role: InteractionRoleCode::CastingCost,
+                symbols,
+                ..
+            } => {
+                let cost: String = symbols
+                    .iter()
+                    .filter(|symbol| *symbol != "NoCost")
+                    .map(|symbol| format!("{{{symbol}}}"))
+                    .collect();
+                (!cost.is_empty()).then_some(cost)
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -2831,16 +2847,23 @@ pub fn convert_available_action(
                 "Cast with sneak",
             ))
         }
-        GameAction::CastSpellAsWebSlinging { hand_object, .. } => {
-            AvailableActionConversion::Available(cast_available_action(
-                id,
-                *hand_object,
-                PlayCardMode::Alternative {
-                    cost: AlternativeCostKind::WebSlinging,
-                },
-                "Cast with web-slinging",
-            ))
-        }
+        // A spell with two web-slinging costs is offered once for each, so the label
+        // names the cost.
+        GameAction::CastSpellAsWebSlinging {
+            hand_object,
+            web_slinging_cost,
+            ..
+        } => AvailableActionConversion::Available(cast_available_action(
+            id,
+            *hand_object,
+            PlayCardMode::Alternative {
+                cost: AlternativeCostKind::WebSlinging,
+            },
+            match web_slinging_cost {
+                Some(cost) => format!("Cast with web-slinging {}", mana_cost_string(cost)),
+                None => "Cast with web-slinging".to_string(),
+            },
+        )),
         // CR 702.143: foretelling exiles the card face down; the later cast from
         // exile is a separate action carrying `AlternativeCostKind::Foretell`.
         GameAction::Foretell { object_id, .. } => AvailableActionConversion::Available(
@@ -4110,14 +4133,14 @@ fn cast_available_action(
     id: String,
     object_id: ObjectId,
     mode: PlayCardMode,
-    label: &'static str,
+    label: impl Into<String>,
 ) -> AvailableAction {
     AvailableAction {
         id,
         kind: AvailableActionKind::Cast {
             card_id: encode_object_id(object_id),
             mode,
-            label: label.to_string(),
+            label: label.into(),
         },
     }
 }
@@ -6984,6 +7007,57 @@ mod tests {
         assert_eq!(action, GameAction::ChooseTopOrBottom { top: true });
     }
 
+    /// Ashling, the Limitless gives Mulldrifter evoke {4} beside its own evoke {2}{U}.
+    /// The menu names the cost of each, which is all that tells them apart.
+    #[test]
+    fn a_casting_menu_with_two_evoke_costs_labels_each_with_its_cost() {
+        use engine::database::card_db::CardDatabase;
+        use engine::game::scenario::{GameScenario, P0};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::game_state::CastPaymentMode;
+
+        let db = CardDatabase::from_integration_fixture().expect("integration fixture loads");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(P0, "Ashling, the Limitless", Zone::Battlefield, &db);
+        let mulldrifter = scenario.add_real_card(P0, "Mulldrifter", Zone::Hand, &db);
+        for _ in 0..5 {
+            scenario.add_basic_land(P0, EngineManaColor::Blue);
+        }
+        let mut runner = scenario.build();
+        let card_id = runner.state().objects[&mulldrifter].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: mulldrifter,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("the cast starts");
+        let mut state = runner.state().clone();
+        bind_interaction_authority(&mut state, InteractionSessionId("two-evokes".to_string()))
+            .expect("valid interaction authority binding");
+        let prepared = prepare_snapshot_with_prompt_id(&state, P0, "game-a", 42).unwrap();
+        let prompt = build_prompt_input(&prepared, &lookup).expect("projection prompt");
+        let PromptInput::Upstream(UpstreamPromptInput::ChooseFromSelection(input)) = prompt else {
+            panic!("expected ChooseFromSelection, got {prompt:?}");
+        };
+        let evokes: Vec<_> = input
+            .options
+            .iter()
+            .map(|option| option.label.as_str())
+            .filter(|label| label.contains("Evoke"))
+            .collect();
+        assert_eq!(evokes.len(), 2, "{evokes:?}");
+        for cost in ["{2}{U}", "{4}"] {
+            assert_eq!(
+                evokes.iter().filter(|label| label.ends_with(cost)).count(),
+                1,
+                "{cost}: {evokes:?}"
+            );
+        }
+    }
+
     /// CR 401.7: for "second from the top or on the bottom" the projected "top"
     /// label must name the slot instead of reading as plain "top".
     #[test]
@@ -9551,6 +9625,7 @@ mod tests {
                     hand_object: ObjectId(9),
                     card_id: CardId(1),
                     creature_to_return: ObjectId(10),
+                    web_slinging_cost: None,
                     payment_mode: Default::default(),
                 },
                 serde_json::json!({ "type": "alternative", "cost": "webSlinging" }),
@@ -9582,6 +9657,42 @@ mod tests {
             assert_eq!(json["mode"], expected_mode);
             assert_eq!(json["cardId"], expected_card);
         }
+    }
+
+    /// Spiders-Man, Heroic Horde has web-slinging {4}{G}{G}, and Amazing Spider-Man gives
+    /// it web-slinging {G}{W}{U}. The two casts differ only in the cost they name, so the
+    /// label has to show it.
+    #[test]
+    fn two_web_slinging_costs_have_different_labels() {
+        let offers = [
+            (4, vec![ManaCostShard::Green, ManaCostShard::Green]),
+            (
+                0,
+                vec![
+                    ManaCostShard::Green,
+                    ManaCostShard::White,
+                    ManaCostShard::Blue,
+                ],
+            ),
+        ]
+        .map(|(generic, shards)| GameAction::CastSpellAsWebSlinging {
+            hand_object: ObjectId(9),
+            card_id: CardId(1),
+            creature_to_return: ObjectId(10),
+            web_slinging_cost: Some(ManaCost::Cost { shards, generic }),
+            payment_mode: Default::default(),
+        });
+        let labels: Vec<_> = available_actions(&empty_state(), &offers)
+            .iter()
+            .map(|action| serde_json::to_value(action).unwrap()["label"].clone())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Cast with web-slinging {4}{G}{G}",
+                "Cast with web-slinging {G}{W}{U}"
+            ]
+        );
     }
 
     /// CR 702.180b: the harmonize TAP is a cost-reduction tap during payment,

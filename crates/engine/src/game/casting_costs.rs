@@ -6513,7 +6513,7 @@ pub(crate) fn validate_restored_replicate_payment(state: &GameState) -> Result<(
 }
 
 /// CR 118.6 + CR 601.2h + CR 734.1: take back a cast whose announced flashback, escape,
-/// harmonize or mayhem cost is equal to a mana cost the card doesn't have. Preparation
+/// harmonize, mayhem or emerge cost is equal to a mana cost the card doesn't have. Preparation
 /// announces none, but a game saved before it refused them can resume at a prompt of one.
 /// A legacy save has no reversal history, so its cast finishes payment.
 fn reverse_unpayable_announced_cost(
@@ -12185,7 +12185,7 @@ pub(crate) fn handle_sacrifice_for_cost(
         {
             Some(SpellCostSource::Offering)
         } else if payment.source == SpellCostSource::Emerge
-            && is_emerge_sacrifice_cost(state, player, pending.object_id, payment.cost)
+            && is_emerge_sacrifice_cost(state, player, &pending, payment.cost)
         {
             Some(SpellCostSource::Emerge)
         } else {
@@ -19289,9 +19289,10 @@ fn defiler_reduction_alongside(
 /// - CR 702.138a: Escape's residual after its mana sub-cost ("Exile three other
 ///   cards from your graveyard"; possibly a Composite, Lunar Hatchling).
 ///
-/// For Flashback and Escape the residual is the announced instance's
-/// (`alternative_cost_keyword`, CR 113.2c + CR 601.2b); a cast that announced
-/// none reads its sole instance and is refused when it has several.
+/// For Flashback, Escape, Evoke and Blitz the residual is the announced instance's
+/// (`alternative_cost_keyword`, CR 113.2c + CR 601.2b). A cast that announced none
+/// reads its sole instance and is refused when it has several (for Evoke and Blitz,
+/// several that owe different residuals).
 ///
 /// CR 702.102b: each arm requires its own casting variant, which Fuse never
 /// equals, so a fused split cast never reaches these reads.
@@ -19308,6 +19309,29 @@ pub(super) fn alternative_cost_residual(
             .iter()
             .find_map(split)
             .flatten()
+    };
+    let elected_residual = |split: fn(&Keyword) -> Option<Option<AbilityCost>>| {
+        if let Some(announced) = alternative_cost_keyword {
+            return split(announced).ok_or_else(|| {
+                EngineError::InvalidAction(
+                    "Announced alternative cost does not match the casting method".to_string(),
+                )
+            });
+        }
+        let mut residuals =
+            super::keywords::electable_keyword_instances(state, player, object_id, casting_variant)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(split)
+                .collect::<Vec<_>>();
+        residuals.dedup();
+        match residuals.as_slice() {
+            [] => Ok(None),
+            [residual] => Ok(residual.clone()),
+            _ => Err(EngineError::ActionNotAllowed(
+                "Several alternative costs and none announced".to_string(),
+            )),
+        }
     };
     Ok(match casting_variant {
         CastingVariant::Flashback => {
@@ -19327,18 +19351,18 @@ pub(super) fn alternative_cost_residual(
             Keyword::Escape(cost) => super::casting::split_escape_cost_components(&cost).1,
             _ => None,
         }),
-        CastingVariant::Evoke => keyword_residual(|keyword| match keyword {
+        CastingVariant::Evoke => elected_residual(|keyword| match keyword {
             Keyword::Evoke(cost) => Some(super::casting::split_evoke_cost_components(cost).1),
             _ => None,
-        }),
+        })?,
         CastingVariant::Bestow => keyword_residual(|keyword| match keyword {
             Keyword::Bestow(cost) => Some(super::casting::split_bestow_cost_components(cost).1),
             _ => None,
         }),
-        CastingVariant::Blitz => keyword_residual(|keyword| match keyword {
+        CastingVariant::Blitz => elected_residual(|keyword| match keyword {
             Keyword::Blitz(cost) => Some(super::casting::split_blitz_cost_components(cost).1),
             _ => None,
-        }),
+        })?,
         _ => None,
     })
 }
@@ -21583,27 +21607,31 @@ fn is_offering_sacrifice_cost(
     )
 }
 
+/// CR 702.119a-b: whether `cost` is the sacrifice of the emerge instance this cast pays.
+/// A save from before casts recorded it names none; then any instance answers.
 fn is_emerge_sacrifice_cost(
     state: &GameState,
     player: PlayerId,
-    object_id: ObjectId,
+    pending: &PendingCast,
     cost: &AbilityCost,
 ) -> bool {
-    let Some(sacrifice_filter) = super::casting::effective_spell_keywords(state, player, object_id)
-        .into_iter()
-        .find_map(|keyword| match keyword {
-            crate::types::keywords::Keyword::Emerge(cost) => Some(cost.sacrifice_filter),
-            _ => None,
-        })
-    else {
+    let AbilityCost::Sacrifice(cost) = cost else {
         return false;
     };
-    matches!(
-        cost,
-        AbilityCost::Sacrifice(cost)
-            if cost.requirement == SacrificeRequirement::count(1)
-                && cost.target == sacrifice_filter
-    )
+    let pays = |keyword: &crate::types::keywords::Keyword| {
+        matches!(
+            keyword,
+            crate::types::keywords::Keyword::Emerge(emerge)
+                if cost.requirement == SacrificeRequirement::count(1)
+                    && cost.target == emerge.sacrifice_filter
+        )
+    };
+    match pending.alternative_cost_keyword.as_ref() {
+        Some(announced) => pays(announced),
+        None => super::casting::effective_spell_keyword_instances(state, player, pending.object_id)
+            .iter()
+            .any(pays),
+    }
 }
 
 /// CR 702.119a-b: Build Emerge's required sacrifice component from its printed
@@ -21632,6 +21660,11 @@ pub(super) fn can_pay_emerge_cost(
     variant: Option<CastingVariant>,
     permission: Option<CastingPermissionIndex>,
 ) -> bool {
+    // CR 118.6: an emerge cost equal to the mana cost of a card without one (Herigast,
+    // Erupting Nullkite) can't be paid.
+    if matches!(emerge_base, ManaCost::NoCost) {
+        return false;
+    }
     super::casting::find_eligible_sacrifice_targets(
         state,
         player,
@@ -21668,6 +21701,55 @@ pub(super) fn can_pay_emerge_cost(
                 },
             },
         )
+    })
+}
+
+/// CR 118.9d + CR 601.2h: whether the spell's own additional cost can be declared beside
+/// the sacrifice of an emerge cast. Each permanent that could be sacrificed is tried with
+/// the reduction it gives (CR 702.119a), and can't pay for both. A cost the player may
+/// decline stops no cast, and waterbend is mana, settled by the spell's payment step.
+pub(super) fn additional_cost_offerable_beside_emerge(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    sacrifice_filter: &TargetFilter,
+    additional: Option<&AdditionalCost>,
+) -> bool {
+    let branches = match additional {
+        None
+        | Some(
+            AdditionalCost::Optional { .. }
+            | AdditionalCost::Kicker { .. }
+            | AdditionalCost::Required(AbilityCost::Waterbend { .. }),
+        ) => return true,
+        Some(AdditionalCost::Required(cost)) => std::slice::from_ref(cost),
+        Some(AdditionalCost::Choice(costs)) => costs.as_slice(),
+    };
+    super::casting::find_eligible_sacrifice_targets(
+        state,
+        player,
+        pending.object_id,
+        None,
+        sacrifice_filter,
+    )
+    .into_iter()
+    .any(|permanent| {
+        let Some(candidate) = state.objects.get(&permanent) else {
+            return false;
+        };
+        let mut credited = pending.clone();
+        credited
+            .accepted_cost_reductions
+            .push(sacrifice_reduction_entry(
+                candidate,
+                ManaCost::generic(candidate.effective_mana_value()),
+                SpellCostSource::Emerge,
+            ));
+        let sacrifice = emerge_sacrifice_cost(TargetFilter::SpecificObject { id: permanent });
+        branches.iter().any(|branch| {
+            required_declaration_offerable(state, player, &credited, branch, Some(&sacrifice))
+                .unwrap_or(false)
+        })
     })
 }
 
@@ -30166,8 +30248,18 @@ fn counted_max_x_value(
     // (Toxic Deluge's and Hatred's life) leaves the predicate constant in X, so
     // `formula_max`, calculated from the complete pending cost, stays the finite
     // bound and the bounded search is used instead of an unbounded probe.
+    //
+    // Reductions the cast already earned count: a creature sacrificed to emerge
+    // (CR 702.119a) pays for part of X.
+    let ctx = super::casting::CostFinalizeContext::from_pending(pending);
     let predicate = |x| {
-        let total = super::casting::recompute_pending_mana_total(state, player, pending, Some(x));
+        let total = super::casting::recompute_pending_mana_total_with(
+            state,
+            player,
+            pending,
+            Some(x),
+            &ctx,
+        );
         funding.covers(rest_life(x), |by_life| Some(least_mana(&total, by_life)))
     };
     let x_in_mana = cost_has_x(base_cost) || pending.declared_mana_additions.iter().any(cost_has_x);

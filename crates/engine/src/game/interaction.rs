@@ -7352,9 +7352,22 @@ fn project_action_payload(
             creature_to_return,
             payment_mode,
             ..
+        } => {
+            push_object_surface(
+                surfaces,
+                state,
+                *creature_to_return,
+                InteractionRoleCode::ReturnCreature,
+            );
+            push_value_surface(
+                surfaces,
+                InteractionRoleCode::PaymentMode,
+                cast_payment_mode_code(*payment_mode),
+            );
         }
-        | GameAction::CastSpellAsWebSlinging {
+        GameAction::CastSpellAsWebSlinging {
             creature_to_return,
+            web_slinging_cost,
             payment_mode,
             ..
         } => {
@@ -7364,6 +7377,14 @@ fn project_action_payload(
                 *creature_to_return,
                 InteractionRoleCode::ReturnCreature,
             );
+            if let Some(cost) = web_slinging_cost {
+                surfaces.push(InteractionPresentationSurface::Mana {
+                    role: InteractionRoleCode::CastingCost,
+                    index: None,
+                    symbols: mana_cost_symbols(cost),
+                    restrictions: Vec::new(),
+                });
+            }
             push_value_surface(
                 surfaces,
                 InteractionRoleCode::PaymentMode,

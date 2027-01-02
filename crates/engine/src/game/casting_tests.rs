@@ -19406,7 +19406,7 @@ fn spectacle_full_cast_pays_spectacle_cost() {
 
 /// CR 702.188a + CR 604.1: Amazing Spider-Man's back face grants web-slinging
 /// {G}{W}{U} only to legendary, one-or-more-colored spells you cast.
-/// `effective_web_slinging_cost` must honor the statically GRANTED keyword
+/// `effective_web_slinging_costs` must honor the statically GRANTED keyword
 /// (the card itself never prints web-slinging on the qualifying spells).
 fn install_amazing_spider_man_grantor(state: &mut GameState) {
     use crate::types::ability::{TargetFilter, TypedFilter};
@@ -19478,17 +19478,16 @@ fn web_slinging_granted_to_legendary_colored_spell_in_hand() {
         true,
         vec![ManaColor::Green, ManaColor::Blue],
     );
-    let cost = crate::game::keywords::effective_web_slinging_cost(&state, PlayerId(0), qualifying)
-        .expect("granted web-slinging cost must be present");
-    let ManaCost::Cost { shards, generic } = cost else {
-        panic!("expected web-slinging Cost");
-    };
-    assert_eq!(generic, 0);
-    assert!(
-        shards.contains(&ManaCostShard::Green)
-            && shards.contains(&ManaCostShard::White)
-            && shards.contains(&ManaCostShard::Blue),
-        "expected {{G}}{{W}}{{U}} shards, got {shards:?}"
+    assert_eq!(
+        crate::game::keywords::effective_web_slinging_costs(&state, PlayerId(0), qualifying),
+        [ManaCost::Cost {
+            shards: vec![
+                ManaCostShard::Green,
+                ManaCostShard::White,
+                ManaCostShard::Blue,
+            ],
+            generic: 0,
+        }],
     );
 }
 
@@ -19505,8 +19504,8 @@ fn web_slinging_not_granted_to_nonlegendary_colored_spell() {
         vec![ManaColor::Green, ManaColor::Blue],
     );
     assert!(
-        crate::game::keywords::effective_web_slinging_cost(&state, PlayerId(0), nonlegendary)
-            .is_none(),
+        crate::game::keywords::effective_web_slinging_costs(&state, PlayerId(0), nonlegendary)
+            .is_empty(),
         "non-legendary spell must NOT receive granted web-slinging"
     );
 }
@@ -19518,8 +19517,8 @@ fn web_slinging_not_granted_to_colorless_legendary_spell() {
 
     let colorless = add_hand_card(&mut state, CardId(7003), "Colorless Legend", true, vec![]);
     assert!(
-        crate::game::keywords::effective_web_slinging_cost(&state, PlayerId(0), colorless)
-            .is_none(),
+        crate::game::keywords::effective_web_slinging_costs(&state, PlayerId(0), colorless)
+            .is_empty(),
         "colorless legendary spell must NOT receive granted web-slinging"
     );
 }

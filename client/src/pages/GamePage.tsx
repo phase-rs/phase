@@ -4657,9 +4657,6 @@ function AbilityChoiceModal() {
   const promptSeq = useUiStore((s) => s.abilityChoicePromptSeq);
   const localized = useLocalizedCardContent(obj?.name ?? null);
   const objects = useGameStore((s) => s.gameState?.objects);
-  const webSlingingCosts = useGameStore(
-    (s) => s.gameState?.derived?.web_slinging_costs,
-  );
   // CR 709.5b: engine-published Room halves, already resolved through the
   // COPIED halves for a permanent that copies a Room.
   const roomHalfIdentities = useGameStore(
@@ -4765,7 +4762,6 @@ function AbilityChoiceModal() {
           action,
           obj,
           objects,
-          webSlingingCosts,
           roomHalfIdentities,
         );
         if (action.type === "TapLandForMana") {

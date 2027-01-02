@@ -610,6 +610,7 @@ mod warped_space_alt_cost_from_exile;
 mod wash_away_cast_origin;
 mod waterbend_announced_x;
 mod web_of_inertia;
+mod web_slinging_cost_instances;
 mod wedding_announcement_transform;
 mod wedding_ring_etb_token_copy;
 mod weeping_angel_combat_prevention;

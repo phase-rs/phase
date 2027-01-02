@@ -16379,6 +16379,29 @@ fn static_grant_blitz_simple_form() {
     );
 }
 
+/// CR 702.119a: Herigast, Erupting Nullkite gives each creature spell emerge for the
+/// spell's own mana cost, with a creature as the sacrifice.
+#[test]
+fn static_grant_emerge_self_mana_cost() {
+    use crate::types::keywords::EmergeCost;
+    use crate::types::mana::ManaCost;
+    let def = parse_static_line(
+        "Each creature spell you cast has emerge. The emerge cost is equal to its mana cost.",
+    )
+    .expect("Herigast's granted emerge parses");
+    assert_eq!(
+        def.mode,
+        StaticMode::CastWithKeyword {
+            keyword: Keyword::Emerge(EmergeCost::creature(ManaCost::SelfManaCost)),
+        }
+    );
+    let Some(TargetFilter::Typed(affected)) = &def.affected else {
+        panic!("not a typed filter: {:?}", def.affected);
+    };
+    assert_eq!(affected.type_filters, [TypeFilter::Creature]);
+    assert_eq!(affected.controller, Some(ControllerRef::You));
+}
+
 // CR 702.85a + CR 702.85c + issue #6005: Zhulodok, Void Gorger — a spell-cast
 // keyword grant whose granted keyword is QUOTED and REPEATED ("have 'Cascade,
 // cascade.'"). Before this handler the quoted grant was `Unimplemented` (the

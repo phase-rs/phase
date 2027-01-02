@@ -361,8 +361,8 @@ fn irrelevant_non_sacrificial_mana_preserves_web_slinging_source_choice() {
 fn web_slinging_truly_unpayable_sacrificial_cost_is_not_offered() {
     let (runner, spell, returned_creature, _) = setup_web_slinging_with_sacrificial_mana(2);
     assert_eq!(
-        engine::game::keywords::effective_web_slinging_cost(runner.state(), P0, spell),
-        Some(ManaCost::generic(2)),
+        engine::game::keywords::effective_web_slinging_costs(runner.state(), P0, spell),
+        [ManaCost::generic(2)],
         "reach guard: the Web-slinging alternative-cost authority must resolve the tested cost"
     );
     assert!(runner.state().objects[&returned_creature].tapped);

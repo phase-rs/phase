@@ -265,8 +265,8 @@ pub fn cast_facts_for_action<'a>(
     })
 }
 
-/// CR 118.9: which cost the candidate action pays, read off the action variant
-/// and the object's own keyword.
+/// CR 118.9: which cost the candidate action pays: the one the action names, or
+/// else the one on the object's own keyword.
 fn cast_cost_mode(action: &GameAction, object: &GameObject) -> CastCostMode {
     // CR 118.9 + CR 107.3b: "without paying its mana cost" — nothing is paid.
     if matches!(action, GameAction::CastSpellForFree { .. }) {
@@ -280,6 +280,15 @@ fn cast_cost_mode(action: &GameAction, object: &GameObject) -> CastCostMode {
             | GameAction::CastSpellAsWebSlinging { .. }
     ) {
         return CastCostMode::Printed;
+    }
+    // CR 601.2b + CR 702.188a: a spell can have several web-slinging costs, some
+    // granted, so the announced one decides.
+    if let GameAction::CastSpellAsWebSlinging {
+        web_slinging_cost: Some(cost),
+        ..
+    } = action
+    {
+        return CastCostMode::Alternative(cost.clone());
     }
     let cost = object
         .keywords
@@ -1202,9 +1211,22 @@ mod tests {
                     hand_object: oid,
                     card_id,
                     creature_to_return: returned,
+                    web_slinging_cost: None,
                     payment_mode: engine::types::game_state::CastPaymentMode::Auto,
                 },
                 CastCostMode::Alternative(ManaCost::generic(4)),
+            ),
+            // CR 601.2b: a granted web-slinging cost the action names wins over the
+            // card's own.
+            (
+                GameAction::CastSpellAsWebSlinging {
+                    hand_object: oid,
+                    card_id,
+                    creature_to_return: returned,
+                    web_slinging_cost: Some(ManaCost::generic(6)),
+                    payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+                },
+                CastCostMode::Alternative(ManaCost::generic(6)),
             ),
         ];
 

@@ -257,6 +257,7 @@ pub(in crate::game) struct PriorityWebSlingingAnnouncement {
     hand_object: ObjectId,
     card_id: CardId,
     creature_to_return: ObjectId,
+    web_slinging_cost: ManaCost,
     payment_mode: CastPaymentMode,
 }
 
@@ -265,14 +266,23 @@ impl PriorityWebSlingingAnnouncement {
         hand_object: ObjectId,
         card_id: CardId,
         creature_to_return: ObjectId,
+        web_slinging_cost: ManaCost,
         payment_mode: CastPaymentMode,
     ) -> Self {
         Self {
             hand_object,
             card_id,
             creature_to_return,
+            web_slinging_cost,
             payment_mode,
         }
+    }
+
+    pub(in crate::game) fn web_slinging_cost(
+        &self,
+        _access: &PriorityAnnouncementFacadeAccess,
+    ) -> ManaCost {
+        self.web_slinging_cost.clone()
     }
 
     pub(in crate::game) fn hand_object(
@@ -1046,7 +1056,7 @@ struct PreparedSpellCast {
     graveyard_authority: Option<GraveyardAuthorityResolution>,
     top_of_library_cast_latch: Option<Box<crate::types::game_state::TopOfLibraryCastLatch>>,
     /// CR 113.2c + CR 601.2b: the keyword instance this cast announced for an
-    /// instance-elected method (`keywords::instance_elected_kind`); `None`
+    /// instance-elected method (`keywords::electable_keyword_instances`); `None`
     /// otherwise. Copied onto every pending cast built from this preparation.
     alternative_cost_keyword: Option<Keyword>,
     /// CR 118.6a: the non-mana part of the alternative cost that `mana_cost` prices for a
@@ -2607,24 +2617,27 @@ pub(in crate::game) fn priority_web_slinging_announcements(
         .into_iter()
         .flat_map(|candidate| candidate.hand.iter().copied())
         .filter_map(|hand_object| {
-            crate::game::keywords::effective_web_slinging_cost(state, player, hand_object)?;
-            state
-                .objects
-                .get(&hand_object)
-                .map(|object| (hand_object, object.card_id, &mana_source_selections))
+            let card_id = state.objects.get(&hand_object)?.card_id;
+            Some((hand_object, card_id))
         })
-        .flat_map(|(hand_object, card_id, mana_source_selections)| {
+        // CR 113.2c + CR 601.2b: each web-slinging cost is announced on its own.
+        .flat_map(|(hand_object, card_id)| {
+            crate::game::keywords::effective_web_slinging_costs(state, player, hand_object)
+                .into_iter()
+                .map(move |web_slinging_cost| (hand_object, card_id, web_slinging_cost))
+        })
+        .flat_map(|(hand_object, card_id, web_slinging_cost)| {
+            let mana_source_selections = &mana_source_selections;
             tapped_creatures
                 .iter()
                 .copied()
                 .filter_map(move |creature_to_return| {
-                    let cost = effective_spell_cost_for_variant(
+                    let cost = web_slinging_total_cost(
                         state,
                         player,
                         hand_object,
-                        CastingVariant::WebSlinging {
-                            returned_creature: creature_to_return,
-                        },
+                        creature_to_return,
+                        Some(&web_slinging_cost),
                     )?;
                     let payment_mode = prepared_spell_payment_verdict_with_probe(
                         state,
@@ -2638,6 +2651,7 @@ pub(in crate::game) fn priority_web_slinging_announcements(
                         hand_object,
                         card_id,
                         creature_to_return,
+                        web_slinging_cost.clone(),
                         payment_mode,
                     ))
                 })
@@ -2967,7 +2981,9 @@ pub(crate) fn requires_per_instance_resolution(kind: KeywordKind) -> bool {
 }
 
 fn requires_per_instance_keyword(keyword: &Keyword) -> bool {
-    if requires_per_instance_resolution(keyword.kind()) {
+    if requires_per_instance_resolution(keyword.kind())
+        || super::keywords::is_opt_in_elected_keyword(keyword)
+    {
         return true;
     }
 
@@ -3160,6 +3176,16 @@ pub(super) fn has_granted_spell_keyword(
         .any(matches_keyword)
 }
 
+/// Whether anything can grant a keyword to a spell `caster` casts: a static, an effect on
+/// the player, or a one-shot "the next spell" effect. A conservative gate, so callers skip
+/// the scan for grants when it is `false` and do the exact check when it is `true`.
+pub(super) fn spell_keyword_can_be_granted(state: &GameState, caster: PlayerId) -> bool {
+    static_kind_present(state, StaticModeKind::CastWithKeyword)
+        || !state.pending_next_spell_modifiers.is_empty()
+        || super::static_abilities::player_scoped_transient_grant_definitions(state, Some(caster))
+            .any(|(_, _, def)| matches!(def.mode, StaticMode::CastWithKeyword { .. }))
+}
+
 /// Collect the keywords granted to `object_id` by `CastWithKeyword` statics
 /// (CR 604.1). `fused` projects a pre-payment fused split spell with its COMBINED
 /// characteristics (CR 702.102b) so `CastWithKeyword` `affected` filters keyed on
@@ -3181,11 +3207,7 @@ fn granted_spell_keywords_for(
     // CR 601.2a: Secret Arcade makes a card an enchantment, which Mothlight Processionist
     // gives convoke, only as the proposed spell. The projection copies the state, so it is
     // taken only while something can grant a keyword.
-    let keyword_can_be_granted = static_kind_present(state, StaticModeKind::CastWithKeyword)
-        || !state.pending_next_spell_modifiers.is_empty()
-        || super::static_abilities::player_scoped_transient_grant_definitions(state, Some(caster))
-            .any(|(_, _, def)| matches!(def.mode, StaticMode::CastWithKeyword { .. }));
-    let proposed = keyword_can_be_granted
+    let proposed = spell_keyword_can_be_granted(state, caster)
         .then(|| proposed_graveyard_spell_state(state, caster, object_id))
         .flatten();
     let state = proposed.as_deref().unwrap_or(state);
@@ -3884,6 +3906,17 @@ fn effective_emerge_cost(
         })
 }
 
+/// CR 113.2c + CR 702.119a-b: the emerge cost and sacrifice quality of the instance an
+/// Emerge cast elected.
+fn elected_emerge_cost(
+    prepared: &PreparedSpellCast,
+) -> Option<&crate::types::keywords::EmergeCost> {
+    match prepared.alternative_cost_keyword.as_ref()? {
+        Keyword::Emerge(cost) => Some(cost),
+        _ => None,
+    }
+}
+
 /// CR 702.119b: Emerge's sacrifice quality is part of the alternative cost, so
 /// the engine supplies a typed descriptor rather than requiring a client to
 /// interpret its `TargetFilter`. Complex filters use the localized generic
@@ -3920,8 +3953,8 @@ fn emerge_sacrifice_description(
 }
 
 /// CR 702.119c + CR 601.2b/h: Declare Emerge's required sacrifice before
-/// targets and mana payment, using the same effective keyword snapshot as the
-/// alternative-cost offer and mana-cost substitution paths.
+/// targets and mana payment, from the keyword instance the cast elected, as the
+/// mana-cost substitution is.
 fn begin_emerge_cost_before_targets(
     state: &mut GameState,
     player: PlayerId,
@@ -3930,13 +3963,14 @@ fn begin_emerge_cost_before_targets(
     distribute: Option<DistributionUnit>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    let sacrifice_filter = effective_emerge_cost(state, player, prepared.object_id)
+    let sacrifice_filter = elected_emerge_cost(prepared)
         .ok_or_else(|| {
             EngineError::ActionNotAllowed(
                 "Emerge casting variant requires an effective Emerge keyword".to_string(),
             )
         })?
-        .sacrifice_filter;
+        .sacrifice_filter
+        .clone();
     casting_costs::begin_required_cost_before_targets(
         state,
         player,
@@ -10800,7 +10834,8 @@ fn casting_variant_choice_set(
 /// The two-way prompt of a hand card with warp is rebuilt the same way. v0.149.0
 /// opened it for the warp cost of a card with several, whose "warp" answer names
 /// none of them (CR 113.2c), and for the surge cost of a card with warp, whose
-/// "mana cost" answer would be prepared for warp (CR 118.9b).
+/// "mana cost" answer would be prepared for warp (CR 118.9b). So is the two-way prompt
+/// of a card with several instances of one opt-in keyword (evoke, blitz, ...).
 pub(crate) fn restore_casting_variant_choices(
     state: &mut GameState,
 ) -> Result<(), PersistedRestoreError> {
@@ -10818,7 +10853,11 @@ pub(crate) fn restore_casting_variant_choices(
             card_id,
             payment_mode,
             ..
-        } if hand_card_has_warp(state, object_id) => (player, object_id, card_id, payment_mode),
+        } if hand_card_has_warp(state, object_id)
+            || super::keywords::cast_elects_among_instances(state, player, object_id) =>
+        {
+            (player, object_id, card_id, payment_mode)
+        }
         _ => return Ok(()),
     };
     if state
@@ -10952,6 +10991,13 @@ fn casting_variant_choice_option(
         candidate.prepared.alternative_cost_keyword.as_ref(),
     )
     .ok()?;
+    // CR 702.119a-b: emerge's sacrifice is paid by its own step, not as that residual.
+    let residual = residual.or_else(|| {
+        (candidate.prepared.casting_variant == CastingVariant::Emerge)
+            .then(|| elected_emerge_cost(&candidate.prepared))
+            .flatten()
+            .map(|cost| casting_costs::emerge_sacrifice_cost(cost.sacrifice_filter.clone()))
+    });
     // CR 601.2f: an exile permission's own rider (Dawnhand Dissident's three
     // counters) is part of that route's cost, read from the same lookup its
     // payment charges.
@@ -11148,7 +11194,16 @@ pub fn base_auto_cast_option(
             let Some(keyword) = candidate.alternative_cost_keyword.as_ref() else {
                 return true;
             };
-            super::keywords::default_keyword_instance(state, object_id, keyword.kind()).as_ref()
+            super::keywords::electable_keyword_instances(
+                state,
+                player,
+                object_id,
+                candidate.variant,
+            )
+            .and_then(|instances| {
+                super::keywords::latest_payable_instance(state, object_id, &instances)
+            })
+            .as_ref()
                 == Some(keyword)
         })
         .collect();
@@ -11171,7 +11226,8 @@ fn hand_card_has_warp(state: &GameState, object_id: ObjectId) -> bool {
 /// instance, or is the printed-cost cast of a hand card none of whose warp costs
 /// is payable (CR 118.9b) — the cast an unannounced `CastSpell` goes ahead with,
 /// no menu. Unannounced preparation can default to Warp, so the payable option
-/// is prepared explicitly.
+/// is prepared explicitly. The one candidate of an opt-in method (evoke, blitz, ...)
+/// is not that cast: the printed cost may be payable beside it.
 fn sole_elected_option<'a>(
     state: &GameState,
     object_id: ObjectId,
@@ -11182,7 +11238,10 @@ fn sole_elected_option<'a>(
     };
     let printed_cost_beside_warp =
         option.variant == CastingVariant::Normal && hand_card_has_warp(state, object_id);
-    (option.alternative_cost_keyword.is_some() || printed_cost_beside_warp).then_some(option)
+    let elected = option.alternative_cost_keyword.is_some()
+        && (choices.had_multiple_candidates
+            || super::keywords::instance_elected_kind(option.variant).is_some());
+    (elected || printed_cost_beside_warp).then_some(option)
 }
 
 /// CR 601.2b: the prompt a cast opens over its payable cost `options`. The printed
@@ -11290,7 +11349,7 @@ pub fn project_evoke_entry_state(
         CastingVariant::Evoke,
         CastingMode::Display,
         None,
-        InstanceElection::Announced(None),
+        InstanceElection::BaseDefault,
     )
     .ok()?;
     let mut events = Vec::new();
@@ -11879,8 +11938,8 @@ fn casting_candidates(
     // it as a candidate so the gate offers it (and so it is reachable when the
     // printed cost is unaffordable). Read the *effective* spell keywords so a
     // Blitz cost granted by a static (CR 604.1) is honored, not just printed Blitz.
-    // CR 702.152b: only one Blitz may be applied to a spell, so the dedup-by-kind
-    // `effective_spell_keywords` is the correct (single-instance) collector here.
+    // CR 702.152b: "only one may be used to cast that spell" of several instances;
+    // `instance_candidates` below makes each its own option.
     //
     // The zone gate here is HAND-ONLY, mirroring Bestow/Mutate/Warp. Blitz itself
     // carries no zone restriction, but a graveyard blitz (Sabin, Master Monk /
@@ -11993,15 +12052,20 @@ fn casting_candidates(
             // two or more alternative methods -- counting the granted/printed ones
             // pushed above (Blitz, Evoke, Dash, ...) together with the keyword
             // alternatives just added -- the N-way election must keep the printed-cost
-            // cast too. Warp needs it even alone: an unannounced hand cast is prepared
-            // for the warp cost, so without `Normal` here nothing would offer a card
-            // that only its printed cost can pay for. `casting_variant_choice_set`
-            // drops this `Normal` when its printed cost is unpreparable or
-            // unaffordable. Any other single alternative keeps its legacy
+            // cast too. Two instances of one method's keyword (CR 113.2c) are two
+            // alternatives. Warp needs it even alone: an unannounced hand cast is
+            // prepared for the warp cost, so without `Normal` here nothing would offer a
+            // card that only its printed cost can pay for. Freerunning needs it alone
+            // because it has no Normal-vs-alternative prompt.
+            // `casting_variant_choice_set` drops this `Normal` when its printed cost is
+            // unpreparable or unaffordable. Any other single alternative keeps its legacy
             // Normal-vs-alternative prompt, and the Fuse block's `Normal` is not
             // duplicated.
             if !candidates.contains(&CastingVariant::Normal)
-                && (candidates.len() >= 2 || candidates.contains(&CastingVariant::Warp))
+                && (candidates.len() >= 2
+                    || candidates.contains(&CastingVariant::Warp)
+                    || candidates.contains(&CastingVariant::Freerunning)
+                    || super::keywords::cast_elects_among_instances(state, player, object_id))
             {
                 candidates.insert(0, CastingVariant::Normal);
             }
@@ -12010,9 +12074,9 @@ fn casting_candidates(
 
     announced_permission_options.extend(object_grants);
     let rest = candidates.split_off(announced_permission_index.min(candidates.len()));
-    let mut candidates = instance_candidates(state, object_id, candidates);
+    let mut candidates = instance_candidates(state, player, object_id, candidates);
     candidates.extend(announced_permission_options);
-    candidates.extend(instance_candidates(state, object_id, rest));
+    candidates.extend(instance_candidates(state, player, object_id, rest));
     candidates
 }
 
@@ -12022,14 +12086,15 @@ fn casting_candidates(
 /// (unparsed, with no residual) or can't be paid (CR 118.6) offers nothing.
 fn instance_candidates(
     state: &GameState,
+    player: PlayerId,
     object_id: ObjectId,
     variants: Vec<CastingVariant>,
 ) -> Vec<CastingCandidate> {
     variants
         .into_iter()
-        .flat_map(
-            |variant| match super::keywords::instance_elected_kind(variant) {
-                Some(kind) => super::keywords::effective_keyword_instances(state, object_id, kind)
+        .flat_map(|variant| {
+            match super::keywords::electable_keyword_instances(state, player, object_id, variant) {
+                Some(instances) => instances
                     .into_iter()
                     .filter(|keyword| match variant {
                         CastingVariant::Escape => {
@@ -12040,8 +12105,8 @@ fn instance_candidates(
                     .map(|keyword| CastingCandidate::keyed(variant, keyword))
                     .collect(),
                 None => vec![CastingCandidate::plain(variant)],
-            },
-        )
+            }
+        })
         .collect()
 }
 
@@ -12528,50 +12593,6 @@ fn prepare_spell_cast_announced_inner(
         None
     };
 
-    // CR 702.152a: Blitz — when casting with Keyword::Blitz, the blitz mana
-    // sub-cost replaces the printed cost (opt-in via `variant_override`) and any
-    // non-mana residual ("Discard a card") is routed through
-    // `pay_additional_cost` by the Blitz branch in `casting_costs.rs`. Read the
-    // *effective* spell keywords so a Blitz cost granted by a static
-    // (CR 604.1) is honored; CR 702.152b makes Blitz single-instance, so the
-    // dedup-by-kind collector is correct.
-    // CR 702.152a + CR 601.2a: announced from the hand, or from the graveyard
-    // under the permission resolved for this Blitz cast above.
-    let blitz_cost = if obj.zone == Zone::Hand
-        || (obj.zone == Zone::Graveyard && rider_graveyard_authority.is_some())
-    {
-        effective_spell_keywords_for(state, player, object_id, is_fuse_variant)
-            .iter()
-            .find_map(|k| match k {
-                crate::types::keywords::Keyword::Blitz(cost) => {
-                    Some(split_blitz_cost_components(cost))
-                }
-                _ => None,
-            })
-    } else {
-        None
-    };
-    let (blitz_cost, blitz_non_mana_cost) = match blitz_cost {
-        Some((mana, non_mana)) => (mana, non_mana),
-        None => (None, None),
-    };
-
-    // CR 702.137a: Spectacle — when casting from hand with Keyword::Spectacle, the
-    // spectacle mana cost replaces the printed cost (opt-in via `variant_override`,
-    // gated on an opponent having lost life this turn at offer time). Read the
-    // *effective* spell keywords so a Spectacle cost granted by a static
-    // (CR 604.1) is honored, not just printed Spectacle.
-    let spectacle_cost = if obj.zone == Zone::Hand {
-        effective_spell_keywords_for(state, player, object_id, is_fuse_variant)
-            .iter()
-            .find_map(|k| match k {
-                crate::types::keywords::Keyword::Spectacle(cost) => Some(cost.clone()),
-                _ => None,
-            })
-    } else {
-        None
-    };
-
     // CR 702.138: Escape — use escape mana cost when casting from graveyard.
     let escape_cost = if has_escape {
         super::keywords::effective_escape_data(state, object_id).map(|(cost, _)| cost)
@@ -12624,11 +12645,6 @@ fn prepare_spell_cast_announced_inner(
     // places the permanent tapped+attacking on resolution.
     let sneak_cost = if obj.zone == Zone::Hand {
         super::keywords::effective_sneak_cost(state, object_id)
-    } else {
-        None
-    };
-    let web_slinging_cost = if obj.zone == Zone::Hand {
-        super::keywords::effective_web_slinging_cost(state, player, object_id)
     } else {
         None
     };
@@ -12822,14 +12838,14 @@ fn prepare_spell_cast_announced_inner(
     // pays the one it announces. The election is bound here, once; the total
     // cost is locked from it (CR 601.2f).
     let alternative_cost_keyword = match (
-        super::keywords::instance_elected_kind(casting_variant),
+        super::keywords::electable_keyword_instances(state, player, object_id, casting_variant),
         election,
     ) {
-        (Some(kind), InstanceElection::Announced(named)) => {
-            super::keywords::elect_alternative_cost_keyword(state, object_id, kind, named)?
+        (Some(instances), InstanceElection::Announced(named)) => {
+            super::keywords::elect_alternative_cost_keyword(state, object_id, &instances, named)?
         }
-        (Some(kind), InstanceElection::BaseDefault) => {
-            super::keywords::default_keyword_instance(state, object_id, kind)
+        (Some(instances), InstanceElection::BaseDefault) => {
+            super::keywords::latest_payable_instance(state, object_id, &instances)
         }
         (None, InstanceElection::Announced(Some(_))) => {
             return Err(EngineError::InvalidAction(
@@ -12837,6 +12853,18 @@ fn prepare_spell_cast_announced_inner(
             ));
         }
         (None, InstanceElection::Announced(None) | InstanceElection::BaseDefault) => None,
+    };
+    // CR 113.2c: the keyword an opt-in method pays for is the instance elected above,
+    // printed or granted by a static (CR 604.1).
+    let elected_cost = || match alternative_cost_keyword.as_ref() {
+        Some(
+            Keyword::WebSlinging(cost)
+            | Keyword::Spectacle(cost)
+            | Keyword::Freerunning(cost)
+            | Keyword::Prowl(cost),
+        ) => Some(cost.clone()),
+        Some(Keyword::Emerge(cost)) => Some(cost.mana_cost.clone()),
+        _ => None,
     };
     let (escape_cost, flashback_mana_cost, flashback_non_mana_cost) =
         match (casting_variant, alternative_cost_keyword.as_ref()) {
@@ -12902,39 +12930,26 @@ fn prepare_spell_cast_announced_inner(
     };
     // CR 702.74a + CR 601.2f-h: When the caller explicitly opted into Evoke
     // (via `variant_override = Some(CastingVariant::Evoke)`), substitute the
-    // evoke mana sub-cost taken from the hand object's `Keyword::Evoke(cost)`
-    // payload. Non-mana evoke (Solitude et al.) has no mana sub-cost — the
+    // evoke mana sub-cost of the elected `Keyword::Evoke(cost)`.
+    // Non-mana evoke (Solitude et al.) has no mana sub-cost — the
     // mana component substitutes to `ManaCost::zero()` and the residual
     // non-mana cost is paid via the additional-cost path (CR 601.2h).
     // CR 702.102b: GUARDED — arm requires `casting_variant == Evoke`; Fuse never
     // equals it, so this read is unreachable for a fused split cast.
-    let (evoke_cost, evoke_non_mana_cost) = if casting_variant == CastingVariant::Evoke {
-        // CR 702.74a + CR 601.2f-h + CR 604.1: read evoke cost from effective
-        // keywords so granted evoke (CastWithKeyword) substitutes its cost, not
-        // just printed evoke.
-        let effective_kws = effective_spell_keywords(state, player, object_id);
-        let split = effective_kws.iter().find_map(|k| match k {
-            crate::types::keywords::Keyword::Evoke(cost) => Some(split_evoke_cost_components(cost)),
-            _ => None,
-        });
-        match split {
-            Some((mana, non_mana)) => (mana, non_mana),
-            None => (None, None),
-        }
-    } else {
-        (None, None)
+    let (evoke_cost, evoke_non_mana_cost) = match alternative_cost_keyword.as_ref() {
+        Some(Keyword::Evoke(cost)) => split_evoke_cost_components(cost),
+        _ => (None, None),
     };
     // CR 702.119a: When the caller explicitly opted into Emerge (via
     // `variant_override = Some(CastingVariant::Emerge)`), substitute the emerge
-    // mana cost from the spell's effective `Keyword::Emerge(cost)`. The required
+    // mana cost of the elected `Keyword::Emerge(cost)`. The required
     // sacrifice and mana-value reduction are paid later as a cost component
     // (CR 702.119c, CR 601.2h).
     // CR 702.102b: GUARDED — arm requires `casting_variant == Emerge`; Fuse never
     // equals it, so this read is unreachable for a fused split cast.
     let emerge_cost = (casting_variant == CastingVariant::Emerge)
-        .then(|| effective_emerge_cost(state, player, object_id))
-        .flatten()
-        .map(|cost| cost.mana_cost);
+        .then(elected_cost)
+        .flatten();
     // CR 702.103a + CR 118.9: When the caller explicitly opted into Bestow (via
     // `variant_override = Some(CastingVariant::Bestow)`), substitute the bestow
     // mana sub-cost taken from the object's `Keyword::Bestow(cost)` payload.
@@ -13140,12 +13155,11 @@ fn prepare_spell_cast_announced_inner(
     } else {
         None
     };
+    // CR 702.188a + CR 113.2c: the web-slinging cost of the instance this cast elected.
     let effective_web_slinging_cost_for_path =
-        if matches!(casting_variant, CastingVariant::WebSlinging { .. }) {
-            web_slinging_cost
-        } else {
-            None
-        };
+        matches!(casting_variant, CastingVariant::WebSlinging { .. })
+            .then(elected_cost)
+            .flatten();
     // CR 601.2b: HandPermission variant (A2 opt-in path for Zaffai) also pays
     // no mana cost — the granting static replaces the mana cost with nothing.
     let is_hand_permission_variant =
@@ -13199,40 +13213,17 @@ fn prepare_spell_cast_announced_inner(
     } else {
         None
     };
-    // CR 702.173a: Freerunning alternative cost — pulled from
-    // `Keyword::Freerunning(cost)` on the hand object (or from
-    // `effective_spell_keywords` when the keyword was granted via a
-    // `CastWithKeyword` static, mirroring how `effective_spell_keywords` is
-    // consulted at candidate enumeration). Only honored when the caller
-    // explicitly opted into the Freerunning variant via the
-    // `CastingVariantChoice` prompt.
-    // CR 702.102b: GUARDED — arm requires `casting_variant == Freerunning`; Fuse
-    // never equals it, so this read is unreachable for a fused split cast.
-    let freerunning_cost = if casting_variant == CastingVariant::Freerunning {
-        effective_spell_keywords(state, player, object_id)
-            .iter()
-            .find_map(|k| match k {
-                crate::types::keywords::Keyword::Freerunning(cost) => Some(cost.clone()),
-                _ => None,
-            })
-    } else {
-        None
-    };
-    // CR 702.76a: When the caller opted into Prowl, substitute the prowl mana cost
-    // from the `Keyword::Prowl(cost)` payload (printed or granted). Mirrors the
-    // Freerunning/Overload cost-selection pattern.
-    // CR 702.102b: GUARDED — arm requires `casting_variant == Prowl`; Fuse never
-    // equals it, so this read is unreachable for a fused split cast.
-    let prowl_cost = if casting_variant == CastingVariant::Prowl {
-        effective_spell_keywords(state, player, object_id)
-            .iter()
-            .find_map(|k| match k {
-                crate::types::keywords::Keyword::Prowl(cost) => Some(cost.clone()),
-                _ => None,
-            })
-    } else {
-        None
-    };
+    // CR 702.173a: Freerunning alternative cost, of the elected instance. Only honored
+    // when the caller opted into the Freerunning variant via the `CastingVariantChoice`
+    // prompt.
+    let freerunning_cost = (casting_variant == CastingVariant::Freerunning)
+        .then(elected_cost)
+        .flatten();
+    // CR 702.76a: When the caller opted into Prowl, substitute the prowl mana cost of
+    // the elected instance.
+    let prowl_cost = (casting_variant == CastingVariant::Prowl)
+        .then(elected_cost)
+        .flatten();
     // CR 702.117a: When the caller opted into Surge, substitute the surge mana
     // cost from the `Keyword::Surge(cost)` payload (printed or granted). Mirrors
     // the Freerunning/Prowl cost-selection pattern.
@@ -13289,12 +13280,15 @@ fn prepare_spell_cast_announced_inner(
     } else {
         None
     };
-    // CR 702.152a: substitute the blitz mana sub-cost only on the blitz path (opt-in).
-    let effective_blitz_cost_for_path = if casting_variant == CastingVariant::Blitz {
-        blitz_cost
-    } else {
-        None
-    };
+    // CR 702.152a + CR 702.152b: on the blitz path (opt-in), the mana sub-cost of the
+    // elected instance replaces the printed cost. Any non-mana residual ("Discard a
+    // card") is routed through `pay_additional_cost` by the Blitz branch in
+    // `casting_costs.rs`.
+    let (effective_blitz_cost_for_path, blitz_non_mana_cost) =
+        match alternative_cost_keyword.as_ref() {
+            Some(Keyword::Blitz(cost)) => split_blitz_cost_components(cost),
+            _ => (None, None),
+        };
     // CR 702.152a + CR 601.2h: Mirror of `pure_non_mana_bestow` for Blitz. A
     // hypothetical blitz cost that is entirely non-mana would zero the mana cost
     // so the residual is routed through the additional-cost path. Both shipping
@@ -13305,11 +13299,9 @@ fn prepare_spell_cast_announced_inner(
         && blitz_non_mana_cost.is_some()
         && effective_blitz_cost_for_path.is_none();
     // CR 702.137a: substitute the spectacle mana cost only on the spectacle path.
-    let effective_spectacle_cost_for_path = if casting_variant == CastingVariant::Spectacle {
-        spectacle_cost
-    } else {
-        None
-    };
+    let effective_spectacle_cost_for_path = (casting_variant == CastingVariant::Spectacle)
+        .then(elected_cost)
+        .flatten();
     let effective_escape_cost_for_path = if casting_variant == CastingVariant::Escape {
         escape_cost
     } else {
@@ -23172,18 +23164,59 @@ pub fn handle_cast_spell_as_sneak_with_payment_mode(
     continue_with_prepared(state, player, prepared, events)
 }
 
+/// CR 601.2b + CR 702.188a: prepare `object_id` cast by returning
+/// `returned_creature` and paying the `announced` web-slinging cost. With none
+/// announced the card's only web-slinging cost is paid; several are refused.
+fn prepare_web_slinging_cast(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    returned_creature: ObjectId,
+    announced: Option<&ManaCost>,
+) -> Result<PreparedSpellCast, EngineError> {
+    let announced = announced.cloned().map(Keyword::WebSlinging);
+    prepare_spell_cast_announced(
+        state,
+        player,
+        object_id,
+        Some(CastingVariant::WebSlinging { returned_creature }),
+        None,
+        None,
+        CastingMode::Actual,
+        None,
+        InstanceElection::Announced(announced.as_ref()),
+    )
+}
+
+/// CR 601.2f: the total mana cost of the cast [`prepare_web_slinging_cast`] prepares.
+pub(crate) fn web_slinging_total_cost(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    returned_creature: ObjectId,
+    announced: Option<&ManaCost>,
+) -> Option<ManaCost> {
+    prepare_web_slinging_cast(state, player, object_id, returned_creature, announced)
+        .ok()
+        .map(|prepared| prepared.mana_cost)
+}
+
 /// CR 702.188a: Cast a spell from HAND via the Web-slinging alternative cost.
 ///
 /// Web-slinging returns a tapped creature the caster controls as part of the
 /// casting cost and substitutes the keyword's mana cost for the spell's printed
 /// mana cost. Unlike Sneak, it grants no special timing permission and does not
 /// put permanents onto the battlefield attacking.
+///
+/// `web_slinging_cost` is the cost the caster announces (CR 601.2b); see
+/// `prepare_web_slinging_cast`.
 pub fn handle_cast_spell_as_web_slinging(
     state: &mut GameState,
     player: PlayerId,
     hand_object: ObjectId,
     card_id: CardId,
     creature_to_return: ObjectId,
+    web_slinging_cost: Option<&ManaCost>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     handle_cast_spell_as_web_slinging_with_payment_mode(
@@ -23192,17 +23225,20 @@ pub fn handle_cast_spell_as_web_slinging(
         hand_object,
         card_id,
         creature_to_return,
+        web_slinging_cost,
         CastPaymentMode::Auto,
         events,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn handle_cast_spell_as_web_slinging_with_payment_mode(
     state: &mut GameState,
     player: PlayerId,
     hand_object: ObjectId,
     card_id: CardId,
     creature_to_return: ObjectId,
+    web_slinging_cost: Option<&ManaCost>,
     payment_mode: CastPaymentMode,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
@@ -23220,7 +23256,7 @@ pub fn handle_cast_spell_as_web_slinging_with_payment_mode(
         ));
     }
 
-    if super::keywords::effective_web_slinging_cost(state, player, hand_object).is_none() {
+    if super::keywords::effective_web_slinging_costs(state, player, hand_object).is_empty() {
         return Err(EngineError::ActionNotAllowed(
             "Card has no Web-slinging permission".to_string(),
         ));
@@ -23243,11 +23279,13 @@ pub fn handle_cast_spell_as_web_slinging_with_payment_mode(
         ));
     }
 
-    let variant = CastingVariant::WebSlinging {
-        returned_creature: creature_to_return,
-    };
-    let mut prepared =
-        prepare_spell_cast_with_variant_override(state, player, hand_object, Some(variant))?;
+    let mut prepared = prepare_web_slinging_cast(
+        state,
+        player,
+        hand_object,
+        creature_to_return,
+        web_slinging_cost,
+    )?;
     prepared.payment_mode = payment_mode;
     continue_with_prepared(state, player, prepared, events)
 }
@@ -23263,14 +23301,18 @@ pub fn can_cast_spell_as_web_slinging_now(
     player: PlayerId,
     hand_object: ObjectId,
     creature_to_return: ObjectId,
+    web_slinging_cost: Option<&ManaCost>,
 ) -> bool {
     let Some(card_id) = state.objects.get(&hand_object).map(|obj| obj.card_id) else {
         return false;
     };
-    let variant = CastingVariant::WebSlinging {
-        returned_creature: creature_to_return,
-    };
-    let Some(cost) = effective_spell_cost_for_variant(state, player, hand_object, variant) else {
+    let Some(cost) = web_slinging_total_cost(
+        state,
+        player,
+        hand_object,
+        creature_to_return,
+        web_slinging_cost,
+    ) else {
         return false;
     };
     let mana_source_selections =
@@ -23293,6 +23335,7 @@ pub fn can_cast_spell_as_web_slinging_now(
         hand_object,
         card_id,
         creature_to_return,
+        web_slinging_cost,
         payment_mode,
         &mut events,
     )
@@ -24484,19 +24527,18 @@ fn continue_cast_after_face_choice(
     // Paleontologist; The Matrix of Time.
     //
     // The elected alternate-cost context must not be dropped when it is the sole
-    // candidate. This is intentionally scoped to variants that have no later
-    // cost-choice handler: ExilePermission and Freerunning. The fall-through below
+    // candidate. This is intentionally scoped to the variant that has no later
+    // cost-choice handler: ExilePermission. The fall-through below
     // routes single-candidate Evoke/Dash hand casts through their own
     // cost-choice `WaitingFor` handlers; electing those here would preempt those
     // prompts. Widen only after auditing those handlers for pre-election. Surge
     // is deliberately not pre-elected here: the block below offers normal vs.
     // Surge itself.
-    if let Some(option) = variant_choices.options.first().filter(|option| {
-        matches!(
-            option.variant,
-            CastingVariant::ExilePermission { .. } | CastingVariant::Freerunning
-        )
-    }) {
+    if let Some(option) = variant_choices
+        .options
+        .first()
+        .filter(|option| matches!(option.variant, CastingVariant::ExilePermission { .. }))
+    {
         return continue_cast_with_variant(
             state,
             player,
@@ -24650,15 +24692,22 @@ fn continue_cast_after_face_choice(
                     emerge_cost.mana_cost.clone(),
                 )
                 .unwrap_or_else(|| emerge_cost.mana_cost.clone());
-                let emerge_affordable = casting_costs::can_pay_emerge_cost(
-                    state,
-                    player,
-                    object_id,
-                    &emerge_cost.mana_cost,
-                    &emerge_cost.sacrifice_filter,
-                    None,
-                    None,
-                );
+                let castable = |variant| {
+                    prepare_spell_cast_with_variant_override(
+                        state,
+                        player,
+                        object_id,
+                        Some(variant),
+                    )
+                    .is_ok_and(|prepared| {
+                        can_cast_prepared_now_with_probe(state, player, &prepared, None)
+                    })
+                };
+                let emerge_affordable = castable(CastingVariant::Emerge);
+                // CR 118.9b: another effect's cost (Primal Prayers' {E}) may pay for the
+                // cast when the mana cost can't be, and emerge must not hide it.
+                let normal_affordable =
+                    normal_affordable || (emerge_affordable && castable(CastingVariant::Normal));
                 if normal_affordable && emerge_affordable {
                     return Ok(WaitingFor::AlternativeCastChoice {
                         player,
@@ -24758,7 +24807,7 @@ fn continue_cast_after_face_choice(
             mana: blitz_mana_eff,
             residual: blitz_non_mana_part,
             affordable: blitz_affordable,
-        }) = blitz_offer(state, player, object_id, obj, OfferRoute::Unannounced)
+        }) = blitz_offer(state, player, object_id, obj, OfferRoute::Unannounced, None)
         {
             // CR 601.2a + CR 118.9b: the printed-cost cast is priced under the
             // terms it would be paid with, as the Blitz offer is, so a grant's
@@ -28788,20 +28837,31 @@ fn can_cast_prepared_now(
     // sacrificing a legal matching permanent, not the unreduced
     // `prepared.mana_cost`.
     if prepared.casting_variant == CastingVariant::Emerge {
-        return spell_has_legal_targets_with_probe(state, obj.id, player, probe)
-            && effective_emerge_cost(state, player, prepared.object_id).is_some_and(
-                |emerge_cost| {
-                    casting_costs::can_pay_emerge_cost(
-                        state,
-                        player,
-                        prepared.object_id,
-                        &emerge_cost.mana_cost,
-                        &emerge_cost.sacrifice_filter,
-                        Some(prepared.casting_variant),
-                        prepared.casting_permission_index,
-                    )
-                },
-            );
+        let Some(emerge_cost) = elected_emerge_cost(prepared) else {
+            return false;
+        };
+        if !spell_has_legal_targets_with_probe(state, obj.id, player, probe)
+            || !casting_costs::can_pay_emerge_cost(
+                state,
+                player,
+                prepared.object_id,
+                &emerge_cost.mana_cost,
+                &emerge_cost.sacrifice_filter,
+                Some(prepared.casting_variant),
+                prepared.casting_permission_index,
+            )
+        {
+            return false;
+        }
+        // CR 118.9d: the spell's own additional cost (Arbiter of Woe's sacrifice) is paid
+        // beside emerge's.
+        return casting_costs::additional_cost_offerable_beside_emerge(
+            state,
+            player,
+            &prepared_declaration_pending(prepared, player),
+            &emerge_cost.sacrifice_filter,
+            obj.additional_cost.as_ref(),
+        );
     }
 
     // CR 702.96b: a spell cast with overload "won't require any targets" and "may
@@ -29068,6 +29128,7 @@ fn can_cast_prepared_now(
             .graveyard_authority
             .as_ref()
             .map(GraveyardAuthorityResolution::authority),
+        prepared.alternative_cost_keyword.as_ref(),
     ) {
         return castable && spell_has_legal_targets_with_probe(state, obj.id, player, probe);
     }
@@ -36129,25 +36190,35 @@ struct BlitzOffer {
 /// graveyard using its blitz ability." — Sabin, Master Monk). The single
 /// authority for the Blitz offer, read by the cast handler and by legal-action
 /// castability so the two can't disagree.
+///
+/// `instance` is the blitz instance the option elects (CR 702.152b); `None` is the
+/// cast handler's two-way prompt, which exists only for a card with one.
 fn blitz_offer(
     state: &GameState,
     player: PlayerId,
     object_id: ObjectId,
     obj: &GameObject,
     route: OfferRoute<'_>,
+    instance: Option<&Keyword>,
 ) -> Option<BlitzOffer> {
     let authority = route
         .authority(state, player, object_id, obj, CastingVariant::Blitz)
         .ok()?;
     // CR 604.1: honor a Blitz cost granted by a static, not only printed Blitz.
-    // CR 702.152b makes Blitz single-instance, so the dedup-by-kind
-    // `effective_spell_keywords` collector is correct here.
-    let blitz_cost = effective_spell_keywords(state, player, object_id)
-        .iter()
-        .find_map(|k| match k {
-            crate::types::keywords::Keyword::Blitz(cost) => Some(cost.clone()),
-            _ => None,
-        })?;
+    let instance = match instance {
+        Some(instance) => instance.clone(),
+        None => super::keywords::electable_keyword_instances(
+            state,
+            player,
+            object_id,
+            CastingVariant::Blitz,
+        )?
+        .into_iter()
+        .next()?,
+    };
+    let Keyword::Blitz(blitz_cost) = instance else {
+        return None;
+    };
     // CR 601.2f-h + CR 118.9d: split the (possibly compound) blitz cost into its
     // mana sub-cost and non-mana residual ("Discard a card" / "Pay 2 life"), then
     // apply active cost modifiers to the mana sub-cost only — CR 118.9d applies
@@ -36367,7 +36438,7 @@ fn graveyard_alternative_cost_castable(
     if obj.zone != Zone::Graveyard {
         return false;
     }
-    blitz_offer(state, player, obj.id, obj, OfferRoute::Unannounced)
+    blitz_offer(state, player, obj.id, obj, OfferRoute::Unannounced, None)
         .is_some_and(|offer| offer.affordable)
         || bestow_offer(state, player, obj.id, obj, OfferRoute::Unannounced)
             .is_some_and(|offer| offer.offerable)
@@ -36377,7 +36448,8 @@ fn graveyard_alternative_cost_castable(
 /// from the graveyard, one casting option per method and announcement: Blitz
 /// and Bestow, each under every permission that admits the method (for a
 /// per-type permission, once per slot of the spell as it will be cast; see
-/// `graveyard_authority_announcements`). Whether each is payable is
+/// `graveyard_authority_announcements`), and each Blitz instance on its own
+/// (CR 702.152b). Whether each is payable is
 /// castability's question, judged by the offer under that announcement.
 fn graveyard_rider_candidates(
     state: &GameState,
@@ -36392,18 +36464,27 @@ fn graveyard_rider_candidates(
         return riders;
     }
     if has(KeywordKind::Blitz) {
-        riders.extend(
-            graveyard_authority_announcements(
-                state,
-                player,
-                object_id,
-                Some(CastingVariant::Blitz),
-            )
-            .into_iter()
-            .map(|authority| {
-                CastingCandidate::announced(CastingVariant::Blitz, authority.announcement)
-            }),
+        let authorities = graveyard_authority_announcements(
+            state,
+            player,
+            object_id,
+            Some(CastingVariant::Blitz),
         );
+        let instances = super::keywords::electable_keyword_instances(
+            state,
+            player,
+            object_id,
+            CastingVariant::Blitz,
+        )
+        .unwrap_or_default();
+        riders.extend(authorities.into_iter().flat_map(|authority| {
+            let candidate =
+                CastingCandidate::announced(CastingVariant::Blitz, authority.announcement);
+            instances.iter().map(move |instance| CastingCandidate {
+                alternative_cost_keyword: Some(instance.clone()),
+                ..candidate.clone()
+            })
+        }));
     }
     if has(KeywordKind::Bestow) {
         if let Some(bestowed) = bestowed_form(state, object_id) {
@@ -36450,6 +36531,7 @@ fn graveyard_rider_option_castable(
     obj: &GameObject,
     variant: CastingVariant,
     authority: Option<&GraveyardCastAuthority>,
+    instance: Option<&Keyword>,
 ) -> Option<bool> {
     if obj.zone != Zone::Graveyard {
         return None;
@@ -36457,7 +36539,8 @@ fn graveyard_rider_option_castable(
     let route = authority.map(OfferRoute::Graveyard);
     match variant {
         CastingVariant::Blitz => Some(route.is_some_and(|route| {
-            blitz_offer(state, player, obj.id, obj, route).is_some_and(|offer| offer.affordable)
+            blitz_offer(state, player, obj.id, obj, route, instance)
+                .is_some_and(|offer| offer.affordable)
         })),
         CastingVariant::Bestow => Some(route.is_some_and(|route| {
             bestow_offer(state, player, obj.id, obj, route).is_some_and(|offer| offer.offerable)
@@ -36782,7 +36865,13 @@ pub(super) fn announced_x_mana_is_payable(
             mana
         })
     } else {
-        recompute_pending_mana_total(state, player, pending, Some(x))
+        recompute_pending_mana_total_with(
+            state,
+            player,
+            pending,
+            Some(x),
+            &CostFinalizeContext::from_pending(pending),
+        )
     };
     // The object being announced can't also be spent on the mana (a suspended card stays in
     // hand until the rest of its cost exiles it).
