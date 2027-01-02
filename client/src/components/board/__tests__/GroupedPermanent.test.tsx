@@ -1164,7 +1164,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     });
   });
 
-  it("distinguishes must-be-blocked and minimum-blocker requirements within one attack destination", () => {
+  it("distinguishes must-be-blocked and minimum-blocker requirements within one attack destination", async () => {
     const { container } = renderBoard(blockersPrompt());
     clickPermanent(container, 100);
     fireEvent.click(screen.getByRole("button", { name: "Choose Scute Swarm token" }));
@@ -1176,7 +1176,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
       groupWhere((label) => label.startsWith("You") && !label.includes("Must be blocked"));
 
     fireEvent.click(within(needsTwo()).getByRole("button", { name: "+1" }));
-    fireEvent.click(screen.getByRole("button", { name: /Confirm Blockers/ }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Confirm Blockers/ })); });
     expect(dispatchAction).toHaveBeenLastCalledWith({
       type: "DeclareBlockers",
       data: { assignments: [[100, 17]] },
@@ -1184,7 +1184,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
 
     fireEvent.click(within(needsTwo()).getByRole("button", { name: "-1" }));
     fireEvent.click(within(plainYou()).getByRole("button", { name: "+1" }));
-    fireEvent.click(screen.getByRole("button", { name: /Confirm Blockers/ }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Confirm Blockers/ })); });
     expect(dispatchAction).toHaveBeenLastCalledWith({
       type: "DeclareBlockers",
       data: { assignments: [[100, 14]] },
@@ -1216,7 +1216,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     });
   });
 
-  it("keeps a prior assignment when switching the pending blocker, splitting out other-assigned blockers", () => {
+  it("keeps a prior assignment when switching the pending blocker, splitting out other-assigned blockers", async () => {
     const { container } = renderBoard(blockersPrompt());
     clickPermanent(container, 100);
     fireEvent.click(screen.getByRole("button", { name: "Choose Scute Swarm token" }));
@@ -1246,7 +1246,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     fireEvent.click(within(plainGroup()).getByRole("button", { name: "-1" }));
     expect(within(plainGroup()).getByText("1 / 2")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /Confirm Blockers/ }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Confirm Blockers/ })); });
     expect(dispatchAction).toHaveBeenLastCalledWith({
       type: "DeclareBlockers",
       data: { assignments: [[100, 14], [101, 11]] },
@@ -1332,7 +1332,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     });
   });
 
-  it("shows a band-mate of another blocker's pick by its own direct assignments", () => {
+  it("shows a band-mate of another blocker's pick by its own direct assignments", async () => {
     // Attackers 14 and 15 share band 5 and both attack Player 0 (their
     // DEFAULT_ATTACKERS target already), isolating the band axis.
     const bandedAttackers: AttackerInfo[] = DEFAULT_ATTACKERS.map((attacker) =>
@@ -1354,7 +1354,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     fireEvent.click(screen.getByRole("button", { name: "Choose Scute Swarm token" }));
     const bandStackFor101 = groupWhere((label) => label.includes("Band 1"));
     fireEvent.click(within(bandStackFor101).getByRole("button", { name: "+1" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" })); });
 
     // The pile's badge counts only the one direct block target (14); 15 has none.
     expect(screen.getByText("block targets 1")).toBeInTheDocument();
@@ -1493,7 +1493,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     expect(within(groupWhere(() => true)).getByText("0 / 1")).toBeInTheDocument();
   });
 
-  it("enters both direct blocks a capacity-2 blocker owes a must-be-blocked band (CR 509.1c)", () => {
+  it("enters both direct blocks a capacity-2 blocker owes a must-be-blocked band (CR 509.1c)", async () => {
     const bandedAttackers: AttackerInfo[] = DEFAULT_ATTACKERS.map((attacker) =>
       attacker.object_id === 14 || attacker.object_id === 15
         ? { ...attacker, band_id: 5, attack_target: { type: "Player" as const, data: 0 } }
@@ -1514,7 +1514,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     expect(within(mustBeBlockedGroup).getByText("0 / 2")).toBeInTheDocument();
 
     fireEvent.click(within(mustBeBlockedGroup).getByRole("button", { name: "All" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (2)" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (2)" })); });
     expect(dispatchAction).toHaveBeenLastCalledWith({
       type: "DeclareBlockers",
       data: { assignments: [[101, 14], [101, 15]] },
@@ -1527,7 +1527,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     expect(within(stillMustBeBlocked).getByText("1 / 2")).toBeInTheDocument();
     expect(within(stillMustBeBlocked).getByRole("button", { name: "+1" })).toBeEnabled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" })); });
     expect(dispatchAction).toHaveBeenLastCalledWith({
       type: "DeclareBlockers",
       data: { assignments: [[101, 14]] },
@@ -1539,6 +1539,26 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
       type: "DeclareBlockers",
       data: { assignments: [[101, 14], [101, 15]] },
     });
+  });
+
+  // The drag case stubs the hit test.
+  afterEach(() => { Reflect.deleteProperty(document, "elementFromPoint"); });
+
+  it("draws no valid aim on a pile that the drag itself turns into a picker", () => {
+    const { container } = renderBoard(blockersPrompt());
+    // Foriysian Brigade: it may block the pile's face, Scute Swarm 11.
+    const blocker = container.querySelector('[data-permanent-card="101"]')!;
+    const face = container.querySelector('[data-permanent-card="11"]')!;
+    expect(face).not.toHaveAttribute("data-click-opens");
+    Object.defineProperty(document, "elementFromPoint", { value: () => face, configurable: true });
+    const mouse = { button: 0, isPrimary: true, pointerId: 1, pointerType: "mouse", clientY: 10 };
+
+    fireEvent.pointerDown(blocker, { ...mouse, clientX: 10 });
+    fireEvent.pointerMove(blocker, { ...mouse, clientX: 40, buttons: 1 });
+
+    expect(face).toHaveAttribute("data-click-opens");
+    expect(document.querySelector("body > svg line[stroke-width='6']")).toHaveAttribute("stroke", "#e2e8f0");
+    fireEvent.pointerUp(window, { ...mouse, clientX: 40 });
   });
 
   it("offers no picker on the pile when the prompt belongs to another player", () => {

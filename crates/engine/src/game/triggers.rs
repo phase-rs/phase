@@ -17021,6 +17021,7 @@ pub(crate) fn seed_event_referent_pins(
                 | Effect::ExileFromTopUntil { .. }
                 | Effect::RevealUntil { .. }
                 | Effect::Discover { .. }
+                | Effect::BidLife { .. }
                 | Effect::PhysicalContest { .. }
                 | Effect::Heist { .. }
                 | Effect::HeistExile
@@ -17783,7 +17784,10 @@ fn prepare_trigger_targets_with_policy(
     let mut prepared_trigger = trigger.clone();
     if target_slots.is_empty() {
         if prepared_trigger.distribute.is_some() {
-            prepared_trigger.ability.distribution = Some(Vec::new());
+            super::ability_utils::record_announced_division(
+                &mut prepared_trigger.ability,
+                Vec::new(),
+            );
         }
         return PreparedTriggerTargets::NoTargets {
             trigger: prepared_trigger,
@@ -18418,11 +18422,14 @@ fn dispatch_pending_trigger_context_core(
                     let assigned_targets =
                         super::ability_utils::distribution_targets(&prepared_trigger.ability);
                     match assigned_targets.as_slice() {
-                        [] => prepared_trigger.ability.distribution = Some(Vec::new()),
-                        [target] => {
-                            prepared_trigger.ability.distribution =
-                                Some(vec![(target.clone(), total)]);
-                        }
+                        [] => super::ability_utils::record_announced_division(
+                            &mut prepared_trigger.ability,
+                            Vec::new(),
+                        ),
+                        [target] => super::ability_utils::record_announced_division(
+                            &mut prepared_trigger.ability,
+                            vec![(target.clone(), total)],
+                        ),
                         _ => {
                             // CR 601.2d + CR 603.3d: Distribute-among with targets
                             // already chosen but division still pending. Push the
@@ -20650,6 +20657,7 @@ fn latched_property_kind(
         | FilterProp::Owned { .. }
         | FilterProp::Foretold
         | FilterProp::HasAdventure
+        | FilterProp::CastWithManaFrom { .. }
         | FilterProp::EnchantedBy
         | FilterProp::AttachedTo { .. }
         | FilterProp::HasAttachment { .. }
@@ -22670,18 +22678,12 @@ fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bo
             // from an unrelated discover — a resolution-published ledger.
             BindingReader::HypotheticalResolution(_) => true,
         },
-        // CR 115.1 + CR 109.4: the controller of the node's first object target
-        // (`ability_utils::parent_target_controller`), and the mana value of
-        // its first object target matching `filter`.
-        QuantityRef::TargetControllerCounter { .. } => match reader {
-            // The fire-time resolver is handed `targets = &[]`.
-            BindingReader::DelayedTriggerFireTime => true,
-            // CR 106.7 + CR 608.2c: decidable once an earlier instruction handed
-            // the node its objects.
-            BindingReader::HypotheticalResolution(bindings) => {
-                bindings.targets == HypotheticalTargets::Unchosen
-            }
-        },
+        // CR 115.1 + CR 109.4: the player its scope names; a parent-target
+        // scope reads the controller of the node's first object target
+        // (`ability_utils::parent_target_controller`).
+        QuantityRef::SinglePlayerCounter { player, .. } => player_scope_unbound(player, reader),
+        // CR 115.1: the mana value of the node's first object target matching
+        // `filter`.
         QuantityRef::TargetObjectManaValue { filter } => match reader {
             BindingReader::DelayedTriggerFireTime => true,
             BindingReader::HypotheticalResolution(bindings) => {
@@ -23200,6 +23202,7 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         // precise rather than merely conservative.
         FilterProp::CanEnchant { target } => filter_binding_diverges(target, reader),
         FilterProp::DifferentNameFrom { filter }
+        | FilterProp::CastWithManaFrom { filter }
         | FilterProp::TargetsOnly { filter }
         | FilterProp::Targets { filter } => filter_binding_diverges(filter, reader),
         // CR 701.3a: the filter-matched host axis resolves its host set from the
@@ -36472,6 +36475,7 @@ pub mod tests {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
+            mana_source_types: None,
         };
         let current_record = SpellCastRecord {
             linked_exile: Vec::new(),
@@ -36491,6 +36495,7 @@ pub mod tests {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
+            mana_source_types: None,
         };
         state.spells_cast_this_turn_by_player.insert(
             player,
@@ -41185,10 +41190,13 @@ pub mod tests {
                 )),
             ),
             (
-                "TargetControllerCounter",
+                "SinglePlayerCounter",
                 Axis::Targets,
-                quantity_leaf(QuantityRef::TargetControllerCounter {
+                quantity_leaf(QuantityRef::SinglePlayerCounter {
                     kind: PlayerCounterKind::Poison,
+                    player: PlayerScope::ParentObjectTarget {
+                        possession: crate::types::ability::PossessionAxis::Controller,
+                    },
                 }),
             ),
             (
@@ -46977,6 +46985,7 @@ pub mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
+                    mana_source_types: None,
                 },
                 SpellCastRecord {
                     linked_exile: Vec::new(),
@@ -46996,6 +47005,7 @@ pub mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
+                    mana_source_types: None,
                 },
             ]),
         );
@@ -54114,6 +54124,7 @@ pub mod tests {
                 spell_object_id: None,
                 from_outside_game: false,
                 prepared_copy_source: None,
+                mana_source_types: None,
             }]),
         );
         assert!(
@@ -54142,6 +54153,7 @@ pub mod tests {
                 spell_object_id: None,
                 from_outside_game: false,
                 prepared_copy_source: None,
+                mana_source_types: None,
             }]),
         );
         assert!(
@@ -54171,6 +54183,7 @@ pub mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
+                    mana_source_types: None,
                 },
                 SpellCastRecord {
                     linked_exile: Vec::new(),
@@ -54190,6 +54203,7 @@ pub mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
+                    mana_source_types: None,
                 },
             ]),
         );
@@ -54222,6 +54236,7 @@ pub mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
+                    mana_source_types: None,
                 },
                 SpellCastRecord {
                     linked_exile: Vec::new(),
@@ -54241,6 +54256,7 @@ pub mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
+                    mana_source_types: None,
                 },
             ]),
         );
@@ -54271,6 +54287,7 @@ pub mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
+                    mana_source_types: None,
                 },
                 SpellCastRecord {
                     linked_exile: Vec::new(),
@@ -54290,6 +54307,7 @@ pub mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
+                    mana_source_types: None,
                 },
                 SpellCastRecord {
                     linked_exile: Vec::new(),
@@ -54309,6 +54327,7 @@ pub mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
+                    mana_source_types: None,
                 },
             ]),
         );
@@ -54339,6 +54358,7 @@ pub mod tests {
                 spell_object_id: None,
                 from_outside_game: false,
                 prepared_copy_source: None,
+                mana_source_types: None,
             }
         }
 

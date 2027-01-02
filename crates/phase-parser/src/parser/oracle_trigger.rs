@@ -52,7 +52,7 @@ use super::oracle_nom::condition::{
     source_attacked_or_blocked_this_turn_filter,
 };
 use super::oracle_nom::condition::{
-    parse_it_copula, parse_source_counters_exist, parse_source_has_counters,
+    parse_it_copula, parse_it_has_counters, parse_source_counters_exist, parse_source_has_counters,
 };
 use super::oracle_nom::duration::parse_self_reference_subject;
 use super::oracle_nom::error::{oracle_err, OracleResult};
@@ -10634,6 +10634,20 @@ fn extract_if_condition_with_card_name(
         };
     }
 
+    // CR 608.2k: after "a creature you control enters", "it" is the creature that entered.
+    // `~` and a self trigger's "it" fall through to the source reading below.
+    if head_enters_battlefield && subject_binds_it_to_event_object(dying_subject) {
+        if let Ok((rest, condition)) =
+            parse_entering_object_has_counters(&lower[leading_if_start..])
+        {
+            let consumed = lower.len() - leading_if_start - rest.len();
+            return IfExtraction::hoisted(
+                strip_condition_clause(text, leading_if_start, consumed),
+                condition,
+            );
+        }
+    }
+
     // CR 603.4 + CR 122.1: "if <source> has [quantity] [type] counter(s) on it"
     // — present-tense source-scoped counter check. Delegates the grammar to the
     // shared `parse_source_has_counters` authority (any/typed/quantified forms).
@@ -11533,6 +11547,32 @@ fn parse_entering_pt_vs_source_condition(input: &str) -> OracleResult<'_, Trigge
             origin: None,
             destination: Zone::Battlefield,
             filter: TargetFilter::Typed(TypedFilter::creature().properties(vec![prop])),
+        },
+    ))
+}
+
+/// CR 603.4 + CR 603.6a: "if it has N [kind] counters on it, " after an enters head, where
+/// "it" is the permanent that entered (Ichorplate Golem).
+fn parse_entering_object_has_counters(input: &str) -> OracleResult<'_, TriggerCondition> {
+    let (rest, (counters, minimum, maximum)) =
+        delimited(tag("if "), parse_it_has_counters, peek(tag(", "))).parse(input)?;
+    let bound = |comparator, value: u32| FilterProp::Counters {
+        counters: counters.clone(),
+        comparator,
+        count: QuantityExpr::Fixed {
+            value: value as i32,
+        },
+    };
+    let at_least = (minimum > 0).then(|| bound(Comparator::GE, minimum));
+    let at_most = maximum.map(|maximum| bound(Comparator::LE, maximum));
+    Ok((
+        rest,
+        TriggerCondition::ZoneChangeObjectMatchesFilter {
+            origin: None,
+            destination: Zone::Battlefield,
+            filter: TargetFilter::Typed(
+                TypedFilter::default().properties(at_least.into_iter().chain(at_most).collect()),
+            ),
         },
     ))
 }
@@ -14437,6 +14477,11 @@ fn split_or_event_compound(cond_lower: &str, condition: &str) -> Option<Vec<Stri
             // CR 702.29d: "cycle or discard" is a dedicated compound mode
             // (CycledOrDiscarded) — do not split.
             || scan_contains(cond_lower, "cycle or discard")
+            // CR 701.18b: PlayCard keeps the origin shared by both events.
+            || matches!(
+                parse_play_card_trigger_subject(cond_lower),
+                Some((PlayCardHead::LandOrSpell, _))
+            )
             // CR 509.1h: the fused BlocksOrBecomesBlocked mode — see above.
             || scan_contains(cond_lower, "blocks or becomes blocked")
     }
@@ -14486,11 +14531,12 @@ fn split_or_event_compound(cond_lower: &str, condition: &str) -> Option<Vec<Stri
     // is still a strict improvement over the raw `condition[..pos]` slicing it
     // replaced: the offset can no longer be applied to one view only, and the
     // debug assert fires in test builds if the parity assumption is ever violated.
-    use super::oracle_nom::primitives::split_once_on;
     const OR_SEP: &str = " or ";
     let cond = TextPair::new(condition, cond_lower);
     let mut search_start = 0;
-    while let Ok((_, (before, after_lower))) = split_once_on(&cond_lower[search_start..], OR_SEP) {
+    while let Ok((_, (before, after_lower))) =
+        nom_primitives::split_once_on(&cond_lower[search_start..], OR_SEP)
+    {
         let pos = search_start + before.len();
         if is_event_head_start(after_lower) {
             let (first_half, or_and_second) = cond.split_at(pos);
@@ -17103,12 +17149,16 @@ fn trigger_object_pronoun_ref_for_condition(
 }
 
 /// CR 509.3a: a terminal intransitive "blocks" ("~ blocks", "~ attacks or
-/// blocks") — the condition names no object other than its subject. Rejects
+/// blocks") or "block" ("~ attack or block") names only its subject. Rejects
 /// "blocks a creature", "blocks or becomes blocked" and every other form with a
 /// trailing object or qualifier, because only end of input (optionally after the
 /// condition's closing comma) may follow.
 fn parse_intransitive_blocks(input: &str) -> OracleResult<'_, ()> {
-    value((), terminated(tag("blocks"), (opt(tag(",")), eof))).parse(input)
+    value(
+        (),
+        terminated(alt((tag("blocks"), tag("block"))), (opt(tag(",")), eof)),
+    )
+    .parse(input)
 }
 
 /// CR 509.3c + CR 608.2k: the object a bare-pronoun pin names, where the pinned
@@ -19686,7 +19736,17 @@ fn try_parse_event(
     // (bare), High-Rise Sawjack (filtered). CR 509.3b: capture the
     // "a <filter> creature" attacker-side qualifier so a filtered "blocks"
     // trigger fires only against a matching attacker.
-    if let Ok((after_blocks, _)) = tag::<_, _, OracleError<'_>>("blocks").parse(rest) {
+    // Plural names use "block" in the split "attack or block" event. Require
+    // a terminal self event so an aggregate like "one or more creatures block"
+    // cannot acquire per-blocker semantics.
+    if let Ok((after_blocks, _)) = alt((
+        value((), tag("blocks")),
+        verify(parse_intransitive_blocks, |_| {
+            matches!(subject, TargetFilter::SelfRef)
+        }),
+    ))
+    .parse(rest)
+    {
         // CR 509.3e: a minimum blocked-creature count is part of the event,
         // not the source's permission to block additional creatures.
         // Keep recognized but unrepresentable counts terminally unsupported.
@@ -24655,10 +24715,9 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
     // CR 601.1a + CR 701.18b: "whenever you play a card" — playing a card means
     // playing it as a land OR casting it as a spell, so this fires on both
     // events. A single `PlayCard` trigger mode (Recycle, Null Profusion) covers
-    // both via `match_play_card`. Matched before the land-play arm; the
-    // "a card" object cannot match the land-play helper's "a land"/"another land"
-    // object, so neither shadows the other.
-    if let Some(subject) = parse_play_card_trigger_subject(lower) {
+    // both via `match_play_card`. This runs before the land-play reader so it
+    // owns the compound event and any shared origin qualifier.
+    if let Some((_, subject)) = parse_play_card_trigger_subject(lower) {
         let PlayCardSubject {
             player,
             origin,
@@ -26702,6 +26761,22 @@ pub(crate) fn parse_post_spell_modifier(modifier: &str) -> Option<TargetFilter> 
         return Some(TargetFilter::Typed(
             TypedFilter::default().properties(vec![FilterProp::HasAdventure]),
         ));
+    }
+
+    // CR 106.3 + CR 601.2h: "that mana from a Treasure was spent to cast" (Rain of Riches).
+    if let Ok((_, filter)) = all_consuming(delimited(
+        tag("that mana from "),
+        super::oracle_nom::quantity::parse_mana_source_filter,
+        tag(" was spent to cast"),
+    ))
+    .parse(modifier)
+    {
+        let filter = TargetFilter::Typed(TypedFilter::default().properties(vec![
+            FilterProp::CastWithManaFrom {
+                filter: Box::new(filter),
+            },
+        ]));
+        return spell_history_filter_is_evaluable(&filter).then_some(filter);
     }
 
     if all_consuming(tag::<_, _, OracleError<'_>>("with the chosen name"))
@@ -29715,6 +29790,12 @@ struct PlayCardSubject {
     qualifier: Option<PlayOriginQualifier>,
 }
 
+#[derive(Clone, Copy)]
+enum PlayCardHead {
+    Card,
+    LandOrSpell,
+}
+
 /// CR 601.1a + CR 701.18b: Parse "whenever/when you play a card" — the
 /// play-a-card trigger subject. A player "plays a card" by playing a land or
 /// casting a spell, so a single `PlayCard` trigger mode covers both events
@@ -29722,10 +29803,11 @@ struct PlayCardSubject {
 ///
 /// The explicit "play a land or cast a spell" form shares the unlinked
 /// second-person parser, including its played-card and zone qualifiers.
-fn parse_play_card_trigger_subject(lower: &str) -> Option<Result<PlayCardSubject, &str>> {
-    let (after_prefix, _) = alt((tag::<_, _, OracleError<'_>>("whenever "), tag("when ")))
-        .parse(lower)
-        .ok()?;
+/// A recognized compound head retains any unread qualifier for diagnosis.
+fn parse_play_card_trigger_subject(
+    lower: &str,
+) -> Option<(PlayCardHead, Result<PlayCardSubject, &str>)> {
+    let (after_prefix, _) = parse_trigger_keyword_prefix(lower).ok()?;
     let (after_verb, player) = alt((
         value(
             Some(TargetFilter::Controller),
@@ -29744,20 +29826,32 @@ fn parse_play_card_trigger_subject(lower: &str) -> Option<Result<PlayCardSubject
     .parse(after_verb)
     {
         terminator().parse(rest.trim_start()).ok()?;
-        return Some(Ok(PlayCardSubject {
-            player,
-            origin: OriginConstraint::Any,
-            card_filter: None,
-            qualifier: Some(PlayOriginQualifier::ExiledWithSource),
-        }));
+        return Some((
+            PlayCardHead::Card,
+            Ok(PlayCardSubject {
+                player,
+                origin: OriginConstraint::Any,
+                card_filter: None,
+                qualifier: Some(PlayOriginQualifier::ExiledWithSource),
+            }),
+        ));
     }
     let player = player?;
-    let (after_card, _) = alt((
-        value((), tag::<_, _, OracleError<'_>>("a card")),
-        value((), tag("a land or cast a spell")),
+    let (after_card, head) = alt((
+        value(PlayCardHead::Card, tag::<_, _, OracleError<'_>>("a card")),
+        value(
+            PlayCardHead::LandOrSpell,
+            terminated(
+                tag("a land or cast a spell"),
+                peek(alt((eof, tag(","), tag(" ")))),
+            ),
+        ),
     ))
     .parse(after_verb)
     .ok()?;
+    // Keep a recognized compound together even if its shared qualifier is unread.
+    let unread_compound =
+        |tail| matches!(head, PlayCardHead::LandOrSpell).then_some((head, Err(tail)));
     // CR 205.2a + CR 603.2: an optional "with <n> or more card types" tail
     // qualifies the played card (Rendmaw, Creaking Nest). The shared
     // `parse_card_type_count_property` combinator is the single recognition
@@ -29766,28 +29860,36 @@ fn parse_play_card_trigger_subject(lower: &str) -> Option<Result<PlayCardSubject
     let (after_with, card_filter) = opt(parse_card_type_count_property)
         .parse(after_card.trim_start())
         .ok()?;
-    let card_filter = card_filter
-        .map(|prop| TargetFilter::Typed(TypedFilter::new(TypeFilter::Card).properties(vec![prop])));
     // CR 601.1a + CR 400.1: An optional "from <zone>" tail restricts the play
     // origin ("whenever you play a card from exile"). The shared cast-origin
     // combinator consumes the "from " prefix and the zone phrase; absent a
     // "from" clause it returns `Any` (plain "whenever you play a card"). This
     // mirrors the Rocco, Street Chef cast-from-zone shape.
-    let (after_origin, (origin, owner)) = parse_cast_origin_tail(after_with).ok()?;
+    let Ok((after_origin, (origin, owner))) = parse_cast_origin_tail(after_with) else {
+        return unread_compound(after_with);
+    };
     // The land half has no cast stamp to compare with a named owner.
     if owner.is_some() {
-        return Some(Err(after_with.trim_start()));
+        return Some((head, Err(after_with.trim_start())));
     }
     // The subject must be the whole condition: either end-of-input, or the
     // effect comma ("..., draw a card.") follows directly. `eof` / `tag(",")`
     // reject any further qualifier text.
-    terminator().parse(after_origin.trim_start()).ok()?;
-    Some(Ok(PlayCardSubject {
-        player: Some(player),
-        origin,
-        card_filter,
-        qualifier: None,
-    }))
+    let unread = after_origin.trim_start();
+    if terminator().parse(unread).is_err() {
+        return unread_compound(unread);
+    }
+    Some((
+        head,
+        Ok(PlayCardSubject {
+            player: Some(player),
+            origin,
+            card_filter: card_filter.map(|prop| {
+                TargetFilter::Typed(TypedFilter::new(TypeFilter::Card).properties(vec![prop]))
+            }),
+            qualifier: None,
+        }),
+    ))
 }
 
 /// CR 726.1: Parse "whenever/when [subject] become(s) the monarch" trigger.
@@ -30595,10 +30697,10 @@ mod two_or_more_card_types_trigger_tests {
     #[test]
     fn third_person_play_requires_a_complete_linked_tail() {
         // Prowl, Stoic Strategist's condition; each subject below varies it.
-        let linked =
+        let (_, linked) =
             parse_play_card_trigger_subject("whenever a player plays a card exiled with ~")
-                .expect("the complete linked tail parses")
-                .expect("the linked tail has no owned origin");
+                .expect("the linked play head parses");
+        let linked = linked.expect("the complete linked tail parses");
         assert_eq!(
             linked.qualifier,
             Some(PlayOriginQualifier::ExiledWithSource)

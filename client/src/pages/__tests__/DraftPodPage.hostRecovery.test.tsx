@@ -308,6 +308,79 @@ describe("DraftPodPage host recovery on the saved pod storage", () => {
     expect(mocks.hosts[0]?.startDraft).toHaveBeenCalledWith(true);
   });
 
+  /** Holds the saved pod in this tab, off any route, after a Leave whose first delete was refused. */
+  async function leaveRefused() {
+    await expect(useMultiplayerDraftStore.getState().resumeHostedDraft({
+      config: {
+        poolInput: savedPod.poolInput, kind: savedPod.kind, podSize: savedPod.podSize, hostDisplayName: savedPod.hostDisplayName,
+        tournamentFormat: savedPod.tournamentFormat, podPolicy: savedPod.podPolicy, persistenceId: savedPod.persistenceId,
+        preferredRoomCode: savedPod.roomCode, recovery: { session: savedPod },
+      },
+      isCurrent: () => true,
+    })).resolves.toBe("resumed");
+    const host = mocks.hosts[0] as unknown as { terminateDraft: () => Promise<void>; terminalOutcome: Promise<"deleted" | "kept"> };
+    const end = host.terminateDraft.bind(host);
+    let settle!: (outcome: "deleted" | "kept") => void;
+    host.terminalOutcome = new Promise((resolve) => { settle = resolve; });
+    host.terminateDraft = () => Promise.reject(new Error("delete failed"));
+    await expect(useMultiplayerDraftStore.getState().leave(false)).rejects.toThrow("delete failed");
+    return async (outcome: "deleted" | "kept") => {
+      if (outcome === "deleted") await end();
+      settle(outcome);
+    };
+  }
+  const endingMessage = "This draft is still being closed. Try again shortly.";
+
+  it("says a left pod is still being closed, and opens it again once its record was kept", async () => {
+    const settle = await leaveRefused();
+    const user = userEvent.setup();
+    renderAt("/draft-pod?entry=host");
+    expect(await screen.findByText(endingMessage)).toBeInTheDocument();
+
+    await settle("kept");
+    await waitFor(() => expect(useMultiplayerDraftStore.getState().role).toBeNull());
+    await user.click(screen.getByRole("button", { name: "Try Reconnecting" }));
+
+    await waitFor(() => expect(useMultiplayerDraftStore.getState().role).toBe("host"));
+    expect(mocks.hostRoom).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(endingMessage)).toBeNull();
+  });
+
+  it("shows the setup without an error once a left pod's record was deleted", async () => {
+    const settle = await leaveRefused();
+    renderAt("/draft-pod?entry=host");
+    expect(await screen.findByText(endingMessage)).toBeInTheDocument();
+    // Nothing that the setup forms would show afterwards.
+    expect(useDraftPodStore.getState().configError).toBeNull();
+
+    await settle("deleted");
+
+    await waitFor(() => expect(inspectActiveDraftPod().type).toBe("absent"));
+    expect(useMultiplayerDraftStore.getState().role).toBeNull();
+    await waitFor(() => expect(screen.queryByText(endingMessage)).toBeNull());
+  });
+
+  it("shows the setup once the record of a pod whose page was left first was deleted", async () => {
+    const visit = renderAt("/draft-pod?entry=host");
+    await waitFor(() => expect(useMultiplayerDraftStore.getState().role).toBe("host"));
+    const host = mocks.hosts[0] as unknown as { terminateDraft: () => Promise<void>; terminalOutcome: Promise<"deleted" | "kept"> };
+    let settle!: (outcome: "deleted" | "kept") => void;
+    host.terminalOutcome = new Promise((resolve) => { settle = resolve; });
+    host.terminateDraft = () => Promise.reject(new Error("delete failed"));
+    await expect(useMultiplayerDraftStore.getState().leave(false)).rejects.toThrow("delete failed");
+    visit.unmount();
+    expect(useMultiplayerDraftStore.getState().role).toBeNull();
+    renderAt("/draft-pod?entry=host");
+    expect(await screen.findByText(endingMessage)).toBeInTheDocument();
+
+    settle("deleted");
+
+    await waitFor(() => expect(inspectActiveDraftPod().type).toBe("absent"));
+    await waitFor(() => expect(screen.queryByText(endingMessage)).toBeNull());
+    expect(useDraftPodStore.getState().configError).toBeNull();
+    await waitFor(() => expect(useDraftPodStore.getState().procedureCacheKey).not.toBeNull());
+  });
+
   it("publishes the recovered setup after Try Reconnecting", async () => {
     mocks.hostRoom.mockRejectedValueOnce(new Error("peer server unavailable"));
     const user = userEvent.setup();

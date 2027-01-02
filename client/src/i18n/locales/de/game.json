@@ -1339,8 +1339,7 @@
     "actions": {
       "returnToMenu": "Zurück zum Menü",
       "returnToMenuLower": "Zurück zum Menü",
-      "concedeGame": "Spiel aufgeben",
-      "ok": "OK"
+      "concedeGame": "Spiel aufgeben"
     },
     "toasts": {
       "playerDisconnected": "{{name}} getrennt",
@@ -1361,9 +1360,6 @@
     "opponentDisconnected": {
       "title": "Gegner getrennt",
       "body": "Warten, bis der Gegner sich erneut verbindet..."
-    },
-    "resumeReset": {
-      "message": "{{reason}} Ein neues Spiel wurde gestartet."
     },
     "playDraw": {
       "title": "Spiel {{gameNumber}}: Spielen oder Ziehen wählen",
@@ -1594,8 +1590,10 @@
       "localSaveFailed": "Das aktuelle Spiel konnte nicht gespeichert werden."
     },
     "resumeReset": {
-      "appUpdated": "Die App wurde aktualisiert und dein gespeichertes Spiel ist mit der neuen Version inkompatibel.",
-      "restoreFailed": "Gespeichertes Spiel konnte nicht wiederhergestellt werden: {{error}}"
+      "restoreFailed": "Gespeichertes Spiel konnte nicht wiederhergestellt werden: {{error}}",
+      "saveUnreadable": "Das gespeicherte Spiel konnte nicht gelesen werden.",
+      "restoreUnavailable": "Das gespeicherte Spiel konnte nicht wiederhergestellt werden.",
+      "cardDataUnavailable": "Die zur Wiederherstellung dieses Spiels benötigten Kartendaten konnten nicht geladen werden."
     },
     "notification": {
       "title": "Gegner beigetreten",
@@ -1776,6 +1774,10 @@
       "subtitleReveal": "Wähle eine Karte zum Aufdecken oder lehne ab",
       "subtitleChoose": "Wähle eine Karte",
       "subtitleRevealAnyNumber": "Wähle beliebig viele Karten zum Aufdecken",
+      "subtitleRevealCount_one": "Wähle {{count}} Karte zum Aufdecken",
+      "subtitleRevealCount_few": "Wähle {{count}} Karten zum Aufdecken",
+      "subtitleRevealCount_many": "Wähle {{count}} Karten zum Aufdecken",
+      "subtitleRevealCount_other": "Wähle {{count}} Karten zum Aufdecken",
       "subtitleChooseCount": "Wähle {{count}} Karten"
     },
     "search": {
@@ -2334,7 +2336,9 @@
     "prototypeEyebrow": "Prototyp",
     "prototypeNormalLabel": "Normal wirken",
     "prototypeAltLabel": "Mit Prototyp wirken",
-    "prototypeSubtitle": "Wirke {{name}} normal oder zahle seine Prototyp-Kosten, um es mit seiner geringeren Stärke, Widerstandskraft und Farbe zu wirken.",
+    "prototypeSubtitle": "Wirke {{name}} normal oder wirke es als Prototyp-Zauberspruch mit seinen geringeren Manakosten, seiner geringeren Stärke und Widerstandskraft sowie seiner Farbe.",
+    "resolutionBaseManaCost": "Grundmanakosten:",
+    "resolutionTotalNote": "Kostenerhöhungen und -verringerungen können ändern, was du insgesamt bezahlst.",
     "spectacleEyebrow": "Spektakel",
     "spectacleNormalLabel": "Normal wirken",
     "spectacleAltLabel": "Mit Spektakel wirken",
@@ -2750,6 +2754,7 @@
     "unitCounter": "{{counter}}-Marke",
     "unitDamage": "Schaden",
     "unitLife": "Leben",
+    "unitPrevention": "zu verhindernden Schaden",
     "title": "{{total}} {{unit}} verteilen",
     "subtitle": "Teile jedem Ziel mindestens 1 {{unit}} zu. Verbleibend: {{remaining}}",
     "subtitleAnyNumber": "Teile jedem gewählten Ziel mindestens 1 {{unit}} zu, beliebig viele davon. Verbleibend: {{remaining}}"
@@ -2976,6 +2981,13 @@
       "lookAtTopPlayer_many": "Die obersten {{count}} Karten der Bibliothek von {{player}} ansehen",
       "lookAtTopPlayer_other": "Die obersten {{count}} Karten der Bibliothek von {{player}} ansehen"
     },
+    "searchQuestion": "Deine Bibliothek durchsuchen?",
+    "searchPlayerQuestion": "Die Bibliothek von {{player}} durchsuchen?",
+    "searchBasicQuestion": "Deine Bibliothek nach einem Standardland durchsuchen?",
+    "searchBasicPlayerQuestion": "Die Bibliothek von {{player}} nach einem Standardland durchsuchen?",
+    "search": "Deine Bibliothek durchsuchen",
+    "searchPlayer": "Die Bibliothek von {{player}} durchsuchen",
+    "dontSearch": "Nicht durchsuchen",
     "shuffleQuestion": "Deine Bibliothek mischen?",
     "shufflePlayerQuestion": "Die Bibliothek von {{player}} mischen?",
     "keepOrder": "Reihenfolge beibehalten",
@@ -3234,6 +3246,17 @@
     "reportTitle": "Unbehandeltes WaitingFor: {{type}}",
     "reportWhatHappened": "**Was ist passiert**\n_beschreibe kurz, was du gerade getan hast_\n\n**Diagnose**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "Versteigerung um Lebenspunkte",
+    "opening": "Wähle dein Eröffnungsgebot",
+    "substitute": "Wähle das Eröffnungsgebot für {{player}}",
+    "high": "Höchstgebot: {{amount}} von {{player}}",
+    "outstanding": "Antwort ausstehend: {{players}}",
+    "minimum": "Biete mindestens {{min}}",
+    "cannotRaise": "Dieses Gebot kann nicht überboten werden.",
+    "bid": "Bieten",
+    "decline": "Passen"
+  },
   "voteChoice": {
     "subjectName": "Spieler {{number}}",
     "titleLabel": "Spieler kennzeichnen",
@@ -3434,6 +3457,8 @@
     "waitingFor": "Warten auf <player/>",
     "waitingForReason": "Warten auf <player/> — {{reason}}",
     "reason": {
+      "openingBid": "Eröffnungsgebot wählen",
+      "bidding": "bieten (Höchstgebot: {{amount}})",
       "declareAttackers": "Angreifer deklarieren",
       "declareBlockers": "Blocker deklarieren",
       "assigningDamage": "Kampfschaden zuteilen",
@@ -3450,6 +3475,8 @@
       "thinking": "Entscheidung"
     },
     "seat": {
+      "openingBid": "Wählt das Eröffnungsgebot",
+      "bidding": "Bietet (Höchstgebot: {{amount}})",
       "declareAttackers": "Angreifer",
       "declareBlockers": "Blocker",
       "assigningDamage": "Weist Schaden zu",

@@ -2431,7 +2431,7 @@ fn refractor_ability_index_renamed_by_the_finisher_refuses_deferral() {
     assert!(
         a_red
             .iter()
-            .all(|unit| units_spend_equivalent(activated.state(), unit, &b_unit)),
+            .all(|unit| units_spend_equivalent(activated.state(), P0, unit, &b_unit)),
         "reach: Refractor A's and B's reds are spend-equivalent in S'"
     );
 
@@ -2611,7 +2611,7 @@ fn islet_life_payment_that_turns_off_liberator_is_not_certified() {
             .mana_pool
             .units()
             .any(|other| other.pip_id != unit.pip_id
-                && units_spend_equivalent(activated.state(), &other, unit)),
+                && units_spend_equivalent(activated.state(), P0, &other, unit)),
         "reach: Islet A's {{R}} is spend-equivalent to it, saturating the {{1}}"
     );
 
