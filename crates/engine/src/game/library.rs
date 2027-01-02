@@ -238,6 +238,16 @@ pub fn apply_resolved_library_shuffle(
     // allow-raw-zone: permutation install, not a zone event (CR 701.24a).
     *state.library_of_mut(command.player) = im::Vector::from(command.resulting_order.clone());
     state.advance_library_knowledge_epoch(command.player);
+    // CR 701.20e + CR 701.24a: a look at a card ends when it is shuffled away, so nobody
+    // sees where it went (Knowledge Exploitation's find, when it isn't cast).
+    if !state.private_look_ids.is_empty() {
+        state
+            .private_look_ids
+            .retain(|id| command.excluded.contains(id) || !command.precondition_order.contains(id));
+        if state.private_look_ids.is_empty() {
+            state.private_look_player = None;
+        }
+    }
     let holder = state.zone_storage_seat(crate::types::zones::Zone::Library, command.player);
     state.arranged_libraries_this_resolution.remove(&holder);
     state

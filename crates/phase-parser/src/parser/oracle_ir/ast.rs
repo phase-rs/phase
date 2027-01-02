@@ -245,10 +245,9 @@ pub(crate) struct SearchLibraryDetails {
     /// CR 115.1c + CR 608.2c: Printed target used only as a reference for
     /// search filters like "with the same name as target creature".
     pub(crate) reference_target: Option<TargetFilter>,
-    /// CR 701.23a + CR 107.1: "a X card and a Y card" — additional filters, each
-    /// producing its own independent search. The primary filter is `filter`;
-    /// each `extra_filters` entry becomes a chained `SearchLibrary` sub-ability.
-    /// Empty for the common single-filter case.
+    /// CR 701.23a + CR 608.2d: the descriptions after the first in "a X card
+    /// and a Y card" or "a X card and/or a Y card". Empty for the common
+    /// single-filter case.
     pub(crate) extra_filters: Vec<TargetFilter>,
     /// CR 701.23a + CR 701.18a: Destination zone scanned from the imperative
     /// text. Populated only when `extra_filters` is non-empty — used by the
@@ -1895,9 +1894,9 @@ pub(crate) enum SearchCreationImperativeAst {
         /// CR 115.1c + CR 608.2c: Printed target used only as a reference for
         /// search filters like "with the same name as target creature".
         reference_target: Option<TargetFilter>,
-        /// CR 701.23a + CR 107.1: Dual/N-way search — "a X card and a Y card".
-        /// Each entry is an additional independent library search chained after
-        /// the primary `filter`. Empty for the common single-filter case.
+        /// CR 701.23a + CR 608.2d: the descriptions after the first in "a X card
+        /// and a Y card" or "a X card and/or a Y card". Empty for the common
+        /// single-filter case.
         extra_filters: Vec<TargetFilter>,
         /// CR 701.23a + CR 701.18a: Destination zone for each found card in a
         /// multi-filter chain. Ignored when `extra_filters` is empty.
@@ -3833,6 +3832,7 @@ pub(crate) fn duration_governs(effect: &Effect) -> bool {
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile

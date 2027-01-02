@@ -15,7 +15,7 @@ import {
   TURN_BANNER_DURATION_MS,
 } from "../animation/types";
 import { usePreferencesStore } from "./preferencesStore";
-import { calloutPassesStillMouse, pointerOverCardHover } from "../utils/cardHoverProbe";
+import { calloutPassesStillMouse, focusInspects, pointerOverCardHover } from "../utils/cardHoverProbe";
 import type { FilterKey } from "../components/modal/cardChoice/gridSelection";
 
 /**
@@ -56,6 +56,11 @@ export function blockerAssignmentPairs(
   return Array.from(assignments, ([blockerId, attackerIds]) =>
     Array.from(attackerIds, (attackerId): [ObjectId, ObjectId] => [blockerId, attackerId]),
   ).flat();
+}
+
+/** Whether `offer`'s declaration is on its way to the engine. */
+export function blockOfferIsSubmitting(offer: BlockOffer | null): boolean {
+  return offer !== null && useUiStore.getState().blockSubmissionOffer === offer;
 }
 
 /**
@@ -391,6 +396,10 @@ interface UiStoreState {
    *  `useBindBlockOffer`, which rebinds it per decision and clears it when the
    *  prompt ends. */
   blockOffer: BlockOffer | null;
+  /** The offer whose DeclareBlockers declaration is being dispatched, if any:
+   *  its held drag ends at once and no new drag or second send is accepted
+   *  until the dispatch settles. */
+  blockSubmissionOffer: BlockOffer | null;
   combatClickHandler: ((id: ObjectId) => void) | null;
   previewSticky: boolean;
   /** The input that opened the preview: a touch inspection gets the tap-enabled overlay
@@ -763,6 +772,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   attackerBands: [],
   blockerAssignments: new Map(),
   blockOffer: null,
+  blockSubmissionOffer: null,
   combatClickHandler: null,
   previewSticky: false,
   previewInput: null,
@@ -950,6 +960,8 @@ export const useUiStore = create<UiStore>()((set, get) => ({
           return;
         }
         cancelPendingShow();
+        // Focus keeps only the shown object, never a delayed hover on another surface.
+        if (focusInspects(inspectedObjectId)) return;
         // A request closed by its pointer leaving is not kept for a later refusal to restore.
         set({
           ...CLEARED_PREVIEW,
