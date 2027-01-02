@@ -513,8 +513,9 @@ fn parse_search_selection_quality(
     .parse(input)
 }
 
-/// CR 701.23a + CR 107.1: Split a search filter tail on conjunction boundaries
-/// (`"<primary> and a <secondary>"`, `"... and an ..."`, `"... and basic ..."`)
+/// CR 701.23a + CR 608.2d: Split a search filter tail on "and" and "and/or"
+/// boundaries (`"<primary> and a <secondary>"`, `"... and/or an ..."`,
+/// `"... and basic ..."`)
 /// so each filter phrase parses independently. Returns the primary filter and
 /// a list of extra filters; the list is empty in the common single-filter case.
 ///
@@ -536,23 +537,30 @@ fn parse_search_filter_with_extras(
         return filters;
     }
 
-    // CR 701.23a: A disjunctive series ("a X card, a Y card, or a Z card")
-    // describes ONE card matching any listed property — try the disjunction
-    // split before the conjunction split so it isn't mis-classified as N separate
-    // cards (count + MatchEachFilter). parse_search_filter_disjunction returns
-    // None for <2 disjunction segments, so "and"-lists and single filters fall
-    // through to the conjunction path unchanged.
-    if let Some(or_filter) = parse_search_filter_disjunction(tail, ctx) {
-        return (or_filter, Vec::new());
-    }
+    // CR 608.2d: "a X card and/or a Y card" offers one find per description.
+    // Tried before the disjunction split, which reads the pair as one card.
+    let segments = if let Some(slots) = split_and_or_card_slots(filter_region) {
+        slots
+    } else {
+        // CR 701.23a: A disjunctive series ("a X card, a Y card, or a Z card")
+        // describes ONE card matching any listed property — try the disjunction
+        // split before the conjunction split so it isn't mis-classified as N separate
+        // cards (count + MatchEachFilter). parse_search_filter_disjunction returns
+        // None for <2 disjunction segments, so "and"-lists and single filters fall
+        // through to the conjunction path unchanged.
+        if let Some(or_filter) = parse_search_filter_disjunction(tail, ctx) {
+            return (or_filter, Vec::new());
+        }
 
-    // Split on `" and a "` / `" and an "` / `" and basic "` at filter-region
-    // boundaries only. The "and basic" branch preserves the supertype prefix so
-    // the downstream filter parser sees e.g. `"basic plains card"` intact.
-    let segments = split_filter_conjunctions(filter_region);
-    if segments.len() < 2 {
-        return (parse_search_filter(tail, ctx), Vec::new());
-    }
+        // Split on `" and a "` / `" and an "` / `" and basic "` at filter-region
+        // boundaries only. The "and basic" branch preserves the supertype prefix so
+        // the downstream filter parser sees e.g. `"basic plains card"` intact.
+        let segments = split_filter_conjunctions(filter_region);
+        if segments.len() < 2 {
+            return (parse_search_filter(tail, ctx), Vec::new());
+        }
+        segments
+    };
 
     let primary = parse_search_filter(segments[0], ctx);
     let extras: Vec<TargetFilter> = segments[1..]
@@ -6050,7 +6058,7 @@ mod tests {
     ///
     /// Constructing the `Or` AST directly is deliberate: no current card routes a
     /// `Named` leg through a real `" or "`/`" and/or "` disjunction with a
-    /// non-`Named` earlier leg (name-disjunction cards either use bare "and",
+    /// non-`Named` earlier leg (name-disjunction cards either use "and" or "and/or",
     /// which takes the dual-filter `MatchEachFilter` path and never reaches this
     /// distributor, or carry `Named` on every leg and are deduped by
     /// `same_kind`). The exclusion is defense-in-depth; this test guards it.
