@@ -230,7 +230,7 @@ pub enum KickerStatus {
 /// Lightweight descriptor of the spell being paid for.
 /// Used by `ManaRestriction::allows_spell` to decide whether restricted mana
 /// may be spent on a given spell.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SpellMeta {
     /// Supertype, core type and color words (or "Colorless"), e.g. "Legendary",
     /// "Creature", "Blue", used by type-word spend restrictions.
