@@ -448,8 +448,8 @@ mod tests {
 
     /// #1142: the AI controls a Crown its opponent owns. The owner is
     /// excluded, so in a two-player game the AI is the only legal target
-    /// and each activation changes nothing at a mana cost. The policy must
-    /// penalise giving away the controlled Crown.
+    /// and each activation changes nothing at a mana cost. The test checks
+    /// that the existing policy applies its control-change penalty.
     #[test]
     fn activation_penalizes_crown_controlled_but_not_owned_by_ai() {
         let mut state = GameState::new_two_player(42);

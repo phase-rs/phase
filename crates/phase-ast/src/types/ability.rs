@@ -17931,8 +17931,8 @@ pub enum PlayerFilter {
     ParentObjectTargetOwner,
     /// CR 108.3: the owner of the filter SOURCE object (not of an ability
     /// target — unlike `ParentObjectTargetOwner`, this resolves with no
-    /// declared object target, so it works for abilities whose only target is
-    /// the excluded player itself). Read live from
+    /// declared object target, so it works for abilities that target a player
+    /// other than the source's owner). Read live from
     /// `state.objects[source_id].owner`, falling back to last-known
     /// information like `parent_target_owner` does. Powers the "target player
     /// other than ~'s owner" class (Crown of Doom), where the activator must

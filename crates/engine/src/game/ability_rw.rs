@@ -8683,9 +8683,8 @@ fn rw_player_filter(x: &PlayerFilter) -> RwProfile {
         | PlayerFilter::ZoneChangedThisWay
         | PlayerFilter::PerformedActionThisWay { .. }
         | PlayerFilter::VotedFor { .. }
-        // CR 108.3: object ownership is fixed for the game, so reading the
-        // source object's owner carries no sibling-mutable state, exactly
-        // like the ambient `Controller` read.
+        // CR 108.3: reading the source card's owner has no sibling-mutable
+        // state in the supported game paths, like the ambient `Controller` read.
         | PlayerFilter::SourceOwner
         // CR 115.1: a declared-target read, the same read as
         // `ControllerRef::TargetPlayer` (no sibling-mutable state).
