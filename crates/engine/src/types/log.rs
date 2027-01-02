@@ -70,7 +70,9 @@ impl Default for LogPresentation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum LogRowKind {
-    /// Segment 0 names the caster; segment 2 references the spell, even if unnamed.
+    /// Caster, " casts ", spell (even if unnamed). An optional " on " suffix
+    /// lists public targets in announcement order, including repeated choices.
+    /// No suffix does not imply the spell had no targets.
     Cast,
     /// Segment 0 names the player; segment 2 references the land, even if unnamed.
     LandPlay,

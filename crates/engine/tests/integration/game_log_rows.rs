@@ -2,6 +2,7 @@
 
 use engine::ai_support::legal_actions;
 use engine::game::combat::AttackTarget;
+use engine::game::engine::select_priority_passing_mode;
 use engine::game::log::resolve_log_entries;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -10,10 +11,11 @@ use engine::game::visibility::filter_events_for_viewer;
 use engine::types::ability::{ChosenAttribute, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::events::GameEvent;
+use engine::types::events::{GameEvent, StackResolutionOutcome, Targeter};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    ActionResult, CastPaymentMode, GameState, PaymentRecoveryCheckpoint, WaitingFor,
+    ActionResult, CastPaymentMode, GameState, PaymentRecoveryCheckpoint, PriorityPassingMode,
+    WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::log::{GameLogEntry, LogCategory, LogPresentation, LogSegment};
@@ -57,17 +59,21 @@ fn step(runner: &mut GameRunner, results: &mut Vec<ActionResult>, action: GameAc
 }
 
 fn cast(runner: &mut GameRunner, results: &mut Vec<ActionResult>, object_id: ObjectId) {
-    let card_id = runner.state().objects[&object_id].card_id;
-    step(
-        runner,
-        results,
-        GameAction::CastSpell {
-            object_id,
-            card_id,
-            targets: vec![],
-            payment_mode: CastPaymentMode::Auto,
-        },
-    );
+    let action = cast_action(runner, object_id, CastPaymentMode::Auto);
+    step(runner, results, action);
+}
+
+fn cast_action(
+    runner: &GameRunner,
+    object_id: ObjectId,
+    payment_mode: CastPaymentMode,
+) -> GameAction {
+    GameAction::CastSpell {
+        object_id,
+        card_id: runner.state().objects[&object_id].card_id,
+        targets: vec![],
+        payment_mode,
+    }
 }
 
 fn activate(runner: &mut GameRunner, results: &mut Vec<ActionResult>, source_id: ObjectId) {
@@ -87,15 +93,22 @@ fn activate(runner: &mut GameRunner, results: &mut Vec<ActionResult>, source_id:
     );
 }
 
-fn choose_target(runner: &mut GameRunner, results: &mut Vec<ActionResult>, target: TargetRef) {
+fn choose_target(
+    runner: &mut GameRunner,
+    results: &mut Vec<ActionResult>,
+    chooser: PlayerId,
+    target: TargetRef,
+) {
     let (WaitingFor::TargetSelection {
         player,
         target_slots,
+        selection,
         ..
     }
     | WaitingFor::TriggerTargetSelection {
         player,
         target_slots,
+        selection,
         ..
     }) = &runner.state().waiting_for
     else {
@@ -104,9 +117,10 @@ fn choose_target(runner: &mut GameRunner, results: &mut Vec<ActionResult>, targe
             runner.state().waiting_for
         );
     };
-    assert_eq!(*player, P0);
-    assert_eq!(target_slots.len(), 1);
-    assert!(target_slots[0].legal_targets.contains(&target));
+    assert_eq!(*player, chooser);
+    assert!(target_slots[selection.current_slot]
+        .legal_targets
+        .contains(&target));
     step(
         runner,
         results,
@@ -154,8 +168,8 @@ enum Chip {
     Card(ObjectId),
 }
 
-fn chips(row: &GameLogEntry) -> Vec<Chip> {
-    row.segments
+fn chips(segments: &[LogSegment]) -> Vec<Chip> {
+    segments
         .iter()
         .filter_map(|segment| match segment {
             LogSegment::CardName { object_id, .. } => Some(Chip::Card(*object_id)),
@@ -165,7 +179,12 @@ fn chips(row: &GameLogEntry) -> Vec<Chip> {
         .collect()
 }
 
-fn assert_row(row: &GameLogEntry, kind: Option<LogRowKind>, expected_chips: &[Chip]) {
+fn assert_row(
+    row: &GameLogEntry,
+    kind: Option<LogRowKind>,
+    expected_chips: &[Chip],
+    suffix: &[LogSegment],
+) {
     assert_eq!(row.presentation.kind, kind);
     let wire = serde_json::to_value(row).unwrap();
     let tag = kind.map(|kind| match kind {
@@ -176,7 +195,13 @@ fn assert_row(row: &GameLogEntry, kind: Option<LogRowKind>, expected_chips: &[Ch
     assert_eq!(wire["presentation"].get("kind"), tag.as_ref());
     let decoded: GameLogEntry = serde_json::from_value(wire).unwrap();
     assert_eq!(&decoded, row);
-    assert_eq!(chips(&decoded).as_slice(), expected_chips);
+    let prefix = if kind == Some(LogRowKind::Cast) {
+        assert_eq!(&decoded.segments[3..], suffix);
+        &decoded.segments[..3]
+    } else {
+        &decoded.segments[..]
+    };
+    assert_eq!(chips(prefix), expected_chips);
 }
 
 fn named_action_row<'a>(result: &'a ActionResult, phrase: &str) -> &'a GameLogEntry {
@@ -236,12 +261,16 @@ fn marked_rows(results: &[ActionResult], kind: LogRowKind) -> Vec<(usize, &GameL
         .collect()
 }
 
-fn assert_actions(results: &[ActionResult], kind: LogRowKind, objects: &[ObjectId]) {
+fn assert_actions(
+    results: &[ActionResult],
+    kind: LogRowKind,
+    objects: &[(ObjectId, &[LogSegment])],
+) {
     let events = action_events(results, kind);
     let rows = marked_rows(results, kind);
     assert_eq!(events.len(), objects.len(), "published {kind:?} events");
     assert_eq!(rows.len(), objects.len(), "published {kind:?} rows");
-    for (((event_index, player, object), (row_index, row)), expected) in
+    for (((event_index, player, object), (row_index, row)), (expected, suffix)) in
         events.into_iter().zip(rows).zip(objects)
     {
         assert_eq!((player, object), (P0, *expected));
@@ -254,12 +283,84 @@ fn assert_actions(results: &[ActionResult], kind: LogRowKind, objects: &[ObjectI
             row.segments.get(2),
             Some(LogSegment::CardName { object_id, .. }) if *object_id == object
         ));
-        assert_row(row, Some(kind), &[Chip::Player(P0), Chip::Card(object)]);
+        assert_row(
+            row,
+            Some(kind),
+            &[Chip::Player(P0), Chip::Card(object)],
+            suffix,
+        );
     }
+}
+
+fn on_p1() -> [LogSegment; 2] {
+    [
+        LogSegment::Text(" on ".into()),
+        LogSegment::PlayerName {
+            name: "Player 2".into(),
+            player_id: P1,
+        },
+    ]
+}
+
+fn card(object_id: ObjectId, name: &str) -> LogSegment {
+    LogSegment::CardName {
+        object_id,
+        name: name.into(),
+    }
+}
+
+fn on_card(id: ObjectId, name: Option<&str>) -> Vec<LogSegment> {
+    name.map_or_else(Vec::new, |name| {
+        vec![LogSegment::Text(" on ".into()), card(id, name)]
+    })
+}
+
+fn declarations(result: &ActionResult, spell: ObjectId) -> impl Iterator<Item = &TargetRef> {
+    result.events.iter().filter_map(move |event| match event {
+        GameEvent::BecomesTarget {
+            source_id,
+            source_controller: P0,
+            targeter: Some(Targeter::Spell(_)),
+            target,
+        } if *source_id == spell => Some(target),
+        _ => None,
+    })
+}
+
+fn cast_at(
+    runner: &mut GameRunner,
+    spell: ObjectId,
+    choices: &[(PlayerId, TargetRef)],
+    suffix: &[LogSegment],
+) -> ActionResult {
+    let mut results = Vec::new();
+    cast(runner, &mut results, spell);
+    // A sole legal target can be selected by the engine.
+    if choices.len() > 1
+        || matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        )
+    {
+        for (chooser, target) in choices {
+            choose_target(runner, &mut results, *chooser, target.clone());
+        }
+    }
+    let answer = results.pop().unwrap();
+    assert!(declarations(&answer, spell).eq(choices.iter().map(|(_, target)| target)));
+    assert_actions(
+        std::slice::from_ref(&answer),
+        LogRowKind::Cast,
+        &[(spell, suffix)],
+    );
+    assert_priority(runner, 1);
+    assert_eq!(runner.state().stack[0].id, spell);
+    answer
 }
 
 #[test]
 fn cast_kind_excludes_spell_copy_and_activation() {
+    use TargetRef::{Object, Player};
     let mut scenario = main_phase();
     let bolt = printed(&mut scenario, P0, "Lightning Bolt", Zone::Hand);
     let twincast = printed(&mut scenario, P0, "Twincast", Zone::Hand);
@@ -270,7 +371,7 @@ fn cast_kind_excludes_spell_copy_and_activation() {
     );
     let mut results = Vec::new();
     cast(&mut runner, &mut results, bolt);
-    choose_target(&mut runner, &mut results, TargetRef::Player(P1));
+    choose_target(&mut runner, &mut results, P0, TargetRef::Player(P1));
     assert_priority(&runner, 1);
     cast(&mut runner, &mut results, twincast);
     // Twincast has a single legal target in this stack; it may already be selected.
@@ -278,7 +379,7 @@ fn cast_kind_excludes_spell_copy_and_activation() {
         runner.state().waiting_for,
         WaitingFor::TargetSelection { .. }
     ) {
-        choose_target(&mut runner, &mut results, TargetRef::Object(bolt));
+        choose_target(&mut runner, &mut results, P0, TargetRef::Object(bolt));
     }
     assert_priority(&runner, 2);
     pass_while_stacked(&mut runner, &mut results, 0);
@@ -315,7 +416,14 @@ fn cast_kind_excludes_spell_copy_and_activation() {
     pass_while_stacked(&mut runner, &mut results, 0);
     assert_priority(&runner, 0);
     assert_eq!(runner.life(P1), 14);
-    assert_actions(&results, LogRowKind::Cast, &[bolt, twincast]);
+    assert_actions(
+        &results,
+        LogRowKind::Cast,
+        &[
+            (bolt, &on_p1()),
+            (twincast, &on_card(bolt, Some("Lightning Bolt"))),
+        ],
+    );
     let copy_result = results
         .iter()
         .find(|result| {
@@ -332,6 +440,7 @@ fn cast_kind_excludes_spell_copy_and_activation() {
         named_action_row(copy_result, " copies "),
         None,
         &[Chip::Player(P0), Chip::Card(copy)],
+        &[],
     );
 
     let mut scenario = main_phase();
@@ -339,7 +448,7 @@ fn cast_kind_excludes_spell_copy_and_activation() {
     let mut runner = scenario.build();
     let mut results = Vec::new();
     activate(&mut runner, &mut results, sorcerer);
-    choose_target(&mut runner, &mut results, TargetRef::Player(P1));
+    choose_target(&mut runner, &mut results, P0, TargetRef::Player(P1));
     pass_while_stacked(&mut runner, &mut results, 0);
     assert_priority(&runner, 0);
     assert_eq!(runner.life(P1), 19);
@@ -360,7 +469,153 @@ fn cast_kind_excludes_spell_copy_and_activation() {
         named_action_row(activation, " activates ability: "),
         None,
         &[Chip::Player(P0), Chip::Card(sorcerer)],
+        &[],
     );
+
+    // The declaration and the completed cast must share an action, and the spell must survive it.
+    for mode in [CastPaymentMode::Manual, CastPaymentMode::Auto] {
+        let mut s = main_phase();
+        let bolt = printed(&mut s, P0, "Lightning Bolt", Zone::Hand);
+        printed(&mut s, P1, "Forest", Zone::Library);
+        let mut r = s.build();
+        fund(&mut r, &[ManaType::Red]);
+        let mut results = vec![r.act(cast_action(&r, bolt, mode)).unwrap()];
+        if mode == CastPaymentMode::Auto {
+            for player in [P0, P1] {
+                select_priority_passing_mode(r.state_mut(), player, PriorityPassingMode::AutoPass)
+                    .unwrap();
+            }
+        }
+        choose_target(&mut r, &mut results, P0, Player(P1));
+        let answer = results.last().unwrap();
+        assert!(declarations(answer, bolt).eq([&Player(P1)]));
+        if mode == CastPaymentMode::Manual {
+            assert!(matches!(
+                answer.waiting_for,
+                WaitingFor::ManaPayment { player: P0, .. }
+            ));
+            assert_actions(&results, LogRowKind::Cast, &[]);
+            step(&mut r, &mut results, GameAction::PassPriority);
+            assert!(declarations(results.last().unwrap(), bolt).next().is_none());
+            assert_priority(&r, 1);
+        } else {
+            assert!(answer.events.iter().any(|e| matches!(e,
+                GameEvent::StackResolved { object_id, outcome: StackResolutionOutcome::Resolved }
+                    if *object_id == bolt)));
+        }
+        assert_actions(
+            &results[results.len() - 1..],
+            LogRowKind::Cast,
+            &[(bolt, &[])],
+        );
+        r.advance_until_stack_empty();
+        assert!(r.state().stack.is_empty());
+        assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+        assert_eq!(r.life(P1), 17);
+    }
+
+    // The last chooser is not the caster. Two occurrences can name the same creature.
+    let mut s = main_phase();
+    let offering = printed(&mut s, P0, "Volcanic Offering", Zone::Hand);
+    let land1 = printed(&mut s, P1, "Command Tower", Zone::Battlefield);
+    let land2 = printed(&mut s, P1, "Reliquary Tower", Zone::Battlefield);
+    let bears = printed(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
+    let elves = printed(&mut s, P1, "Llanowar Elves", Zone::Battlefield);
+    let mut r = s.build();
+    fund(&mut r, &[ManaType::Red; 5]);
+    cast_at(
+        &mut r,
+        offering,
+        &[
+            (P0, Object(land2)),
+            (P1, Object(land1)),
+            (P0, Object(bears)),
+            (P1, Object(bears)),
+        ],
+        &[
+            LogSegment::Text(" on ".into()),
+            card(land2, "Reliquary Tower"),
+            LogSegment::Text(", ".into()),
+            card(land1, "Command Tower"),
+            LogSegment::Text(", ".into()),
+            card(bears, "Grizzly Bears"),
+            LogSegment::Text(" and ".into()),
+            card(bears, "Grizzly Bears"),
+        ],
+    );
+    r.advance_until_stack_empty();
+    assert_priority(&r, 0);
+    for id in [land1, land2, bears] {
+        assert_eq!(r.state().objects[&id].zone, Zone::Graveyard);
+    }
+    assert_eq!(r.state().objects[&elves].zone, Zone::Battlefield);
+
+    let mut s = main_phase();
+    let bears = printed(&mut s, P1, "Grizzly Bears", Zone::Graveyard);
+    let purge = printed(&mut s, P0, "Coffin Purge", Zone::Hand);
+    let pull = printed(&mut s, P0, "Pull from Eternity", Zone::Hand);
+    let mut r = s.build();
+    fund(&mut r, &[ManaType::Black, ManaType::White]);
+    for (spell, name, destination) in [
+        (purge, Some("Grizzly Bears"), Zone::Exile),
+        (pull, None, Zone::Graveyard),
+    ] {
+        assert!(!r.state().objects[&bears].face_down);
+        cast_at(&mut r, spell, &[(P0, Object(bears))], &on_card(bears, name));
+        r.advance_until_stack_empty();
+        assert_priority(&r, 0);
+        assert_eq!(r.state().objects[&bears].zone, destination);
+    }
+
+    // An otherwise nameable first target cannot make a partial list safe.
+    let mut s = main_phase();
+    let bears = printed(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
+    let cyber = printed(&mut s, P0, "Cyber Conversion", Zone::Hand);
+    let witness = printed(&mut s, P0, "Witness Protection", Zone::Hand);
+    let trail = printed(&mut s, P0, "Arc Trail", Zone::Hand);
+    let mut r = s.build();
+    fund(&mut r, &[ManaType::Blue; 3]);
+    r.cast(cyber).target_object(bears).resolve();
+    r.cast(witness).target_object(bears).resolve();
+    assert!(r.state().objects[&bears].face_down);
+    assert_eq!(r.state().objects[&bears].name, "Legitimate Businessperson");
+    fund(&mut r, &[ManaType::Red; 2]);
+    cast_at(&mut r, trail, &[(P0, Player(P1)), (P0, Object(bears))], &[]);
+    r.advance_until_stack_empty();
+    assert_priority(&r, 0);
+    assert_eq!(r.life(P1), 18);
+    assert_eq!(r.state().objects[&bears].zone, Zone::Graveyard);
+
+    for name in [Some("Blood Pet"), None] {
+        let mut s = main_phase();
+        let pet = printed(&mut s, P0, "Blood Pet", Zone::Battlefield);
+        let disfigure = printed(&mut s, P0, "Disfigure", Zone::Hand);
+        let mut r = s.build();
+        if name.is_some() {
+            fund(&mut r, &[ManaType::Black]);
+        }
+        let answer = cast_at(&mut r, disfigure, &[(P0, Object(pet))], &on_card(pet, name));
+        let outcome = if name.is_some() {
+            StackResolutionOutcome::Resolved
+        } else {
+            assert!(answer.events.iter().any(|e| matches!(e,
+                GameEvent::PermanentSacrificed { object_id, .. } if *object_id == pet)));
+            assert!(answer.events.iter().any(|e| matches!(e,
+                GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), to: Zone::Graveyard, .. }
+                    if *object_id == pet)));
+            StackResolutionOutcome::AllTargetsIllegal
+        };
+        let mut resolution = Vec::new();
+        pass_while_stacked(&mut r, &mut resolution, 0);
+        assert_priority(&r, 0);
+        assert!(resolution
+            .iter()
+            .flat_map(|a| &a.events)
+            .any(|e| matches!(e,
+            GameEvent::StackResolved { object_id, outcome: actual }
+                if *object_id == disfigure && *actual == outcome)));
+        assert_eq!(r.state().objects[&pet].zone, Zone::Graveyard);
+    }
 }
 
 #[test]
@@ -394,6 +649,7 @@ fn cast_kind_marks_the_cast_of_an_imprinted_card_copy() {
         named_action_row(&results[0], " activates ability: "),
         None,
         &[Chip::Player(P0), Chip::Card(scepter)],
+        &[],
     );
     pass_while_stacked(&mut runner, &mut results, 0);
     accept(&mut runner, &mut results, scepter);
@@ -410,16 +666,17 @@ fn cast_kind_marks_the_cast_of_an_imprinted_card_copy() {
         runner.state().waiting_for,
         WaitingFor::TargetSelection { player: P0, .. }
     ));
-    choose_target(&mut runner, &mut results, TargetRef::Player(P1));
+    choose_target(&mut runner, &mut results, P0, TargetRef::Player(P1));
     assert_priority(&runner, 1);
     let copy = runner.state().stack[0].id;
     assert_ne!(copy, shock);
     assert_eq!(copy, exiled_copy);
     assert_eq!(runner.state().objects[&copy].name, "Shock");
     assert!(runner.state().objects[&copy].is_copy);
+    assert!(declarations(results.last().unwrap(), copy).eq([&TargetRef::Player(P1)]));
     pass_while_stacked(&mut runner, &mut results, 0);
     assert_priority(&runner, 0);
-    assert_actions(&results, LogRowKind::Cast, &[copy]);
+    assert_actions(&results, LogRowKind::Cast, &[(copy, &on_p1())]);
     assert_eq!(runner.life(P1), 18);
     assert_eq!(runner.state().objects[&shock].zone, Zone::Exile);
 }
@@ -497,8 +754,8 @@ fn land_play_is_not_putting_a_land_into_play() {
                 ..
             } if *object_id == put
         )));
-    assert_actions(&results, LogRowKind::Cast, &[spiral]);
-    assert_actions(&results, LogRowKind::LandPlay, &[played]);
+    assert_actions(&results, LogRowKind::Cast, &[(spiral, &[])]);
+    assert_actions(&results, LogRowKind::LandPlay, &[(played, &[])]);
 }
 
 #[test]
@@ -571,7 +828,7 @@ fn land_play_is_published_once_after_the_entry_choice() {
     );
     pass_while_stacked(&mut runner, &mut results, 0);
     assert_priority(&runner, 0);
-    assert_actions(&results, LogRowKind::LandPlay, &[land]);
+    assert_actions(&results, LogRowKind::LandPlay, &[(land, &[])]);
     let (published, _) = marked_rows(&results, LogRowKind::LandPlay)[0];
     assert!(published >= resume);
     let permanent = &runner.state().objects[&land];
@@ -735,7 +992,7 @@ fn check_projected_attack(event: &GameEvent, state: &GameState, expected: &[Chip
     let [row] = rows.as_slice() else {
         panic!("expected one attack projection");
     };
-    assert_row(row, Some(LogRowKind::Attack), expected);
+    assert_row(row, Some(LogRowKind::Attack), expected, &[]);
     assert!(matches!(row.segments.get(3), Some(LogSegment::Text(text)) if text == " attack "));
 
     let mut legacy = serde_json::to_value(event).unwrap();
@@ -749,7 +1006,7 @@ fn check_projected_attack(event: &GameEvent, state: &GameState, expected: &[Chip
         panic!("expected one legacy attack projection");
     };
     assert_eq!(fallback.segments, row.segments);
-    assert_row(fallback, None, expected);
+    assert_row(fallback, None, expected, &[]);
 
     let shortened_chips = [expected[0], Chip::Player(P1)];
     for shorten_pairs in [true, false] {
@@ -773,7 +1030,7 @@ fn check_projected_attack(event: &GameEvent, state: &GameState, expected: &[Chip
         let [inconsistent] = rows.as_slice() else {
             panic!("inconsistent pairs must still produce a readable row");
         };
-        assert_row(inconsistent, None, expected);
+        assert_row(inconsistent, None, expected, &[]);
     }
 }
 
@@ -850,7 +1107,7 @@ fn attack_kind_requires_one_reported_recipient() {
         );
         if left == right {
             let expected = [Chip::Card(bears), Chip::Card(elves), chip(target(right))];
-            assert_row(row, Some(LogRowKind::Attack), &expected);
+            assert_row(row, Some(LogRowKind::Attack), &expected, &[]);
             let wire = serde_json::to_value(row).unwrap();
             let recipient = wire["segments"].as_array().unwrap().last().unwrap();
             match expected[2] {
@@ -870,6 +1127,7 @@ fn attack_kind_requires_one_reported_recipient() {
                     Chip::Card(elves),
                     chip(target(right)),
                 ],
+                &[],
             );
             let phrases = row.segments.iter().filter_map(|segment| match segment {
                 LogSegment::Text(text) => Some(text.as_str()),
@@ -910,7 +1168,7 @@ fn foreign_disguised_cast_exposes_only_public_action() {
     for _ in 0..12 {
         match &runner.state().waiting_for {
             WaitingFor::TriggerTargetSelection { .. } => {
-                choose_target(&mut runner, &mut setup, TargetRef::Player(P1));
+                choose_target(&mut runner, &mut setup, P0, TargetRef::Player(P1));
             }
             WaitingFor::OptionalEffectChoice { .. } => accept(&mut runner, &mut setup, gonti),
             WaitingFor::DigChoice {
@@ -988,7 +1246,7 @@ fn foreign_disguised_cast_exposes_only_public_action() {
     }
     pass_while_stacked(&mut runner, &mut results, 0);
     assert_priority(&runner, 0);
-    assert_actions(&results, LogRowKind::Cast, &[ambusher]);
+    assert_actions(&results, LogRowKind::Cast, &[(ambusher, &[])]);
     let permanent = &runner.state().objects[&ambusher];
     assert_eq!(
         (permanent.controller, permanent.zone),
