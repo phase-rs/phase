@@ -12,6 +12,8 @@ import { dispatchAction } from "../../game/dispatch.ts";
 import { canPickBlocker, useBlockDraft } from "../../game/choiceDraft.ts";
 import {
   ATTACHMENT_CONTROL_ATTRIBUTE,
+  MARKER_LIST_ATTRIBUTE,
+  MARKER_LIST_GRACE_MS,
   retainTouchTracking,
   UN_TOUCH_ATTRIBUTE,
   UN_TOUCH_INCARNATION_ATTRIBUTE,
@@ -45,7 +47,7 @@ import {
 } from "../../animation/attackLungeLedger.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { heldPictureFor } from "../../stores/pileLossStore.ts";
-import { elementInCardPreview } from "../../utils/cardHoverProbe.ts";
+import { elementInCardHover, elementInCardPreview } from "../../utils/cardHoverProbe.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
@@ -613,6 +615,7 @@ export const PermanentCard = memo(function PermanentCard({
   const handlePointerEnter = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (isMobile || event.pointerType === "touch") return;
     hoverObject(objectId);
+    if (!(event.target instanceof Element && elementInCardHover(event.target))) return;
     if (retainTouchPreview(hoverOwner(objectId))) return;
     inspectObject(objectId);
   }, [hoverObject, inspectObject, isMobile, objectId, retainTouchPreview]);
@@ -622,8 +625,20 @@ export const PermanentCard = memo(function PermanentCard({
   // delegation would leave the long-press timer running after the pointer
   // slides off the card.
   const cancelLongPress = longPressHandlers.onPointerLeave;
+  // A marker's list hangs off its marker with a strip of this card's face between them. Coming
+  // off either one onto the face, the card waits out the list's own closing grace before it asks
+  // for its preview. The pointer reaching the other side first, or leaving the face any other
+  // way, ends the wait, so the strip opens nothing in passing.
+  const facePreviewWait = useRef<number | null>(null);
+  const endFacePreviewWait = useCallback(() => {
+    if (facePreviewWait.current == null) return;
+    window.clearTimeout(facePreviewWait.current);
+    facePreviewWait.current = null;
+  }, []);
+  useEffect(() => endFacePreviewWait, [endFacePreviewWait]);
   const handlePointerLeave = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     cancelLongPress(event);
+    endFacePreviewWait();
     if (isMobile || event.pointerType === "touch") return;
     const nextObjectId = objectIdFromRelatedTarget(event.relatedTarget);
     hoverObject(nextObjectId);
@@ -632,8 +647,40 @@ export const PermanentCard = memo(function PermanentCard({
     // Moving straight onto a neighbour still ends this card's own request: during a
     // refusal the neighbour's hover is dropped, so nothing else would close it.
     leaveInspect(objectId);
-    if (nextObjectId != null) inspectObject(nextObjectId);
-  }, [cancelLongPress, hoverObject, inspectObject, isMobile, leaveInspect, objectId, retainTouchPreview]);
+    if (nextObjectId != null && event.relatedTarget instanceof Element && elementInCardHover(event.relatedTarget)) {
+      // The native event is the pointerout itself: its target is what the pointer was on.
+      // Off a marker or a marker's list (this card's or an attachment's), the card entered asks
+      // for itself: a host after its wait below, any other card on its own enter.
+      const left = event.nativeEvent.target;
+      if (left instanceof Element && elementInCardHover(left)) inspectObject(nextObjectId);
+    }
+  }, [cancelLongPress, endFacePreviewWait, hoverObject, inspectObject, isMobile, leaveInspect, objectId, retainTouchPreview]);
+
+  // React enter/leave skips crossings within a card, including its portalled marker list.
+  // Only the face's own card handles the transition (attachments nest inside their host).
+  const handlePointerOut = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    if (isMobile || event.pointerType === "touch") return;
+    const { target: from, relatedTarget: to, currentTarget: card } = event;
+    const staysOnOwnFace = to instanceof Element && elementInCardHover(to) && to.closest("[data-card-hover]") === card;
+    if (!staysOnOwnFace) endFacePreviewWait();
+    if (!(from instanceof Element && to instanceof Element)) return;
+    if (!card.contains(to) && !to.closest(`[${MARKER_LIST_ATTRIBUTE}]`)) return;
+    // Back from the list, which is outside the card on the page: no enter follows to highlight it again.
+    if (!card.contains(from) && to.closest("[data-permanent-card]") === card) hoverObject(objectId);
+    const enteringFace = elementInCardHover(to);
+    if (enteringFace === elementInCardHover(from)) return;
+    if ((enteringFace ? to : from).closest("[data-card-hover]") !== card) return;
+    if (retainTouchPreview(hoverOwner(objectId), enteringFace)) return;
+    if (!enteringFace) {
+      leaveInspect(objectId);
+      return;
+    }
+    endFacePreviewWait();
+    facePreviewWait.current = window.setTimeout(() => {
+      facePreviewWait.current = null;
+      inspectObject(objectId);
+    }, MARKER_LIST_GRACE_MS);
+  }, [endFacePreviewWait, hoverObject, inspectObject, isMobile, leaveInspect, objectId, retainTouchPreview]);
 
   const controllerIdentity = useGameStore(
     (s) => obj && s.gameState?.players?.find((p) => p.id === obj.controller)?.commander_color_identity,
@@ -1391,6 +1438,7 @@ export const PermanentCard = memo(function PermanentCard({
       onClick={handleClick}
       {...longPressHandlers}
       onPointerEnter={handlePointerEnter}
+      onPointerOut={handlePointerOut}
       onPointerLeave={handlePointerLeave}
     >
       {isAttacking && <AttackArrow upward={attackDirection < 0} reachPx={attackRoom - attackStep} />}

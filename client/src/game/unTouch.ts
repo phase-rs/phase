@@ -36,6 +36,12 @@ export const MARKER_LIST_ATTRIBUTE = "data-marker-list";
 const MARKER_LIST_SELECTOR = `[${MARKER_LIST_ATTRIBUTE}]`;
 
 /**
+ * How long a marker's hover list stays open once the pointer is on neither the marker nor
+ * the list: the time the pointer has to cross the strip of card between the two.
+ */
+export const MARKER_LIST_GRACE_MS = 120;
+
+/**
  * Carried by the status-pill trigger on the card's bottom edge. Its inboard
  * portion is part of the card face; anything beyond the edge is not.
  */

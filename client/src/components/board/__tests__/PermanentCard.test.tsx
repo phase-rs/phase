@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, isInaccessible, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, isInaccessible, render, renderHook, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -15,6 +15,8 @@ import type {
   ViewerInteraction,
 } from "../../../adapter/generated/interaction";
 import { dispatchAction, dispatchActionWithOutcome, dispatchInteraction } from "../../../game/dispatch.ts";
+import { MARKER_LIST_GRACE_MS } from "../../../game/unTouch.ts";
+import { usePreviewDismiss } from "../../../hooks/usePreviewDismiss.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { DockedRailReserveContext } from "../../../hooks/useRailFootprintReserve.ts";
@@ -2583,6 +2585,321 @@ describe("PermanentCard", () => {
     } finally {
       Object.assign(imageMock, { src: "/test.png", isLoading: false, realCardImage: false });
     }
+  });
+
+  describe("marker hover", () => {
+    function renderMarkers(more: Parameters<typeof buildKeywordViews>[0] = {}) {
+      const gameState = makeState();
+      gameState.derived = {
+        ...buildKeywordViews({ 1: [{ keyword: "Flying", origin: { kind: "printed" } }], ...more }),
+        battlefield_statuses: { 1: [{ kind: "cant_be_blocked" }] },
+      };
+      setGameStoreForTest({ gameState });
+      usePreferencesStore.setState({ showKeywordStrip: true });
+      const { container } = renderPermanent();
+      const trigger = screen.getByRole("button", { name: "Keywords of Test Creature" });
+      return {
+        face: container.querySelector<HTMLElement>('[data-permanent-card="1"]')!,
+        trigger,
+        symbol: within(trigger).getByRole("img", { name: "Flying" }),
+      };
+    }
+
+    function expectNoPreview() {
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      expect(useUiStore.getState().isPreviewShownOrPending()).toBe(false);
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      useUiStore.getState().dismissPreview();
+    });
+
+    afterEach(() => {
+      act(() => useUiStore.getState().dismissPreview());
+      usePreferencesStore.setState({ cardPreviewHoverDelayMs: 0 });
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
+
+    it("opens only the keyword list on direct entry and keeps the card highlighted", () => {
+      usePreferencesStore.setState({ cardPreviewHoverDelayMs: 300 });
+      const { symbol } = renderMarkers();
+      fireEvent.pointerOver(symbol, { pointerType: "mouse" });
+      expect(screen.getByRole("tooltip")).toHaveTextContent("Flying");
+      expect(useUiStore.getState().hoveredObjectId).toBe(1);
+      expectNoPreview();
+    });
+
+    it.each([0, 300])("ends the face preview on a keyword with a %i ms hover delay", (delay) => {
+      usePreferencesStore.setState({ cardPreviewHoverDelayMs: delay });
+      const { face, symbol } = renderMarkers();
+      fireEvent.pointerOver(face, { pointerType: "mouse" });
+      expect(useUiStore.getState().isPreviewShownOrPending()).toBe(true);
+      expect(useUiStore.getState().inspectedObjectId).toBe(delay ? null : 1);
+      fireEvent.pointerOut(face, { pointerType: "mouse", relatedTarget: symbol });
+      fireEvent.pointerOver(symbol, { pointerType: "mouse", relatedTarget: face });
+      act(() => vi.advanceTimersByTime(100));
+      expectNoPreview();
+      expect(useUiStore.getState().hoveredObjectId).toBe(1);
+      act(() => vi.advanceTimersByTime(300));
+      expectNoPreview();
+    });
+
+    // jsdom has no physical :hover. Match the pointed element and its ancestors
+    // even when layout changes the hit target without a React pointer event.
+    function mockHover(initial: Element) {
+      let hit: Element | null = initial;
+      const query = document.querySelector.bind(document);
+      vi.spyOn(document, "querySelector").mockImplementation((selector) =>
+        selector.endsWith(":hover") ? hit?.closest(selector.slice(0, -":hover".length)) ?? null : query(selector));
+      return (next: Element | null) => { hit = next; };
+    }
+
+    function cross(from: Element, to: Element, pointerType = "mouse") {
+      fireEvent.pointerOut(from, { pointerType, relatedTarget: to });
+      fireEvent.pointerOver(to, { pointerType, relatedTarget: from });
+    }
+
+    it("waits out the list's closing grace before the face previews after a keyword", () => {
+      const { face, symbol } = renderMarkers();
+      fireEvent.pointerOver(symbol, { pointerType: "mouse" });
+      cross(symbol, face);
+      act(() => vi.advanceTimersByTime(MARKER_LIST_GRACE_MS - 1));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      act(() => vi.advanceTimersByTime(1));
+      expect(useUiStore.getState().inspectedObjectId).toBe(1);
+    });
+
+    it("opens no preview while the pointer crosses the face between a keyword and its list", () => {
+      const { face, symbol } = renderMarkers();
+      fireEvent.pointerOver(symbol, { pointerType: "mouse" });
+      const list = screen.getByRole("tooltip");
+      cross(symbol, face);
+      act(() => vi.advanceTimersByTime(60));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      cross(face, list);
+      act(() => vi.advanceTimersByTime(400));
+      expectNoPreview();
+      expect(screen.getByRole("tooltip")).toBe(list);
+
+      cross(list, face);
+      act(() => vi.advanceTimersByTime(60));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      cross(face, symbol);
+      act(() => vi.advanceTimersByTime(400));
+      expectNoPreview();
+      expect(screen.getByRole("tooltip")).toBe(list);
+    });
+
+    it("gives the host's face the same grace after an attachment's keyword", () => {
+      const { face } = renderMarkers({ 2: [{ keyword: "Flying", origin: { kind: "printed" } }] });
+      const attachment = face.querySelector<HTMLElement>('[data-permanent-card="2"]')!;
+      const symbol = within(attachment).getByRole("img", { name: "Flying" });
+      fireEvent.pointerOver(symbol, { pointerType: "mouse" });
+      expect(useUiStore.getState().hoveredObjectId).toBe(2);
+      cross(symbol, face);
+      expect(useUiStore.getState().hoveredObjectId).toBe(1);
+      act(() => vi.advanceTimersByTime(MARKER_LIST_GRACE_MS - 1));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      act(() => vi.advanceTimersByTime(1));
+      expect(useUiStore.getState().inspectedObjectId).toBe(1);
+    });
+
+    it("ends the wait when the pointer leaves the card from its face", () => {
+      const { face, symbol } = renderMarkers();
+      fireEvent.pointerOver(symbol, { pointerType: "mouse" });
+      cross(symbol, face);
+      act(() => vi.advanceTimersByTime(60));
+      expectNoPreview();
+      fireEvent.pointerOut(face, { pointerType: "mouse", relatedTarget: document.body });
+      act(() => vi.advanceTimersByTime(400));
+      expectNoPreview();
+      expect(useUiStore.getState().hoveredObjectId).toBeNull();
+    });
+
+    it("ends the wait when the pointer goes on to an attachment, which previews at once", () => {
+      const { face, symbol } = renderMarkers();
+      const attachment = face.querySelector<HTMLElement>('[data-permanent-card="2"]')!;
+      fireEvent.pointerOver(symbol, { pointerType: "mouse" });
+      cross(symbol, face);
+      act(() => vi.advanceTimersByTime(60));
+      expectNoPreview();
+      cross(face, attachment);
+      expect(useUiStore.getState().inspectedObjectId).toBe(2);
+      act(() => vi.advanceTimersByTime(400));
+      expect(useUiStore.getState().inspectedObjectId).toBe(2);
+    });
+
+    it("ends the wait when the card goes away", () => {
+      const { face, symbol } = renderMarkers();
+      fireEvent.pointerOver(symbol, { pointerType: "mouse" });
+      cross(symbol, face);
+      act(() => vi.advanceTimersByTime(60));
+      expectNoPreview();
+      cleanup();
+      act(() => vi.advanceTimersByTime(400));
+      expectNoPreview();
+    });
+
+    it("highlights the card again when the pointer comes back from the list", () => {
+      renderHook(usePreviewDismiss);
+      const { symbol } = renderMarkers();
+      const pointAt = mockHover(symbol);
+      fireEvent.pointerOver(symbol, { pointerType: "mouse" });
+      const list = screen.getByRole("tooltip");
+      pointAt(list);
+      cross(symbol, list);
+      // The list is drawn outside the card, so on it the card is not highlighted, as before.
+      act(() => vi.advanceTimersByTime(300));
+      expect(useUiStore.getState().hoveredObjectId).toBeNull();
+
+      pointAt(symbol);
+      cross(list, symbol);
+      expect(useUiStore.getState().hoveredObjectId).toBe(1);
+      act(() => vi.advanceTimersByTime(900));
+      expect(useUiStore.getState().hoveredObjectId).toBe(1);
+      expectNoPreview();
+    });
+
+    it("keeps a direct keyword highlight until the card moves away without a leave", () => {
+      renderHook(usePreviewDismiss);
+      const { symbol } = renderMarkers();
+      const pointAt = mockHover(symbol);
+      fireEvent.pointerOver(symbol, { pointerType: "mouse" });
+      expect(useUiStore.getState().hoveredObjectId).toBe(1);
+      expectNoPreview();
+      act(() => vi.advanceTimersByTime(900));
+      expect(useUiStore.getState().hoveredObjectId).toBe(1);
+      expectNoPreview();
+
+      pointAt(null);
+      act(() => vi.advanceTimersByTime(300));
+      expect(useUiStore.getState().hoveredObjectId).toBeNull();
+    });
+
+    it("clears a keyword highlight on the first check over a different permanent", () => {
+      renderHook(usePreviewDismiss);
+      const { symbol } = renderMarkers();
+      const { getByText } = render(<div data-card-hover data-permanent-card="3" data-object-id="3">Other card</div>);
+      const pointAt = mockHover(symbol);
+      fireEvent.pointerOver(symbol, { pointerType: "mouse" });
+      expect(useUiStore.getState().hoveredObjectId).toBe(1);
+      expectNoPreview();
+
+      pointAt(getByText("Other card"));
+      act(() => vi.advanceTimersByTime(300));
+      expect(useUiStore.getState().hoveredObjectId).toBeNull();
+    });
+
+    it("clears the stack id after crossing from a permanent to a bolt without previewing it", () => {
+      renderHook(usePreviewDismiss);
+      const { face } = renderMarkers();
+      const { getByText } = render(
+        <div data-card-hover data-object-id="20"><button data-card-hover-exempt>Bolt</button></div>,
+      );
+      const bolt = getByText("Bolt");
+      const pointAt = mockHover(face);
+      fireEvent.pointerOver(face, { pointerType: "mouse" });
+      expect(useUiStore.getState().inspectedObjectId).toBe(1);
+      pointAt(bolt);
+      vi.spyOn(bolt.parentElement!, "querySelector").mockImplementation((selector) =>
+        selector === "[data-card-hover-exempt]:hover" ? bolt : null);
+      fireEvent.pointerOut(face, { pointerType: "mouse", relatedTarget: bolt });
+      fireEvent.pointerOver(bolt, { pointerType: "mouse", relatedTarget: face });
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 1, hoveredObjectId: 20 });
+      act(() => vi.advanceTimersByTime(50));
+      expectNoPreview();
+      act(() => vi.advanceTimersByTime(250));
+      expect(useUiStore.getState().hoveredObjectId).toBeNull();
+    });
+
+    it("keeps the highlight when the dismissal poll reaches a keyword before the leave timer", () => {
+      renderHook(usePreviewDismiss);
+      const { face, symbol, trigger } = renderMarkers();
+      const pointAt = mockHover(face);
+      fireEvent.pointerOver(face, { pointerType: "mouse" });
+      act(() => vi.advanceTimersByTime(580));
+      fireEvent.pointerOut(face, { pointerType: "mouse", relatedTarget: symbol });
+      fireEvent.pointerOver(symbol, { pointerType: "mouse", relatedTarget: face });
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 1, hoveredObjectId: 1 });
+
+      pointAt(symbol);
+      vi.spyOn(face, "querySelector").mockImplementation((selector) =>
+        selector === "[data-card-hover-exempt]:hover" ? trigger : null);
+      act(() => vi.advanceTimersByTime(20));
+      expectNoPreview();
+      expect(useUiStore.getState().hoveredObjectId).toBe(1);
+
+      pointAt(null);
+      act(() => vi.advanceTimersByTime(300));
+      expect(useUiStore.getState().hoveredObjectId).toBeNull();
+    });
+
+    it("pins the keyword list without dismissing the Alt-pinned face preview", () => {
+      renderHook(usePreviewDismiss);
+      const { face, symbol } = renderMarkers();
+      const pointAt = mockHover(face);
+      fireEvent.pointerOver(face, { pointerType: "mouse" });
+      act(() => useUiStore.getState().setAltHeld(true));
+      pointAt(symbol);
+      fireEvent.pointerOut(face, { pointerType: "mouse", relatedTarget: symbol });
+      fireEvent.pointerOver(symbol, { pointerType: "mouse", relatedTarget: face });
+      act(() => vi.advanceTimersByTime(60));
+      vi.spyOn(document, "elementFromPoint").mockReturnValue(symbol);
+      const mouse = { pointerType: "mouse", pointerId: 1, button: 0, isPrimary: true };
+      fireEvent.pointerDown(symbol, mouse);
+      fireEvent.pointerUp(symbol, mouse);
+      fireEvent.click(symbol);
+      expect(screen.getByRole("dialog")).toHaveTextContent("Flying");
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 1, altHeld: true, hoveredObjectId: 1 });
+
+      // The highlight check leaves a pinned preview alone, on the card and once the pointer is off it.
+      act(() => vi.advanceTimersByTime(600));
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 1, altHeld: true, hoveredObjectId: 1 });
+      pointAt(null);
+      act(() => vi.advanceTimersByTime(300));
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 1, altHeld: true, hoveredObjectId: null });
+    });
+
+    it("starts a fresh preview when the pen moves from a keyword onto the face", () => {
+      const { face, symbol } = renderMarkers();
+      fireEvent.pointerOver(symbol, { pointerType: "pen" });
+      expectNoPreview();
+      fireEvent.pointerOut(symbol, { pointerType: "pen", relatedTarget: face });
+      fireEvent.pointerOver(face, { pointerType: "pen", relatedTarget: symbol });
+      expectNoPreview();
+      act(() => vi.advanceTimersByTime(MARKER_LIST_GRACE_MS));
+      expect(useUiStore.getState().inspectedObjectId).toBe(1);
+    });
+
+    it("leaves the attachment preview when crossing directly to the host's status pill", () => {
+      const { face } = renderMarkers();
+      const attachment = face.querySelector<HTMLElement>('[data-permanent-card="2"]')!;
+      const pill = screen.getByRole("button", { name: "Statuses of Test Creature" });
+      fireEvent.pointerOver(attachment, { pointerType: "mouse" });
+      expect(useUiStore.getState().inspectedObjectId).toBe(2);
+      fireEvent.pointerOut(attachment, { pointerType: "mouse", relatedTarget: pill });
+      fireEvent.pointerOver(pill, { pointerType: "mouse", relatedTarget: attachment });
+      act(() => vi.advanceTimersByTime(100));
+      expect(screen.getByRole("tooltip")).toHaveTextContent("Can't be blocked");
+      expectNoPreview();
+    });
+
+    it("keeps a touch-pinned list open without a preview when a mouse enters the trigger", () => {
+      const { trigger } = renderMarkers();
+      const touch = { pointerId: 1, pointerType: "touch", isPrimary: true, button: 0 };
+      fireEvent.pointerOver(trigger, touch);
+      fireEvent.pointerDown(trigger, touch);
+      fireEvent.pointerUp(trigger, touch);
+      fireEvent.pointerOut(trigger, touch);
+      fireEvent.click(trigger);
+      expect(screen.getByRole("dialog")).toHaveTextContent("Flying");
+      expectNoPreview();
+      fireEvent.pointerOver(trigger, { pointerType: "mouse" });
+      expect(screen.getByRole("dialog")).toHaveTextContent("Flying");
+      expectNoPreview();
+    });
   });
 
   it("restores host preview when moving from an attachment back to its host", () => {

@@ -1,6 +1,9 @@
+import type { ObjectId } from "../adapter/types.ts";
+
 /**
- * A control inside a `[data-card-hover]` element that is its own target, not the card (a stack
- * ability's bolt tab): the pointer on it does not keep the card's preview open.
+ * Controls with this attribute never sustain a hover preview. By default they also
+ * count as outside presses (stack bolt tabs). Use "hover-only" for controls whose
+ * presses still belong to the card (battlefield markers).
  */
 export const CARD_HOVER_EXEMPT_ATTRIBUTE = "data-card-hover-exempt";
 
@@ -24,9 +27,15 @@ export function calloutPassesStillMouse(): boolean {
 }
 
 /**
- * Whether the pointer is over an inspectable card (or its info panel), by the browser's own
- * `:hover` hit-test, and not on a control inside it marked `data-card-hover-exempt`.
+ * Whether the pointer is on this battlefield permanent, by the browser's `:hover`: its
+ * markers and the attachments drawn inside it count, a marker's open list (drawn outside
+ * the card) does not. No other card answers for the id.
  */
+export function pointerOverPermanent(objectId: ObjectId): boolean {
+  return document.querySelector(`[data-permanent-card="${objectId}"]:hover`) != null;
+}
+
+/** Whether the pointer is on a surface that keeps a hover preview open. */
 export function pointerOverCardHover(): boolean {
   const card = document.querySelector("[data-card-hover]:hover");
   return card != null && card.querySelector(`[${CARD_HOVER_EXEMPT_ATTRIBUTE}]:hover`) == null;
@@ -37,7 +46,13 @@ export function elementInCardPreview(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest("[data-card-preview]") != null;
 }
 
-/** Whether an element is part of an inspectable card, not a control of its own inside one. */
+/** Whether the element belongs to the card's hover-preview surface. */
 export function elementInCardHover(element: Element | null | undefined): boolean {
   return element?.closest("[data-card-hover]") != null && element.closest(`[${CARD_HOVER_EXEMPT_ATTRIBUTE}]`) == null;
+}
+
+/** Whether pressing the element counts as pressing the card for preview dismissal. */
+export function elementInCardPress(element: Element | null): boolean {
+  return element?.closest("[data-card-hover]") != null
+    && element.closest(`[${CARD_HOVER_EXEMPT_ATTRIBUTE}]:not([${CARD_HOVER_EXEMPT_ATTRIBUTE}="hover-only"])`) == null;
 }

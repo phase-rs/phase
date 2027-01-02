@@ -1,9 +1,11 @@
 import { act, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 
 import { StackDisplay } from "../StackDisplay.tsx";
 import { StackEntry } from "../StackEntry.tsx";
+import { MarkerDetails } from "../../board/MarkerDetails.tsx";
+import { usePreviewDismiss } from "../../../hooks/usePreviewDismiss.ts";
 import {
   stackFanStepPx, stackNameTagHitHeightPx, stackNameTagHitTopPx,
   stackNameTagTopPx, stackNameTitleFontPx, stackTargetsChipHeightPx, stackChipFontPx,
@@ -387,9 +389,7 @@ describe("one fan step for every row", () => {
     expect(callout).toHaveAccessibleName(imago.getAttribute("aria-label")!);
   });
 
-  // The card preview is the card's: the pointer on the bubble (a React child of the card,
-  // portaled beside the panel) keeps the bubble open but never opens the preview.
-  it("opens the card preview from the card, never from its bubble", () => {
+  function renderAbilityStack() {
     const ability = buildStackEntry({
       id: 20, source_id: 1020, controller: 0,
       kind: { type: "TriggeredAbility", data: { source_id: 0, source_name: "Genemorph Imago", ability: { targets: [] } } } as never,
@@ -401,6 +401,38 @@ describe("one fan step for every row", () => {
     setGameStoreForTest({ gameState: state });
     vi.useFakeTimers();
     render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+  }
+
+  it("keeps a held preview on a status press, then dismisses it on a bolt tab press", () => {
+    renderAbilityStack();
+    render(
+      <div data-card-hover>
+        <MarkerDetails kind="statuses" cardName="Test Creature" details="Can't be blocked">Status</MarkerDetails>
+      </div>,
+    );
+    act(() => {
+      useUiStore.getState().inspectObjectSticky(9);
+      useUiStore.getState().beginTouchHold(9);
+    });
+    renderHook(usePreviewDismiss);
+    act(() => vi.advanceTimersByTime(0));
+    const pill = screen.getByRole("button", { name: "Statuses of Test Creature" });
+    const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(pill);
+    const touch = { pointerType: "touch", pointerId: 2, isPrimary: false };
+    fireEvent.pointerDown(pill, touch);
+    expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 9, previewSticky: true, touchHoldObjectId: 9 });
+    fireEvent.pointerUp(pill, touch);
+
+    const tab = screen.getByTestId("stack-callout-toggle");
+    hit.mockReturnValue(tab);
+    fireEvent.pointerDown(tab, touch);
+    expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: null, previewSticky: false, touchHoldObjectId: null });
+  });
+
+  // The card preview is the card's: the pointer on the bubble (a React child of the card,
+  // portaled beside the panel) keeps the bubble open but never opens the preview.
+  it("opens the card preview from the card, never from its bubble", () => {
+    renderAbilityStack();
     const imago = document.querySelector<HTMLElement>('[data-stack-entry="20"]')!;
     // The pointer rests on the card a moment (250ms) before its preview opens.
     const rest = () => act(() => vi.advanceTimersByTime(260));
