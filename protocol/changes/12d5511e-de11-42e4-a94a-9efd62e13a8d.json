@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "QuantityRef::TargetControllerCounter { kind } becomes SinglePlayerCounter { kind, player: PlayerScope }, naming the player whose counters are read (a target's controller, the affected object's controller, or the defending player); older peers cannot decode the new tag, and the legacy tag still decodes as the parent target's controller"
+}

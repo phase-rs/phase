@@ -5,13 +5,22 @@ import { DRAFT_PROTOCOL_VERSION as GENERATED_VERSION } from "../../generated/pro
 import { describe, expect, it } from "vitest";
 
 import {
+  DRAFT_MESSAGE_FAMILY,
   DRAFT_PROTOCOL_VERSION,
+  FIFO_UNSUPPORTED_BY_RUNTIME,
   deckSubmissionFingerprint,
   encodeDraftWireMessage,
   decodeDraftWireMessage,
+  isDraftFifoMessage,
+  normalizeFifoPlayerView,
   validateDraftMessage,
 } from "../draftProtocol";
-import type { DraftP2PMessage } from "../draftProtocol";
+import type { DraftFifoCarriedView, DraftMessageFamily, DraftP2PMessage } from "../draftProtocol";
+import type { DraftPeerSession } from "../draftPeerSession";
+import recordedFifoViews from "./fifoPlayerViews.json";
+import { draftViewPrompt, draftViewSessionId } from "../../adapter/draft-adapter";
+import type { DraftPlayerViewFields, DraftStatus, FifoPlayerDraftViewArm } from "../../adapter/draft-adapter";
+import { classifyDraft27Compatibility } from "../../adapter/draft-compatibility";
 import { MAX_DRAFT_WORKSPACE_NETWORK_PLACEMENTS } from "../../components/draft/workspace/types";
 
 const validWorkspace = {
@@ -122,11 +131,304 @@ function workspaceWithPlacementCount(count: number) {
  * fixture against its serialization.
  */
 function queuedFifoView(): Record<string, unknown> {
-  const fixture = JSON.parse(readFileSync(resolve(
-    dirname(fileURLToPath(import.meta.url)),
-    "../../../../fixtures/draft-contract/fifo_legacy_admission.json",
-  ), "utf8")) as { queued_view: Record<string, unknown> };
-  return fixture.queued_view;
+  return fifoFixtureView("queued_view");
+}
+
+/** draft-core's player view for a FIFO seat in Review, from the same fixture. */
+function reviewFifoView(): Record<string, unknown> {
+  return fifoFixtureView("review_view");
+}
+
+function repoFile(path: string): string {
+  return readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../../../", path), "utf8");
+}
+
+function fifoFixtureView(name: "queued_view" | "review_view"): Record<string, unknown> {
+  const fixture = JSON.parse(
+    repoFile("fixtures/draft-contract/fifo_legacy_admission.json"),
+  ) as Record<typeof name, Record<string, unknown>>;
+  return fixture[name];
+}
+
+/** The spectator arm of the queued FIFO view: public FIFO state, no seat's prompt. */
+function spectatorFifoView(): Record<string, unknown> {
+  const view = queuedFifoView();
+  return { ...view, fifo: (view.fifo as { state: unknown }).state };
+}
+
+/** The queued FIFO view with one seat's change applied. */
+function fifoViewWithSeat(position: number, change: (seat: Record<string, unknown>) => Record<string, unknown>) {
+  const view = queuedFifoView();
+  return {
+    ...view,
+    seats: (view.seats as Record<string, unknown>[]).map((seat, index) => (index === position ? change(seat) : seat)),
+  };
+}
+
+/**
+ * draft-core's own `filter_for_player` output for seat 0 of one FIFO pod, at
+ * every status a session reaches. No session reaches `Abandoned`.
+ */
+const fifoViewsByStatus: Record<Exclude<DraftStatus, "Abandoned">, unknown> = recordedFifoViews;
+
+/** `T` with every optional field present, every null replaced and every list holding an entry. */
+type Populated<T> = T extends readonly (infer Entry)[] ? [Populated<Entry>]
+  : T extends object ? { [K in keyof T]-?: Populated<NonNullable<T[K]>> }
+  : T;
+
+/**
+ * A FIFO player view with every field its type names, optional ones included:
+ * a field the type gains later does not compile here until it has a value, and
+ * the rows below then try it missing and of another type. A string that starts
+ * with `any-` is free text, or an id if `ANY_ID` matches it; every other string
+ * is a member of a closed set.
+ */
+function populatedFifoView(): Populated<DraftPlayerViewFields & FifoPlayerDraftViewArm> {
+  const printing: Populated<NonNullable<DraftPlayerViewFields["pool"][number]["printing"]>> = {
+    set_code: "any-set", collector_number: "any-number", automatic_art_catalog_version: 1,
+    finish: "any-finish", resolved_finish: "nonfoil",
+  };
+  const card: Populated<DraftPlayerViewFields["pool"][number]> = {
+    instance_id: "any-card", name: "any-name", set_code: "any-set", collector_number: "any-number",
+    rarity: "any-rarity", printing, colors: ["any-color"], cmc: 2, type_line: "any-type",
+    land_kind: "nonland", draft_effect: "additional_pick",
+  };
+  const group: Populated<DraftPlayerViewFields["pool_groups"]["color_groups"][number]> = {
+    kind: "blue", total: 1, cards: [{ card, count: 1, instance_ids: ["any-card"] }],
+  };
+  const prompt_id = { session_id: "any-session", seat: 0, generation: 1 };
+  const progress = { completed_steps: 1, round_completed_steps: 1 };
+  return {
+    flow: "FifoAsync",
+    fifo: {
+      state: {
+        session_id: "any-session",
+        revision: 3,
+        paused: { phase: "Review", reason: "PausedByHost" },
+        review_clock: { target: { type: "Review", next_round: 1 }, state: { type: "Frozen", remaining_ms: 500 } },
+      },
+      progress,
+      queue_count: 1,
+      head: { pack_id: 1, opening_seat: 0, round: 0, original_size: 2 },
+      prompt_id,
+      requirements: { picks: 1, burns: 1 },
+      effects: { card_instance_ids: ["any-card"], requirements: [{ picks: 2, burns: 0 }] },
+      clock: { target: { type: "Pick", prompt_id }, state: { type: "Running", deadline_ms: 2000 } },
+    },
+    status: "Drafting",
+    kind: "Premier",
+    source: {
+      type: "Set",
+      data: {
+        layout: {
+          Chaos: {
+            candidate_codes: ["any-set"], current_pack_code: "any-set",
+            completed_own_pack_codes: ["any-set"], actual_set_codes: ["any-set"],
+          },
+        },
+      },
+    },
+    launch_capability: "None",
+    distribution: { SharedStackPiles: { pile_count: 1 } },
+    commanders_required: 0,
+    current_pack_number: 0,
+    pick_number: 1,
+    pass_direction: "Left",
+    current_pack: [card],
+    required_pick_count: 1,
+    pick_selection_mode: "Direct",
+    pool: [card],
+    submitted_companion: "any-name",
+    submitted_main_deck: ["any-name"],
+    submitted_main_printings: [{ section: "main_deck", name: "any-name", count: 1, printing }],
+    p2p_deck_submission: "NamesOnly",
+    draft_effects: [card],
+    pool_groups: {
+      color_groups: [group],
+      type_groups: [group],
+      cmc_groups: [group],
+      rarity_groups: [group],
+      type_filter_options: ["creature"],
+      color_filter_options: ["blue"],
+      color_counts: { white: 0, blue: 1, black: 0, red: 0, green: 0 },
+      workspace_capabilities: { rarity_group_order: ["rare"] },
+      workspace_row_classification: {
+        creature_instance_ids: ["any-card"], noncreature_instance_ids: ["any-card"],
+      },
+    },
+    sealed_packs: [[card]],
+    seats: [{
+      fifo_progress: progress, seat_index: 0, display_name: "any-player", is_bot: false, connected: true,
+      has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 1,
+      face_up_draft_cards: [card],
+    }],
+    cards_per_pack: 2,
+    pack_sizes: [2],
+    pack_set_codes: ["any-set"],
+    pack_pick_steps: [2],
+    pick_steps_per_pack: 2,
+    pack_count: 2,
+    min_deck_size: 40,
+    addable_cards: ["any-name"],
+    grantable_commander_fillers: [{ card_name: "any-name", max_copies: 1 }],
+    draft_set_codes: ["any-set"],
+    timer_remaining_ms: 1000,
+    standings: [{
+      seat_index: 0, display_name: "any-player", match_wins: 0, match_losses: 0, game_wins: 0, game_losses: 0,
+    }],
+    current_round: 0,
+    next_pairing_round: 0,
+    tournament_format: "Swiss",
+    pod_policy: "Competitive",
+    pick_clock: "Timed",
+    post_draft_play: "TournamentPairings",
+    deck_submission_open: false,
+    pairings: [{
+      round: 0, table: 0, seat_a: 0, name_a: "any-player", seat_b: 1, name_b: "any-player", match_id: "any-match",
+      status: "Pending", winner_seat: 0, score_a: 2, score_b: 0,
+    }],
+    match_config: { match_type: "Bo3", loop_detection: { type: "Interactive" } },
+    shared_stack: {
+      main_stack_remaining: 1,
+      total_cards: 2,
+      active_seat: 0,
+      active_pile: 0,
+      piles: [{ index: 0, total: 1, revealed: [card], legality: [{ decision: "Decline", refusal: "NoGuaranteedCard" }] }],
+      decisions: 1,
+      history: [{ seat: 0, pile: 0, decision: "Take", pile_size: 1 }],
+      forced_draw: card,
+    },
+    play_first_chooser: 0,
+    draft_log: {
+      visibility: "AllSeats",
+      seats: [{
+        seat_index: 0,
+        packs: [{
+          pack_number: 0,
+          picks: [{
+            pack_number: 0, pick_number: 0, pack_cards: [{ instance_id: "any-card", picked: true }],
+            picked_instance_ids: ["any-card"],
+          }],
+        }],
+      }],
+      cards: { "any-card": card },
+    },
+  };
+}
+
+type PopulatedField = keyof ReturnType<typeof populatedFifoView>;
+const populatedFields = Object.keys(populatedFifoView()) as PopulatedField[];
+
+/** The paths a view may leave out. Every other field is required. */
+const OPTIONAL_VIEW_PATHS = [
+  /^(source|submitted_(companion|main_deck|main_printings)|p2p_deck_submission|sealed_packs|pack_sizes)$/,
+  /^(pack_set_codes|pack_pick_steps|grantable_commander_fillers|draft_set_codes|pick_clock|post_draft_play)$/,
+  /^(deck_submission_open|shared_stack|play_first_chooser|draft_log|match_config\.loop_detection)$/,
+  /^draft_log\.cards\.any-card$/,
+  /\.(land_kind|draft_effect|automatic_art_catalog_version|finish|resolved_finish)$/,
+  /(?<!^submitted_main_printings\.0)\.printing$/,
+];
+
+/** The paths that may hold `null`. */
+const NULLABLE_VIEW_PATHS = [
+  /^(current_pack|sealed_packs|grantable_commander_fillers|draft_set_codes|timer_remaining_ms)$/,
+  /^(shared_stack|play_first_chooser|draft_log|shared_stack\.forced_draw|shared_stack\.piles\.0\.legality\.0\.refusal)$/,
+  /^fifo\.(head|prompt_id|effects|clock|state\.paused|state\.review_clock)$/,
+  /^source\.data\.layout\.Chaos\.(current_pack_code|completed_own_pack_codes|actual_set_codes)$/,
+  /^pairings\.0\.(winner_seat|score_a|score_b)$/,
+  /^pool_groups\.workspace_capabilities\.rarity_group_order$/,
+];
+
+/** The strings a populated view holds in place of an id. */
+const ANY_ID = /^any-(card|session|match)$/;
+
+/** Ids core's `valid_draft_id` admits: 128 UTF-8 bytes of one to four a character, the characters next to its controls, and a format character. */
+const VALID_IDS = ["x".repeat(128), "é".repeat(64), `${"語".repeat(42)}ab`, "😀".repeat(32), " ~\u00a0\u200b"];
+
+/** Ids it refuses, the ends of both control ranges included, and one no Rust string can hold. */
+const INVALID_IDS = [
+  "", "x".repeat(129), "語".repeat(43), "a\u0000", "a\nb", "\u001fa", "a\u007f", "a\u0080", "a\u009f", "a\ud800",
+];
+
+/** The paths that hold a card name, never empty, and those that hold a card's other text. */
+const NAME_PATH = /\.name$/;
+const CARD_TEXT_PATH = /\.(set_code|collector_number|rarity|type_line|colors\.0)$/;
+
+/** The number paths core declares `u32`, and those it declares `u64` or `usize`. Every other number is a `u8`. */
+const U32_PATH = /(^timer_remaining_ms|\.(pack_id|decisions|max_copies)|^submitted_main_printings\.0\.count)$/;
+const COUNT_PATHS = [
+  /\.(revision|completed_steps|round_completed_steps|queue_count|picks|burns|generation|deadline_ms|remaining_ms)$/,
+  /(^required_pick_count|^min_deck_size|\.drafted_card_count|\.total|^pool_groups\.(.*\.count|color_counts\.\w+))$/,
+  /^shared_stack\.(main_stack_remaining|total_cards|history\.0\.pile_size)$/,
+];
+
+/** The numbers a rule between fields ties to a list of the same view, so they have no free largest value. */
+const TIED_PATHS = [
+  /^((draft_log\.)?seats\.0\.seat_index|distribution\.SharedStackPiles\.pile_count|play_first_chooser)$/,
+  /^shared_stack\.(active_seat|active_pile|piles\.0\.index|history\.0\.(seat|pile))$/,
+];
+
+/** The largest number core can put at a path. */
+function largestAt(path: string): number {
+  if (U32_PATH.test(path)) return 2 ** 32 - 1;
+  return COUNT_PATHS.some((count) => count.test(path)) ? Number.MAX_SAFE_INTEGER : 255;
+}
+
+const mayBeAbsent = (path: string) => OPTIONAL_VIEW_PATHS.some((optional) => optional.test(path));
+const mayBeNull = (path: string) => NULLABLE_VIEW_PATHS.some((nullable) => nullable.test(path));
+
+/** Every path at and below one, with the value it holds. */
+function pathsFrom(path: string, value: unknown): [path: string, value: unknown][] {
+  return [[path, value], ...(typeof value === "object" && value !== null
+    ? Object.entries(value).flatMap(([key, child]) => pathsFrom(`${path}.${key}`, child))
+    : [])];
+}
+
+/** The populated view as the wire carries it, with one path's value replaced; `undefined` leaves it out. */
+function populatedViewWith(path: string, value: unknown): Record<string, unknown> {
+  const view = JSON.parse(JSON.stringify(populatedFifoView())) as Record<string, unknown>;
+  const keys = path.split(".");
+  const last = keys.pop()!;
+  const parent = keys.reduce((record, key) => record[key] as Record<string, unknown>, view);
+  parent[last] = value;
+  // The log keys a card by its id, so the key changes with it.
+  if (path === "draft_log.cards.any-card.instance_id" && typeof value === "string") {
+    (view.draft_log as Record<string, unknown>).cards = { [value]: parent };
+  }
+  return JSON.parse(JSON.stringify(view)) as Record<string, unknown>;
+}
+
+/** A frame as the wire carries it, with every id that `ids` matches replaced, record keys included. */
+function withIds(frame: unknown, ids: RegExp, id: string): Record<string, unknown> {
+  return JSON.parse(JSON.stringify(frame).replace(/"([^"\\]*)"/g, (text, held: string) =>
+    (ids.test(held) ? JSON.stringify(id) : text))) as Record<string, unknown>;
+}
+
+/** Values of another type than the one a path holds. */
+function valuesOfAnotherType(value: unknown): unknown[] {
+  if (typeof value === "string") return [7, {}, ...(value.startsWith("any-") ? [] : ["any-other"])];
+  if (typeof value === "number") return ["7", 1.5, -1];
+  if (typeof value === "boolean") return ["true", 1];
+  return Array.isArray(value) ? [{}, "any-list"] : [[], 7];
+}
+
+/**
+ * Every fault of one top-level field: each required path missing, and each path
+ * holding another type, a number beyond core's type for it, a prompt generation
+ * core never issues, an id core refuses, or an unbounded text or color list.
+ */
+function faultsOf(field: PopulatedField): [path: string, value: unknown][] {
+  return pathsFrom(field, populatedFifoView()[field]).flatMap(([path, value]) => [
+    ...(mayBeAbsent(path) ? [] : [undefined]),
+    // A finish is any JSON value.
+    ...(path.endsWith(".finish") ? [] : [...(mayBeNull(path) ? [] : [null]), ...valuesOfAnotherType(value)]),
+    ...(typeof value === "number" ? [largestAt(path) + 1] : []),
+    ...(path.endsWith(".generation") ? [0] : []),
+    ...(typeof value === "string" && ANY_ID.test(value) ? INVALID_IDS : []),
+    ...(NAME_PATH.test(path) ? [""] : []),
+    ...(NAME_PATH.test(path) || CARD_TEXT_PATH.test(path) ? ["x".repeat(257)] : []),
+    ...(path.endsWith(".colors") ? [Array.from({ length: 17 }, () => "any-color")] : []),
+  ].map((fault): [string, unknown] => [path, fault]));
 }
 
 describe("draftProtocol", () => {
@@ -882,10 +1184,6 @@ describe("draftProtocol", () => {
     // A peer's view names the deck workspace's additions, which the engine's
     // policy and analysis read in full: a guest bounds the lists and every name.
     describe("the deck workspace's addition lists", () => {
-      const repoFile = (path: string) => readFileSync(
-        resolve(dirname(fileURLToPath(import.meta.url)), "../../../../", path),
-        "utf8",
-      );
       const name = (length: number) => "N".repeat(length);
       const grant = (card_name: string, max_copies = 2) => ({ card_name, max_copies });
       const viewWith = (overrides: Record<string, unknown>) => validateDraftMessage({
@@ -1680,6 +1978,507 @@ describe("draftProtocol", () => {
           ? "Invalid draft deck acknowledgement"
           : "Invalid draft message: malformed player view",
       );
+    });
+  });
+
+  describe("message families", () => {
+    const families: Record<DraftMessageFamily, readonly DraftP2PMessage["type"][]> = {
+      legacy: [
+        "draft_pick",
+        "draft_pick_with_draft_effect",
+        "draft_pile_decision",
+        "draft_pick_ack",
+        "draft_state_update",
+        "draft_timer_sync",
+        "draft_paused",
+        "draft_resumed",
+      ],
+      fifo: ["draft_fifo_select", "draft_fifo_snapshot", "draft_fifo_selection_result"],
+      common: [
+        "draft_join",
+        "draft_reconnect",
+        "draft_submit_deck",
+        "draft_workspace_update",
+        "draft_suggest_lands",
+        "draft_leave",
+        "draft_welcome",
+        "draft_reconnect_ack",
+        "draft_reconnect_rejected",
+        "draft_leave_ack",
+        "draft_deck_submit_ack",
+        "draft_suggest_lands_result",
+        "draft_suggest_lands_rejected",
+        "draft_error",
+        "draft_kicked",
+        "draft_pairing",
+        "draft_match_result",
+        "draft_match_settlement",
+        "draft_match_settlement_ack",
+        "draft_lobby_update",
+        "draft_host_left",
+        "draft_request_advance",
+        "draft_match_start",
+        "draft_commander_launch",
+        "draft_bo3_sideboard_prompt",
+        "draft_bo3_between_games",
+        "draft_bo3_sideboard_submit",
+        "draft_bo3_intergame_command",
+        "draft_bo3_intergame_authorized",
+        "draft_bo3_intergame_receipt",
+        "draft_bo3_play_draw_prompt",
+        "draft_bo3_play_draw_choice",
+        "draft_bo3_game_start",
+        "draft_bo3_score_update",
+        "draft_bo3_match_complete",
+      ],
+    };
+    const classified = (Object.keys(families) as DraftMessageFamily[])
+      .flatMap((family) => families[family].map((type) => [type, family] as const));
+
+    it.each(classified)("classifies %s as %s", (type, family) => {
+      expect(DRAFT_MESSAGE_FAMILY[type]).toBe(family);
+      // Every classified type passes the decoder's type check.
+      expect(() => validateDraftMessage({ type })).not.toThrow("Invalid draft message type");
+    });
+
+    it("keeps the barrier pick in the legacy family", () => {
+      expect(DRAFT_MESSAGE_FAMILY.draft_pick).toBe("legacy");
+    });
+
+    it("classifies every message type exactly once", () => {
+      expect(Object.keys(DRAFT_MESSAGE_FAMILY)).toHaveLength(46);
+      expect(classified.map(([type]) => type).sort()).toEqual(Object.keys(DRAFT_MESSAGE_FAMILY).sort());
+    });
+
+    it("tells a FIFO message from a legacy and a common one", () => {
+      const prompt = { session_id: "incarnation-one", seat: 2, generation: 1 };
+      const fifo: DraftP2PMessage[] = [
+        {
+          type: "draft_fifo_select",
+          requestId: "r-1",
+          selection: {
+            prompt_id: prompt,
+            picked_card_instance_ids: [],
+            burned_card_instance_ids: [],
+            effect_card_instance_ids: [],
+          },
+        },
+        { type: "draft_fifo_snapshot", view: queuedFifoView() as never, hostNowMs: 0 },
+        { type: "draft_fifo_selection_result", requestId: "r-1", prompt_id: prompt, outcome: { type: "ResultUnsaved" } },
+      ];
+      expect(fifo.map(isDraftFifoMessage)).toEqual([true, true, true]);
+      expect(isDraftFifoMessage({ type: "draft_pick", cardInstanceIds: ["c1"] })).toBe(false);
+      expect(isDraftFifoMessage({ type: "draft_resumed" })).toBe(false);
+      expect(isDraftFifoMessage({ type: "draft_suggest_lands", requestId: "r-1" })).toBe(false);
+    });
+  });
+
+  describe("FIFO selections", () => {
+    const prompt = { session_id: "incarnation-one", seat: 2, generation: 1 };
+    const selection = {
+      prompt_id: prompt,
+      picked_card_instance_ids: ["c1", "c3"],
+      burned_card_instance_ids: ["c2"],
+      effect_card_instance_ids: ["e1"],
+    };
+    const select = { type: "draft_fifo_select", requestId: "r-1", selection };
+    const withSelection = (change: Record<string, unknown>) => ({ ...select, selection: { ...selection, ...change } });
+
+    it("round-trips an exact selection", async () => {
+      expect(validateDraftMessage(select)).toEqual(select);
+      expect(await decodeDraftWireMessage(await encodeDraftWireMessage(select as DraftP2PMessage))).toEqual(select);
+    });
+
+    it("refuses a selection that names a seat", () => {
+      // Reach: the same selection without a seat decodes.
+      expect(validateDraftMessage(select)).toEqual(select);
+      expect(() => validateDraftMessage(withSelection({ seat: 2 }))).toThrow();
+    });
+
+    it.each([
+      ["a card both picked and burned", withSelection({ burned_card_instance_ids: ["c1"] }), "a card may be named once"],
+      ["a card both picked and used for its effect", withSelection({ effect_card_instance_ids: ["c1"] }), "a card may be named once"],
+      ["a card both burned and used for its effect", withSelection({ effect_card_instance_ids: ["c2"] }), "a card may be named once"],
+      ["a card picked twice", withSelection({ picked_card_instance_ids: ["c1", "c1"] }), "a card may be named once"],
+      [
+        "more picks than a pack can hold",
+        withSelection({ picked_card_instance_ids: Array.from({ length: 256 }, (_, index) => `c-${index}`) }),
+        "picked_card_instance_ids must hold at most 255 cards",
+      ],
+      ["a prompt seat beyond u8", withSelection({ prompt_id: { ...prompt, seat: 256 } }), "seat must be an integer in [0, 255]"],
+      [
+        "a prompt generation beyond a safe integer",
+        withSelection({ prompt_id: { ...prompt, generation: 2 ** 53 } }),
+        "generation must be an integer",
+      ],
+      ["a card id that is not a string", withSelection({ picked_card_instance_ids: [7] }), "must be a valid draft id"],
+      ["an empty request id", { ...select, requestId: "" }, "requestId must be a bounded string"],
+      ["a missing list", { ...select, selection: { prompt_id: prompt, picked_card_instance_ids: [], burned_card_instance_ids: [] } }, "invalid fields"],
+      ["an extra top-level key", { ...select, seat: 2 }, "invalid fields"],
+    ])("refuses %s", (_case, message, error) => {
+      expect(() => validateDraftMessage(message)).toThrow(error);
+    });
+  });
+
+  describe("FIFO view carriers", () => {
+    const prompt = { session_id: "incarnation-one", seat: 2, generation: 1 };
+    const acceptedSelection = {
+      prompt_id: prompt,
+      seat: 2,
+      picked_card_instance_ids: ["c1", "c2"],
+      burned_card_instance_ids: [],
+      returned_card_instance_ids: ["e1"],
+      discarded_card_instance_ids: ["e1", "c3"],
+    };
+    const snapshot = (view: unknown) => ({ type: "draft_fifo_snapshot", view, hostNowMs: 1000 });
+    const result = (outcome: unknown) => ({ type: "draft_fifo_selection_result", requestId: "r-1", prompt_id: prompt, outcome });
+    const accepted = (view: unknown, selection: unknown = acceptedSelection) =>
+      result({ type: "Accepted", data: { view, selection, hostNowMs: 1000 } });
+    const acceptedWith = (change: Record<string, unknown>) => accepted(queuedFifoView(), { ...acceptedSelection, ...change });
+    const fifoAdmission = classifyDraft27Compatibility(queuedFifoView());
+    const fifoRefusal = fifoAdmission.ok ? null : fifoAdmission.error;
+    const overWire = async (message: unknown) =>
+      decodeDraftWireMessage(await encodeDraftWireMessage(message as DraftP2PMessage));
+    /** What each carrier's view decodes to, over the wire. */
+    const carriedOverWire = {
+      draft_fifo_snapshot: async (view: unknown): Promise<DraftFifoCarriedView> => {
+        const message = await overWire(snapshot(view));
+        if (message.type !== "draft_fifo_snapshot") throw new Error("Expected a FIFO snapshot");
+        return message;
+      },
+      draft_fifo_selection_result: async (view: unknown): Promise<DraftFifoCarriedView> => {
+        const message = await overWire(accepted(view));
+        if (message.type !== "draft_fifo_selection_result" || message.outcome.type !== "Accepted") {
+          throw new Error("Expected an accepted FIFO selection result");
+        }
+        return message.outcome.data;
+      },
+    };
+    const carriers = Object.keys(carriedOverWire) as (keyof typeof carriedOverWire)[];
+    const withoutFlow = ({ flow: _flow, ...view }: Record<string, unknown>) => view;
+    const hostileViews = {
+      "the spectator arm": [spectatorFifoView, "fifo_flow"],
+      "a seat holding 256 packs": [
+        () => fifoViewWithSeat(1, (seat) => ({ ...seat, active_pack_count: 256 })), "fifo_flow",
+      ],
+      "a seat without its progress": [
+        () => fifoViewWithSeat(1, ({ fifo_progress: _progress, ...seat }) => seat), "fifo_flow",
+      ],
+      "a Review status and no flow": [() => withoutFlow(reviewFifoView()), "review_status"],
+      "FIFO state and no flow": [() => withoutFlow(queuedFifoView()), "residual_fifo"],
+    } as const;
+
+    it.each(carriers)("decodes draft-core's FIFO view on %s to the validated view", async (carrier) => {
+      // The host-only source is the strict normalizer's to drop.
+      const carried = await carriedOverWire[carrier]({ ...queuedFifoView(), booster_pack_pool: ["Undealt cube entry"] });
+      expect(carried.refusal).toBeUndefined();
+      if (carried.view === undefined) throw new Error("Expected a validated view");
+      expect(carried.view).not.toHaveProperty("booster_pack_pool");
+      expect(carried.view.seats[1]!.active_pack_count).toBe(2);
+      expect(draftViewPrompt(carried.view)).toEqual(prompt);
+    });
+
+    it.each(carriers.flatMap((carrier) =>
+      (Object.keys(hostileViews) as (keyof typeof hostileViews)[]).map((name) => [carrier, name] as const)))(
+      "decodes %s holding a view with %s to its refusal",
+      async (carrier, name) => {
+        const [hostile, code] = hostileViews[name];
+        const carried = await carriedOverWire[carrier](hostile());
+        expect(carried.view).toBeUndefined();
+        expect(carried.refusal).toMatchObject({ kind: "incompatible", code });
+      },
+    );
+
+    it.each(carriers.flatMap((carrier) => populatedFields.map((field) => [field, carrier] as const)))(
+      "refuses a view with %s missing or of another type on %s",
+      async (field, carrier) => {
+        const admitted: string[] = [];
+        for (const [path, fault] of faultsOf(field)) {
+          const carried = await carriedOverWire[carrier](populatedViewWith(path, fault));
+          if (carried.refusal === undefined) admitted.push(`${path}: ${JSON.stringify(fault) ?? "missing"}`);
+          else expect(carried.refusal.kind).toBe("incompatible");
+        }
+        expect(admitted).toEqual([]);
+      },
+    );
+
+    it.each(carriers)("carries every field of a populated view on %s", async (carrier) => {
+      expect((await carriedOverWire[carrier](populatedFifoView())).view).toEqual(populatedFifoView());
+      for (const [path, held] of populatedFields.flatMap((field) => pathsFrom(field, populatedFifoView()[field]))) {
+        for (const value of [
+          ...(mayBeAbsent(path) ? [undefined] : []),
+          ...(mayBeNull(path) ? [null] : []),
+          ...(typeof held === "number" && !TIED_PATHS.some((tied) => tied.test(path)) ? [largestAt(path)] : []),
+        ]) {
+          const view = populatedViewWith(path, value);
+          expect((await carriedOverWire[carrier](view)).view, path).toEqual(view);
+        }
+      }
+    });
+
+    it.each(carriers)("carries the ids core admits at every id path on %s", async (carrier) => {
+      for (const id of VALID_IDS) {
+        const view = withIds(populatedFifoView(), ANY_ID, id);
+        expect(JSON.stringify(view)).not.toMatch(/"any-(card|session|match)"/);
+        expect((await carriedOverWire[carrier](view)).view).toEqual(view);
+      }
+    });
+
+    it.each(carriers.flatMap((carrier) =>
+      (Object.keys(fifoViewsByStatus) as (keyof typeof fifoViewsByStatus)[]).map((status) => [status, carrier] as const)))(
+      "carries draft-core's %s view whole on %s",
+      async (status, carrier) => {
+        const view = fifoViewsByStatus[status];
+        expect(view).toMatchObject({ flow: "FifoAsync", status });
+        expect((await carriedOverWire[carrier](view)).view).toEqual(view);
+      },
+    );
+
+    it("types a refused view as received and never as sent", async () => {
+      if (fifoAdmission.ok) throw new Error("Expected a refusal");
+      const refusal = fifoAdmission.error;
+      const refusedSnapshot = { type: "draft_fifo_snapshot" as const, refusal, hostNowMs: 1000 };
+      const refusedResult = {
+        type: "draft_fifo_selection_result" as const,
+        requestId: "r-1",
+        prompt_id: prompt,
+        outcome: { type: "Accepted" as const, data: { refusal, selection: acceptedSelection, hostNowMs: 1000 } },
+      };
+      const received: Parameters<Parameters<DraftPeerSession["onMessage"]>[0]>[0][] = [refusedSnapshot, refusedResult];
+      const sent: Parameters<DraftPeerSession["send"]>[0][] = [
+        // @ts-expect-error A sender is never handed a refused snapshot.
+        refusedSnapshot,
+        // @ts-expect-error A sender is never handed a refused result.
+        refusedResult,
+      ];
+      expect(sent).toEqual(received);
+      // @ts-expect-error The encoder takes no refused snapshot.
+      const snapshotFrame = await encodeDraftWireMessage(refusedSnapshot);
+      // @ts-expect-error The encoder takes no refused result.
+      const resultFrame = await encodeDraftWireMessage(refusedResult);
+      await expect(decodeDraftWireMessage(snapshotFrame)).rejects.toThrow("invalid fields");
+      await expect(decodeDraftWireMessage(resultFrame)).rejects.toThrow("invalid fields");
+    });
+
+    it("refuses an unmarked legacy view on both carriers", () => {
+      expect(() => validateDraftMessage(snapshot(validDraftView)))
+        .toThrow("a FIFO carrier requires a filtered FIFO player view");
+      expect(() => validateDraftMessage(accepted(validDraftView)))
+        .toThrow("a FIFO carrier requires a filtered FIFO player view");
+    });
+
+    it.each([
+      ["a negative host clock", { ...snapshot(queuedFifoView()), hostNowMs: -1 }, "hostNowMs must be an integer"],
+      ["an extra top-level key", { ...snapshot(queuedFifoView()), seat: 2 }, "invalid fields"],
+      ["a view that is not a record", snapshot("FifoAsync"), "a FIFO carrier requires a filtered FIFO player view"],
+      ["a malformed deck owner", { ...snapshot(queuedFifoView()), acceptedDeckOwner: "owner" }, "Invalid accepted draft deck owner"],
+      ["a refusal in its view's place", { type: "draft_fifo_snapshot", refusal: fifoRefusal, hostNowMs: 1000 }, "invalid fields"],
+    ])("refuses a snapshot with %s", (_case, message, error) => {
+      expect(() => validateDraftMessage(message)).toThrow(error);
+    });
+
+    const idPrompt = { session_id: "id-session", seat: 2, generation: 1 };
+    /** Every id a FIFO frame names outside its view, each a string that starts with `id-`. */
+    const framesNamingIds = {
+      "a selection": {
+        type: "draft_fifo_select",
+        requestId: "r-1",
+        selection: {
+          prompt_id: idPrompt,
+          picked_card_instance_ids: ["id-picked", "id-picked-too"],
+          burned_card_instance_ids: ["id-burned"],
+          effect_card_instance_ids: ["id-effect"],
+        },
+      },
+      "an accepted selection": {
+        ...accepted(queuedFifoView(), {
+          prompt_id: idPrompt,
+          seat: 2,
+          picked_card_instance_ids: ["id-picked", "id-picked-too"],
+          burned_card_instance_ids: ["id-burned"],
+          returned_card_instance_ids: ["id-returned"],
+          discarded_card_instance_ids: ["id-discarded"],
+        }),
+        prompt_id: idPrompt,
+      },
+      "a rejected selection": {
+        ...result({ type: "Rejected", data: { reason: FIFO_UNSUPPORTED_BY_RUNTIME } }),
+        prompt_id: idPrompt,
+      },
+      "an accepted deck's owner": {
+        ...snapshot(queuedFifoView()),
+        acceptedDeckOwner: {
+          seat: 2, revision: 1, mainDeck: ["Island"], commanders: [], companion: null,
+          copySelection: ["id-main"], sideboardCopyIds: ["id-side"],
+        },
+      },
+    };
+    /** One id of one frame, with every place that names it. */
+    const namedIds = Object.entries(framesNamingIds).flatMap(([name, frame]) =>
+      [...new Set(JSON.stringify(frame).match(/(?<=")id-[a-z-]+(?=")/g))].map((held) => [held, name, frame] as const));
+
+    it.each(namedIds)("admits %s in %s only as an id core admits", async (held, _name, frame) => {
+      const ids = new RegExp(`^${held}$`);
+      for (const id of VALID_IDS) {
+        const message = withIds(frame, ids, id);
+        expect(message).not.toEqual(frame);
+        expect(await overWire(message)).toEqual(message);
+      }
+      for (const id of INVALID_IDS) {
+        // Only the id differs from the frames admitted above.
+        await expect(overWire(withIds(frame, ids, id)), JSON.stringify(id)).rejects.toThrow();
+      }
+    });
+
+    it("keeps the wire's own bound for a request id and for ids outside FIFO messages", async () => {
+      const longest = "x".repeat(256);
+      for (const message of [
+        { ...framesNamingIds["a selection"], requestId: longest },
+        { ...framesNamingIds["a rejected selection"], requestId: longest },
+        { type: "draft_pick", cardInstanceIds: [longest] },
+      ]) {
+        expect(await overWire(message)).toEqual(message);
+      }
+      const { acceptedDeckOwner } = framesNamingIds["an accepted deck's owner"];
+      const owner = { ...acceptedDeckOwner, sideboardCopyIds: [longest] };
+      expect(await overWire({ type: "draft_deck_submit_ack", submissionId: "s-1", view: validDraftView, acceptedDeckOwner: owner }))
+        .toMatchObject({ acceptedDeckOwner: owner });
+    });
+
+    it("bounds ids and generations by core's own limits", () => {
+      const types = repoFile("crates/draft-core/src/types.rs");
+      const limit = (declaration: string) =>
+        Number(new RegExp(`pub const ${declaration} = ([\\d_]+);`).exec(types)?.[1].replaceAll("_", ""));
+      // The rows here admit exactly these and refuse one more.
+      expect(limit("MAX_DRAFT_ID_BYTES: usize")).toBe(128);
+      expect(limit("MAX_DRAFT_JSON_INTEGER: u64")).toBe(Number.MAX_SAFE_INTEGER);
+    });
+
+    it.each(Object.entries(framesNamingIds).filter(([name]) => name !== "an accepted deck's owner"))(
+      "admits the prompt of %s from generation 1",
+      async (_name, frame) => {
+        const issued = (generation: number) =>
+          JSON.parse(JSON.stringify(frame).replaceAll(JSON.stringify(idPrompt), JSON.stringify({ ...idPrompt, generation })));
+        for (const generation of [1, Number.MAX_SAFE_INTEGER]) {
+          expect(await overWire(issued(generation))).toEqual(issued(generation));
+        }
+        await expect(overWire(issued(0))).rejects.toThrow("generation must be an integer in [1, ");
+      },
+    );
+
+    /** The same selection as a guest sends it and as the host reports it accepted. */
+    const selectionsOf = (picks: number, effects: number, burns: number) => {
+      const named = (kind: string, count: number) => Array.from({ length: count }, (_, index) => `${kind}-${index}`);
+      const lists = { picked_card_instance_ids: named("pick", picks), burned_card_instance_ids: named("burn", burns) };
+      return [
+        {
+          type: "draft_fifo_select", requestId: "r-1",
+          selection: { prompt_id: prompt, ...lists, effect_card_instance_ids: named("effect", effects) },
+        },
+        acceptedWith({ ...lists, returned_card_instance_ids: named("effect", effects), discarded_card_instance_ids: [] }),
+      ];
+    };
+
+    // The native transport's own bounds: a pick step of one or two cards, one more
+    // for each draft-effect card, and at most 255 picks and 255 burns.
+    it.each([[1, 0, 0], [2, 0, 255], [2, 1, 0], [3, 1, 0], [10, 9, 0], [11, 9, 0], [255, 254, 0], [255, 253, 0]])(
+      "admits %i picks with %i draft-effect cards and %i burns",
+      async (picks, effects, burns) => {
+        for (const message of selectionsOf(picks, effects, burns)) expect(await overWire(message)).toEqual(message);
+      },
+    );
+
+    it.each([
+      [0, 0, 0, "a pick step holds 1..2 cards"], [3, 0, 0, "a pick step holds 1..2 cards"],
+      [1, 1, 0, "a pick step holds 1..2 cards"], [4, 1, 0, "a pick step holds 1..2 cards"],
+      [9, 9, 0, "a pick step holds 1..2 cards"], [12, 9, 0, "a pick step holds 1..2 cards"],
+      [256, 254, 0, "must hold at most 255 cards"], [1, 0, 256, "must hold at most 255 cards"],
+    ])("refuses %i picks with %i draft-effect cards and %i burns", async (picks, effects, burns, error) => {
+      for (const message of selectionsOf(picks, effects, burns)) await expect(overWire(message)).rejects.toThrow(error);
+    });
+
+    it("round-trips each selection outcome", async () => {
+      const outcomes = [
+        accepted(queuedFifoView()),
+        result({ type: "Rejected", data: { reason: FIFO_UNSUPPORTED_BY_RUNTIME } }),
+        result({ type: "ResultUnsaved" }),
+      ];
+      for (const message of outcomes) {
+        expect(validateDraftMessage(message)).toEqual(message);
+        expect(await decodeDraftWireMessage(await encodeDraftWireMessage(message as DraftP2PMessage))).toEqual(message);
+      }
+    });
+
+    it.each([
+      ["returned", { returned_card_instance_ids: ["e1", "e1"] }],
+      ["discarded", { discarded_card_instance_ids: ["c3", "c3"] }],
+    ])("refuses an accepted selection that names a %s card twice", async (_list, change) => {
+      await expect(overWire(acceptedWith(change))).rejects.toThrow("a card may be named once");
+    });
+
+    it("accepts a returned card the threshold then discards", async () => {
+      const message = await overWire(acceptedWith({}));
+      if (message.type !== "draft_fifo_selection_result" || message.outcome.type !== "Accepted") {
+        throw new Error("Expected an accepted FIFO selection result");
+      }
+      expect(message.outcome.data.selection.returned_card_instance_ids).toEqual(["e1"]);
+      expect(message.outcome.data.selection.discarded_card_instance_ids).toEqual(["e1", "c3"]);
+    });
+
+    it("refuses an accepted selection that answers another prompt", () => {
+      // Reach: the same result answering its own prompt decodes.
+      expect(validateDraftMessage(acceptedWith({})).type).toBe("draft_fifo_selection_result");
+      expect(() => validateDraftMessage(acceptedWith({ prompt_id: { ...prompt, generation: 2 } }))).toThrow();
+    });
+
+    it.each([
+      ["a selection seat other than the prompt's", acceptedWith({ seat: 1 }), "must answer its prompt"],
+      ["a card both picked and burned", acceptedWith({ burned_card_instance_ids: ["c1"] }), "a card may be named once"],
+      ["a card both picked and returned", acceptedWith({ returned_card_instance_ids: ["c1"] }), "a card may be named once"],
+      ["a card both burned and returned", acceptedWith({ burned_card_instance_ids: ["e1"], discarded_card_instance_ids: [] }), "a card may be named once"],
+      ["a card both picked and discarded", acceptedWith({ discarded_card_instance_ids: ["c1"] }), "a card may be named once"],
+      [
+        "a card both burned and discarded",
+        acceptedWith({ burned_card_instance_ids: ["c3"] }),
+        "a card may be named once",
+      ],
+      ["a reason of 1025 characters", result({ type: "Rejected", data: { reason: "x".repeat(1025) } }), "reason must be a bounded string"],
+      ["an empty reason", result({ type: "Rejected", data: { reason: "" } }), "reason must be a bounded string"],
+      ["an unsaved result with data", result({ type: "ResultUnsaved", data: {} }), "invalid fields"],
+      ["a rejection with a view", result({ type: "Rejected", data: { reason: "No", view: queuedFifoView() } }), "invalid fields"],
+      ["an unknown outcome", result({ type: "Applied" }), "unknown outcome"],
+      ["an outcome that is not a record", result("Rejected"), "outcome must be a plain record"],
+      [
+        "a refusal in its view's place",
+        result({ type: "Accepted", data: { refusal: fifoRefusal, selection: acceptedSelection, hostNowMs: 1000 } }),
+        "invalid fields",
+      ],
+    ])("refuses a result with %s", (_case, message, error) => {
+      expect(() => validateDraftMessage(message)).toThrow(error);
+    });
+  });
+
+  describe("normalizeFifoPlayerView", () => {
+    it("admits draft-core's queued player view under the FIFO seat rule", () => {
+      const normalized = normalizeFifoPlayerView(queuedFifoView());
+      expect(normalized.seats[1]!.active_pack_count).toBe(2);
+      expect(draftViewPrompt(normalized)).toEqual({ session_id: "incarnation-one", seat: 2, generation: 1 });
+    });
+
+    it("admits draft-core's Review player view", () => {
+      expect(draftViewSessionId(normalizeFifoPlayerView(reviewFifoView()))).toBe("incarnation-one");
+    });
+
+    it.each([
+      ["the spectator arm", spectatorFifoView, "a FIFO carrier requires a filtered FIFO player view"],
+      ["a seat holding 256 packs", () => fifoViewWithSeat(1, (seat) => ({ ...seat, active_pack_count: 256 })), "active_pack_count must be an integer in [0, 255]"],
+      ["a seat without its progress", () => fifoViewWithSeat(1, ({ fifo_progress: _progress, ...seat }) => seat), "a FIFO seat must publish its progress"],
+      ["a view without its flow", () => {
+        const { flow: _flow, ...view } = queuedFifoView();
+        return view;
+      }, "a FIFO carrier requires a filtered FIFO player view"],
+    ])("refuses %s", (_case, view, error) => {
+      expect(() => normalizeFifoPlayerView(view())).toThrow(error);
     });
   });
 
