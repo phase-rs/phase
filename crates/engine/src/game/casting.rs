@@ -2087,13 +2087,26 @@ fn graveyard_object_castable_by_permission_sources(
         return false;
     }
 
-    sources.iter().any(|source| {
-        // CR 604.2 + CR 110.4: Per-source frequency slot check; for
-        // `OncePerTurnPerPermanentType` this is per-(source, permanent-type),
-        // so the per-object check must happen inside the object loop.
-        frequency_slot_available(state, source.source_id, obj_id, source.frequency)
-            && source.admits_card(state, player, obj_id)
-    })
+    let admitted_in = |judged: &GameState| {
+        sources.iter().any(|source| {
+            // CR 604.2 + CR 110.4: Per-source frequency slot check; for
+            // `OncePerTurnPerPermanentType` this is per-(source, permanent-type),
+            // so the per-object check must happen inside the object loop.
+            frequency_slot_available(judged, source.source_id, obj_id, source.frequency)
+                && source.admits_card(judged, player, obj_id)
+        })
+    };
+    // CR 719.3a: a prototyped spell is judged by its prototype characteristics.
+    admitted_in(state)
+        || prototyped_form(state, obj_id).is_some_and(|prototyped| admitted_in(&prototyped))
+}
+
+/// CR 719.3a + CR 719.3b: `state` showing the prototype card `object_id` as a
+/// prototyped spell. `None` for any other card.
+fn prototyped_form(state: &GameState, object_id: ObjectId) -> Option<GameState> {
+    prototype_form_from_object(state.objects.get(&object_id)?)?;
+    let mut prototyped = state.clone();
+    elect_prototype_form(&mut prototyped, object_id).then_some(prototyped)
 }
 
 /// CR 702.138a + CR 601.2f-h: Check that the player can pay the additional
@@ -2426,7 +2439,13 @@ pub(in crate::game) fn priority_play_land_announcements(
             }
         }
     }
+    // One announcement per land however many permissions list it: which one the
+    // play uses is chosen after the announcement (`land_play_permission_options`).
+    let mut listed = HashSet::new();
     for (object_id, _) in graveyard_lands_playable_by_permission(state, land_resource_owner) {
+        if !listed.insert(object_id) {
+            continue;
+        }
         if let Some(object) = state.objects.get(&object_id) {
             if land_play_is_permitted_by_restrictions(state, land_resource_owner, object) {
                 announcements.push(PriorityPlayLandAnnouncement::new(object_id, object.card_id));
@@ -8706,7 +8725,7 @@ pub(crate) fn graveyard_static_permission_extra_cost(
     casting_variant: CastingVariant,
 ) -> Option<crate::types::statics::CastExtraCost> {
     let rider = casting_variant
-        .is_independent_alternative_cost_rider()
+        .rides_graveyard_permission()
         .then_some(casting_variant);
     let requested = match casting_variant {
         CastingVariant::GraveyardPermission {
@@ -9307,93 +9326,206 @@ pub fn graveyard_lands_playable_by_permission(
     results.extend(
         graveyard_land_play_grants(state, player)
             .into_iter()
-            .map(|(land, source, _)| (land, source)),
+            .map(|grant| (grant.land, grant.announcement.permission.source)),
     );
     results
 }
 
-/// CR 116.2a + CR 305.1 + CR 601.2a: every land in `player`'s graveyard a
-/// graveyard permission (`GraveyardCastPermission` with `play_mode: Play`) lets
-/// them play, with the source and the frequency of the grant that admits it,
-/// source-major.
+/// One usable graveyard `Play` grant for one land in the player's graveyard.
+struct GraveyardLandPlayGrant {
+    land: ObjectId,
+    announcement: crate::types::game_state::AnnouncedGraveyardPermission,
+    frequency: CastFrequency,
+    extra_cost: Option<crate::types::statics::CastExtraCost>,
+    enters_with_counter: Option<crate::types::counter::CounterType>,
+    enter_tapped: crate::types::zones::EtbTapState,
+    graveyard_destination_replacement: Option<Zone>,
+    rider: crate::types::ability::PendingEntersModifications,
+}
+
+impl GraveyardLandPlayGrant {
+    /// Whether announcing `self` rather than `earlier` changes nothing: both
+    /// unlimited, with no rider and the same terms (two Crucibles of Worlds).
+    fn repeats(&self, earlier: &Self) -> bool {
+        self.frequency == CastFrequency::Unlimited
+            && earlier.frequency == CastFrequency::Unlimited
+            && self.rider.is_empty()
+            && earlier.rider.is_empty()
+            && self.extra_cost == earlier.extra_cost
+            && self.enters_with_counter == earlier.enters_with_counter
+            && self.enter_tapped == earlier.enter_tapped
+            && self.graveyard_destination_replacement == earlier.graveyard_destination_replacement
+    }
+}
+
+/// CR 116.2a + CR 305.1: every usable graveyard permission
+/// (`GraveyardCastPermission` with `play_mode: Play`) for every land in
+/// `player`'s graveyard, in source order, one per grant.
 ///
-/// Only grants usable now (filter matches and per-turn slot available) are
-/// considered. Exactly one usable grant admits the land and its slot is spent.
-/// Two or more usable grants that are all unlimited admit it through the first,
-/// which changes no land-play frequency accounting (none spends a slot); their
-/// other terms can differ, and announcing which one a land play uses is a
-/// follow-up (the Muldrotha ruling covers multiple effects). Two or more usable
-/// grants with one once-per-turn are a real announcement (spend that slot or
-/// not) with no land-play prompt to make it, so the source is skipped for that
-/// land: unsupported and fails closed. The cast side asks instead (one menu
-/// option per grant; see `graveyard_permission_candidates`). So the frequency
-/// recorded for the play is always the admitting grant's own, never another
-/// grant's on the same source.
-fn graveyard_land_play_grants(
-    state: &GameState,
-    player: PlayerId,
-) -> Vec<(ObjectId, ObjectId, CastFrequency)> {
+/// Usable means the filter matches and the per-turn slot is available. Two or
+/// more once-per-turn grants on one source share one ledger slot the engine
+/// can't charge separately, so they are not offered (unsupported, fails closed,
+/// as on the cast side); an unlimited grant beside them still is.
+fn graveyard_land_play_grants(state: &GameState, player: PlayerId) -> Vec<GraveyardLandPlayGrant> {
     let Some(player_data) = state.players.iter().find(|p| p.id == player) else {
         return Vec::new();
     };
     let sources = graveyard_permission_sources(state, player, Some(CardPlayMode::Play));
-    let mut source_ids: Vec<ObjectId> = Vec::new();
-    for source in &sources {
-        if !source_ids.contains(&source.source_id) {
-            source_ids.push(source.source_id);
-        }
-    }
     let mut grants = Vec::new();
-    for source_id in source_ids {
-        for &land in state.graveyard_of(player_data.id) {
-            // CR 305.1: only lands can be "played" (non-land cards are cast).
-            if !state.objects.get(&land).is_some_and(|obj| {
-                obj.card_types
-                    .core_types
-                    .contains(&crate::types::card_type::CoreType::Land)
-            }) {
+    for &land in state.graveyard_of(player_data.id) {
+        // CR 305.1: only lands can be "played" (non-land cards are cast).
+        if !state.objects.get(&land).is_some_and(|obj| {
+            obj.card_types
+                .core_types
+                .contains(&crate::types::card_type::CoreType::Land)
+        }) {
+            continue;
+        }
+        // CR 109.5 + CR 400.1: scoped to the graveyard `player` reads, as in
+        // the sibling consumers -- see `graveyard_permission_source`. CR 604.2 +
+        // CR 110.4: only a grant whose per-turn slot is still available admits
+        // the land now (for `OncePerTurnPerPermanentType`, Muldrotha, the land
+        // slot is its own per-permanent-type entry).
+        let admitting: Vec<_> = sources
+            .iter()
+            .filter(|source| {
+                frequency_slot_available(state, source.source_id, land, source.frequency)
+                    && source.admits_card(state, player, land)
+            })
+            .collect();
+        for source in &admitting {
+            let shares_bounded_slot = source.is_bounded()
+                && admitting
+                    .iter()
+                    .filter(|other| other.source_id == source.source_id && other.is_bounded())
+                    .count()
+                    > 1;
+            let Some(digest) = grant_digest(source.definition) else {
+                continue;
+            };
+            if shares_bounded_slot {
                 continue;
             }
-            // CR 109.5 + CR 400.1: scoped to the graveyard `player` reads, as in
-            // the sibling consumers -- see `graveyard_permission_source`. CR 604.2 + CR 110.4: only a grant
-            // whose per-turn slot is still available admits the land now (for
-            // `OncePerTurnPerPermanentType`, Muldrotha, the land slot is its own
-            // per-permanent-type entry), so a spent bounded grant doesn't hide a
-            // usable unlimited one beside it.
-            let admitting: Vec<_> = sources
-                .iter()
-                .filter(|source| {
-                    source.source_id == source_id
-                        && frequency_slot_available(state, source_id, land, source.frequency)
-                        && source.admits_card(state, player, land)
-                })
-                .collect();
-            let grant = match admitting.as_slice() {
-                [] => continue,
-                [only] => *only,
-                [first, ..] if admitting.iter().all(|grant| !grant.is_bounded()) => *first,
-                _ => continue,
-            };
-            grants.push((land, source_id, grant.frequency));
+            grants.push(GraveyardLandPlayGrant {
+                land,
+                announcement: crate::types::game_state::AnnouncedGraveyardPermission {
+                    permission: source.permission,
+                    grant_digest: digest,
+                    slot_type: None,
+                },
+                frequency: source.frequency,
+                extra_cost: source.extra_cost.clone(),
+                enters_with_counter: source.enters_with_counter.clone(),
+                enter_tapped: source.enter_tapped,
+                graveyard_destination_replacement: source.graveyard_destination_replacement,
+                rider: source.enters_modifications.clone(),
+            });
         }
     }
     grants
 }
 
-/// CR 116.2a + CR 601.2a: the frequency of the graveyard Play grant on
-/// `source` that admits playing `land` (see `graveyard_land_play_grants`), or
-/// `None` when no such grant does (a `PlayFromExile` source, recorded by its
-/// own path).
-pub(crate) fn graveyard_land_play_frequency(
+/// CR 116.2a + CR 305.1: the permissions a play of the graveyard land `land` can be
+/// announced under (Muldrotha, the Gravetide, 2020-11-10 ruling). The land's
+/// own `PlayFromExile` permission comes first (`authority: None`), then each
+/// graveyard grant; a grant that repeats an earlier one is left out. With two or
+/// more options the play asks which one it uses.
+pub(super) fn land_play_permission_options(
     state: &GameState,
     player: PlayerId,
     land: ObjectId,
-    source: ObjectId,
-) -> Option<CastFrequency> {
+) -> Vec<CastingVariantChoiceOption> {
+    let option = |source: ObjectId, frequency, graveyard_destination_replacement| {
+        CastingVariantChoiceOption {
+            variant: CastingVariant::GraveyardPermission {
+                source,
+                frequency,
+                slot_type: None,
+                graveyard_destination_replacement,
+            },
+            face: CastingVariantFace::Current,
+            mana_cost: ManaCost::NoCost,
+            additional_cost: None,
+            authority: None,
+            library_permission: None,
+            casting_permission_index: None,
+            casting_permission_source: None,
+            casting_permission_source_name: None,
+            alternative_cost_keyword: None,
+        }
+    };
+    let mut options = Vec::new();
+    if let Some(ExileLandPlayAuthorization::ObjectAttached {
+        source,
+        frequency,
+        casting_permission_index,
+        ..
+    }) = exile_land_play_authorization(state, player, land)
+    {
+        let mut own = option(source, frequency, None);
+        own.casting_permission_index = Some(casting_permission_index);
+        own.casting_permission_source = Some(source);
+        own.casting_permission_source_name = state.objects.get(&land).and_then(|obj| {
+            match obj.casting_permissions.get(casting_permission_index.0) {
+                Some(CastingPermission::PlayFromExile { source_name, .. }) => source_name.clone(),
+                _ => None,
+            }
+        });
+        options.push(own);
+    }
+    let grants: Vec<_> = graveyard_land_play_grants(state, player)
+        .into_iter()
+        .filter(|grant| grant.land == land)
+        .collect();
+    for (index, grant) in grants.iter().enumerate() {
+        if grants[..index].iter().any(|earlier| grant.repeats(earlier)) {
+            continue;
+        }
+        let source = grant.announcement.permission.source;
+        let mut announcement = grant.announcement.clone();
+        // CR 110.4: a single open slot is announced with the permission; with
+        // several, the slot is asked next.
+        if grant.frequency == CastFrequency::OncePerTurnPerPermanentType {
+            if let [only] = available_permanent_type_slots(state, source, land).as_slice() {
+                announcement.slot_type = Some(*only);
+            }
+        }
+        let mut offered = option(
+            source,
+            grant.frequency,
+            grant.graveyard_destination_replacement,
+        );
+        offered.authority = Some(crate::types::game_state::CastAuthorityChoice {
+            announcement,
+            extra_cost: grant.extra_cost.clone(),
+            enters_with_counter: grant.enters_with_counter.clone(),
+            frequency: grant.frequency,
+            graveyard_destination_replacement: grant.graveyard_destination_replacement,
+        });
+        options.push(offered);
+    }
+    options
+}
+
+/// CR 611.3d: the entry rider ("If you do, it gains …") of the elected grant,
+/// with the frequency it spends. `None` when that grant no longer admits `land`.
+pub(super) fn graveyard_land_play_terms(
+    state: &GameState,
+    player: PlayerId,
+    land: ObjectId,
+    elected: &crate::types::game_state::AnnouncedGraveyardPermission,
+) -> Option<(
+    CastFrequency,
+    crate::types::ability::PendingEntersModifications,
+)> {
     graveyard_land_play_grants(state, player)
         .into_iter()
-        .find(|(candidate, grant_source, _)| *candidate == land && *grant_source == source)
-        .map(|(_, _, frequency)| frequency)
+        .find(|grant| {
+            grant.land == land
+                && grant.announcement.permission == elected.permission
+                && grant.announcement.grant_digest == elected.grant_digest
+        })
+        .map(|grant| (grant.frequency, grant.rider))
 }
 
 /// The elected authority for a land play from exile. The object-attached and
@@ -9997,13 +10129,29 @@ pub fn graveyard_slot_demand(
     object_id: ObjectId,
     announcement: &crate::types::game_state::AnnouncedGraveyardPermission,
 ) -> u32 {
-    let Some(grant) = graveyard_permission_candidates(state, player, object_id)
-        .into_iter()
-        .find(|candidate| candidate.permission == announcement.permission)
-    else {
-        return 0;
+    let land_grants = graveyard_land_play_grants(state, player);
+    // Whether the announced grant admits `card` now, as a cast or as a land
+    // play, and whether it is bounded.
+    let admits = |card: ObjectId| {
+        let cast_grant = |judged: &GameState| {
+            graveyard_permission_candidates(judged, player, card)
+                .into_iter()
+                .find(|candidate| candidate.permission == announcement.permission)
+                .map(|candidate| candidate.is_bounded())
+        };
+        cast_grant(state)
+            .or_else(|| prototyped_form(state, card).and_then(|form| cast_grant(&form)))
+            .or_else(|| {
+                land_grants
+                    .iter()
+                    .find(|grant| {
+                        grant.land == card
+                            && grant.announcement.permission == announcement.permission
+                    })
+                    .map(|grant| grant.frequency != CastFrequency::Unlimited)
+            })
     };
-    if !grant.is_bounded() {
+    if admits(object_id) != Some(true) {
         return 0;
     }
     let Some(graveyard) = state
@@ -10019,9 +10167,7 @@ pub fn graveyard_slot_demand(
         .copied()
         .filter(|&other| other != object_id)
         .filter(|&other| {
-            graveyard_permission_candidates(state, player, other)
-                .iter()
-                .any(|candidate| candidate.permission == announcement.permission)
+            admits(other).is_some()
                 && announcement.slot_type.is_none_or(|slot| {
                     state
                         .objects
@@ -10830,13 +10976,30 @@ pub(crate) fn restore_casting_variant_choices(
             "saved casting menu no longer identifies card {card_id:?} on object {object_id:?}"
         )));
     }
-    let options = casting_variant_choice_set(state, player, object_id, None).options;
+    // CR 305.9: a land is played, never cast, so its menu lists the land play's
+    // permissions.
+    let land_play = super::engine::is_land_play_menu(state);
+    let options = if land_play {
+        land_play_permission_options(state, player, object_id)
+    } else {
+        casting_variant_choice_set(state, player, object_id, None).options
+    };
     if options.is_empty() {
         return Err(PersistedRestoreError::RehydrationFailed(format!(
             "saved casting menu for object {object_id:?} has no legal choices"
         )));
     }
-    let prompt = casting_cost_prompt(state, player, object_id, card_id, payment_mode, options);
+    let prompt = if land_play {
+        WaitingFor::CastingVariantChoice {
+            player,
+            object_id,
+            card_id,
+            payment_mode,
+            options,
+        }
+    } else {
+        casting_cost_prompt(state, player, object_id, card_id, payment_mode, options)
+    };
     state.set_waiting_for(prompt);
     Ok(())
 }
@@ -11659,8 +11822,10 @@ fn casting_candidates(
             .map(|authority| CastingCandidate::announced(authority.variant, authority.announcement))
             .collect();
         let riders = graveyard_rider_candidates(state, player, object_id, obj);
+        // A prototyped cast is always its own option: the two-way prompt that
+        // would stand in for it is the hand's.
         let fold_rider = match (printed.as_slice(), riders.as_slice()) {
-            ([printed], [rider]) => {
+            ([printed], [rider]) if rider.variant != CastingVariant::Prototype => {
                 candidates.is_empty()
                     && object_grants.is_empty()
                     && printed
@@ -12372,7 +12537,7 @@ fn prepare_spell_cast_announced_inner(
     // Encroaching Mycosynth: artifact AND enchantment). The Bestow handler
     // reverts its Aura form when this errors.
     let rider_graveyard_authority =
-        match variant_override.filter(|variant| variant.is_independent_alternative_cost_rider()) {
+        match variant_override.filter(|variant| variant.rides_graveyard_permission()) {
             Some(rider)
                 if graveyard_permission_route
                     && graveyard_permission_source(state, player, object_id).is_some() =>
@@ -24495,7 +24660,11 @@ fn continue_cast_after_face_choice(
         matches!(
             option.variant,
             CastingVariant::ExilePermission { .. } | CastingVariant::Freerunning
-        )
+        ) || (option.variant == CastingVariant::Prototype
+            && state
+                .objects
+                .get(&object_id)
+                .is_some_and(|obj| obj.zone == Zone::Graveyard))
     }) {
         return continue_cast_with_variant(
             state,
@@ -36421,6 +36590,22 @@ fn graveyard_rider_candidates(
             );
         }
     }
+    // CR 719.3 + CR 719.3a: the prototyped form is admitted on its own mana
+    // value (Serra Paragon's "3 or less"), whatever the printed one is.
+    if let Some(prototyped) = prototyped_form(state, object_id) {
+        riders.extend(
+            graveyard_authority_announcements(
+                &prototyped,
+                player,
+                object_id,
+                Some(CastingVariant::Prototype),
+            )
+            .into_iter()
+            .map(|authority| {
+                CastingCandidate::announced(CastingVariant::Prototype, authority.announcement)
+            }),
+        );
+    }
     riders
 }
 
@@ -48278,9 +48463,67 @@ pub(crate) fn announced_spell_is_prohibited(
     })
 }
 
+/// CR 601.2a + CR 601.2e + CR 202.3e: does announcing `x` take a spell cast
+/// through a graveyard permission out of what that permission admits (Serra
+/// Paragon's "mana value 3 or less")? Judged against the announced grant only,
+/// latched at announcement: the election is binding.
+///
+/// Only a verdict the announcement changes counts (admitted at X=0, not at
+/// `x`), so a filter that doesn't read the mana value, or that can't be judged
+/// on the spell (its source is gone), never rejects a cast.
+pub(crate) fn announced_spell_exceeds_graveyard_grant(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    x: u32,
+) -> bool {
+    let Some(latch) = pending.ability.context.graveyard_permission_latch.as_ref() else {
+        return false;
+    };
+    let Some(spell) = state.objects.get(&pending.object_id) else {
+        return false;
+    };
+    graveyard_permission_sources(state, player, Some(CardPlayMode::Cast))
+        .into_iter()
+        .find(|source| source.permission == latch.permission)
+        .is_some_and(|source| {
+            let admitted = |announced| {
+                super::filter::spell_object_matches_filter_with_announced_x(
+                    state,
+                    spell,
+                    Zone::Graveyard,
+                    player,
+                    source.filter,
+                    source.source_id,
+                    &state.all_creature_types,
+                    false,
+                    Some(announced),
+                )
+            };
+            admitted(0) && !admitted(x)
+        })
+}
+
+/// CR 601.2b + CR 601.2e: the largest X in `min..=max` that keeps the spell
+/// within the graveyard permission it is announced under, so the X prompt
+/// offers no value the announcement would refuse. `max` itself when no X fits
+/// (`every_announceable_x_is_prohibited` rejects that cast).
+pub(crate) fn graveyard_grant_x_max(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    min: u32,
+    max: u32,
+) -> u32 {
+    (min..=max)
+        .rev()
+        .find(|&x| !announced_spell_exceeds_graveyard_grant(state, player, pending, x))
+        .unwrap_or(max)
+}
+
 /// CR 601.6 + CR 601.3a: Does every X in `min..=max` — the values the caster
 /// can announce for a pending spell — give it a quality a `CantBeCast` static
-/// forbids? The proposal check admits a spell whose X could evade such a
+/// forbids, or take it out of its graveyard permission? The proposal check admits a spell whose X could evade such a
 /// prohibition; when none of the announceable values does, the cast can't be
 /// completed and the X prompt must not be offered. Always `false` for an
 /// activation (no `CantBeCast` reads it) or with no `CantBeCast` static.
@@ -48291,16 +48534,19 @@ pub(crate) fn every_announceable_x_is_prohibited(
     min: u32,
     max: u32,
 ) -> bool {
+    let cant_be_cast = static_kind_present(state, StaticModeKind::CantBeCast);
     pending.activation_ability_index.is_none()
-        && static_kind_present(state, StaticModeKind::CantBeCast)
+        && (cant_be_cast || pending.ability.context.graveyard_permission_latch.is_some())
         && (min..=max).all(|x| {
-            announced_spell_is_prohibited(
-                state,
-                caster,
-                pending.object_id,
-                x,
-                pending.casting_variant == CastingVariant::Fuse,
-            )
+            (cant_be_cast
+                && announced_spell_is_prohibited(
+                    state,
+                    caster,
+                    pending.object_id,
+                    x,
+                    pending.casting_variant == CastingVariant::Fuse,
+                ))
+                || announced_spell_exceeds_graveyard_grant(state, caster, pending, x)
         })
 }
 

@@ -8189,6 +8189,19 @@ fn actor_candidates(
         }
         candidates.push(candidate);
     }
+    // CR 305.9: backing out of a land play's permission menu is a human escape
+    // the AI's candidate list leaves out.
+    if super::engine::is_land_play_menu(state)
+        && state.waiting_for.acting_player() == Some(semantic_owner)
+    {
+        if candidates.len() == MAX_INTERACTION_LIST_LEN {
+            return Err(InteractionReasonCode::PayloadTooLarge);
+        }
+        candidates.push(CandidateAction {
+            action: GameAction::CancelCast,
+            metadata: ActionMetadata::for_actor(Some(semantic_owner), TacticalClass::Pass),
+        });
+    }
     candidates.sort_by(|a, b| a.action.cmp_stable(&b.action));
     Ok(candidates)
 }

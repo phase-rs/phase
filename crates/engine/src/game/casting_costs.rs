@@ -17387,7 +17387,7 @@ fn record_graveyard_rider_authority(
 ) -> Result<(), EngineError> {
     if origin_zone != Zone::Graveyard
         || casting_permission_index.is_some()
-        || !casting_variant.is_independent_alternative_cost_rider()
+        || !casting_variant.rides_graveyard_permission()
         || ability.context.graveyard_permission_authority.is_some()
     {
         return Ok(());
@@ -19858,6 +19858,7 @@ fn stage_spell_cost(
                     NO_ANNOUNCEABLE_X_PERMITS_CAST.to_string(),
                 ));
             }
+            let max = super::casting::graveyard_grant_x_max(state, player, &pending, min, max);
             park_required_cost(&mut pending, cost, cost_source);
             state.pending_cast = Some(Box::new(pending.clone()));
             let x_cost_previews = super::casting::build_choose_x_cost_previews(
@@ -25207,7 +25208,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // `casting_variant` names.
     let permission_authority = if source_zone == Zone::Graveyard
         && casting_permission_index.is_none()
-        && casting_variant.is_independent_alternative_cost_rider()
+        && casting_variant.rides_graveyard_permission()
     {
         recorded_graveyard_authority.ok_or_else(|| {
             EngineError::ActionNotAllowed(
@@ -30536,6 +30537,7 @@ pub fn enter_payment_step(
                 ));
             }
             let pending_cast = pending.clone();
+            let max = super::casting::graveyard_grant_x_max(state, player, &pending_cast, min, max);
             let x_cost_previews = super::casting::build_choose_x_cost_previews(
                 state,
                 player,

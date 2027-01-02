@@ -157,6 +157,7 @@ mod glaring_spotlight_mixed_broadcast_split;
 mod goaded_creature_under_pacifism_visible;
 mod gorbag_assault_suit_when_you_do;
 mod graveyard_permission_announcement;
+mod graveyard_play_cast_gains_rider;
 mod grim_repriser_restriction;
 mod grub_storied_matriarch_769;
 mod hellkite_tyrant_steal_artifacts_2906;

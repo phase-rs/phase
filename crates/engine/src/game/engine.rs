@@ -16304,6 +16304,15 @@ pub(super) fn handle_choose_x(
                 "X={value} gives this spell a quality a static ability prevents you from casting"
             )));
         }
+        // CR 601.2e: nor may the announced X take the spell out of the
+        // graveyard permission it is being cast through.
+        if trial.activation_ability_index.is_none()
+            && casting::announced_spell_exceeds_graveyard_grant(state, player, &trial, value)
+        {
+            return Err(EngineError::InvalidAction(format!(
+                "X={value} is outside what this graveyard permission allows"
+            )));
+        }
         if pending.deferred_target_selection {
             // CR 601.2c: A chosen X that determines target count must
             // have a legal target assignment before it is locked into
@@ -16544,7 +16553,7 @@ fn dispatch_remaining_action(
             state.cancelled_casts.clear();
             // CR 116.2a: Playing a land is a special action — sorcery-speed, once per turn, stack must be empty.
             // CR 305.2: Playing a land is a special action, not a spell.
-            handle_play_land(state, acting, object_id, card_id, &mut events)?
+            handle_play_land(state, acting, object_id, card_id, None, &mut events)?
         }
         (
             WaitingFor::Priority { player },
@@ -16986,7 +16995,14 @@ fn dispatch_remaining_action(
                                 .contains(&crate::types::card_type::CoreType::Land)
                         });
                         if active_is_land {
-                            handle_play_land(state, *player, *object_id, *card_id, &mut events)?
+                            handle_play_land(
+                                state,
+                                *player,
+                                *object_id,
+                                *card_id,
+                                None,
+                                &mut events,
+                            )?
                         } else {
                             casting::handle_cast_spell_with_payment_mode(
                                 state,
@@ -17240,6 +17256,45 @@ fn dispatch_remaining_action(
                 }
             }
         }
+        // CR 116.2a + CR 305.1: which permission a land play from the graveyard uses. A
+        // land is never cast (CR 305.9), so this menu is only ever a land play's.
+        (
+            WaitingFor::CastingVariantChoice {
+                player,
+                object_id,
+                card_id,
+                options,
+                ..
+            },
+            GameAction::ChooseCastingVariant { index },
+        ) if is_land_object(state, *object_id) => {
+            let option = options.get(index).ok_or_else(|| {
+                EngineError::InvalidAction("Invalid cast variant choice".to_string())
+            })?;
+            if !casting::land_play_permission_options(state, *player, *object_id).contains(option) {
+                return Err(EngineError::ActionNotAllowed(
+                    "Chosen land play permission is no longer legal".to_string(),
+                ));
+            }
+            let election = match &option.authority {
+                Some(authority) => LandPlayElection::Grant(authority.announcement.clone()),
+                None => LandPlayElection::Own,
+            };
+            handle_play_land(
+                state,
+                *player,
+                *object_id,
+                *card_id,
+                Some(election),
+                &mut events,
+            )?
+        }
+        (
+            WaitingFor::CastingVariantChoice {
+                player, object_id, ..
+            },
+            GameAction::CancelCast,
+        ) if is_land_object(state, *object_id) => cancel_land_play(state, *player, *object_id),
         (
             WaitingFor::CastingVariantChoice {
                 player,
@@ -17278,10 +17333,11 @@ fn dispatch_remaining_action(
                     "Selected permanent type is not available for this cast".to_string(),
                 ));
             }
-            let is_land_play = slot == crate::types::card_type::CoreType::Land;
-            if is_land_play {
+            // A multi-type land spends any of its type slots and is still played.
+            if is_land_object(state, *object_id) {
                 state.pending_permanent_type_slot = Some((*source, slot));
-                handle_play_land(state, *player, *object_id, *card_id, &mut events)?
+                let election = permission.clone().map(LandPlayElection::Grant);
+                handle_play_land(state, *player, *object_id, *card_id, election, &mut events)?
             } else {
                 casting::handle_permanent_type_slot_choice_with_payment_mode(
                     state,
@@ -17297,9 +17353,12 @@ fn dispatch_remaining_action(
             }
         }
         // CR 110.4: Cancel during slot choice — return to priority.
-        (WaitingFor::ChoosePermanentTypeSlot { player, .. }, GameAction::CancelCast) => {
-            WaitingFor::Priority { player: *player }
-        }
+        (
+            WaitingFor::ChoosePermanentTypeSlot {
+                player, object_id, ..
+            },
+            GameAction::CancelCast,
+        ) => cancel_land_play(state, *player, *object_id),
         (WaitingFor::ModeChoice { player, .. }, GameAction::SelectModes { indices }) => {
             casting::handle_select_modes(state, *player, indices, &mut events)?
         }
@@ -23389,7 +23448,7 @@ pub(super) fn complete_departed_trigger_target_step(
 /// - `Unlimited` (Crucible-of-Worlds-with-no-rider): no tracking.
 ///
 /// CR 601.2a: the frequency spent is that of the grant that admitted the land
-/// (`casting::graveyard_land_play_frequency`, captured before the move), never
+/// (`casting::graveyard_land_play_terms`, captured before the move), never
 /// another graveyard grant on the same source.
 fn record_graveyard_play_permission(
     state: &mut GameState,
@@ -23770,6 +23829,7 @@ pub(crate) fn play_land_face_during_resolution(
         None,
         None,
         None,
+        &Default::default(),
         events,
     ))
 }
@@ -23811,8 +23871,41 @@ pub(crate) fn play_land_during_resolution(
         None,
         None,
         None,
+        &Default::default(),
         events,
     ))
+}
+
+/// CR 116.2a + CR 305.1: the permission a graveyard land play was announced under.
+enum LandPlayElection {
+    /// The land's own `PlayFromExile` permission.
+    Own,
+    /// A graveyard `Play` grant.
+    Grant(crate::types::game_state::AnnouncedGraveyardPermission),
+}
+
+fn is_land_object(state: &GameState, object_id: ObjectId) -> bool {
+    state.objects.get(&object_id).is_some_and(|obj| {
+        obj.card_types
+            .core_types
+            .contains(&crate::types::card_type::CoreType::Land)
+    })
+}
+
+/// CR 305.9: a `CastingVariantChoice` for a land is a land play's permission
+/// menu, which can be backed out of with `CancelCast`.
+pub(crate) fn is_land_play_menu(state: &GameState) -> bool {
+    matches!(
+        state.waiting_for,
+        WaitingFor::CastingVariantChoice { object_id, .. } if is_land_object(state, object_id)
+    )
+}
+
+/// CR 601.2 + CR 712.8a: back out of a land play still asking a question,
+/// restoring the face chosen for it. Nothing else has been spent.
+fn cancel_land_play(state: &mut GameState, player: PlayerId, object_id: ObjectId) -> WaitingFor {
+    casting::restore_uncast_card(state, object_id, CastingVariant::Normal, false);
+    WaitingFor::Priority { player }
 }
 
 fn handle_play_land(
@@ -23820,6 +23913,7 @@ fn handle_play_land(
     acting_player: PlayerId,
     object_id: ObjectId,
     card_id: CardId,
+    election: Option<LandPlayElection>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     // Validate main phase
@@ -23899,16 +23993,6 @@ fn handle_play_land(
             .find(|(obj_id, _)| *obj_id == object_id)
             .map(|(_, source_id)| *source_id);
     let in_graveyard_with_permission = gy_permission_source.is_some();
-    // CR 601.2a + CR 110.4: the frequency of the grant that admitted the land,
-    // captured before the land leaves the graveyard; it decides the slot prompt
-    // and the ledger the play spends.
-    let gy_permission_grant = gy_permission_source.map(|source| {
-        (
-            source,
-            super::casting::graveyard_land_play_frequency(state, player, object_id, source),
-        )
-    });
-
     // CR 401.5 + CR 305.1: Check top of library for
     // `TopOfLibraryCastPermission { play_mode: Play }` (Future Sight,
     // Bolas's Citadel, Magus of the Future, The Fourth Doctor).
@@ -23965,33 +24049,6 @@ fn handle_play_land(
         ));
     }
 
-    // CR 110.4: For multi-type graveyard lands via OncePerTurnPerPermanentType,
-    // prompt the player to choose which permanent type slot to consume. Skip
-    // if a slot was already chosen (pending_permanent_type_slot is set).
-    if in_graveyard_with_permission && state.pending_permanent_type_slot.is_none() {
-        if let Some((source, frequency)) = gy_permission_grant {
-            {
-                let is_per_type = frequency
-                    == Some(crate::types::statics::CastFrequency::OncePerTurnPerPermanentType);
-                if is_per_type {
-                    let slots =
-                        super::casting::available_permanent_type_slots(state, source, object_id);
-                    if slots.len() > 1 {
-                        return Ok(WaitingFor::ChoosePermanentTypeSlot {
-                            player,
-                            object_id,
-                            card_id,
-                            source,
-                            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
-                            available_slots: slots,
-                            permission: None,
-                        });
-                    }
-                }
-            }
-        }
-    }
-
     // CR 712.9: MDFC land face selection
     if let Some(obj) = state.objects.get(&object_id) {
         // CR 712.9 + CR 601.2b (#7565): the face prompt is offered only while
@@ -24023,6 +24080,76 @@ fn handle_play_land(
         }
     }
 
+    // CR 116.2a + CR 305.1: the permission of a graveyard land play, elected after its face
+    // and captured before the land leaves the graveyard. It alone decides the
+    // slot prompt, the ledger the play spends and the rider the land gains.
+    let mut exile_play_authorization = exile_play_authorization;
+    let mut gy_permission_grant = None;
+    let mut gy_entry_rider = Default::default();
+    if in_graveyard_with_permission {
+        let election = match election {
+            Some(election) => election,
+            None => {
+                let options =
+                    super::casting::land_play_permission_options(state, player, object_id);
+                match options.as_slice() {
+                    [] => {
+                        return Err(EngineError::ActionNotAllowed(
+                            "No permission to play this land".to_string(),
+                        ));
+                    }
+                    [only] => match &only.authority {
+                        Some(authority) => LandPlayElection::Grant(authority.announcement.clone()),
+                        None => LandPlayElection::Own,
+                    },
+                    _ => {
+                        return Ok(WaitingFor::CastingVariantChoice {
+                            player,
+                            object_id,
+                            card_id,
+                            payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+                            options,
+                        });
+                    }
+                }
+            }
+        };
+        if let LandPlayElection::Grant(permission) = election {
+            let (frequency, rider) =
+                super::casting::graveyard_land_play_terms(state, player, object_id, &permission)
+                    .ok_or_else(|| {
+                        EngineError::ActionNotAllowed(
+                            "Chosen land play permission is no longer legal".to_string(),
+                        )
+                    })?;
+            let source = permission.permission.source;
+            // CR 110.4: a multi-type land under a per-type permission chooses
+            // which slot it spends; the slot prompt carries the election.
+            if frequency == crate::types::statics::CastFrequency::OncePerTurnPerPermanentType
+                && state
+                    .pending_permanent_type_slot
+                    .is_none_or(|(chosen_for, _)| chosen_for != source)
+            {
+                let slots =
+                    super::casting::available_permanent_type_slots(state, source, object_id);
+                if slots.len() > 1 {
+                    return Ok(WaitingFor::ChoosePermanentTypeSlot {
+                        player,
+                        object_id,
+                        card_id,
+                        source,
+                        payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+                        available_slots: slots,
+                        permission: Some(permission),
+                    });
+                }
+            }
+            exile_play_authorization = None;
+            gy_permission_grant = Some((source, Some(frequency)));
+            gy_entry_rider = rider;
+        }
+    }
+
     // Determine origin zone for the zone change event
     let origin_zone = if in_hand {
         Zone::Hand
@@ -24044,6 +24171,7 @@ fn handle_play_land(
         gy_permission_grant,
         exile_play_authorization,
         library_permission_src,
+        &gy_entry_rider,
         events,
     ) {
         LandPlayCommit::Entered => {
@@ -24096,6 +24224,7 @@ fn commit_land_play(
     gy_permission_grant: Option<(ObjectId, Option<CastFrequency>)>,
     exile_play_authorization: Option<casting::ExileLandPlayAuthorization>,
     library_permission_src: Option<(ObjectId, CastFrequency)>,
+    entry_rider: &crate::types::ability::PendingEntersModifications,
     events: &mut Vec<GameEvent>,
 ) -> LandPlayCommit {
     let land_played = GameEvent::LandPlayed {
@@ -24175,6 +24304,40 @@ fn commit_land_play(
             if let Some(slot) = proposed.battlefield_entry_tap_state_mut() {
                 *slot = crate::types::zones::EtbTapState::Tapped;
             }
+        }
+    }
+
+    // CR 611.3d + CR 400.7i: the permission's "it gains …" rider rides the
+    // entry itself, so it survives a replacement pause and is installed on the
+    // permanent after the CR 400.7 reset.
+    if super::casting_costs::enters_rider_applies(state, object_id, entry_rider) {
+        if let crate::types::proposed_event::ProposedEvent::ZoneChange {
+            enter_with_grants, ..
+        } = &mut proposed
+        {
+            let duration = entry_rider
+                .duration
+                .as_deref()
+                .cloned()
+                .unwrap_or(crate::types::ability::Duration::Permanent);
+            let grant = crate::types::ability::AbilityDefinition::new(
+                crate::types::ability::AbilityKind::Spell,
+                crate::types::ability::Effect::GenericEffect {
+                    static_abilities: vec![crate::types::ability::StaticDefinition::continuous()
+                        .affected(crate::types::ability::TargetFilter::SelfRef)
+                        .modifications(entry_rider.modifications.clone())],
+                    duration: Some(duration),
+                    target: None,
+                    end_cost: None,
+                },
+            );
+            crate::types::proposed_event::EnterWithGrants::append(
+                enter_with_grants,
+                [crate::types::proposed_event::EnterWithGrant {
+                    grant,
+                    controller: player,
+                }],
+            );
         }
     }
 

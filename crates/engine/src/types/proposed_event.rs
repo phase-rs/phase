@@ -1498,6 +1498,10 @@ impl CoEntrants {
 /// `else_ability` — plus the granting replacement's controller (CR 109.5),
 /// so delivery installs exactly what the post-entry drain would have, for
 /// every applicable same-entry replacement instead of just the first.
+///
+/// A graveyard permission's "it gains …" land rider (CR 611.3d) rides the same
+/// way: a `GenericEffect` with the rider's duration (`Permanent` when none is
+/// stated) and the playing player as controller.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnterWithGrant {
     pub grant: crate::types::ability::AbilityDefinition,

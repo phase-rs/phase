@@ -5187,7 +5187,11 @@ fn priority_actions_with_probe_inner(
             }
         }
         // CR 604.2 + CR 305.1: Lands playable from graveyard via static permission
+        let mut listed = HashSet::new();
         for (obj_id, _source) in casting::graveyard_lands_playable_by_permission(state, player) {
+            if !listed.insert(obj_id) {
+                continue;
+            }
             if let Some(obj) = state.objects.get(&obj_id) {
                 if !casting::is_blocked_by_cant_play_lands(state, player, obj) {
                     actions.push(candidate(
