@@ -12948,6 +12948,15 @@ fn is_referenced_grant(effect: &ActiveContinuousEffect) -> bool {
     is_referenced_grant_modification(&effect.modification)
 }
 
+/// A grant of a static that holds a referenced reader.
+fn is_referenced_grant_parent(effect: &ActiveContinuousEffect) -> bool {
+    matches!(
+        &effect.modification,
+        ContinuousModification::GrantStaticAbility { definition }
+            if definition.modifications.iter().any(is_referenced_grant_modification)
+    )
+}
+
 struct ReferencedReaderSelectionData {
     parent: Option<ActiveContinuousEffect>,
     reads: CharacteristicKinds,
@@ -13235,6 +13244,18 @@ pub(crate) fn select_next_effect(edges: &[Vec<usize>]) -> usize {
         .expect("a finite dependency graph has an independent or cyclic effect")
 }
 
+/// Drops one applied effect from `edges`, renumbering the positions after it
+/// the way removing it from the pending list renumbers the effects.
+fn remove_dependency_node(edges: &mut Vec<Vec<usize>>, removed: usize) {
+    edges.remove(removed);
+    for dependencies in edges {
+        dependencies.retain(|&j| j != removed);
+        for j in dependencies.iter_mut().filter(|j| **j > removed) {
+            *j -= 1;
+        }
+    }
+}
+
 /// CR 613.8a(b): `(dependent, removal)` positions into `effects` for every
 /// effect that would cease to exist if an effect removing all abilities applied:
 /// the removal applies to the object whose ability generates it. Goblin
@@ -13304,6 +13325,27 @@ fn apply_ability_effects_in_dependency_order(
     started_effect_sets: &mut StartedContinuousEffectSets,
 ) {
     let mut pending = order_by_timestamp(effects);
+    // CR 613.8a: `depends_on` reads what layer-6 effects write and what their
+    // filters test, which applying one of them doesn't change, so each such pair
+    // is compared once. Ability removals and referenced readers (with their
+    // grants) ask the current state and are compared again after every effect.
+    let mut shape_edges: Vec<Vec<usize>> = pending
+        .iter()
+        .enumerate()
+        .map(|(i, effect)| {
+            if is_referenced_grant(effect) || is_referenced_grant_parent(effect) {
+                return Vec::new();
+            }
+            (0..pending.len())
+                .filter(|&j| i != j)
+                .filter(|&j| {
+                    #[cfg(feature = "test-support")]
+                    crate::game::perf_counters::record_ability_dependency_comparison();
+                    depends_on(effect, &pending[j], state)
+                })
+                .collect()
+        })
+        .collect();
     while !pending.is_empty() {
         // CR 613.8c: with no ability removal and no referenced reader left, the
         // rest needs no reevaluation after each effect and takes the fixed order.
@@ -13330,7 +13372,7 @@ fn apply_ability_effects_in_dependency_order(
         let next = {
             #[cfg(feature = "test-support")]
             crate::game::perf_counters::record_ability_dependency_selection();
-            let mut edges = vec![Vec::new(); pending.len()];
+            let mut edges = shape_edges.clone();
             let mut before_outputs: Vec<Option<ReferencedGrantOutput>> = vec![None; pending.len()];
             let mut before_parent_sets: Vec<Option<Vec<ObjectId>>> = vec![None; pending.len()];
             let mut cache = ReferencedGrantSelectionCache::new(pending.len());
@@ -13345,11 +13387,17 @@ fn apply_ability_effects_in_dependency_order(
                 edges[dependent].push(removal);
             }
             for i in 0..pending.len() {
+                let reads_referenced = is_referenced_grant(&pending[i]);
+                if !reads_referenced && !is_referenced_grant_parent(&pending[i]) {
+                    continue;
+                }
                 for j in 0..pending.len() {
                     if i == j {
                         continue;
                     }
-                    let dependent = if is_referenced_grant(&pending[i]) {
+                    #[cfg(feature = "test-support")]
+                    crate::game::perf_counters::record_ability_dependency_comparison();
+                    let dependent = if reads_referenced {
                         // The cheap reach rejection precedes the first reader
                         // output clone; one baseline output is reused for every
                         // candidate writer in this selection.
@@ -13391,11 +13439,7 @@ fn apply_ability_effects_in_dependency_order(
                                 before,
                             )
                         }
-                    } else if matches!(
-                        &pending[i].modification,
-                        ContinuousModification::GrantStaticAbility { definition }
-                            if definition.modifications.iter().any(is_referenced_grant_modification)
-                    ) {
+                    } else {
                         // CR 613.8a: A witness writer can enable the original
                         // grant before its nested reader has any donor output.
                         // Keep the parent's carrier-set comparison independent of
@@ -13444,8 +13488,6 @@ fn apply_ability_effects_in_dependency_order(
                                 depends_on(parent, writer, state)
                             }
                         }
-                    } else {
-                        depends_on(&pending[i], &pending[j], state)
                     };
                     if dependent && !edges[i].contains(&j) {
                         edges[i].push(j);
@@ -13455,6 +13497,7 @@ fn apply_ability_effects_in_dependency_order(
             select_next_effect(&edges)
         };
         let selected = pending.remove(next);
+        remove_dependency_node(&mut shape_edges, next);
         apply_continuous_effect_filtered(
             state,
             &selected,
@@ -14622,13 +14665,7 @@ fn referenced_granted_static_parent(
     state: &GameState,
     effect: &ActiveContinuousEffect,
 ) -> Option<ActiveContinuousEffect> {
-    original_granted_static_parent(state, effect).filter(|parent| {
-        matches!(
-            &parent.modification,
-            ContinuousModification::GrantStaticAbility { definition }
-                if definition.modifications.iter().any(is_referenced_grant_modification)
-        )
-    })
+    original_granted_static_parent(state, effect).filter(is_referenced_grant_parent)
 }
 
 fn is_referenced_grant_modification(modification: &ContinuousModification) -> bool {
@@ -35047,6 +35084,15 @@ mod tests {
             2,
             "the loop of 0 and 1 waits for 2, an edge that leaves it"
         );
+    }
+
+    #[test]
+    fn remove_dependency_node_keeps_edges_on_the_same_effects() {
+        let mut edges = vec![vec![2], vec![0, 2, 3], vec![3, 1], vec![]];
+        remove_dependency_node(&mut edges, 1);
+        assert_eq!(edges, vec![vec![1], vec![2], vec![]]);
+        remove_dependency_node(&mut edges, 0);
+        assert_eq!(edges, vec![vec![1], vec![]]);
     }
 
     #[test]

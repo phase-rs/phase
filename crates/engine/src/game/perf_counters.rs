@@ -95,6 +95,7 @@ thread_local! {
 #[cfg(feature = "test-support")]
 thread_local! {
     static ABILITY_DEPENDENCY_SELECTIONS: Cell<u64> = const { Cell::new(0) };
+    static ABILITY_DEPENDENCY_COMPARISONS: Cell<u64> = const { Cell::new(0) };
 }
 
 #[cfg(feature = "test-support")]
@@ -110,6 +111,22 @@ pub fn ability_dependency_selections() -> u64 {
 #[cfg(feature = "test-support")]
 pub fn reset_ability_dependency_selections() {
     ABILITY_DEPENDENCY_SELECTIONS.with(|count| count.set(0));
+}
+
+/// CR 613.8a: ordered pairs of effects the layer-6 selector compared.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_ability_dependency_comparison() {
+    ABILITY_DEPENDENCY_COMPARISONS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(feature = "test-support")]
+pub fn ability_dependency_comparisons() -> u64 {
+    ABILITY_DEPENDENCY_COMPARISONS.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub fn reset_ability_dependency_comparisons() {
+    ABILITY_DEPENDENCY_COMPARISONS.with(|count| count.set(0));
 }
 
 /// Recorded once per landwalk defending-player resolution. The landwalk gate must

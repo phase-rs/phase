@@ -6,7 +6,8 @@
 use engine::game::layers::{flush_layers, mark_layers_full};
 use engine::game::object_reads::Reader;
 use engine::game::perf_counters::{
-    ability_dependency_selections, reset_ability_dependency_selections,
+    ability_dependency_comparisons, ability_dependency_selections,
+    reset_ability_dependency_comparisons, reset_ability_dependency_selections,
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -734,4 +735,147 @@ fn effects_after_the_removal_keep_timestamp_order() {
 
         assert_eq!(read(&mut runner, goblin), (1, 1, gain_is_newer));
     }
+}
+
+const WORK_COUNT_SOURCES: usize = 12;
+
+/// Pairs compared by one full layer pass.
+fn comparisons_in_a_full_pass(runner: &mut GameRunner) -> u64 {
+    mark_layers_full(runner.state_mut());
+    reset_ability_dependency_comparisons();
+    flush_layers(runner.state_mut());
+    ability_dependency_comparisons()
+}
+
+/// Every ordered pair of `effects`, once.
+fn each_pair_once(effects: usize) -> u64 {
+    (effects * (effects - 1)) as u64
+}
+
+/// CR 613.8c: a removal that can no longer start stays pending, and the effects
+/// applied meanwhile must not compare every pair again.
+#[test]
+fn a_suppressed_removal_costs_no_repeated_pair_comparisons() {
+    let mut scenario = scenario();
+    for _ in 0..WORK_COUNT_SOURCES {
+        chieftain(&mut scenario);
+    }
+    let goblin = piker(&mut scenario);
+    scenario.add_enchantment_from_oracle(P0, "Opalescence", OPALESCENCE);
+    let humility = scenario
+        .add_enchantment_from_oracle(P0, "Humility", HUMILITY)
+        .id();
+    let frog = turn_to_frog(&mut scenario);
+    let mut runner = scenario.build();
+    runner.cast(frog).target_object(humility).resolve();
+
+    let comparisons = comparisons_in_a_full_pass(&mut runner);
+
+    let bonus = WORK_COUNT_SOURCES as i32;
+    assert_eq!(read(&mut runner, goblin), (2 + bonus, 1 + bonus, true));
+    // One haste effect per lord, Humility and Turn to Frog.
+    let pairs = each_pair_once(WORK_COUNT_SOURCES + 2);
+    assert!(
+        comparisons > 0 && comparisons <= pairs,
+        "{comparisons} > {pairs}"
+    );
+}
+
+/// The same while a second removal that reaches no lord waits for its
+/// timestamp.
+#[test]
+fn an_unrelated_later_removal_costs_no_repeated_pair_comparisons() {
+    let mut scenario = scenario();
+    let lords: Vec<ObjectId> = (0..WORK_COUNT_SOURCES)
+        .map(|_| chieftain(&mut scenario))
+        .collect();
+    let goblin = piker(&mut scenario);
+    let bystander = scenario.add_creature(P0, "Bystander", 3, 3).id();
+    let first = turn_to_frog(&mut scenario);
+    let second = turn_to_frog(&mut scenario);
+    let mut runner = scenario.build();
+    runner.cast(first).target_object(lords[0]).resolve();
+    runner.cast(second).target_object(bystander).resolve();
+
+    let comparisons = comparisons_in_a_full_pass(&mut runner);
+
+    let bonus = WORK_COUNT_SOURCES as i32 - 1;
+    assert_eq!(read(&mut runner, goblin), (2 + bonus, 1 + bonus, true));
+    let pairs = each_pair_once(WORK_COUNT_SOURCES + 2);
+    assert!(
+        comparisons > 0 && comparisons <= pairs,
+        "{comparisons} > {pairs}"
+    );
+}
+
+/// The same while older effects that wait for nothing apply ahead of the
+/// removal.
+#[test]
+fn older_effects_ahead_of_a_removal_cost_no_repeated_pair_comparisons() {
+    let mut scenario = scenario();
+    for _ in 0..WORK_COUNT_SOURCES {
+        scenario.add_enchantment_from_oracle(
+            P0,
+            "Synthetic enchantment",
+            "Creatures you control have flying.",
+        );
+    }
+    chieftain(&mut scenario);
+    let goblin = piker(&mut scenario);
+    scenario.add_enchantment_from_oracle(P0, "Humility", HUMILITY);
+    let mut runner = scenario.build();
+
+    let comparisons = comparisons_in_a_full_pass(&mut runner);
+
+    // Humility is the newest, so it also removes the granted flying.
+    assert_eq!(read(&mut runner, goblin), (1, 1, false));
+    assert!(!runner.state().objects[&goblin].has_keyword(&Keyword::Flying));
+    let pairs = each_pair_once(WORK_COUNT_SOURCES + 2);
+    assert!(
+        comparisons > 0 && comparisons <= pairs,
+        "{comparisons} > {pairs}"
+    );
+}
+
+/// CR 613.8c: the pairs compared once still order what is left after earlier
+/// effects have gone. The older haste grant waits for the newer flying it
+/// tests for, across a removal that applies between them.
+#[test]
+fn a_fixed_dependency_holds_after_earlier_effects_apply() {
+    let mut scenario = scenario();
+    let lord = chieftain(&mut scenario);
+    let goblin = piker(&mut scenario);
+    let grounded = piker_of(&mut scenario, P1);
+    for text in [
+        "Creatures you control have trample.",
+        "Creatures without flying have haste.",
+    ] {
+        scenario.add_enchantment_from_oracle(P0, "Synthetic enchantment", text);
+    }
+    let frog = turn_to_frog(&mut scenario);
+    let wings = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Synthetic enchantment",
+            false,
+            "Creatures you control have flying.",
+        )
+        .as_enchantment()
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(frog).target_object(lord).resolve();
+    runner.cast(wings).resolve();
+    mark_layers_full(runner.state_mut());
+    reset_ability_dependency_selections();
+
+    assert_eq!(read(&mut runner, goblin), (2, 1, false));
+
+    let object = &runner.state().objects[&goblin];
+    assert!(object.has_keyword(&Keyword::Flying));
+    assert!(object.has_keyword(&Keyword::Trample));
+    assert_eq!(read(&mut runner, grounded), (2, 1, true));
+    assert!(
+        ability_dependency_selections() > 1,
+        "the board takes the live selector"
+    );
 }
