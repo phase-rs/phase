@@ -45,8 +45,8 @@ use engine::types::events::{GameEvent, LossReason};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     AutoMayChoice, CastPaymentMode, ExileLink, ExileLinkKind, GameEnd, GameEndCause, GameState,
-    LoopDetectionMode, ManaChoice, MayTriggerAutoChoiceScope, MayTriggerAutoChoiceSelector,
-    PersistedGameState, StackEntryKind, WaitingFor, YieldTarget,
+    LoopDetectionMode, ManaChoice, ManaChoiceContext, MayTriggerAutoChoiceScope,
+    MayTriggerAutoChoiceSelector, PersistedGameState, StackEntryKind, WaitingFor, YieldTarget,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
@@ -25894,4 +25894,136 @@ fn a_loop_whose_trigger_adds_mana_is_taken_by_arithmetic() {
         near.applied > 0 && far.applied > near.applied,
         "{near:?} {far:?}"
     );
+}
+
+/// Taps one untapped permanent called one of `names`, if there is any.
+fn taps_one(runner: &mut GameRunner, names: &[&str]) -> bool {
+    let state = runner.state();
+    let mut sources = names.iter().flat_map(|name| permanents(state, name));
+    let Some(source) = sources.find(|id| !state.objects[id].tapped) else {
+        return false;
+    };
+    let make = ability(state, source, true);
+    activate(runner, source, make);
+    true
+}
+
+fn accepts_may(action: &GameAction) -> i32 {
+    i32::from(matches!(
+        action,
+        GameAction::DecideOptionalEffect { accept: true }
+    ))
+}
+
+/// Taps any untapped land, uses Isochron Scepter, and taps every rock in response.
+fn scepter_cycle(runner: &mut GameRunner) {
+    let mut begun = false;
+    for _ in 0..80 {
+        let state = runner.state();
+        let scepter = on_battlefield(state, "Isochron Scepter");
+        match &state.waiting_for {
+            WaitingFor::LoopShortcut { .. } => return,
+            WaitingFor::Priority { .. } if state.stack.is_empty() => {
+                if begun {
+                    return;
+                }
+                if !taps_one(runner, &["Island", "Mountain"]) {
+                    let copy = ability(runner.state(), scepter, false);
+                    activate(runner, scepter, copy);
+                    begun = true;
+                }
+            }
+            WaitingFor::Priority { .. } => {
+                let rocks = ["Chromatic Lantern", "Coalition Relic", "Sol Ring"];
+                if !(state.objects[&scepter].tapped && taps_one(runner, &rocks)) {
+                    act(runner, GameAction::PassPriority);
+                }
+            }
+            WaitingFor::ChooseManaColor {
+                context: ManaChoiceContext::ManaAbility(pending),
+                ..
+            } => {
+                let second =
+                    permanents(state, "Chromatic Lantern").get(1) == Some(&pending.source_id);
+                let color = if second {
+                    ManaType::Red
+                } else {
+                    ManaType::Blue
+                };
+                answer(runner, &chooses_color(color));
+            }
+            _ => answer(runner, &accepts_may),
+        }
+    }
+    panic!("the loop did not come round");
+}
+
+/// Isochron Scepter, holding Dramatic Reversal, offered once two lands have paid for its first use.
+fn scepter_offered(others: &[&str]) -> GameState {
+    let db = shared_card_db().expect("the checked-in fixture holds the board");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let scepter = scenario.add_real_card(P0, "Isochron Scepter", Zone::Hand, db);
+    let reversal = scenario.add_real_card(P0, "Dramatic Reversal", Zone::Hand, db);
+    for name in others {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let unit = ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P0, vec![unit; 2]);
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    cast(&mut runner, scepter, vec![], CastPaymentMode::Auto);
+    settle(&mut runner, &|action| {
+        2 * names(&[reversal])(action) + accepts_may(action)
+    });
+    assert_eq!(runner.state().objects[&reversal].zone, Zone::Exile, "reach");
+    for _ in 0..4 {
+        if !is_offer(runner.state()) {
+            scepter_cycle(&mut runner);
+        }
+    }
+    assert!(is_offer(runner.state()), "reach: the loop is offered");
+    runner.state().clone()
+}
+
+/// CR 733.2a: no land makes mana again, so each repetition pays with Sol Ring's {C}{C}.
+#[test]
+fn a_take_pays_with_no_mana_another_source_made_in_place_of_the_shown() {
+    for (others, offered, gain) in [
+        (
+            [
+                "Chromatic Lantern",
+                "Coalition Relic",
+                "Sol Ring",
+                "Island",
+                "Island",
+            ],
+            [0, 2, 0, 0, 0, 2],
+            [0, 2, 0, 0, 0, 0],
+        ),
+        (
+            [
+                "Chromatic Lantern",
+                "Chromatic Lantern",
+                "Sol Ring",
+                "Island",
+                "Mountain",
+            ],
+            [0, 1, 0, 1, 0, 2],
+            [0, 1, 0, 1, 0, 0],
+        ),
+    ] {
+        let offer = scepter_offered(&others);
+        assert_eq!(colors(&offer), offered, "reach: {others:?}");
+        let mut hand = GameRunner::from_state(offer.clone());
+        act(&mut hand, GameAction::DeclineShortcut);
+        hand.state_mut().loop_detection = LoopDetectionMode::Off;
+        for n in 1..=3 {
+            scepter_cycle(&mut hand);
+            let due: [usize; 6] = std::array::from_fn(|color| offered[color] + n * gain[color]);
+            assert_eq!(colors(hand.state()), due, "reach: {others:?} by hand, {n}");
+            let take = taken(&offer, n as u32);
+            assert_eq!(colors(&take), due, "{others:?} taken, {n}");
+        }
+    }
 }

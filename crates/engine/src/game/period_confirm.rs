@@ -3581,7 +3581,14 @@ struct PaymentTaps {
 struct PaymentMana {
     place: PaymentPlace,
     minted: Minted,
-    spent: Vec<ManaUnit>,
+    /// CR 106.3: each unit with the name of what made it, where the pool knows it.
+    spent: Vec<(ManaUnit, Option<String>)>,
+}
+
+impl PaymentMana {
+    fn named(&self) -> impl Iterator<Item = (&ManaUnit, Option<&str>)> {
+        (self.spent.iter()).map(|(unit, name)| (unit, name.as_deref()))
+    }
 }
 
 /// CR 733.2a + CR 733.2c: the payments a repetition repeats: for a run's first one those that were
@@ -3852,7 +3859,7 @@ pub(super) fn repeated_taps(
             .find(|made| made.place.is(&made.minted, &place, state) && made.cost == *cost)?;
         let paid = (paying.repeats.mana.iter()).find(|made| made.place.pays_with(at))?;
         let pool = &state.players.iter().find(|p| p.id == player)?.mana_pool;
-        let held = (paid.spent.iter()).filter(|unit| held.contains_pip(unit.pip_id));
+        let held = (paid.named()).filter(|(unit, _)| held.contains_pip(unit.pip_id));
         pool.alike(held)?;
         let mut taps = taps.clone();
         for tap in &mut taps.sources {
@@ -3876,7 +3883,7 @@ pub(super) fn repeated_mana(
         let paying = paying.as_ref()?;
         let paid = (paying.repeats).spent_at(&paying.place(state, player, source), state)?;
         let pool = &state.players.iter().find(|p| p.id == player)?.mana_pool;
-        pool.alike(&paid.spent)
+        pool.alike(paid.named())
     })
 }
 
@@ -3930,7 +3937,12 @@ pub(super) fn select_repeated<E>(
             paying.made.mana.push(PaymentMana {
                 place,
                 minted: Minted::at(state),
-                spent: payment.0.clone(),
+                spent: (payment.0.iter())
+                    .map(|unit| {
+                        let made = pool.source_when_made(unit);
+                        (unit.clone(), made.map(|made| made.lki.name.clone()))
+                    })
+                    .collect(),
             });
         }
     });
