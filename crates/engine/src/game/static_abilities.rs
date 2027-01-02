@@ -1891,9 +1891,9 @@ pub fn player_ignores_hexproof(state: &GameState, player_id: PlayerId) -> bool {
 }
 
 /// The live `IgnoreHexproof` rules players hold through transient effects (Detection
-/// Tower), as (source, "you", definition). One target enumeration shares one value, so
-/// the transient-effect list is walked at most once however many candidates there are,
-/// and not at all when no candidate asks. Read only by [`hexproof_bypasses_for`].
+/// Tower), as (source, "you", definition). Each branch of a target enumeration
+/// shares one cache. The transient-effect list is walked at most once per branch
+/// that needs a bypass. Read only by [`hexproof_bypasses_for`].
 pub(crate) struct HeldHexproofBypasses<'a> {
     state: &'a GameState,
     live: OnceCell<Vec<(ObjectId, PlayerId, &'a StaticDefinition)>>,
@@ -1927,7 +1927,7 @@ impl<'a> HeldHexproofBypasses<'a> {
 ///   - held: a static a player holds until a duration ends (Detection Tower). "You"
 ///     is the player who activated the ability (CR 109.5). The rule changes no
 ///     characteristics, so its subject stays a live filter (CR 611.2c). `held`
-///     collects these once per enumeration.
+///     collects these at most once per disjunctive filter branch.
 ///
 /// The definition's `bypass_beneficiary` decides which players the bypass serves:
 ///   - `None` (Nowhere to Run: "... can be the targets of spells and abilities as

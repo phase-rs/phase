@@ -552,7 +552,7 @@ fn find_legal_targets_with_context(
     let protection_source =
         TargetingProtectionSource::from_context(state, source_controller, source_id, target_ctx);
     // Shared by every player and permanent candidate below, so the held hexproof
-    // bypasses are discovered once per enumeration.
+    // bypasses are discovered at most once in this filter branch.
     let held_bypasses = HeldHexproofBypasses::new(state);
 
     // CR 102.1 + CR 115.1 + CR 601.2c: a player-PREDICATE target filter denotes a
@@ -6036,7 +6036,7 @@ fn can_target_from(
     //     unqualified (Nowhere to Run) opens the permanents to ANY player; a "you
     //     control" qualifier restricts the bypass to the rule's "you". The subject
     //     and condition are checked per object, inside the loop; the rules players
-    //     hold are collected once per enumeration in `source.held_bypasses`.
+    //     hold are cached per filter branch in `source.held_bypasses`.
     let ignores_hexproof = source.ignores_hexproof
         || crate::game::static_abilities::target_ignores_hexproof(
             state,

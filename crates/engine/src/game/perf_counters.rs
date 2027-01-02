@@ -209,8 +209,8 @@ thread_local! {
 
 /// Counts every walk of the full transient-effect list for the rules players hold
 /// (`static_abilities::player_scoped_transient_effects`). Target enumeration reads
-/// the held hexproof bypasses through one walk, so this counter must not grow with
-/// the number of candidate permanents.
+/// the held hexproof bypasses through at most one walk per disjunctive filter
+/// branch, independently of the number of candidate permanents.
 #[cfg(feature = "test-support")]
 pub(crate) fn record_player_transient_scan() {
     PLAYER_TRANSIENT_SCANS.with(|count| count.set(count.get() + 1));
