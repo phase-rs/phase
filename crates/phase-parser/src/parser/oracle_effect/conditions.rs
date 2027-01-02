@@ -8085,6 +8085,13 @@ fn parse_replacement_marker_tail(after_instead: &str) -> Option<(ReplacedPart, O
     Some((part, conditioned.then_some(condition)))
 }
 
+/// CR 608.2d: whether the replacing instruction was printed with "you may".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OverrideOptionality {
+    Mandatory,
+    MayDecline,
+}
+
 /// An "instead" override split into its printed parts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct InsteadOverrideText {
@@ -8092,8 +8099,7 @@ struct InsteadOverrideText {
     condition: String,
     /// The replacing instruction, without "you may" and the marker.
     body: String,
-    /// CR 608.2d: the replacing instruction was printed with "you may".
-    optional: bool,
+    optionality: OverrideOptionality,
     replaced: ReplacedPart,
 }
 
@@ -8105,11 +8111,13 @@ struct InsteadOverrideText {
 /// - "[you may] <body> instead if <cond>"
 /// - "[you may] <body> instead of <part> if <cond>" (Caravan Vigil)
 fn split_instead_override(text: &str) -> Option<InsteadOverrideText> {
-    fn strip_you_may(body: &str) -> (bool, &str) {
+    fn strip_you_may(body: &str) -> (OverrideOptionality, &str) {
         nom_on_lower(body, &body.to_lowercase(), |i| {
             value((), tag("you may ")).parse(i)
         })
-        .map_or((false, body), |((), rest)| (true, rest))
+        .map_or((OverrideOptionality::Mandatory, body), |((), rest)| {
+            (OverrideOptionality::MayDecline, rest)
+        })
     }
 
     if let Some((condition_fragment, raw_body)) = split_leading_conditional(text) {
@@ -8129,18 +8137,18 @@ fn split_instead_override(text: &str) -> Option<InsteadOverrideText> {
         // instead"), so accept a trailing marker as the same alternative grammar.
         let trimmed_body = raw_body.trim_end_matches('.').trim();
         let body_lower = trimmed_body.to_lowercase();
-        let ((optional, leading_marker), body) = nom_on_lower(trimmed_body, &body_lower, |i| {
+        let ((optionality, leading_marker), body) = nom_on_lower(trimmed_body, &body_lower, |i| {
             alt((
                 value(
-                    (true, true),
+                    (OverrideOptionality::MayDecline, true),
                     tag::<_, _, OracleError<'_>>("you may instead "),
                 ),
-                value((false, true), tag("instead ")),
-                value((true, false), tag("you may ")),
+                value((OverrideOptionality::Mandatory, true), tag("instead ")),
+                value((OverrideOptionality::MayDecline, false), tag("you may ")),
             ))
             .parse(i)
         })
-        .unwrap_or(((false, false), trimmed_body));
+        .unwrap_or(((OverrideOptionality::Mandatory, false), trimmed_body));
 
         let body_lower = body.to_lowercase();
         let trailing_marker = TextPair::new(body, &body_lower)
@@ -8159,17 +8167,17 @@ fn split_instead_override(text: &str) -> Option<InsteadOverrideText> {
         return Some(InsteadOverrideText {
             condition,
             body: body.to_string(),
-            optional,
+            optionality,
             replaced,
         });
     }
 
     if let Some((condition, effect_text)) = split_inverted_instead_clause(text) {
-        let (optional, body) = strip_you_may(effect_text.trim_end_matches('.').trim());
+        let (optionality, body) = strip_you_may(effect_text.trim_end_matches('.').trim());
         return Some(InsteadOverrideText {
             condition,
             body: body.trim().to_string(),
-            optional,
+            optionality,
             replaced: ReplacedPart::Whole,
         });
     }
@@ -8179,11 +8187,11 @@ fn split_instead_override(text: &str) -> Option<InsteadOverrideText> {
     let (replaced, Some(condition)) = parse_replacement_marker_tail(after.original)? else {
         return None;
     };
-    let (optional, body) = strip_you_may(before.original.trim());
+    let (optionality, body) = strip_you_may(before.original.trim());
     Some(InsteadOverrideText {
         condition: condition.to_string(),
         body: body.trim().to_string(),
-        optional,
+        optionality,
         replaced,
     })
 }
@@ -8231,7 +8239,7 @@ fn unreadable_dig_alternative(
 fn restated_dig_keep(
     previous: &AbilityDefinition,
     replaced_count: u32,
-    optional: bool,
+    optionality: OverrideOptionality,
     body_lower: &str,
     ctx: &mut ParseContext,
 ) -> Option<ContinuationAst> {
@@ -8262,7 +8270,7 @@ fn restated_dig_keep(
     if *printed_count != replaced_count {
         return None;
     }
-    if optional && !*up_to {
+    if optionality == OverrideOptionality::MayDecline && !*up_to {
         return None;
     }
     let (count, filter, destination) = parse_dig_keep_without_source(body_lower, ctx)?;
@@ -8332,19 +8340,19 @@ pub(crate) fn try_parse_dig_instead_alternative(
     let InsteadOverrideText {
         condition: cond_text,
         body,
-        optional,
+        optionality,
         replaced,
     } = split_instead_override(text)?;
     let body_lower = body.to_lowercase();
     // Known gap: `parse_dig_from_among` reads the count without the "you may" that
     // was stripped above, so Follow the Lumarets' "you may instead reveal two" is
-    // built as exactly two (CR 608.2d). Only the omitted-source keep reads `optional`.
+    // built as exactly two (CR 608.2d). Only the omitted-source keep reads `optionality`.
     let alt_continuation = match replaced {
         // CR 614.15: a keep is rebuilt whole or by its count, never by a delivery.
         ReplacedPart::Destination(_) => return None,
         ReplacedPart::Whole => parse_dig_from_among(&body_lower, &body, ctx)?,
         ReplacedPart::Count(replaced_count) => parse_dig_from_among(&body_lower, &body, ctx)
-            .or_else(|| restated_dig_keep(prev, replaced_count, optional, &body_lower, ctx))?,
+            .or_else(|| restated_dig_keep(prev, replaced_count, optionality, &body_lower, ctx))?,
     };
     // CR 601.2f + CR 608.2c: a teamwork-gated "put ... from among them ...
     // instead" alternative reuses the preceding Dig's source; the base
@@ -8537,7 +8545,7 @@ pub(crate) fn try_parse_search_instead_alternative(
     let InsteadOverrideText {
         condition,
         body,
-        optional,
+        optionality,
         replaced,
     } = split_instead_override(text)?;
     let body_lower = body.to_lowercase();
@@ -8545,7 +8553,7 @@ pub(crate) fn try_parse_search_instead_alternative(
         ReplacedPart::Whole => return None,
         // CR 608.2d: no printed search-count override is optional; its decline would need
         // the printed bound as its own branch.
-        ReplacedPart::Count(_) if optional => return None,
+        ReplacedPart::Count(_) if optionality == OverrideOptionality::MayDecline => return None,
         ReplacedPart::Count(replaced_count) => (
             search_with_replaced_bound(&previous.effect, replaced_count, &body_lower, ctx)?,
             previous.sub_ability.clone(),
@@ -8555,7 +8563,7 @@ pub(crate) fn try_parse_search_instead_alternative(
             Some(Box::new(search_delivery_with_replaced_destination(
                 previous,
                 zone,
-                optional,
+                optionality,
                 &body_lower,
                 kind,
             )?)),
@@ -8652,7 +8660,7 @@ fn search_with_replaced_bound(
 fn search_delivery_with_replaced_destination(
     previous: &AbilityDefinition,
     replaced_zone: Zone,
-    optional: bool,
+    optionality: OverrideOptionality,
     body_lower: &str,
     kind: AbilityKind,
 ) -> Option<AbilityDefinition> {
@@ -8715,7 +8723,7 @@ fn search_delivery_with_replaced_destination(
         put
     };
     let put = deliver(Zone::Battlefield, EtbTapState::from_legacy_bool(tapped));
-    Some(if optional {
+    Some(if optionality == OverrideOptionality::MayDecline {
         put.optional()
             .with_else_ability(deliver(replaced_zone, EtbTapState::Unspecified))
     } else {
@@ -23955,75 +23963,75 @@ mod spell_copula_tests {
     #[test]
     fn instead_override_splits_every_printed_order_and_part() {
         let hand = ReplacedPart::Destination(Zone::Hand);
-        for (text, condition, body, optional, replaced) in [
+        for (text, condition, body, optionality, replaced) in [
             (
                 "If C, do X instead.",
                 "C",
                 "do X",
-                false,
+                OverrideOptionality::Mandatory,
                 ReplacedPart::Whole,
             ),
             (
                 "If C, instead do X.",
                 "C",
                 "do X",
-                false,
+                OverrideOptionality::Mandatory,
                 ReplacedPart::Whole,
             ),
             (
                 "If C, you may instead do X.",
                 "C",
                 "do X",
-                true,
+                OverrideOptionality::MayDecline,
                 ReplacedPart::Whole,
             ),
             (
                 "If C, do X instead of two.",
                 "C",
                 "do X",
-                false,
+                OverrideOptionality::Mandatory,
                 ReplacedPart::Count(2),
             ),
             (
                 "If C, you may do X instead of one.",
                 "C",
                 "do X",
-                true,
+                OverrideOptionality::MayDecline,
                 ReplacedPart::Count(1),
             ),
             (
                 "If C, do X instead of putting them into your hand.",
                 "C",
                 "do X",
-                false,
+                OverrideOptionality::Mandatory,
                 hand,
             ),
             (
                 "Do X instead if C.",
                 "C",
                 "Do X",
-                false,
+                OverrideOptionality::Mandatory,
                 ReplacedPart::Whole,
             ),
             (
                 "You may do X instead if C.",
                 "C",
                 "do X",
-                true,
+                OverrideOptionality::MayDecline,
                 ReplacedPart::Whole,
             ),
             (
                 "Do X instead of one if C.",
                 "C",
                 "Do X",
-                false,
+                OverrideOptionality::Mandatory,
                 ReplacedPart::Count(1),
             ),
             (
                 "You may do X instead of putting it into your hand if C.",
                 "C",
                 "do X",
-                true,
+                OverrideOptionality::MayDecline,
                 hand,
             ),
         ] {
@@ -24032,7 +24040,7 @@ mod spell_copula_tests {
                 Some(InsteadOverrideText {
                     condition: condition.to_string(),
                     body: body.to_string(),
-                    optional,
+                    optionality,
                     replaced,
                 }),
                 "{text}"
