@@ -11336,9 +11336,7 @@ fn ballista_take_preserves_gollums_combat_recipient() {
 /// CR 118.3 + CR 122.1 + CR 733.2a: the counting replay counts what its repetitions performed one
 /// by one count. Walking Ballista ("Remove a +1/+1 counter from this creature: It deals 1 damage to
 /// any target.") with eight counters is offered the seven pings its counters still pay for, its
-/// certified stretch applied up to the repetition that cannot pay. The Angel's Grace period's
-/// offers, one counted from its slid window, and the count its take delivers are the same either
-/// way.
+/// certified stretch applied up to the repetition that cannot pay.
 #[test]
 fn a_counted_period_counts_what_its_repetitions_reach() {
     let ballista = in_step_hand("Walking Ballista", 8, &[], (20, 20), ping_ability);
@@ -11350,7 +11348,11 @@ fn a_counted_period_counts_what_its_repetitions_reach() {
     assert_eq!((batched, performed), (7, 7));
     assert!(batch.applied > 0, "{batch:?}");
     assert_eq!(every.applied, 0, "{every:?}");
+}
 
+/// [`floor_offers`] makes the same offers, one counted from its slid window, and its takes deliver
+/// the same, whether its repetitions are applied or performed; returns what the takes delivered.
+fn floor_counts_what_it_performs(take_first: bool) -> Vec<(u32, u32, usize)> {
     let db = shared_card_db().expect("card db");
     let delivered = |takes: &[engine::game::perf_counters::TakeCostRecord]| {
         takes
@@ -11364,30 +11366,28 @@ fn a_counted_period_counts_what_its_repetitions_reach() {
             })
             .collect::<Vec<_>>()
     };
-    for take_first in [false, true] {
-        let before = engine::game::perf_counters::period_batch_counters();
-        let (offers, takes) = floor_offers(db, take_first);
-        let batch = engine::game::perf_counters::period_batch_counters().since(before);
-        let (performed_offers, performed_takes) = {
-            let _every = engine::game::period_batch::PerformEveryRepetition::enter();
-            floor_offers(db, take_first)
-        };
-        assert_eq!(offers[0], (4, Some(1000), IterationCount::Fixed(1000)));
-        assert_eq!(offers, performed_offers, "take first: {take_first}");
-        assert!(
-            batch.applied > 0 && batch.performed < 30,
-            "take first: {take_first}: {batch:?}"
-        );
-        assert_eq!(delivered(&takes), delivered(&performed_takes));
-        assert_eq!(
-            delivered(&takes),
-            if take_first {
-                vec![(1000, 1000, 1000)]
-            } else {
-                vec![]
-            }
-        );
-    }
+    let before = engine::game::perf_counters::period_batch_counters();
+    let (offers, takes) = floor_offers(db, take_first);
+    let batch = engine::game::perf_counters::period_batch_counters().since(before);
+    let (performed_offers, performed_takes) = {
+        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+        floor_offers(db, take_first)
+    };
+    assert_eq!(offers[0], (4, Some(1000), IterationCount::Fixed(1000)));
+    assert_eq!(offers, performed_offers);
+    assert!(batch.applied > 0 && batch.performed < 30, "{batch:?}");
+    assert_eq!(delivered(&takes), delivered(&performed_takes));
+    delivered(&takes)
+}
+
+#[test]
+fn a_period_held_by_a_life_floor_is_offered_the_same_applied_or_performed() {
+    assert_eq!(floor_counts_what_it_performs(false), []);
+}
+
+#[test]
+fn a_take_held_by_a_life_floor_delivers_the_same_applied_or_performed() {
+    assert_eq!(floor_counts_what_it_performs(true), [(1000, 1000, 1000)]);
 }
 
 /// CR 613.1: Spike Feeder ("Remove a +1/+1 counter from this creature: You gain 2 life.") beside

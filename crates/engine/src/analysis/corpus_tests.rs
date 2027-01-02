@@ -169,14 +169,26 @@ fn drive_row_classifies_corpus_via_shared_pipeline() {
     assert!(confirmed > 0 && deferred > 0, "{confirmed}/{deferred}");
 }
 
-/// [`drive_row_classifies_corpus_via_shared_pipeline`] over the second half.
+/// Where the third quarter of the corpus ends and the last begins.
+fn last_quarter() -> usize {
+    corpus::corpus_len() * 3 / 4
+}
+
+/// [`drive_row_classifies_corpus_via_shared_pipeline`] over the third quarter.
 #[test]
-fn drive_row_classifies_the_rest_of_the_corpus() {
-    let (confirmed, deferred, gated) = drive_rows(corpus::corpus_len() / 2..corpus::corpus_len());
+fn drive_row_classifies_the_third_quarter_of_the_corpus() {
+    let (confirmed, deferred, gated) = drive_rows(corpus::corpus_len() / 2..last_quarter());
     assert!(
         confirmed > 0 && deferred > 0 && gated > 0,
         "{confirmed}/{deferred}/{gated}"
     );
+}
+
+/// [`drive_row_classifies_corpus_via_shared_pipeline`] over the last quarter.
+#[test]
+fn drive_row_classifies_the_rest_of_the_corpus() {
+    let (confirmed, deferred, _) = drive_rows(last_quarter()..corpus::corpus_len());
+    assert!(confirmed > 0 && deferred > 0, "{confirmed}/{deferred}");
 }
 
 /// Drives `rows`, asserts what each declares, and counts the confirmed, deferred and gated.
