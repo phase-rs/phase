@@ -15418,6 +15418,8 @@ fn trigger_you_play_a_land_or_cast_a_spell_is_play_card() {
     // No origin restriction → fires on any land play or spell cast.
     assert_eq!(def.spell_cast_origin, OriginConstraint::Any);
     assert!(def.valid_card.is_none());
+    // CR 707.12: the printed form reads "cast a spell", so a cast copy of a card qualifies.
+    assert_eq!(def.play_cast_object, PlayCastObject::Spell);
 }
 
 // CR 601.1a + CR 601.2a + #6387: Shadow of the Goblin — the "from anywhere
@@ -15441,6 +15443,8 @@ fn trigger_shadow_of_the_goblin_play_or_cast_from_non_hand() {
     );
     // No card-type narrowing — any land/spell from a non-hand zone qualifies.
     assert!(def.valid_card.is_none());
+    // CR 707.12: "cast a spell" takes a cast copy of a card too.
+    assert_eq!(def.play_cast_object, PlayCastObject::Spell);
 }
 
 // CR 601.1a + #13260: through the whole-line entry (which runs the compound
@@ -15467,6 +15471,7 @@ fn trigger_lines_shadow_of_the_goblin_stays_one_play_card() {
         OriginConstraint::NotEquals(Zone::Hand)
     );
     assert!(def.valid_card.is_none());
+    assert_eq!(def.play_cast_object, PlayCastObject::Spell);
 }
 
 // CR 601.1a + CR 603.2: no shared tail, so the disjoint events split as at base.
@@ -15517,6 +15522,82 @@ fn play_card_subject_shared_tail_is_typed() {
         };
         assert_eq!(subject.has_shared_tail(), shared, "{condition}");
     }
+}
+
+// CR 601.1a + CR 108.2 + CR 707.12: the play-card subject reads the printed object. "A card"
+// (Recycle, Klaw, Master of Sound, Rendmaw, Creaking Nest, Voltaic Visionary, Prowl, Stoic
+// Strategist) admits only a card cast; "a land or cast a spell" (The Endstone, Shadow of the
+// Goblin) admits any spell cast, a cast copy of a card included.
+#[test]
+fn play_card_subject_reads_the_cast_object() {
+    for (condition, cast_object) in [
+        ("whenever you play a card", PlayCastObject::Card),
+        ("whenever you play a card from exile", PlayCastObject::Card),
+        (
+            "whenever you play a card with two or more card types",
+            PlayCastObject::Card,
+        ),
+        (
+            "when you play a card exiled with this creature",
+            PlayCastObject::Card,
+        ),
+        (
+            "whenever a player plays a card exiled with ~",
+            PlayCastObject::Card,
+        ),
+        (
+            "whenever you play a land or cast a spell",
+            PlayCastObject::Spell,
+        ),
+        (
+            "whenever you play a land or cast a spell from anywhere other than your hand",
+            PlayCastObject::Spell,
+        ),
+    ] {
+        let subject = match parse_play_card_trigger_subject(condition) {
+            Some(Ok(subject)) => subject,
+            Some(Err(rest)) => panic!("{condition}: declined at {rest:?}"),
+            None => panic!("{condition}: not a play-card subject"),
+        };
+        assert_eq!(subject.cast_object, cast_object, "{condition}");
+    }
+}
+
+// CR 601.1a + CR 707.12: Shadow of the Goblin's marker serializes, round-trips, and is a
+// registered trigger key, so the semantic-audit projection still recognizes the definition and
+// omits its description. Recycle's "play a card" keeps the default, which is not serialized, and
+// a row without the key (every older row) loads as `Card`.
+#[test]
+fn play_cast_object_is_omitted_by_default_and_projected() {
+    let shadow = parse_trigger_lines(
+        "Whenever you play a land or cast a spell from anywhere other than your hand, this enchantment deals 1 damage to each opponent.",
+        "Shadow of the Goblin",
+    );
+    let def = shadow
+        .iter()
+        .find(|def| def.mode == TriggerMode::PlayCard)
+        .unwrap_or_else(|| panic!("Shadow of the Goblin parses a PlayCard trigger: {shadow:?}"));
+    let mut wire = serde_json::to_value(def).unwrap();
+    assert_eq!(wire["play_cast_object"], "Spell");
+    let back: TriggerDefinition = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(&back, def);
+    let omitted = crate::parser::audit_projection::omit_definition_descriptions(&mut wire);
+    assert!(
+        omitted
+            .iter()
+            .any(|entry| entry.json_pointer == "/description"),
+        "the PlayCard trigger must be a projected definition"
+    );
+
+    let recycle = parse_trigger_lines("Whenever you play a card, draw a card.", "Recycle");
+    let def = recycle
+        .iter()
+        .find(|def| def.mode == TriggerMode::PlayCard)
+        .unwrap_or_else(|| panic!("Recycle parses a PlayCard trigger: {recycle:?}"));
+    let wire = serde_json::to_value(def).unwrap();
+    assert!(wire.get("play_cast_object").is_none(), "got {wire}");
+    let back: TriggerDefinition = serde_json::from_value(wire).unwrap();
+    assert_eq!(back.play_cast_object, PlayCastObject::Card);
 }
 
 /// CR 601.1a + #13260: synthetic text — no printed card joins playing a land to

@@ -47372,6 +47372,29 @@ pub enum PlayOriginQualifier {
     ExiledWithSource,
 }
 
+/// CR 601.1a + CR 701.18b + CR 108.2 + CR 707.12: what the cast half of a `PlayCard` trigger
+/// admits. "Play a card" (Recycle, Klaw, Master of Sound) is playing a card as a land or casting
+/// it as a spell, and a cast copy of a card is not a card (CR 108.2; Recycle and Null Profusion
+/// rulings). "Play a land or cast a spell" (Shadow of the Goblin) names any spell cast, and a cast
+/// copy of a card is a spell cast from the zone it was created in (CR 707.12).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum PlayCastObject {
+    /// "play a card": a card cast as a spell.
+    #[default]
+    Card,
+    /// "play a land or cast a spell": any spell cast, a cast copy of a card included.
+    Spell,
+}
+
+impl PlayCastObject {
+    /// Serde skip predicate: the default (`Card`) is omitted, so no existing row changes.
+    pub fn is_card(&self) -> bool {
+        matches!(self, Self::Card)
+    }
+}
+
 /// CR 603.6c: source-zone constraint for one clause of a zone-change trigger.
 /// CR 400.1 enumerates the seven zones; a zone-change event's `from` field is
 /// `Some(zone)` for an object that moved between zones and `None` for an object
@@ -47772,6 +47795,14 @@ pub struct TriggerDefinition {
     /// CR 607.2a: Additional origin qualification for both halves of PlayCard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_origin_qualifier: Option<PlayOriginQualifier>,
+    /// CR 601.1a + CR 707.12: on a `PlayCard` trigger, whether its cast half admits only a card
+    /// (`Card`, the default) or any spell (`Spell`, "play a land or cast a spell"). Ignored by
+    /// every other trigger mode. Read by the ability graph (`trigger_axis`).
+    /// RUNTIME: TODO: `match_play_card` does not read it yet, and it accepts a cast copy for both
+    /// forms (#13301), so a `Card` trigger (Recycle: "Whenever you play a card, draw a card.")
+    /// still fires on a cast copy of a card at runtime. CR 108.2.
+    #[serde(default, skip_serializing_if = "PlayCastObject::is_card")]
+    pub play_cast_object: PlayCastObject,
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
@@ -48798,6 +48829,7 @@ impl TriggerDefinition {
             valid_source: None,
             spell_cast_origin: OriginConstraint::Any,
             play_origin_qualifier: None,
+            play_cast_object: PlayCastObject::Card,
             description: None,
             constraint: None,
             limit_leader_offset: None,
@@ -57243,6 +57275,7 @@ mod tests {
             valid_source: None,
             spell_cast_origin: OriginConstraint::Any,
             play_origin_qualifier: None,
+            play_cast_object: PlayCastObject::Card,
             description: Some("When ~ dies, draw a card.".to_string()),
             constraint: None,
             limit_leader_offset: std::num::NonZeroUsize::new(1),

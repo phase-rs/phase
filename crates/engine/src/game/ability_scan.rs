@@ -5823,6 +5823,9 @@ fn scan_trigger_definition(
         // CR 607.2a: compares the trigger occurrence with provenance already
         // captured on the event. It does not read the live linked pile.
         play_origin_qualifier: _,
+        // CR 108.2 + CR 707.12: the cast object's card-versus-copy status is fixed when the copy
+        // is created; no ability reads or writes it.
+        play_cast_object: _,
         description: _,
         counter_filter: _,
         saga_chapter: _,

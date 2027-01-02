@@ -5,11 +5,12 @@
 //! at " or cast" into an origin-less `LandPlayed` half (firing on every land
 //! played from hand) plus a `SpellCast` half.
 //!
-//! Every card under test is built from its verbatim Oracle text.
+//! Every card under test is built from its verbatim Oracle text, or read from
+//! the committed card fixture.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
-use engine::types::ability::{OriginConstraint, TargetFilter};
+use engine::types::ability::{OriginConstraint, PlayCastObject, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastingVariant, GameState, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -18,6 +19,8 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const SHADOW_VERBATIM: &str = "Unreliable Visions — At the beginning of your first main phase, discard a card. If you do, draw a card.\nUndying Vengeance — Whenever you play a land or cast a spell from anywhere other than your hand, this enchantment deals 1 damage to each opponent.";
 const CRUCIBLE_OF_WORLDS: &str = "You may play lands from your graveyard.";
@@ -121,6 +124,50 @@ fn shadow_full_card_parses_one_play_card_trigger() {
         play.spell_cast_origin,
         OriginConstraint::NotEquals(Zone::Hand)
     );
+    assert_eq!(play.play_cast_object, PlayCastObject::Spell);
+}
+
+/// CR 601.1a + CR 707.12 + CR 108.2: the committed card fixture carries Shadow
+/// of the Goblin's "play a land or cast a spell" marker, equal to the parse
+/// above, while Recycle's "Whenever you play a card" keeps the card-only
+/// default. Read through the production fixture loader.
+#[test]
+fn shadow_fixture_row_carries_the_spell_marker() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let parsed = parse_oracle_text(
+        SHADOW_VERBATIM,
+        "Shadow of the Goblin",
+        &[],
+        &["Enchantment".into()],
+        &[],
+    );
+    let parsed_play = parsed
+        .triggers
+        .iter()
+        .find(|t| t.mode == TriggerMode::PlayCard)
+        .expect("one parsed PlayCard trigger");
+    let sole_play_card = |name: &str| {
+        let face = db
+            .get_face_by_name(name)
+            .unwrap_or_else(|| panic!("{name} is in the card fixture"));
+        let plays: Vec<_> = face
+            .triggers
+            .iter()
+            .filter(|t| t.mode == TriggerMode::PlayCard)
+            .collect();
+        assert_eq!(plays.len(), 1, "{name}: got {:?}", face.triggers);
+        plays[0].clone()
+    };
+    let shadow = sole_play_card("Shadow of the Goblin");
+    assert_eq!(shadow.play_cast_object, PlayCastObject::Spell);
+    assert_eq!(
+        shadow.spell_cast_origin,
+        OriginConstraint::NotEquals(Zone::Hand)
+    );
+    assert_eq!(shadow.play_cast_object, parsed_play.play_cast_object);
+    assert_eq!(shadow.spell_cast_origin, parsed_play.spell_cast_origin);
+    let recycle = sole_play_card("Recycle");
+    assert_eq!(recycle.play_cast_object, PlayCastObject::Card);
 }
 
 /// R1 + R3 + R4: a land played from hand and a spell cast from hand do not

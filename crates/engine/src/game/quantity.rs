@@ -1882,6 +1882,7 @@ pub fn trigger_definition_is_cast_stable_for_pre_cast(definition: &TriggerDefini
         valid_source,
         spell_cast_origin: _,
         play_origin_qualifier: _,
+        play_cast_object: _,
         description: _,
         constraint: None,
         condition,

@@ -14727,6 +14727,7 @@ fn trigger_matchers_read_filter_population(
         valid_source,
         spell_cast_origin: _,
         play_origin_qualifier: _,
+        play_cast_object: _,
         description: _,
         constraint,
         condition,

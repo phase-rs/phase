@@ -112,14 +112,14 @@ use crate::types::ability::{
     DamageKindFilter, DamageReceivedGrouping, DelayedTriggerCondition, DestinationConstraint,
     DieResultFilter, Duration, Effect, EffectScope, EventOccurrence, FilterProp, GameRestriction,
     IllegalTargetsDisposition, LibraryInstructionActor, ManaAbilityProducedFilter, ObjectScope,
-    OriginConstraint, ParsedCondition, PermissionGrantee, PlayOriginQualifier, PlayerFilter,
-    PlayerRelation, PlayerScope, ProhibitedActivity, PropertyAggregate, PtStat, PtValueScope,
-    QuantityExpr, QuantityRef, RenownSubject, RestrictionExpiry, RestrictionPlayerScope,
-    SacrificeAggregateStat, SacrificeCost, SacrificeRequirement, SharedQuality, SourceExclusion,
-    SpentColor, StaticCondition, TapCreaturesRequirement, TapStateChange, TargetChoiceTiming,
-    TargetFilter, TriggerCondition, TriggerConstraint, TriggerDefinition, TriggerLimitSpend,
-    TypeFilter, TypedFilter, UnlessPayModifier, ZoneChangeClause, ZoneChoiceCandidateSource,
-    ZoneRef,
+    OriginConstraint, ParsedCondition, PermissionGrantee, PlayCastObject, PlayOriginQualifier,
+    PlayerFilter, PlayerRelation, PlayerScope, ProhibitedActivity, PropertyAggregate, PtStat,
+    PtValueScope, QuantityExpr, QuantityRef, RenownSubject, RestrictionExpiry,
+    RestrictionPlayerScope, SacrificeAggregateStat, SacrificeCost, SacrificeRequirement,
+    SharedQuality, SourceExclusion, SpentColor, StaticCondition, TapCreaturesRequirement,
+    TapStateChange, TargetChoiceTiming, TargetFilter, TriggerCondition, TriggerConstraint,
+    TriggerDefinition, TriggerLimitSpend, TypeFilter, TypedFilter, UnlessPayModifier,
+    ZoneChangeClause, ZoneChoiceCandidateSource, ZoneRef,
 };
 use crate::types::card_type::{is_land_subtype, noncreature_subtype_set, CoreType, SubtypeSet};
 use crate::types::counter::CounterType;
@@ -16907,6 +16907,7 @@ fn trigger_condition_objects(
         secondary: _,
         spell_cast_origin: _,
         play_origin_qualifier: _,
+        play_cast_object: _,
         description: _,
         constraint: _,
         counter_filter: _,
@@ -24738,6 +24739,7 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
             origin,
             card_filter,
             qualifier,
+            cast_object,
         } = match subject {
             Ok(subject) => subject,
             Err(unread) => return Some(unread_trigger(lower, unread)),
@@ -24746,6 +24748,9 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         def.mode = TriggerMode::PlayCard;
         def.valid_target = player;
         def.play_origin_qualifier = qualifier;
+        // CR 601.1a + CR 108.2 + CR 707.12: "a card" admits only a card cast; "a land or cast a
+        // spell" admits any spell cast, a cast copy of a card included.
+        def.play_cast_object = cast_object;
         // CR 601.1a + CR 400.1: the cast half honors the play origin via
         // `spell_cast_origin`; `match_play_card` gates the land half on the same
         // constraint. `Any` (no "from <zone>" tail) preserves plain play-card
@@ -29803,12 +29808,14 @@ struct PlayCardSubject {
     origin: OriginConstraint,
     card_filter: Option<TargetFilter>,
     qualifier: Option<PlayOriginQualifier>,
+    cast_object: PlayCastObject,
 }
 
 impl PlayCardSubject {
     /// CR 601.1a + CR 603.2: a tail the split LandPlayed and SpellCast halves could not each
     /// keep — an origin, a card filter, or a linked-exile qualifier. `player` is not one: both
-    /// halves carry it.
+    /// halves carry it. The cast object is not a tail: the split `SpellCast` half takes every
+    /// spell cast, as 'a land or cast a spell' says.
     fn has_shared_tail(&self) -> bool {
         self.origin != OriginConstraint::Any
             || self.card_filter.is_some()
@@ -29821,8 +29828,8 @@ impl PlayCardSubject {
 /// casting a spell, so a single `PlayCard` trigger mode covers both events
 /// (Recycle, Null Profusion).
 ///
-/// The explicit "play a land or cast a spell" form shares the unlinked
-/// second-person parser, including its played-card and zone qualifiers.
+/// The explicit 'play a land or cast a spell' form shares the unlinked second-person parser,
+/// including its played-card and zone qualifiers, and is marked `PlayCastObject::Spell`.
 ///
 /// It is also the guard that stops the compound trigger splitters in
 /// `parse_trigger_lines_at_index_ir` when the subject it reads carries a shared
@@ -29854,12 +29861,13 @@ fn parse_play_card_trigger_subject(lower: &str) -> Option<Result<PlayCardSubject
             origin: OriginConstraint::Any,
             card_filter: None,
             qualifier: Some(PlayOriginQualifier::ExiledWithSource),
+            cast_object: PlayCastObject::Card,
         }));
     }
     let player = player?;
-    let (after_card, _) = alt((
-        value((), tag::<_, _, OracleError<'_>>("a card")),
-        value((), tag("a land or cast a spell")),
+    let (after_card, cast_object) = alt((
+        value(PlayCastObject::Card, tag::<_, _, OracleError<'_>>("a card")),
+        value(PlayCastObject::Spell, tag("a land or cast a spell")),
     ))
     .parse(after_verb)
     .ok()?;
@@ -29892,6 +29900,7 @@ fn parse_play_card_trigger_subject(lower: &str) -> Option<Result<PlayCardSubject
         origin,
         card_filter,
         qualifier: None,
+        cast_object,
     }))
 }
 
