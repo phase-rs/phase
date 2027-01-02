@@ -10252,7 +10252,13 @@ pub(super) fn parse_utility_imperative_ast(
             consumed += after_each_lower.len() - after.len();
         }
         let target_text = &rest[consumed..];
+        let quantified = population_quantifier(&rest_lower[consumed..]).is_ok();
         let (target, rem) = parse_target_with_ctx(target_text, ctx);
+        let scope = if quantified {
+            population_scope(&target)
+        } else {
+            EffectScope::Single
+        };
         let rem_lower = rem.trim_start().to_ascii_lowercase();
         // The trailing duration ("until end of turn") is stripped upstream by
         // `strip_trailing_duration`; in that case `rem` is empty. Accept either
@@ -10267,7 +10273,7 @@ pub(super) fn parse_utility_imperative_ast(
             value((), all_consuming(tag::<_, _, OracleError<'_>>("."))),
         ));
         if terminal.parse(rem_after_duration).is_ok() {
-            return Some(UtilityImperativeAst::SwitchPT { target });
+            return Some(UtilityImperativeAst::SwitchPT { target, scope });
         }
     }
     // CR 613.4d + CR 608.2c: pronoun form "switch its power and toughness" —
@@ -10291,6 +10297,7 @@ pub(super) fn parse_utility_imperative_ast(
         if terminal.parse(rem_after_duration).is_ok() {
             return Some(UtilityImperativeAst::SwitchPT {
                 target: resolve_it_pronoun(ctx),
+                scope: EffectScope::Single,
             });
         }
     }
@@ -10299,7 +10306,13 @@ pub(super) fn parse_utility_imperative_ast(
     if let Some((_, rest)) =
         nom_on_lower(text, lower, |input| value((), tag("switch ")).parse(input))
     {
+        let quantified = population_quantifier(&rest.to_ascii_lowercase()).is_ok();
         let (target, rem) = parse_target_with_ctx(rest, &mut ctx.clone_player_antecedents());
+        let scope = if quantified {
+            population_scope(&target)
+        } else {
+            EffectScope::Single
+        };
         // Consume "'s power and toughness" or " power and toughness" suffix
         let rem_lower = rem.to_lowercase();
         if tag::<_, _, OracleError<'_>>("'s power and toughness")
@@ -10309,7 +10322,7 @@ pub(super) fn parse_utility_imperative_ast(
                 .parse(rem_lower.as_str())
                 .is_ok()
         {
-            return Some(UtilityImperativeAst::SwitchPT { target });
+            return Some(UtilityImperativeAst::SwitchPT { target, scope });
         }
     }
     // CR 400.7j + CR 608.2h: Zack Fair / Cass — "attach [an / any number of]
@@ -10957,7 +10970,23 @@ pub(super) fn lower_utility_imperative_ast(ast: UtilityImperativeAst) -> Effect 
             Effect::UnattachAll { attachment, target }
         }
         // CR 613.4d: Switch power and toughness.
-        UtilityImperativeAst::SwitchPT { target } => Effect::SwitchPT { target },
+        UtilityImperativeAst::SwitchPT {
+            target,
+            scope: EffectScope::Single,
+        } => Effect::SwitchPT { target },
+        // CR 611.2c + CR 613.4d: a population has no target to announce; the
+        // effect applies to every matching object as it resolves.
+        UtilityImperativeAst::SwitchPT {
+            target,
+            scope: EffectScope::All,
+        } => Effect::GenericEffect {
+            static_abilities: vec![StaticDefinition::continuous()
+                .affected(target)
+                .modifications(vec![ContinuousModification::SwitchPowerToughness])],
+            duration: None,
+            target: None,
+            end_cost: None,
+        },
     }
 }
 
