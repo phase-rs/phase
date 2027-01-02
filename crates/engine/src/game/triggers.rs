@@ -1641,7 +1641,7 @@ pub fn apply_resolved_trigger_collection(
                     let mut latest = lki.as_ref().clone();
                     // Spell status is read only from the incarnation's own record.
                     // Keeping it out of the latest-exit record leaves a card that
-                    // was cast and one that was not comparing equal (CR 733.2a).
+                    // was cast and one that was not comparing equal (CR 732.2a).
                     latest.was_spell = false;
                     state.lki_cache.insert(object.object_id, latest);
                     if let Some(values) = copiable {

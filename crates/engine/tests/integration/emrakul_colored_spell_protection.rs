@@ -5,7 +5,8 @@
 use engine::game::combat::AttackTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::TargetRef;
+use engine::game::targeting::find_legal_targets;
+use engine::types::ability::{TargetFilter, TargetRef, TypedFilter};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -36,6 +37,7 @@ const ELVISH_PIPER: &str =
     "{G}, {T}: You may put a creature card from your hand onto the battlefield.";
 const MIND_ROT: &str = "Target player discards two cards.";
 const DIABOLIC_EDICT: &str = "Target player sacrifices a creature of their choice.";
+const GEMRAZER: &str = "Mutate {1}{G}{G} (If you cast this spell for its mutate cost, put it over or under target non-Human creature you own. They mutate into the creature on top plus all abilities from under it.)\nReach, trample\nWhenever this creature mutates, destroy target artifact or enchantment an opponent controls.";
 
 fn emrakul(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
     scenario
@@ -388,10 +390,13 @@ fn beast_setup() -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId, ObjectI
 }
 
 /// CR 702.16b + CR 608.2b + CR 608.2h: a colored card's cast trigger still has
-/// a colored spell as its source after that spell was countered.
+/// a colored spell as its source after that spell was countered, or after it
+/// became a permanent.
 #[test]
 fn a_colored_cast_trigger_stays_a_spell_source_after_the_spell_left_the_stack() {
-    for protected in [false, true] {
+    for (protected, becomes_permanent) in
+        [(false, false), (true, false), (false, true), (true, true)]
+    {
         let (mut runner, emrakul, victim, beast, counter, _) = beast_setup();
         let targets = prompted_targets(&runner);
         assert!(targets.contains(&TargetRef::Object(victim)));
@@ -401,9 +406,30 @@ fn a_colored_cast_trigger_stays_a_spell_source_after_the_spell_left_the_stack() 
                 targets: vec![TargetRef::Object(victim)],
             })
             .expect("target the victim");
-        runner.cast(counter).target_object(beast).commit();
-        runner.resolve_top();
-        assert_eq!(zone(&runner, beast), Zone::Graveyard);
+        if becomes_permanent {
+            // The cast trigger is still on the stack above the spell, so move
+            // the spell to the battlefield directly.
+            let mut events = Vec::new();
+            engine::game::zones::move_to_zone(
+                runner.state_mut(),
+                beast,
+                Zone::Battlefield,
+                &mut events,
+            );
+            assert_eq!(zone(&runner, beast), Zone::Battlefield);
+            // The permanent itself is no spell.
+            let targets = find_legal_targets(
+                runner.state(),
+                &TargetFilter::Typed(TypedFilter::creature()),
+                P0,
+                beast,
+            );
+            assert!(targets.contains(&TargetRef::Object(emrakul)));
+        } else {
+            runner.cast(counter).target_object(beast).commit();
+            runner.resolve_top();
+            assert_eq!(zone(&runner, beast), Zone::Graveyard);
+        }
         if protected {
             let quality = runner.state().objects[&emrakul]
                 .keywords
@@ -420,6 +446,40 @@ fn a_colored_cast_trigger_stays_a_spell_source_after_the_spell_left_the_stack() 
 
         let controller = runner.state().objects[&victim].controller;
         assert_eq!(controller, if protected { P1 } else { P0 });
+    }
+}
+
+/// CR 702.140a + CR 702.16b: a colored mutating creature spell can't target
+/// Emrakul, so with no other non-Human creature mutate isn't offered.
+#[test]
+fn a_colored_mutate_spell_is_not_offered_emrakul_as_its_target() {
+    for other_target in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        emrakul(&mut scenario, P0);
+        if other_target {
+            scenario.add_vanilla(P0, 2, 2);
+        }
+        let gemrazer = scenario
+            .add_creature_to_hand(P0, "Gemrazer", 4, 4)
+            .from_oracle_text_with_keywords(&["Mutate", "Reach", "Trample"], GEMRAZER)
+            .with_mana_cost(parse_mtgjson_mana_cost("{3}{G}"))
+            .with_color(vec![ManaColor::Green])
+            .id();
+        let mut runner = scenario.build();
+        fund(&mut runner, P0);
+        let action = cast_action(&runner, gemrazer);
+        runner.act(action).expect("cast Gemrazer");
+
+        assert_eq!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::AlternativeCastChoice { .. }
+            ),
+            other_target,
+            "{:?}",
+            runner.state().waiting_for
+        );
     }
 }
 
