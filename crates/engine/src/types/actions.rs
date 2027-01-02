@@ -496,13 +496,7 @@ pub enum GameAction {
     ChooseOption {
         choice: String,
     },
-    /// CR 701.38b: Cast a vote for one object candidate in an object-pool vote
-    /// (`VoteSubject::Objects` — Council's Judgment, Prime Minister's Cabinet
-    /// Room). `candidate_index` indexes `WaitingFor::VoteChoice.candidate_objects`
-    /// (and the parallel `option_labels`). Index-based — not name-based — so
-    /// two candidates with the same printed name are disambiguated. Named votes
-    /// continue to use `ChooseOption { choice }`; object votes reject the string
-    /// path because their candidates are not canonical option words.
+    /// CR 701.38b: index into the object or player pool, parallel to the option labels.
     SubmitVoteCandidate {
         candidate_index: u32,
     },

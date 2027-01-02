@@ -3846,7 +3846,9 @@ export type WaitingFor =
       // non-empty, the modal dispatches `SubmitVoteCandidate { candidate_index }`
       // (index into this array) instead of `ChooseOption`.
       candidate_objects: ObjectId[];
-      // CR 608.2d: indices into `candidate_objects` that can no longer be
+      candidate_players?: PlayerId[];
+      player_filter?: { type: string };
+      // CR 608.2d: indices into either candidate list that can no longer be
       // voted for (a player left the game during the vote). Absent when none.
       withdrawn_candidates?: number[];
     } }
@@ -4073,6 +4075,15 @@ export interface LogPresentation {
   tone: LogTone;
   boundary: LogBoundary;
   visibility: LogVisibility;
+  /**
+   * Action reported on this row by the engine, not a legality or outcome
+   * judgment. Absence does not imply the action did not happen.
+   * Cast and LandPlay: segment 0 is the acting PlayerName; segment 2 is the
+   * CardName for the spell or land, even if unnamed.
+   * Attack: the final segment is the sole reported recipient, preceded by the
+   * attackers' CardName segments. Only a final PlayerName is an attacked seat.
+   */
+  kind?: { type: "Cast" } | { type: "LandPlay" } | { type: "Attack" };
 }
 
 export type LogSegment =
@@ -4291,7 +4302,7 @@ export type GameAction =
   | { type: "ChooseOption"; data: { choice: string } }
   | { type: "SubmitBid"; data: { amount: number | null } }
   // CR 701.38b: Cast a vote for one object candidate in an object-pool vote.
-  // `candidate_index` indexes `WaitingFor::VoteChoice.candidate_objects`.
+  // `candidate_index` indexes the active object or player list.
   | { type: "SubmitVoteCandidate"; data: { candidate_index: number } }
   | { type: "SubmitSpellbookDraft"; data: { card: string } }
   | { type: "SubmitPilePartition"; data: { pile_a: ObjectId[] } }

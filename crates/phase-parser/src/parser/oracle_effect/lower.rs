@@ -9559,7 +9559,7 @@ fn strip_player_attribute_clause(
         _ => return None,
     };
     let lower = rest.to_lowercase();
-    let ((attr, count), remainder) =
+    let ((attr, comparator, count), remainder) =
         nom_on_lower(rest, &lower, parse_player_attribute_attr_clause)?;
     let verb_phrase = remainder.trim_start();
     if verb_phrase.is_empty() {
@@ -9569,7 +9569,7 @@ fn strip_player_attribute_clause(
         PlayerFilter::PlayerAttribute {
             relation,
             attr: Box::new(attr),
-            comparator: Comparator::GE,
+            comparator,
             value: Box::new(QuantityExpr::Fixed { value: count }),
         },
         verb_phrase.to_string(),
@@ -12171,13 +12171,18 @@ fn damage_to_each(
     player_filter: Option<PlayerFilter>,
     ctx: &ParseContext,
 ) -> Effect {
-    if target == TargetFilter::ParentTarget
-        && player_filter.is_none()
+    if matches!(
+        target,
+        TargetFilter::ParentTarget
+            | TargetFilter::TrackedSet {
+                id: TrackedSetId(0)
+            }
+    ) && player_filter.is_none()
         && ctx.parent_target_is_chosen
     {
         Effect::DealDamage {
             amount,
-            target,
+            target: TargetFilter::ParentTarget,
             damage_source: None,
             excess: None,
         }

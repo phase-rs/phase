@@ -12,18 +12,23 @@
 //! previous zone. CR 610.3b: if that event already happened, the card isn't moved.
 
 use engine::game::filter_state_for_viewer;
+use engine::game::interaction::submit_interaction;
+use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::confirmed_misparse::ConfirmedMisparses;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
+use engine::types::interaction::{
+    InteractionOpportunityResponse, InteractionResponse, InteractionSubmission,
+};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use crate::support::{assert_complete, shared_card_db};
+use crate::support::{assert_complete, choice_objects, shared_card_db, viewer_interaction};
 
 fn card(s: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> ObjectId {
     s.add_real_card(
@@ -167,6 +172,52 @@ fn bat_exile_may_be_declined() {
     assert!(r.state().exile.is_empty());
     assert_zones(&r, &[bolt], Zone::Hand);
     assert_zones(&r, &others, Zone::Battlefield);
+    assert_zones(&r, &[bat], Zone::Battlefield);
+}
+
+/// CR 608.2d: each nonland card and the decline are the legal answers, and listing
+/// them doesn't resolve the ability once per answer.
+#[test]
+fn bat_lists_every_nonland_card_and_the_decline_without_replaying_the_ability() {
+    let (mut s, bat, _) = table();
+    let swamp = card(&mut s, P1, "Swamp", Zone::Hand);
+    let bolts: Vec<_> = (0..14)
+        .map(|_| card(&mut s, P1, "Lightning Bolt", Zone::Hand))
+        .collect();
+    let mut r = s.build();
+    resolve_bat_spell(&mut r, bat);
+    r.advance_until_stack_empty();
+
+    perf_counters::reset();
+    let view = viewer_interaction(&mut r, P0);
+    assert_eq!(perf_counters::snapshot().raw_validation_state_clones, 0);
+    let [opportunity] = view.opportunities.as_slice() else {
+        panic!("expected one interaction, got {:?}", view.opportunities);
+    };
+    let InteractionOpportunityResponse::ExactChoices { choices } = &opportunity.response else {
+        panic!("expected exact choices, got {:?}", opportunity.response);
+    };
+    let mut offered: Vec<_> = choices.iter().map(choice_objects).collect();
+    offered.sort();
+    let mut expected = vec![vec![]];
+    expected.extend(bolts.iter().map(|&bolt| vec![bolt]));
+    assert_eq!(offered, expected);
+
+    let decline = choices
+        .iter()
+        .find(|choice| choice_objects(choice).is_empty())
+        .expect("the decline is offered");
+    let submission = InteractionSubmission {
+        interaction_id: opportunity.interaction_id.clone(),
+        response: InteractionResponse::Choose {
+            choice_id: decline.id.clone(),
+        },
+    };
+    submit_interaction(r.state_mut(), P0, submission).expect("the decline is accepted");
+    assert_complete(r.state());
+    assert!(r.state().exile.is_empty());
+    assert_zones(&r, &[swamp], Zone::Hand);
+    assert_zones(&r, &bolts, Zone::Hand);
     assert_zones(&r, &[bat], Zone::Battlefield);
 }
 

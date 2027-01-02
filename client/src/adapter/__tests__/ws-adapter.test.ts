@@ -53,7 +53,7 @@ import { capturedDeclaration, declarationCases, declarationProjection, actionFra
 import { expectPaymentView, paymentDerived } from "./entryPaymentFixture";
 import { expectPonderView, ponderDerived } from "./ponderChoiceFixture";
 import { expectDerivedResult, resultDerivedSequences } from "./resultRecordFixtures";
-import { AdapterError, AdapterErrorCode, supportsMatchConcede, supportsTakeback, supportsTurnRewind } from "../types";
+import { AdapterError, AdapterErrorCode, supportsMatchConcede, supportsTakeback, supportsTurnRewind, type GameLogEntry } from "../types";
 import { STATE_CODEC_DECODE_TIMEOUT_MS, StateCodecRuntime, type StateCodecSession } from "../state-codec-runtime";
 import type { EngineModule } from "../engine-queries";
 import {
@@ -2858,13 +2858,33 @@ describe("WebSocketAdapter", () => {
 
       const mockState = createMockState();
       const mockEvents = [{ type: "DrawCard", data: { player: 0, object_id: 1 } }];
-      const mockLogEntries = [{
-        seq: 0,
-        turn: 1,
-        phase: "PreCombatMain",
-        category: "Debug",
-        segments: [{ type: "Text", value: "AI guesses Land" }],
-      }];
+      const mockLogEntries: GameLogEntry[] = [
+        {
+          seq: 0,
+          turn: 1,
+          phase: "PreCombatMain",
+          category: "Debug",
+          segments: [{ type: "Text", value: "AI guesses Land" }],
+        },
+        {
+          seq: 1,
+          turn: 1,
+          phase: "PreCombatMain",
+          category: "Stack",
+          segments: [
+            { type: "PlayerName", value: { name: "Player 2", player_id: 1 } },
+            { type: "Text", value: " casts " },
+            { type: "CardName", value: { name: "Lightning Bolt", object_id: 187 } },
+          ],
+          presentation: {
+            importance: "Essential",
+            tone: "Neutral",
+            boundary: "None",
+            visibility: "Public",
+            kind: { type: "Cast" },
+          },
+        },
+      ];
 
       // Simulate an unsolicited StateUpdate (no pending action)
       ws.dispatchSynthetic(

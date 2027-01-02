@@ -1811,6 +1811,7 @@ const KEPT_RESOLUTION_SCOPED: &[&str] = &[
     "last_zone_changed_ids",
     "exile_rider_countered_ids",
     "die_results_this_resolution",
+    "votes_received_this_resolution",
     "coin_flips_this_resolution",
     "player_actions_this_way",
     "current_trigger_events",

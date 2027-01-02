@@ -67,15 +67,14 @@ const DRACH_NYEN_ORACLE: &str = "Echo of the First Murder — When Drach'Nyen en
 /// Emissary Green — the attack-triggered Council's-dilemma vote whose session
 /// Ballot Broker's extra-vote static modifies. Production path, not a parse
 /// fixture: the trigger, the `WaitingFor::VoteChoice` round-trips, and the
-/// tally all run in `grants_extra_vote_session_forces_the_extra_ballot`.
+/// tally all run in `grants_extra_vote_session_offers_a_declinable_extra_ballot`.
 const EMISSARY_GREEN_ORACLE: &str = "Whenever Emissary Green attacks, starting with you, \
      each player votes for profit or security. You create a number of Treasure tokens equal to \
      twice the number of profit votes. Put a number of +1/+1 counters on each creature you \
      control equal to the number of security votes.";
 
 /// Ballot Broker — its `GrantsExtraVote` static allocates a second ballot to its
-/// controller at vote-session start. The printed "you may" has no runtime
-/// decline path, which is why these cards stay red-honest.
+/// controller at vote-session start.
 const BALLOT_BROKER_ORACLE: &str = "While voting, you may vote an additional time. (The votes \
      can be for different choices or for the same choice.)";
 
@@ -539,27 +538,14 @@ fn labeled_trigger_body_still_parses() {
     );
 }
 
-/// CR 701.38d is a timing rule for a player who already has multiple votes
-/// ("those votes all happen at the same time the player would otherwise have
-/// voted"); it does not make the printed "While voting, you may vote an
-/// additional time." optional. The runtime allocates the extra ballot
-/// unconditionally — `game/effects/vote.rs`'s `votes_per_session_for` returns
-/// `1 + extras` at vote-session start — and after every ballot
-/// `engine_resolution_choices.rs`'s `append_vote_ballot_and_advance` re-opens
-/// `WaitingFor::VoteChoice` for the same player whenever `remaining_votes > 1`.
-/// There is no action that declines an allocated vote. This test drives that
-/// production path (attack trigger → vote session → tally) with Ballot Broker
-/// on the battlefield and pins the forced extra ballot: after P0's FIRST ballot
-/// the session immediately re-prompts P0, which is exactly why the
-/// `Optional_YouMay` warning on Ballot Broker stays red-honest.
 #[test]
-fn grants_extra_vote_session_forces_the_extra_ballot() {
+fn grants_extra_vote_session_offers_a_declinable_extra_ballot() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::DeclareAttackers);
     let emissary = scenario
         .add_creature_from_oracle(P0, "Emissary Green", 3, 3, EMISSARY_GREEN_ORACLE)
         .id();
-    scenario.add_creature_from_oracle(P0, "Ballot Broker", 2, 2, BALLOT_BROKER_ORACLE);
+    scenario.add_creature_from_oracle(P0, "Ballot Broker", 2, 3, BALLOT_BROKER_ORACLE);
     let mut runner = scenario.build();
     {
         let state = runner.state_mut();
@@ -608,45 +594,27 @@ fn grants_extra_vote_session_forces_the_extra_ballot() {
         ref other => panic!("expected P0's first VoteChoice prompt, got {other:?}"),
     }
 
-    // P0's FIRST ballot. The session must not advance to P1: the allocated
-    // extra ballot is forced and immediately re-prompts the SAME player.
     runner
         .act(GameAction::ChooseOption {
-            choice: "profit".to_string(),
+            choice: "profit".into(),
         })
-        .expect("P0's first ballot must be accepted");
-    match runner.state().waiting_for {
+        .unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
         WaitingFor::VoteChoice {
-            player,
-            remaining_votes,
+            player: P0,
+            remaining_votes: 1,
             ..
-        } => {
-            assert_eq!(
-                player, P0,
-                "the forced extra ballot belongs to the same player, immediately"
-            );
-            assert_eq!(
-                remaining_votes, 1,
-                "the second ballot is forced — no action declines it"
-            );
         }
-        ref other => {
-            panic!("after P0's first ballot the session must force the extra ballot, got {other:?}")
-        }
-    }
-
-    // The forced extra ballot is the only way forward: completing it (then
-    // P1's ballot) is what lets the session resolve.
-    runner
-        .act(GameAction::ChooseOption {
-            choice: "security".to_string(),
-        })
-        .expect("P0's forced second ballot must be accepted");
+    ));
+    let decline = GameAction::DecideOptionalEffect { accept: false };
+    assert!(engine::ai_support::legal_actions(runner.state()).contains(&decline));
+    runner.act(decline).unwrap();
     let next_voter = match runner.state().waiting_for {
         WaitingFor::VoteChoice { player, .. } => player,
         ref other => panic!("expected P1's VoteChoice after P0's ballots, got {other:?}"),
     };
-    assert_eq!(next_voter, P1, "the queue moves on only after both ballots");
+    assert_eq!(next_voter, P1);
     runner
         .act(GameAction::ChooseOption {
             choice: "profit".to_string(),
