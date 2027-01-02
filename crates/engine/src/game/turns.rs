@@ -1876,6 +1876,34 @@ fn scan_unspent_mana_effects(
     effects
 }
 
+/// Whether a step or phase ending now would have asked a player a choice with "you don't lose
+/// unspent mana" among its options, as it did before replay format
+/// `UNSPENT_MANA_CHOICE_FORMAT_VERSION`. Mana held until a later step counts too, because it
+/// may become ordinary mana as this one ends.
+pub(super) fn offered_protected_mana_as_an_option(state: &GameState) -> bool {
+    state
+        .players
+        .iter()
+        .filter(|player| player.mana_pool.total() > 0)
+        .any(|player| {
+            let effects =
+                scan_unspent_mana_effects(state, player.id, ManaLossCause::StepOrPhaseEnd);
+            let covers_mana = |filter: Option<ManaColor>| {
+                player
+                    .mana_pool
+                    .units()
+                    .any(|unit| filter.is_none_or(|color| ManaType::from(color) == unit.color))
+            };
+            let protecting = effects.retained.iter().filter(|f| covers_mana(**f)).count();
+            let replacing = effects
+                .replacements
+                .iter()
+                .filter(|entry| covers_mana(entry.filter))
+                .count();
+            !effects.keeps_infinite_mana && protecting > 0 && protecting + replacing > 1
+        })
+}
+
 /// CR 117.3a + CR 400.7: Complete a phase entry after the per-player empty-
 /// mana drain has resolved. Resets priority, invalidates LKI, clears the
 /// per-step draw counter (bookkeeping for `ExceptFirstDrawInDrawStep`

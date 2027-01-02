@@ -618,15 +618,22 @@ impl ManaChoiceRecording {
         ReplayPlayer::from_test_checkpoint(log, self.initial.clone())
     }
 
-    /// A recording in the current format replays to the same pools. An older one replays up to
-    /// `index`, where its choice had other options.
-    fn assert_older_refused_at(&self, index: u32) {
-        let mut current = self.player(UNSPENT_MANA_CHOICE_FORMAT_VERSION);
-        let replayed = current.seek(current.len()).expect("the recording replays");
-        for (replayed, live) in replayed.players.iter().zip(&self.runner.state().players) {
+    /// A recording made in format `version` replays to the same game.
+    fn assert_replays(&self, version: u32) {
+        let mut player = self.player(version);
+        let replayed = player.seek(player.len()).expect("the recording replays");
+        let live = self.runner.state();
+        for (replayed, live) in replayed.players.iter().zip(&live.players) {
             assert_eq!(replayed.mana_pool, live.mana_pool);
         }
-        assert_eq!(replayed.waiting_for, self.runner.state().waiting_for);
+        assert_eq!(replayed.waiting_for, live.waiting_for);
+        assert_eq!(replayed.phase, live.phase);
+    }
+
+    /// Only a recording in the current format replays. An older one replays up to `index`,
+    /// where its choice had other options.
+    fn assert_older_refused_at(&self, index: u32) {
+        self.assert_replays(UNSPENT_MANA_CHOICE_FORMAT_VERSION);
 
         let mut older = self.player(UNSPENT_MANA_CHOICE_FORMAT_VERSION - 1);
         older.seek(index).expect("the actions before it replay");
@@ -653,6 +660,80 @@ fn an_older_recording_stops_at_a_choice_that_offered_the_protected_mana() {
         [ManaType::Green, ManaType::Black]
     );
     recording.assert_older_refused_at(opened);
+}
+
+/// Omnath, Locus of Mana and Horizon Stone in P1's play, with one floating mana.
+fn omnath_and_stone_with(color: ManaType) -> ManaChoiceRecording {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_creature_from_oracle(P1, "Omnath, Locus of Mana", 1, 1, OMNATH_LOCUS_OF_MANA);
+    scenario.add_artifact_from_oracle(P1, "Horizon Stone", HORIZON_STONE);
+    scenario.with_mana_pool(P1, mana(color, 1));
+    let recording = ManaChoiceRecording::new(scenario.build());
+    assert_combat_begins(&recording.runner);
+    recording
+}
+
+/// CR 614.17c: with only protected mana, the choice an older game asked never opens today. The
+/// recording stops there, even when nothing follows, instead of running on.
+#[test]
+fn an_older_recording_stops_where_its_choice_no_longer_opens() {
+    let recording = omnath_and_stone_with(ManaType::Green);
+    assert_eq!(pool(&recording.runner, P1), [ManaType::Green]);
+    recording.assert_older_refused_at(recording.log.actions.len() as u32 - 1);
+}
+
+/// Red mana is not protected, so an older game asked nothing either.
+#[test]
+fn an_older_recording_without_protected_mana_replays() {
+    let recording = omnath_and_stone_with(ManaType::Red);
+    assert_eq!(pool(&recording.runner, P1), [ManaType::Colorless]);
+    recording.assert_replays(UNSPENT_MANA_CHOICE_FORMAT_VERSION - 1);
+}
+
+/// A phase end at which P1 chooses between Horizon Stone and Omnath, Locus of All, with no
+/// protected mana. An older game asked the same.
+fn unchanged_choice(mut scenario: GameScenario, stone_owner: PlayerId) -> ManaChoiceRecording {
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_artifact_from_oracle(stone_owner, "Horizon Stone", HORIZON_STONE)
+        .controlled_by(P1);
+    scenario.add_creature_from_oracle(P1, "Omnath, Locus of All", 4, 4, OMNATH_LOCUS_OF_ALL);
+    scenario.with_mana_pool(P1, mana(ManaType::Blue, 1));
+    let recording = ManaChoiceRecording::new(scenario.build());
+    replacement_index(&recording.runner, P1, "colorless");
+    recording
+}
+
+#[test]
+fn an_older_answer_to_an_unchanged_choice_replays() {
+    let mut recording = unchanged_choice(GameScenario::new_n_player(3, 42), P1);
+    let index = replacement_index(&recording.runner, P1, "black");
+    recording.act(P1, GameAction::ChooseReplacement { index });
+    assert_eq!(pool(&recording.runner, P1), [ManaType::Black]);
+    recording.assert_replays(UNSPENT_MANA_CHOICE_FORMAT_VERSION - 1);
+}
+
+/// CR 800.4a: the choice leaves with the player making it, as it did in an older game.
+#[test]
+fn an_older_concession_by_the_choosing_player_replays() {
+    let mut recording = unchanged_choice(GameScenario::new_n_player(3, 42), P1);
+    recording.act(P1, GameAction::Concede { player_id: P1 });
+    let state = recording.runner.state();
+    assert!(state.pending_step_end_mana_handlers.is_empty());
+    recording.assert_replays(UNSPENT_MANA_CHOICE_FORMAT_VERSION - 1);
+}
+
+/// CR 104.2a: with one player left the game is over, whatever the choice would hold.
+#[test]
+fn an_older_concession_that_ends_the_game_replays() {
+    let mut recording = unchanged_choice(GameScenario::new(), P0);
+    recording.act(P0, GameAction::Concede { player_id: P0 });
+    assert!(matches!(
+        recording.runner.state().waiting_for,
+        WaitingFor::GameOver { .. }
+    ));
+    recording.assert_replays(UNSPENT_MANA_CHOICE_FORMAT_VERSION - 1);
 }
 
 /// CR 800.4a: an older recording kept the replacements of a player who left during the choice.
@@ -772,6 +853,62 @@ fn a_replacement_that_applies_again_is_offered_again() {
     runner
         .act(GameAction::ChooseReplacement { index })
         .expect("choose the replacement that applies again");
+    assert_finished(&runner, spell);
+    assert_eq!(pool(&runner, P1), [ManaType::Black]);
+}
+
+/// CR 616.1 + CR 800.4a: one departure can take a replacement out of the choice and bring
+/// another in. The number of options stays the same, and the new one is offered.
+///
+/// P2 enchants P1's Omnath with Control Magic, and P1 controls P2's Horizon Stone.
+#[test]
+fn a_departure_that_swaps_an_option_offers_the_new_one() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Mana Short", true, MANA_SHORT)
+        .id();
+    scenario
+        .add_artifact_from_oracle(P2, "Horizon Stone", HORIZON_STONE)
+        .controlled_by(P1);
+    scenario.add_creature_from_oracle(P1, "Ozai, the Phoenix King", 7, 7, OZAI);
+    let omnath = scenario
+        .add_creature_from_oracle(P1, "Omnath, Locus of All", 4, 4, OMNATH_LOCUS_OF_ALL)
+        .id();
+    let mox = scenario
+        .add_artifact_from_oracle(P1, "Mox Sapphire", MOX_SAPPHIRE)
+        .id();
+    scenario.add_artifact_from_oracle(P2, "Vedalken Orrery", VEDALKEN_ORRERY);
+    let aura = scenario
+        .add_enchantment_to_hand_from_oracle(P2, "Control Magic", "")
+        .with_subtypes(vec!["Aura"])
+        .from_oracle_text_with_keywords(&["Enchant"], CONTROL_MAGIC)
+        .id();
+    let mut runner = scenario.build();
+    pass_priority_to(&mut runner, P2);
+    runner.cast(aura).target_object(omnath).resolve();
+
+    pass_priority_to(&mut runner, P0);
+    runner.cast(spell).target_player(P1).commit();
+    pass_priority_to(&mut runner, P1);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: mox,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 adds blue mana in response");
+    runner.resolve_top();
+    for description in ["colorless", "red"] {
+        replacement_index(&runner, P1, description);
+    }
+
+    concede(&mut runner, P2);
+    replacement_index(&runner, P1, "red");
+    let index = replacement_index(&runner, P1, "black");
+    runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("choose the replacement that came back");
     assert_finished(&runner, spell);
     assert_eq!(pool(&runner, P1), [ManaType::Black]);
 }

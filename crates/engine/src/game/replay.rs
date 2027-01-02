@@ -36,7 +36,6 @@ use crate::types::game_state::{
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::keywords::Keyword;
-use crate::types::mana::UnitDisposition;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::{ManaLossCause, ProposedEvent};
 use crate::types::replacements::ReplacementEvent;
@@ -75,7 +74,7 @@ use super::engine::{
 use super::game_object::GameObject;
 use super::match_flow::game_on_board;
 use super::trigger_index::keys_from_trigger_def;
-use super::{players, priority, turn_control};
+use super::{players, priority, turn_control, turns};
 
 /// Checkpoints are cached every `CHECKPOINT_INTERVAL` actions, bounding cache
 /// size to roughly `len / CHECKPOINT_INTERVAL` snapshots while keeping any
@@ -466,7 +465,7 @@ impl ReplayPlayer {
                 .map(|entry| entry.id);
             let copies_to_cast_before = concedes_with_card_copies_to_cast(&state, &recorded.action);
             let stack_exit_before = StackExitReplayStep::capture(self.log.format_version, &state);
-            let mana_choice_before = UnspentManaChoice::open(self.log.format_version, &state);
+            let mana_before = UnspentManaReplayStep::capture(self.log.format_version, &state);
             let replay_action = |before: &mut GameState| {
                 apply_recorded(before, recorded)
                     .ok()
@@ -574,9 +573,9 @@ impl ReplayPlayer {
             )?;
             reject_pre_life_auction_recording(self.log.format_version, &state, recorded.seq)?;
             reject_pre_unspent_mana_choice_recording(
-                self.log.format_version,
-                mana_choice_before,
+                mana_before,
                 &state,
+                &applied.events,
                 recorded,
             )?;
             reject_pre_stack_exit_exile_recording(
@@ -614,6 +613,7 @@ impl ReplayPlayer {
                     TargetlessRerun::capture(self.log.format_version, &state);
                 let stack_exit_before =
                     StackExitReplayStep::capture(self.log.format_version, &state);
+                let mana_before = UnspentManaReplayStep::capture(self.log.format_version, &state);
                 let replay_boundary = |before: &mut GameState| {
                     resolve_all_ready_prefix(before, boundary.requester)
                         .ok()
@@ -668,9 +668,9 @@ impl ReplayPlayer {
                 )?;
                 reject_pre_life_auction_recording(self.log.format_version, &state, recorded.seq)?;
                 reject_pre_unspent_mana_choice_recording(
-                    self.log.format_version,
-                    None,
+                    mana_before,
                     &state,
+                    &fast_forward.events,
                     recorded,
                 )?;
                 reject_pre_stack_exit_exile_recording(
@@ -1263,53 +1263,63 @@ fn reject_pre_resolution_loss_timing_choice(
     Ok(())
 }
 
-/// The open choice between the replacements of a player's mana loss as a step or phase ends.
-struct UnspentManaChoice {
-    chooser: PlayerId,
-    /// Some of the mana can't be lost, which earlier formats offered as one more option.
-    protects_mana: bool,
-    options: Vec<StepEndManaScanEntry>,
+/// What a recording made before `UNSPENT_MANA_CHOICE_FORMAT_VERSION` was asked about unspent
+/// mana, read from the state before a step.
+struct UnspentManaReplayStep {
+    offers_protected_mana: bool,
+    /// Who is choosing between which replacements as a step or phase ends.
+    open_choice: Option<(PlayerId, Vec<StepEndManaScanEntry>)>,
 }
 
-impl UnspentManaChoice {
-    /// `None` without such a choice, and for a recording that answers the current one.
-    fn open(format_version: Option<u32>, state: &GameState) -> Option<Self> {
+impl UnspentManaReplayStep {
+    /// `None` for a recording that was asked what the current engine asks.
+    fn capture(format_version: Option<u32>, state: &GameState) -> Option<Self> {
         format_version.filter(|version| *version < UNSPENT_MANA_CHOICE_FORMAT_VERSION)?;
-        let ProposedEvent::EmptyManaPool {
-            player_id,
-            units,
-            cause: ManaLossCause::StepOrPhaseEnd,
-            ..
-        } = &state.pending_replacement.as_ref()?.proposed
-        else {
-            return None;
-        };
+        let open_choice =
+            state
+                .pending_replacement
+                .as_ref()
+                .and_then(|pending| match &pending.proposed {
+                    ProposedEvent::EmptyManaPool {
+                        player_id,
+                        cause: ManaLossCause::StepOrPhaseEnd,
+                        ..
+                    } => Some((*player_id, state.pending_step_end_mana_handlers.clone())),
+                    _ => None,
+                });
         Some(Self {
-            chooser: *player_id,
-            protects_mana: units
-                .iter()
-                .any(|unit| unit.disposition == UnitDisposition::Keep),
-            options: state.pending_step_end_mana_handlers.clone(),
+            offers_protected_mana: turns::offered_protected_mana_as_an_option(state),
+            open_choice,
         })
     }
 }
 
 /// CR 614.17c + CR 800.4a: a recording made before `UNSPENT_MANA_CHOICE_FORMAT_VERSION` was
-/// also offered "you don't lose unspent mana", and kept the replacements of a player who
-/// left. The same index can now name another option, or the choice can be gone.
+/// also offered "you don't lose unspent mana" as a step or phase ended, and kept the
+/// replacements of a player who left during that choice. Its answer can now name another
+/// option or meet a later choice, or nothing is asked and the game runs on. Such a step is
+/// refused even if the recording ends there.
 fn reject_pre_unspent_mana_choice_recording(
-    format_version: Option<u32>,
-    before: Option<UnspentManaChoice>,
+    before: Option<UnspentManaReplayStep>,
     state: &GameState,
+    events: &[GameEvent],
     recorded: &RecordedAction,
 ) -> Result<(), ReplayError> {
-    let offered_protection =
-        UnspentManaChoice::open(format_version, state).is_some_and(|choice| choice.protects_mana);
-    let lost_an_option = before.is_some_and(|choice| {
+    let Some(before) = before else {
+        return Ok(());
+    };
+    let a_step_ended = state.pending_phase_transition_progress.is_some()
+        || events
+            .iter()
+            .any(|event| matches!(event, GameEvent::PhaseChanged { .. }));
+    // The state after it too, for mana or protection that arrived in the same step.
+    let offered_protection = a_step_ended
+        && (before.offers_protected_mana || turns::offered_protected_mana_as_an_option(state));
+    let lost_an_option = before.open_choice.is_some_and(|(chooser, options)| {
         matches!(recorded.action, GameAction::Concede { .. })
-            && crate::game::players::is_alive(state, choice.chooser)
+            && players::is_alive(state, chooser)
             && state.game_end.is_none()
-            && state.pending_step_end_mana_handlers != choice.options
+            && state.pending_step_end_mana_handlers != options
     });
     if offered_protection || lost_an_option {
         return Err(ReplayError::Desync {
@@ -2455,7 +2465,8 @@ mod tests {
     };
     use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
     use crate::types::mana::{
-        ManaSourceOutput, ManaSourcePenalty, ManaSourceSelection, ManaType, TapsForManaSelection,
+        ManaSourceOutput, ManaSourcePenalty, ManaSourceSelection, ManaType, ManaUnit,
+        TapsForManaSelection,
     };
     use crate::types::match_config::{DeckCardCount, MatchConfig, MatchType};
     use crate::types::phase::Phase;
@@ -4981,6 +4992,42 @@ mod tests {
 
         log.format_version = Some(LIFE_AUCTION_FORMAT_VERSION - 1);
         assert_refused_at_version(&mut player_from(&initial, log), LIFE_AUCTION_FORMAT_VERSION);
+    }
+
+    /// CR 614.17c: P0's auto-pass ends the phase inside a recorded Resolve All boundary, with
+    /// green mana that Omnath, Locus of Mana protects and Horizon Stone was once offered for.
+    #[test]
+    fn a_mana_choice_that_no_longer_opens_is_refused_inside_a_resolve_all_boundary() {
+        let db = shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for name in ["Omnath, Locus of Mana", "Horizon Stone", "Mountain"] {
+            scenario.add_real_card(PlayerId(0), name, Zone::Battlefield, db);
+        }
+        scenario.with_mana_pool(
+            PlayerId(0),
+            vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![])],
+        );
+        let bolt = scenario.add_real_card(PlayerId(0), "Lightning Bolt", Zone::Hand, db);
+        let mut runner = scenario.build();
+        runner.cast(bolt).target_player(PlayerId(1)).commit();
+        let (mut initial, mut log) = resolve_all_with_a_boundary(&runner);
+        initial.auto_pass.insert(
+            PlayerId(0),
+            AutoPassMode::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+            },
+        );
+        let mut current = player_from(&initial, log.clone());
+        let after = current.seek(1).expect("the current format replays");
+        assert_eq!(after.players[1].life, 17, "Lightning Bolt resolved");
+        assert_ne!(after.phase, Phase::PreCombatMain, "the phase ended");
+
+        log.format_version = Some(UNSPENT_MANA_CHOICE_FORMAT_VERSION - 1);
+        assert_refused_at_version(
+            &mut player_from(&initial, log),
+            UNSPENT_MANA_CHOICE_FORMAT_VERSION,
+        );
     }
 
     /// The copy of the state that a second run starts from has the stored-face rule of the
