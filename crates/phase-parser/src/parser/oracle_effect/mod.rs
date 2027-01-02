@@ -1,5 +1,6 @@
 pub(crate) mod animation;
 pub(super) mod assembly;
+pub(super) mod auction;
 pub mod become_copy_except;
 pub mod conditions;
 pub mod counter;
@@ -34300,19 +34301,18 @@ fn has_typed_target_widened(effect: &Effect) -> bool {
     filter_introduces_typed_object(target)
 }
 
-/// CR 608.2c + CR 201.5a: when the immediately prior clause names the granter,
-/// the bare "it" of a leading counter gate reads the granter, whether or not
-/// that clause ran.
-fn prior_clause_granter_referent(clauses: &[ClauseIr]) -> Option<ObjectScope> {
-    clauses
-        .last()
-        .filter(|prev| {
-            matches!(
-                prev.parsed.effect.target_filter(),
-                Some(TargetFilter::GrantingObject { .. })
-            )
-        })
-        .map(|_| ObjectScope::GrantingObject)
+/// CR 608.2c: the object the immediately prior clause acted on, as the scope a
+/// bare "it" in a leading counter gate reads, whether or not that clause ran.
+/// `None` leaves the gate on the ability's source.
+fn prior_clause_named_referent(clauses: &[ClauseIr]) -> Option<ObjectScope> {
+    match clauses.last()?.parsed.effect.target_filter()? {
+        // CR 201.5a: a granted ability that names its granter.
+        TargetFilter::GrantingObject { .. } => Some(ObjectScope::GrantingObject),
+        // CR 608.2k: the object the trigger condition named (the Ordeals'
+        // attacking creature).
+        TargetFilter::TriggeringSource => Some(ObjectScope::EventSource),
+        _ => None,
+    }
 }
 
 /// CR 608.2c: Does an earlier clause establish a chosen object referent
@@ -41435,6 +41435,14 @@ fn stamp_zone_move_actor(effect: &mut Effect, subject: &TargetFilter) {
     }
 }
 
+/// CR 707.10: "that player copies it": the player who puts the copy on the
+/// stack controls it. Only the player who cast the triggering spell is read
+/// this way; any other subject names no copier.
+fn copy_subject_controller(subject_filter: &TargetFilter) -> Option<ControllerRef> {
+    matches!(subject_filter, TargetFilter::TriggeringPlayer)
+        .then_some(ControllerRef::TriggeringPlayer)
+}
+
 fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, original_clause: &str) {
     // Issue #6965: no bound subject and no target means there is nothing to
     // rebind — return rather than fabricate a filter.
@@ -41508,12 +41516,10 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
     }
 
     match effect {
-        // CR 707.10: "that player copies it": the player who puts the copy on the
-        // stack controls it.
         Effect::CopySpell { copier, .. }
-            if copier.is_none() && subject_filter == TargetFilter::TriggeringPlayer =>
+            if copier.is_none() && copy_subject_controller(&subject_filter).is_some() =>
         {
-            *copier = Some(ControllerRef::TriggeringPlayer);
+            *copier = copy_subject_controller(&subject_filter);
         }
         // CR 601.2c + CR 121.1: "Target player draws ..." — each Draw mode of a
         // modal spell is its own targeting instance. The imperative path emits
@@ -47002,7 +47008,7 @@ fn parse_imperative_effect_inner(tp: TextPair, ctx: &mut ParseContext) -> Parsed
     }
 
     // CR 400.11 + CR 400.11a + CR 701.23j: "play/cast a … card you own from
-    // outside the game [this turn]" (Wish, M19) draws from the sideboard /
+    // outside the game [this turn]" (Wish, AFR) draws from the sideboard /
     // wishboard pool, not from an in-game zone. Probe it before the generic
     // cast parser so it lowers to `Effect::SearchOutsideGame` instead of a
     // `CastFromZone` that would target an in-game permanent (issue #1976).
@@ -51748,6 +51754,7 @@ fn rebind_event_context_amount_counts(effect: &mut Effect, gate_qty: &QuantityRe
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Cascade
         | Effect::Ripple { .. }
@@ -54168,7 +54175,9 @@ fn parse_ability_ir_with_damage_context(
     // commas would otherwise split it into a head the parser cannot model and
     // two orphaned steps. Recognized in BOTH lowering modes: the sentence is a
     // whole printed spell ability, so it must win wherever a card body enters.
-    if let Some(body) = parse_open_booster_pack_ir(text, kind, ctx) {
+    if let Some(body) =
+        auction::parse(text, kind, ctx).or_else(|| parse_open_booster_pack_ir(text, kind, ctx))
+    {
         return AbilityIr {
             source_text: text.to_string(),
             body,
@@ -57430,7 +57439,7 @@ fn parse_effect_chain_ir_body(
             };
         }
     }
-    let text = lower::strip_each_copy_targets_distinct_member_suffix(text);
+    let text = lower::strip_each_copy_targets_distinct_member_suffix(text, ctx);
     let chunks = merge_counter_unless_cost_riders(
         text,
         sequence::split_subject_elided_control_continuations(split_clause_sequence(text), |head| {
@@ -60517,7 +60526,7 @@ fn parse_effect_chain_ir_body(
         let prior_typed_referent = chain_has_prior_typed_referent(builder.clauses(), false);
         let bare_gate_referent = prior_typed_referent
             .then_some(ObjectScope::Recipient)
-            .or_else(|| prior_clause_granter_referent(builder.clauses()));
+            .or_else(|| prior_clause_named_referent(builder.clauses()));
         if let Some(scope) = bare_gate_referent {
             if has_bare_recipient_counter_gate
                 && condition.as_ref().is_some_and(condition_refs_source_object)
@@ -62461,7 +62470,7 @@ fn parse_effect_chain_ir_body(
             (rider, repeat_for)
         } else {
             let (suffix_repeat_for, stripped_text_no_qty) =
-                strip_for_each_repeat_suffix(&text_no_qty);
+                strip_for_each_repeat_suffix(&text_no_qty, ctx);
             let mut stripped_clause =
                 parse_effect_clause_with_damage_context(&stripped_text_no_qty, ctx, damage_context);
             // CR 701.16a + CR 608.2c: a fieldless Investigate (no count slot) drops a

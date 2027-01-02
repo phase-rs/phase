@@ -1,0 +1,164 @@
+Frozen released-writer save fixture: the persisted save the released v0.153.0
+engine writes after an assisting player has paid for a card its caster has
+already cast once, and before its caster has paid.
+
+Never regenerate this file with a newer engine: its value is that it is what
+v0.153.0 wrote, byte for byte. It is written by the generator below, which runs
+on a clean checkout of the tag.
+
+P0 starts with five Islands, a Mountain, Buried Treasure and Rest in Peace on the
+battlefield, and Huddle Up and Narset's Reversal in hand; P1 with a Mountain and
+Dauthi Voidwalker. P0 casts Huddle Up with three Islands' mana and no help, and
+Narset's Reversal on it with the other two, which copies Huddle Up and returns
+it to P0's hand. P0 casts Huddle Up again, and P1 pays {1} of it with the
+Mountain. The save is taken there: turn 2, and P0, who is paying the rest with
+the Mountain and Buried Treasure, has to choose whether Rest in Peace or Dauthi
+Voidwalker exiles Buried Treasure. The assist is `Paid`, and the record of the
+mana spent on Huddle Up still holds the three mana of its first cast.
+
+Generating tag and commit: v0.153.0, b0426e07d890f4064c8de2a241d5fec1fa9bf189
+Toolchain: the tag's `rust-toolchain.toml` (nightly-2026-11-19), rustc
+1.102.0-nightly (65ce8611f 2026-11-18).
+Writer: serde_json::to_string(&PersistedGameState::capture(state)), the released
+  engine's persisted save. The starting board is set up with `GameScenario`; from
+  there on, public actions only, no Debug action. Card data: v0.153.0's committed
+  integration fixture.
+
+Command, in a clean checkout of the tag, with the generator below saved as
+crates/engine/examples/rain_of_riches_v0_153_recast_helper_paid_gen.rs:
+
+  cargo run --locked -p phase-engine --features test-support \
+    --example rain_of_riches_v0_153_recast_helper_paid_gen -- \
+    <out>/rain_of_riches_v0_153_recast_helper_paid_save.json
+
+Output fixture: copy `<out>/rain_of_riches_v0_153_recast_helper_paid_save.json` to
+  crates/engine/tests/fixtures/rain_of_riches_v0_153_recast_helper_paid_save.json.gz after
+`gzip -9n` (the size and SHA-256 below are of the uncompressed JSON)
+Result of the run:
+
+  turn=2 phase=PreCombatMain assist=Paid { helper: PlayerId(1), generic: 1 }
+    huddle=ObjectId(35) zone=Hand mana_spent_to_cast_amount=3
+    spent_this_turn={PlayerId(0): 5}
+  rain_of_riches_v0_153_recast_helper_paid_save.json: 332491 bytes,
+  SHA-256 c287f1657c5732c15b2d36f9a1cd1aaa4745f2d551fb86ac6198c3eb056021af
+
+Do not edit the JSON save by hand.
+
+Generator:
+
+//! v0.153.0 save made after an assisting player paid for a card its caster had already cast once.
+use engine::ai_support::legal_actions_full;
+use engine::database::card_db::CardDatabase;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
+use engine::types::actions::GameAction;
+use engine::types::game_state::{CastPaymentMode, PersistedGameState, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+fn tap(runner: &mut GameRunner, lands: &[ObjectId]) {
+    for land in lands {
+        let (_, _, actions) = legal_actions_full(runner.state());
+        let action = actions[land]
+            .iter()
+            .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+            .expect("the land taps for mana")
+            .clone();
+        runner.act(action).expect("tap");
+    }
+}
+
+/// P0 casts Huddle Up targeting both players; `helper` pays {1} of it.
+fn huddle_up(runner: &mut GameRunner, huddle: ObjectId, helper: Option<PlayerId>) {
+    let card_id = runner.state().objects[&huddle].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: huddle,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Huddle Up");
+    loop {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => GameAction::SelectTargets {
+                targets: vec![TargetRef::Player(P0), TargetRef::Player(P1)],
+            },
+            WaitingFor::AssistChoosePlayer { .. } => {
+                GameAction::ChooseAssistPlayer { player: helper }
+            }
+            WaitingFor::AssistPayment { .. } => GameAction::CommitAssistPayment { generic: 1 },
+            _ => break,
+        };
+        runner.act(action).expect("answer the cast's prompt");
+    }
+}
+
+fn main() {
+    let db = CardDatabase::from_integration_fixture_cached().expect("the tag's card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        for _ in 0..12 {
+            scenario.add_real_card(player, "Island", Zone::Library, &db);
+        }
+    }
+    let islands: Vec<ObjectId> = (0..5)
+        .map(|_| scenario.add_real_card(P0, "Island", Zone::Battlefield, &db))
+        .collect();
+    for (player, name) in [
+        (P0, "Mountain"),
+        (P0, "Buried Treasure"),
+        (P0, "Rest in Peace"),
+        (P1, "Mountain"),
+        (P1, "Dauthi Voidwalker"),
+    ] {
+        scenario.add_real_card(player, name, Zone::Battlefield, &db);
+    }
+    let huddle = scenario.add_real_card(P0, "Huddle Up", Zone::Hand, &db);
+    let reversal = scenario.add_real_card(P0, "Narset's Reversal", Zone::Hand, &db);
+    let mut runner = scenario.build();
+
+    tap(&mut runner, &islands[..3]);
+    huddle_up(&mut runner, huddle, None);
+    tap(&mut runner, &islands[3..]);
+    runner.cast(reversal).target_object(huddle).commit();
+    while !runner.state().stack.is_empty()
+        || !matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+    {
+        let action = match runner.state().waiting_for {
+            WaitingFor::CopyRetarget { .. } => GameAction::KeepAllCopyTargets,
+            WaitingFor::ReplacementChoice { .. } => GameAction::ChooseReplacement { index: 0 },
+            _ => GameAction::PassPriority,
+        };
+        runner.act(action).expect("resolve Narset's Reversal");
+    }
+    assert_eq!(runner.state().objects[&huddle].zone, Zone::Hand);
+
+    huddle_up(&mut runner, huddle, Some(P1));
+    let state = runner.state();
+    let WaitingFor::ReplacementChoice { player, .. } = state.waiting_for else {
+        panic!("{:?}", state.waiting_for);
+    };
+    assert_eq!(player, P0);
+    let assist = state.pending_cast.as_ref().expect("the cast").assist_state;
+    let spell = &state.objects[&huddle];
+    eprintln!(
+        "turn={} phase={:?} assist={assist:?} huddle={huddle:?} zone={:?} mana_spent_to_cast_amount={} spent_this_turn={:?}",
+        state.turn_number,
+        state.phase,
+        spell.zone,
+        spell.mana_spent_to_cast_amount,
+        state.mana_spent_on_spells_this_turn,
+    );
+    assert_ne!(spell.mana_spent_to_cast_amount, 0);
+    let save = PersistedGameState::capture(state.clone());
+    std::fs::write(
+        std::env::args().nth(1).expect("output path"),
+        serde_json::to_string(&save).expect("serialize"),
+    )
+    .expect("write");
+}
