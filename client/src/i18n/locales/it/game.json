@@ -1552,7 +1552,7 @@
       "titleChooseOne": "{{effect}} a meno che non ne paghi uno",
       "dontPay": "Non pagare",
       "takeEffect": "Subisci l'effetto",
-      "priorChoice": "Giocatore {{id}}: {{choice}}"
+      "priorChoice": "{{name}}: {{choice}}"
     },
     "spliceOffer": {
       "title": "Unire ad Arcano?",
@@ -1569,7 +1569,7 @@
       "choosePair": "Scegli le carte da combinare",
       "into": "Combina in {{result}}",
       "chooseAttackTarget": "Scegli cosa attacca",
-      "player": "Giocatore {{id}}",
+      "chooseAttackTargetFor": "Scegli cosa attacca {{name}}",
       "permanent": "Permanente {{id}}"
     },
     "debug": {
@@ -3175,7 +3175,6 @@
     "partitionLibrarySubtitle": "Dividi le carte in due pile. {{chooser}} ne sceglierà una.",
     "faceAria": "{{name}} — {{pile}}",
     "opponentChooserName": "Un avversario",
-    "chooserName": "Giocatore {{number}}",
     "partitionTitle": "Separa in due pile",
     "partitionSubtitle": "Separa le tue creature in due pile. {{chooser}} ne sceglierà una.",
     "partitionSubtitleRemaining_one": "Separa le tue creature in due pile. {{chooser}} ne sceglierà una. ({{count}} altro giocatore dopo di te)",
@@ -3257,10 +3256,10 @@
     "decline": "Passa"
   },
   "voteChoice": {
-    "subjectName": "Giocatore {{number}}",
     "titleLabel": "Etichetta giocatore",
     "titleVote": "Vota",
     "subtitleLabel": "Scegli un'etichetta per {{name}}",
+    "labelSelf": "te",
     "subtitleVoteRemaining": "Esprimi un voto ({{count}} rimanenti)",
     "subtitleVote": "Esprimi il tuo voto"
   },

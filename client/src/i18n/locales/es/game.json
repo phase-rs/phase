@@ -1552,7 +1552,7 @@
       "titleChooseOne": "{{effect}} a menos que pagues uno",
       "dontPay": "No pagar",
       "takeEffect": "Aceptar el efecto",
-      "priorChoice": "Jugador {{id}}: {{choice}}"
+      "priorChoice": "{{name}}: {{choice}}"
     },
     "spliceOffer": {
       "title": "¿Empalmar con arcano?",
@@ -1569,7 +1569,7 @@
       "choosePair": "Elige las cartas que se fusionarán",
       "into": "Fusionar en {{result}}",
       "chooseAttackTarget": "Elige qué atacará",
-      "player": "Jugador {{id}}",
+      "chooseAttackTargetFor": "Elige qué atacará {{name}}",
       "permanent": "Permanente {{id}}"
     },
     "debug": {
@@ -3175,7 +3175,6 @@
     "partitionLibrarySubtitle": "Separa las cartas en dos montones. {{chooser}} elegirá uno.",
     "faceAria": "{{name}} — {{pile}}",
     "opponentChooserName": "Un oponente",
-    "chooserName": "Jugador {{number}}",
     "partitionTitle": "Separar en dos montones",
     "partitionSubtitle": "Separa tus criaturas en dos montones. {{chooser}} elegirá uno.",
     "partitionSubtitleRemaining_one": "Separa tus criaturas en dos montones. {{chooser}} elegirá uno. ({{count}} jugador más después de ti)",
@@ -3257,10 +3256,10 @@
     "decline": "Pasar"
   },
   "voteChoice": {
-    "subjectName": "Jugador {{number}}",
     "titleLabel": "Etiquetar jugador",
     "titleVote": "Votar",
     "subtitleLabel": "Elige una etiqueta para {{name}}",
+    "labelSelf": "ti",
     "subtitleVoteRemaining": "Emite un voto ({{count}} restantes)",
     "subtitleVote": "Emite tu voto"
   },

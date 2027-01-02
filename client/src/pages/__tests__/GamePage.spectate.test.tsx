@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MotionGlobalConfig } from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router";
@@ -114,12 +114,12 @@ const MELD_PROMPTS = [
         valid_targets: [{ type: "Player", data: 1 }, { type: "Player", data: 2 }],
       },
     },
-    shows: /Choose What It Attacks/,
+    shows: /Choose what Ragavan attacks/,
   },
   {
     name: "the attack target of the melded creature",
     waitingFor: { type: "MeldAttackTargetChoice", data: { player: 0, context: MELD_PAIR, valid_targets: MELD_ATTACK_TARGETS } },
-    shows: /Choose What It Attacks/,
+    shows: /Choose what Mishra, Lost to Phyrexia attacks/,
   },
   {
     name: "the cards to meld",
@@ -414,10 +414,7 @@ describe("GamePage watching a game", () => {
       },
     });
 
-    const title = await screen.findByText("Choose What It Attacks");
-    const dialog = title.closest<HTMLElement>('[role="dialog"]');
-    expect(dialog).not.toBeNull();
-    expect(within(dialog!).getByText("Ragavan")).toBeInTheDocument();
+    expect(await screen.findByText("Choose what Ragavan attacks")).toBeInTheDocument();
   });
 
   it.each(PROMPTS)("does not show a watcher $name", async ({ waitingFor, shows }) => {
@@ -444,7 +441,7 @@ describe("GamePage watching a game", () => {
     act(() => useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false }));
     showGame("join", MELD_PROMPTS[0].waitingFor);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Player 2" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Seat 3" }));
 
     expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({
       type: "ChooseEntryAttackTarget",

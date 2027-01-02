@@ -1552,7 +1552,7 @@
       "titleChooseOne": "{{effect}} à moins que vous ne payiez l'un",
       "dontPay": "Ne pas payer",
       "takeEffect": "Subir l'effet",
-      "priorChoice": "Joueur {{id}} : {{choice}}"
+      "priorChoice": "{{name}} : {{choice}}"
     },
     "spliceOffer": {
       "title": "Imprégner d’arcane ?",
@@ -1569,7 +1569,7 @@
       "choosePair": "Choisissez les cartes à assimiler",
       "into": "Assimiler en {{result}}",
       "chooseAttackTarget": "Choisissez ce qu’il attaque",
-      "player": "Joueur {{id}}",
+      "chooseAttackTargetFor": "Choisissez ce que {{name}} attaque",
       "permanent": "Permanent {{id}}"
     },
     "debug": {
@@ -3175,7 +3175,6 @@
     "partitionLibrarySubtitle": "Séparez les cartes en deux tas. {{chooser}} en choisira un.",
     "faceAria": "{{name}} — {{pile}}",
     "opponentChooserName": "Un adversaire",
-    "chooserName": "Joueur {{number}}",
     "partitionTitle": "Séparer en deux tas",
     "partitionSubtitle": "Séparez vos créatures en deux tas. {{chooser}} en choisira un.",
     "partitionSubtitleRemaining_one": "Séparez vos créatures en deux tas. {{chooser}} en choisira un. ({{count}} joueur de plus après vous)",
@@ -3257,10 +3256,10 @@
     "decline": "Passer"
   },
   "voteChoice": {
-    "subjectName": "Joueur {{number}}",
     "titleLabel": "Étiqueter le joueur",
     "titleVote": "Voter",
     "subtitleLabel": "Choisissez une étiquette pour {{name}}",
+    "labelSelf": "vous-même",
     "subtitleVoteRemaining": "Votez ({{count}} restant(s))",
     "subtitleVote": "Exprimez votre vote"
   },

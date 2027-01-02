@@ -75,7 +75,7 @@ function gamePageTree() {
   );
 }
 
-const WATCH = "P2 proposed a loop shortcut. Waiting for P1 to accept it or shorten it.";
+const WATCH = "Seat 2 proposed a loop shortcut. Waiting for Seat 1 to accept it or shorten it.";
 
 describe("GamePage shortcut watch overlay", () => {
   beforeEach(() => {

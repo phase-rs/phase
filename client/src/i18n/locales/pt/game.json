@@ -1552,7 +1552,7 @@
       "titleChooseOne": "{{effect}} a Menos Que Você Pague Um",
       "dontPay": "Não Pagar",
       "takeEffect": "Aceitar o Efeito",
-      "priorChoice": "Jogador {{id}}: {{choice}}"
+      "priorChoice": "{{name}}: {{choice}}"
     },
     "spliceOffer": {
       "title": "Unir com Arcano?",
@@ -1569,7 +1569,7 @@
       "choosePair": "Escolha os cards para fundir",
       "into": "Fundir em {{result}}",
       "chooseAttackTarget": "Escolha o que ele ataca",
-      "player": "Jogador {{id}}",
+      "chooseAttackTargetFor": "Escolha o que {{name}} ataca",
       "permanent": "Permanente {{id}}"
     },
     "debug": {
@@ -3175,7 +3175,6 @@
     "partitionLibrarySubtitle": "Separe os cards em dois montes. {{chooser}} escolherá um.",
     "faceAria": "{{name}} — {{pile}}",
     "opponentChooserName": "Um oponente",
-    "chooserName": "Jogador {{number}}",
     "partitionTitle": "Separar em Duas Pilhas",
     "partitionSubtitle": "Separe suas criaturas em duas pilhas. {{chooser}} escolherá uma.",
     "partitionSubtitleRemaining_one": "Separe suas criaturas em duas pilhas. {{chooser}} escolherá uma. ({{count}} jogador a mais depois de você)",
@@ -3257,10 +3256,10 @@
     "decline": "Passar"
   },
   "voteChoice": {
-    "subjectName": "Jogador {{number}}",
     "titleLabel": "Rotular Jogador",
     "titleVote": "Votar",
     "subtitleLabel": "Escolha um rótulo para {{name}}",
+    "labelSelf": "você",
     "subtitleVoteRemaining": "Dê um voto ({{count}} restantes)",
     "subtitleVote": "Dê seu voto"
   },

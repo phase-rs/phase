@@ -1872,10 +1872,10 @@
     },
     "meld": {
       "chooseAttackTarget": "选择其攻击对象",
+      "chooseAttackTargetFor": "选择{{name}}的攻击对象",
       "choosePair": "选择要融合的牌",
       "into": "融合成{{result}}",
-      "permanent": "永久物 {{id}}",
-      "player": "牌手 {{id}}"
+      "permanent": "永久物 {{id}}"
     },
     "mulligan": {
       "eyebrowMulligan": "调度 {{count}} · 伦敦调度",
@@ -1950,7 +1950,7 @@
       "defaultEffect": "除非你支付，否则反击",
       "dontPay": "不支付",
       "takeEffect": "承受效应",
-      "priorChoice": "玩家{{id}}：{{choice}}",
+      "priorChoice": "{{name}}：{{choice}}",
       "title": "除非你支付，否则{{effect}}",
       "titleChooseOne": "除非你支付其中一项，否则{{effect}}"
     },
@@ -3181,7 +3181,6 @@
     "chooseSubtitleRemaining_other": "选择{{subject}}的其中一个牌堆。（此后还有{{count}}次分堆）",
     "chooseTitle": "选择一个牌堆",
     "opponentChooserName": "一位对手",
-    "chooserName": "牌手 {{number}}",
     "empty": "（空）",
     "partitionInstruction": "{{chooser}}选择其中一个",
     "partitionInstructionRemaining_one": "{{chooser}}选择其中一个（你之后还有{{count}}名牌手）",
@@ -3429,8 +3428,8 @@
     "decline": "放弃加价"
   },
   "voteChoice": {
-    "subjectName": "牌手 {{number}}",
     "subtitleLabel": "为{{name}}选择一个标签",
+    "labelSelf": "你自己",
     "subtitleVote": "投出你的一票",
     "subtitleVoteRemaining": "投票（剩余{{count}}票）",
     "titleLabel": "标注牌手",
