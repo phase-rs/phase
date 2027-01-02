@@ -254,6 +254,7 @@ mod spell_resolution_final_part_after_paused_instruction;
 mod spell_target_zone_gates;
 mod spellbook_draft_real_cards;
 mod spellbook_view_disclosure;
+mod spells_cast_this_turn_cost_reduction;
 mod spellstutter_sprite_counter_with_x;
 mod spelunking_shockland_order;
 mod spend_restriction_activate_abilities_of_type;
