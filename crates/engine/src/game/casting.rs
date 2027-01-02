@@ -39655,7 +39655,7 @@ fn distinct_mana_choices(answers: &mut Vec<ManaChoice>, asked: &HashSet<ManaType
 }
 
 /// How many copies of the game the payment searches for one offer or declaration may make.
-pub(super) const PAYMENT_SEARCH_COPIES: u32 = 128;
+pub(super) const PAYMENT_SEARCH_COPIES: u32 = 192;
 
 /// What tells two boards of a payment search apart, beside life.
 #[derive(PartialEq)]
@@ -39757,6 +39757,12 @@ fn payment_sequence_covers(
     };
     let asked: HashSet<ManaType> = ManaType::ALL.into_iter().filter(asks).collect();
     let life = |board: &GameState| board.players[player.0 as usize].life;
+    // Thraben Doomsayer gives Marwyn, the Nurturer more mana at 5 life than at 6.
+    let more_life_is_never_worse = countable.is_some()
+        || !super::layers::any_active_static_reads_player_state(
+            state,
+            super::layers::LayerInvalidationDimension::LifeTotal,
+        );
     let mut search = ExileWindowSearch::new(copies.get(), HashSet::new(), HashSet::new());
     let mut seen = vec![(life(state), PaymentBoard::of(state, player, &asked))];
     let mut open = vec![(state.clone(), None)];
@@ -39783,9 +39789,8 @@ fn payment_sequence_covers(
         for mut next in exile_window_successors(board, player, spell, None, cost, &mut search) {
             super::layers::flush_layers(&mut next);
             let after = PaymentBoard::of(&next, player, &asked);
-            // Where all mana can be counted, more life is never worse.
             let stands_in = |(known, board): &(i32, PaymentBoard)| {
-                (*known == life(&next) || (countable.is_some() && *known > life(&next)))
+                (*known == life(&next) || (more_life_is_never_worse && *known > life(&next)))
                     && *board == after
             };
             // CR 601.2a: the spell is on the stack by now, so it can't be exiled for mana.

@@ -6451,7 +6451,7 @@ fn static_definition_reads_player_state(
 /// may be exactly what flips one). Mirrors `any_active_static_reads_top_of_library`.
 /// NOT indexed into `StaticSourceIndex` bits by design: an off-zone generator arm
 /// is unindexed, so an indexed guard could under-include (unsound).
-fn any_active_static_reads_player_state(
+pub(super) fn any_active_static_reads_player_state(
     state: &GameState,
     dimension: LayerInvalidationDimension,
 ) -> bool {

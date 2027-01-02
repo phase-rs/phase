@@ -3427,6 +3427,75 @@ fn a_dual_land_makes_red_twice_with_squandered_resources() {
     board.resolve_into_exile();
 }
 
+/// Transporter Malfunction costs {3}{R}{R}{R}, and Krark-Clan Ironworks ("Sacrifice an
+/// artifact: Add {C}{C}.") pays the {3}. Badlands, a Mountain and Blood Celebrant make two {R}
+/// at most. Volcanic Island and Rakdos Signet ("{1}, {T}: Add {B}{R}.") make three with it.
+#[test]
+fn paying_life_for_the_same_mana_uses_no_copies() {
+    let board = |mana: [&str; 2]| {
+        let others = [
+            "Blood Celebrant",
+            "Lightning Greaves",
+            "Krark-Clan Ironworks",
+        ];
+        FuelBoard::new("Transporter Malfunction", &[&others[..], &mana].concat())
+    };
+    assert!(!board(["Badlands", "Mountain"]).offered());
+
+    let mut board = board(["Volcanic Island", "Rakdos Signet"]);
+    let (ids, spell) = (board.permanents.clone(), board.spell);
+    let [celebrant, greaves, ironworks, island, signet] = ids[..] else {
+        unreachable!()
+    };
+    assert!(board.offered());
+    // Paid automatically, the Signet takes the Island's mana.
+    announce_paying(&mut board.runner, spell, CastPaymentMode::Manual);
+    choose_target(&mut board.runner, TargetRef::Player(P1));
+    sacrifice_to(&mut board.runner, ironworks, greaves);
+    board.activate(signet, 0, &[], ManaType::Red);
+    board.activate(celebrant, 0, &[], ManaType::Red);
+    sacrifice_to(&mut board.runner, ironworks, signet);
+    let (_, _, actions) = legal_actions_full(board.runner.state());
+    let red = |action: &&GameAction| {
+        matches!(action, GameAction::TapLandForMana { selection, .. }
+            if selection.mana_type == ManaType::Red)
+    };
+    let tap = (actions[&island].iter().find(red)).expect("the Island makes {R}");
+    board.runner.act(tap.clone()).expect("the Island is tapped");
+    board.finish(&[], celebrant);
+    board.resolve_into_exile();
+    assert_eq!(board.runner.state().players[0].life, 19);
+}
+
+/// Pattern Buffer Preservation costs {1}{B}, and {1} more for Sphere of Resistance. Blood
+/// Celebrant turns a Swamp's {B} into {B} until 5 life are left. With Thraben Doomsayer ("As
+/// long as you have 5 or less life, other creatures you control get +2/+2.") Marwyn, the
+/// Nurturer ("{T}: Add an amount of {G} equal to Marwyn's power.") then makes {G}{G}{G}.
+#[test]
+fn paying_life_that_makes_a_creature_larger_pays_for_the_cast() {
+    let board = |other: &str| {
+        let own = [
+            "Blood Celebrant",
+            "Marwyn, the Nurturer",
+            other,
+            "Swamp",
+            "Sphere of Resistance",
+        ];
+        FuelBoard::new("Pattern Buffer Preservation", &own)
+    };
+    assert!(!board("Grizzly Bears").offered());
+
+    let mut board = board("Thraben Doomsayer");
+    let (ids, spell) = (board.permanents.clone(), board.spell);
+    cast_as_offered(&mut board.runner, spell);
+    tap_if_untapped(&mut board.runner, ids[3]);
+    while board.runner.state().players[0].life > 5 {
+        board.activate(ids[0], 0, &[], ManaType::Black);
+    }
+    board.activate(ids[1], 0, &[], ManaType::Green);
+    board.finish(&[], ids[2]);
+}
+
 /// Quirion Elves ("{T}: Add one mana of the chosen color.") make {U}{U}, then Ashnod's Altar
 /// takes them for {C}{C}{C}{C}. The Bears are sacrificed for the emerge cost.
 #[test]
