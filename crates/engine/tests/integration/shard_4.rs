@@ -720,6 +720,7 @@ mod play_or_cast_origin_trigger;
 mod play_with_fire_damage_scry;
 mod player_action_recording_after_choice;
 mod player_cant_follow_up;
+mod player_counter_actor_scoped;
 mod player_hexproof_shroud_grants;
 mod player_leaves_game_ltb_triggers;
 mod player_lost_reasons;

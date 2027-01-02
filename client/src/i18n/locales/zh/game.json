@@ -3031,7 +3031,7 @@
     "chooseObjectsSubtitle": "选择任意数量的永久物。你每选择一个便支付一份费用。",
     "chooseObjectsTitle": "选择永久物",
     "confirm": "确认",
-    "proliferateSubtitle": "选择任意数量的永久物和牌手，这些永久物和牌手须带有指示物。每个被选中的目标上每种已有的指示物各增加一个。",
+    "proliferateSubtitle": "选择任意数量的永久物和牌手，这些永久物和牌手须带有指示物。每个被选中的目标上每种已有的指示物各增加一个。共享中毒指示物的队友只会得到一个，给予你最先选中的那一位。",
     "proliferateTitle": "增殖",
     "selectAll": "全部",
     "selectMine": "我方",

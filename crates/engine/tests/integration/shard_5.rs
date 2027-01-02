@@ -515,6 +515,7 @@ mod twinned_vision_cast_origin;
 mod two_headed_giant_ally_declare_attackers;
 mod two_headed_giant_ally_sickness;
 mod two_headed_giant_combined_block;
+mod two_headed_giant_proliferate_poison;
 mod two_headed_giant_teammate_priority;
 mod two_headed_giant_your_turn;
 mod two_subject_compound_effects;

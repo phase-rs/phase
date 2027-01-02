@@ -35,13 +35,6 @@ impl PlayerCounterSource {
             .chain([Self::Energy])
     }
 
-    /// CR 122.1: the kinds of counter `player` has.
-    pub(super) fn present_on(player: &Player) -> Vec<Self> {
-        Self::all()
-            .filter(|source| source.count_on(player) > 0)
-            .collect()
-    }
-
     /// CR 810.10d: the kinds of counter `player` has, counting the poison counters
     /// their team shares (CR 810.10).
     pub(super) fn present_on_player_or_team(state: &GameState, player: &Player) -> Vec<Self> {
@@ -491,13 +484,18 @@ pub fn resolve(
         targeted
     };
 
+    // CR 608.2c + CR 109.5: the ability's controller carries out "each opponent
+    // gets a poison counter", so they are the one putting those counters.
+    // `controller` names the recipient while a `player_scope` iterates.
+    let actor = ability.original_controller.unwrap_or(ability.controller);
+
     // CR 101.3 + CR 800.4i: A departed event player can still supply last
     // known information to the branch predicate, but cannot receive counters.
     let additions: Vec<_> = players
         .into_iter()
         .filter(|&player_id| crate::game::players::is_alive(state, player_id))
         .map(|player_id| PendingCounterAddition::Player {
-            actor: ability.controller,
+            actor,
             player_id,
             counter_kind: *counter_kind,
             count: amount,

@@ -10,7 +10,7 @@ use crate::types::game_state::{
     GameState, PendingCounterAddition, PendingEffectResolved, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, TrackedSetId};
-use crate::types::player::PlayerId;
+use crate::types::player::{PlayerCounterKind, PlayerId};
 use crate::types::proposed_event::{CounterCause, ProposedEvent};
 use crate::types::resolution::{PendingProliferateActions, ResolutionFrame};
 
@@ -46,7 +46,8 @@ fn collect_proliferate_eligible(state: &GameState) -> Vec<TargetRef> {
     // that have a counter" — a CHOICE, not a target (CR 115.10a), so the seat is judged by
     // the existence authority and NOT by the targeting-only exclusions.
     for player in &state.players {
-        if !PlayerCounterSource::present_on(player).is_empty()
+        // CR 810.10d: a teammate's poison counters count as this player's too.
+        if !PlayerCounterSource::present_on_player_or_team(state, player).is_empty()
             && crate::game::players::player_exists_for_choice(state, player.id)
         {
             eligible.push(TargetRef::Player(player.id));
@@ -357,6 +358,8 @@ fn proliferate_addition_plan(
     selected: &[TargetRef],
 ) -> Vec<PendingCounterAddition> {
     let mut additions = Vec::new();
+    // Players whose team has already been given its one poison counter.
+    let mut poisoned_team_members: Vec<PlayerId> = Vec::new();
     for target in selected {
         match target {
             TargetRef::Object(obj_id) => {
@@ -380,12 +383,25 @@ fn proliferate_addition_plan(
                 }
             }
             TargetRef::Player(pid) => {
-                let counters = state
+                let mut counters = state
                     .players
                     .iter()
                     .find(|p| p.id == *pid)
-                    .map(PlayerCounterSource::present_on)
+                    .map(|p| PlayerCounterSource::present_on_player_or_team(state, p))
                     .unwrap_or_default();
+
+                // CR 701.34b: only one player on a team sharing poison counters
+                // can be given one. Selection order is how the proliferating
+                // player says which.
+                let poison = PlayerCounterSource::Kind(PlayerCounterKind::Poison);
+                if counters.contains(&poison) {
+                    if poisoned_team_members.contains(pid) {
+                        counters.retain(|counter| *counter != poison);
+                    } else {
+                        poisoned_team_members
+                            .extend(crate::game::topology::shared_poison_members(state, *pid));
+                    }
+                }
 
                 additions.extend(
                     counters

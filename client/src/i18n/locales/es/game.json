@@ -3125,7 +3125,7 @@
   },
   "proliferate": {
     "proliferateTitle": "Proliferar",
-    "proliferateSubtitle": "Elige cualquier número de permanentes y jugadores con contadores. Cada objetivo elegido recibe un contador más de cada tipo que ya tenga.",
+    "proliferateSubtitle": "Elige cualquier número de permanentes y jugadores con contadores. Cada objetivo elegido recibe un contador más de cada tipo que ya tenga. Los compañeros de equipo que comparten contadores de veneno reciben solo uno: va al que seleccionaste primero.",
     "timeTravelTitle": "Viaje en el Tiempo",
     "timeTravelRemoveSubtitle": "Elige cualquier número de objetos elegibles de los que retirar un contador de tiempo.",
     "timeTravelAddSubtitle": "Elige cualquier número de objetos elegibles restantes a los que añadir un contador de tiempo.",
