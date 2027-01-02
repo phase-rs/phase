@@ -8,6 +8,7 @@ use super::{
     anthem::*, cda::*, coin_flip::*, cost_mod::*, evasion::*, keyword_grant::*, loyalty::*,
     mana_transform::*, restriction::*, same_is_true::*, type_change::*,
 };
+use crate::parser::oracle_keyword::TargetingProhibition;
 use crate::parser::oracle_nom::target::{controller_phrase_among, ControllerPhrase};
 use crate::types::ability::{CombatDamageScope, Designation, ParitySource};
 use crate::types::statics::{DamageResultKeyword, ProhibitionScope};
@@ -3339,30 +3340,25 @@ pub(crate) fn parse_static_line_inner(
         || nom_primitives::scan_contains(tp.lower, "be targeted")
     {
         let subject = cant_be_targeted_subject(&tp);
-        // CR 115.1: a source-kind / source-quality qualifier ("of spells", "of black
-        // or red spells your opponents control") is not expressible by
-        // `CantBeTargeted { who }`; fail closed rather than emit a blanket mode.
-        if crate::parser::oracle_keyword::is_source_qualified_cant_be_targeted(tp.lower) {
-            return Some(cant_be_targeted_gap(subject, &text));
-        }
         // CR 702.18a / CR 702.11b / CR 109.5: Descriptive targeting prohibition.
-        if let Some(scope) = crate::parser::oracle_keyword::classify_cant_be_targeted(tp.lower) {
-            let Some(affected) = subject else {
-                return Some(cant_be_targeted_gap(None, &text));
-            };
-            let who = match scope {
-                crate::parser::oracle_keyword::CantBeTargetedScope::OpponentsOnly => {
-                    crate::types::statics::ProhibitionScope::Opponents
-                }
-                crate::parser::oracle_keyword::CantBeTargetedScope::AnyPlayer => {
-                    crate::types::statics::ProhibitionScope::AllPlayers
-                }
-            };
-            return Some(
-                StaticDefinition::new(StaticMode::CantBeTargeted { who })
-                    .affected(affected)
-                    .description(text.to_string()),
-            );
+        match crate::parser::oracle_keyword::static_targeting_prohibition(tp.lower) {
+            Some(TargetingProhibition::Modeled(mode)) => {
+                let Some(affected) = subject else {
+                    return Some(cant_be_targeted_gap(None, &text));
+                };
+                return Some(
+                    StaticDefinition::new(*mode)
+                        .affected(affected)
+                        .description(text.to_string()),
+                );
+            }
+            // CR 115.1: any other source qualifier ("of spells", "of black or red
+            // spells your opponents control") fails closed rather than emit a
+            // blanket mode.
+            Some(TargetingProhibition::Unmodeled) => {
+                return Some(cant_be_targeted_gap(subject, &text));
+            }
+            None => {}
         }
     }
 

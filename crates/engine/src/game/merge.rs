@@ -1729,6 +1729,7 @@ fn mutate_choice_status(
             controller,
             spell.id,
             super::keywords::ProtectionSourceRef::Live(spell),
+            entry.kind.class(),
         )
     }) {
         MutateChoiceStatus::Choose(controller)

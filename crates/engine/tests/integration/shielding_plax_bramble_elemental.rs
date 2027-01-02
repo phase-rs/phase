@@ -8,19 +8,28 @@
 //! When this Aura enters, draw a card.
 //! Enchanted creature can't be the target of spells or abilities your opponents control."
 
+use engine::game::combat::AttackTarget;
+use engine::game::dungeon::DungeonId;
 use engine::game::engine::EngineError;
 use engine::game::game_object::AttachTarget;
 use engine::game::keywords::has_keyword;
 use engine::game::object_reads::Reader;
+use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{FilterProp, StaticDefinition, TargetFilter};
+use engine::game::zones::create_object;
+use engine::types::ability::{FilterProp, KeywordAction, StaticDefinition, TargetFilter};
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{
-    CastPaymentMode, PersistedGameState, PersistedRestoreFinalization, WaitingFor,
+    CastPaymentMode, PersistedGameState, PersistedRestoreFinalization, StackEntryKind, WaitingFor,
 };
+use engine::types::identifiers::CardId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaColor, ManaCost};
+use engine::types::log::LogSegment;
+use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::statics::{ProhibitionScope, StaticMode};
@@ -52,7 +61,8 @@ fn is_enchanted_creature_opponent_restriction(def: &StaticDefinition) -> bool {
     matches!(
         def.mode,
         StaticMode::CantBeTargeted {
-            who: ProhibitionScope::Opponents
+            who: ProhibitionScope::Opponents,
+            by: None,
         }
     ) && matches!(
         &def.affected,
@@ -1217,7 +1227,8 @@ fn gated_attached_targeting_allows_after_the_condition_ceases() {
             .any(|def| matches!(
                 def.mode,
                 StaticMode::CantBeTargeted {
-                    who: ProhibitionScope::Opponents
+                    who: ProhibitionScope::Opponents,
+                    by: None,
                 }
             ) && def.condition.is_some()),
         "the actual cast Aura must carry the conditional scoped restriction"
@@ -1314,7 +1325,8 @@ Target creature can't be the target of spells or abilities your opponents contro
                     m,
                     engine::types::ability::ContinuousModification::AddStaticMode {
                         mode: StaticMode::CantBeTargeted {
-                            who: ProhibitionScope::Opponents
+                            who: ProhibitionScope::Opponents,
+                            by: None,
                         }
                     }
                 ))),
@@ -2081,7 +2093,8 @@ fn released_save_of_mirrorworks_copy_restores_executable_restriction() {
             .any(|def| matches!(
                 def.mode,
                 StaticMode::CantBeTargeted {
-                    who: ProhibitionScope::AllPlayers
+                    who: ProhibitionScope::AllPlayers,
+                    by: None,
                 }
             ) && def.affected == Some(TargetFilter::SelfRef)),
         "unit-form mode restores executable; historical subject preserved: {:?}",
@@ -2106,4 +2119,1683 @@ fn released_save_of_mirrorworks_copy_restores_executable_restriction() {
         graveyard_legal.contains(&dead_bear),
         "historical filter is not re-derived: graveyard cards stay targetable: {graveyard_legal:?}"
     );
+}
+
+const SPECIES_8472: &str = "Strange new worlds — When this creature enters, you gain life equal to the number of differently named lands you control.\nThis creature can't be blocked by artifact creatures.\nThis creature can't be the target of abilities from artifact sources your opponents control.";
+const ARTIFACT_WARD: &str = "Enchant creature\nEnchanted creature can't be blocked by artifact creatures.\nPrevent all damage that would be dealt to enchanted creature by artifact sources.\nEnchanted creature can't be the target of abilities from artifact sources.";
+const MERCENARY_INFORMER: &str = "This creature can't be the target of black spells or abilities from black sources.\n{2}{W}: Put target nontoken Mercenary on the bottom of its owner's library.";
+const REBEL_INFORMER: &str = "This creature can't be the target of white spells or abilities from white sources.\n{3}: Put target nontoken Rebel on the bottom of its owner's library.";
+const SUQATA_FIREWALKER: &str = "This creature can't be the target of red spells or abilities from red sources.\n{T}: This creature deals 1 damage to any target.";
+const GAEAS_REVENGE: &str = "This spell can't be countered.\nHaste\nThis creature can't be the target of nongreen spells or abilities from nongreen sources.";
+const SPELLBANE_CENTAUR: &str =
+    "Creatures you control can't be the targets of blue spells or abilities from blue sources.";
+const THRUN_BREAKER: &str = "This spell can't be countered.\nTrample\nThrun can't be the target of nongreen spells your opponents control or abilities from nongreen sources your opponents control.\nDuring your turn, Thrun has indestructible.";
+
+const ICY_MANIPULATOR: &str = "{1}, {T}: Tap target artifact, creature, or land.";
+const PINGER: &str = "{T}: This creature deals 1 damage to any target.";
+const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
+const UNSUMMON: &str = "Return target creature to its owner's hand.";
+const SHORT_SWORD: &str = "Equipped creature gets +1/+1.\nEquip {1} ({1}: Attach to target creature you control. Equip only as a sorcery.)";
+const LOCUTUS: &str = "Artifact creatures you control get +1/+1.\n{W}{B}, Discard this card: It deals 2 damage to target creature. You gain 2 life.";
+const WORD_OF_SEIZING: &str = "Split second (As long as this spell is on the stack, players can't cast spells or activate abilities that aren't mana abilities.)\nUntap target permanent and gain control of it until end of turn. It gains haste until end of turn.";
+
+fn fund(scenario: &mut GameScenario, player: PlayerId, mana: &[ManaType]) {
+    scenario.with_mana_pool(
+        player,
+        mana.iter()
+            .map(|&ty| ManaUnit::new(ty, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+}
+
+fn free_instant(
+    scenario: &mut GameScenario,
+    player: PlayerId,
+    name: &str,
+    color: ManaColor,
+    text: &str,
+) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(player, name, true, text)
+        .with_mana_cost(ManaCost::generic(0))
+        .with_color(vec![color])
+        .id()
+}
+
+fn word_of_seizing(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    scenario
+        .add_spell_to_hand(player, "Word of Seizing", true)
+        .with_mana_cost(ManaCost::generic(0))
+        .from_oracle_text_with_keywords(&["Split second"], WORD_OF_SEIZING)
+        .with_color(vec![ManaColor::Red])
+        .id()
+}
+
+fn free_aura(scenario: &mut GameScenario, player: PlayerId, name: &str, text: &str) -> ObjectId {
+    scenario
+        .add_spell_to_hand(player, name, false)
+        .as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .with_mana_cost(ManaCost::generic(0))
+        .from_oracle_text_with_keywords(&["Enchant"], text)
+        .with_color(vec![ManaColor::White])
+        .id()
+}
+
+fn species(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    scenario
+        .add_creature_from_oracle(player, "Species 8472", 7, 5, SPECIES_8472)
+        .with_color(vec![ManaColor::Green])
+        .id()
+}
+
+fn short_sword(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    scenario
+        .add_artifact_from_oracle(player, "Short Sword", SHORT_SWORD)
+        .with_subtypes(vec!["Equipment"])
+        .from_oracle_text_with_keywords(&["Equip"], SHORT_SWORD)
+        .id()
+}
+
+fn activate_action(source_id: ObjectId, ability_index: usize) -> GameAction {
+    GameAction::ActivateAbility {
+        source_id,
+        ability_index,
+        payment_mode: CastPaymentMode::Auto,
+    }
+}
+
+fn equip_action(runner: &GameRunner, equipment: ObjectId) -> GameAction {
+    let index = runner.state().objects[&equipment]
+        .abilities
+        .iter()
+        .position(|a| {
+            a.description
+                .as_deref()
+                .is_some_and(|d| d.contains("Equip"))
+        })
+        .expect("the Equipment has an equip ability");
+    activate_action(equipment, index)
+}
+
+/// `player` activates `source`'s first ability targeting `target` and passes, so
+/// the other player holds priority with the ability on the stack.
+fn activate_and_pass(
+    runner: &mut GameRunner,
+    player: PlayerId,
+    source: ObjectId,
+    target: ObjectId,
+) {
+    runner.state_mut().active_player = player;
+    runner.state_mut().priority_player = player;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player };
+    runner
+        .act(activate_action(source, 0))
+        .expect("the ability can be activated");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        })
+        .expect("the target is legal on announcement");
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.act(GameAction::PassPriority).unwrap();
+}
+
+/// CR 113.7 + CR 115.1: Species 8472 stops only abilities, only from artifact
+/// sources, and only those an opponent controls.
+#[test]
+fn species_8472_stops_abilities_of_opponents_artifacts() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fund(&mut scenario, P0, &[ManaType::Colorless]);
+    fund(&mut scenario, P1, &[ManaType::Colorless]);
+    let species = species(&mut scenario, P0);
+    let decoy = scenario.add_creature(P0, "Decoy", 2, 2).id();
+    let own_icy = scenario
+        .add_artifact_from_oracle(P0, "Icy Manipulator", ICY_MANIPULATOR)
+        .id();
+    let icy = scenario
+        .add_artifact_from_oracle(P1, "Icy Manipulator", ICY_MANIPULATOR)
+        .id();
+    let sorcerer = scenario
+        .add_creature_from_oracle(P1, "Prodigal Sorcerer", 1, 1, PINGER)
+        .with_color(vec![ManaColor::Blue])
+        .id();
+    let bolt = free_instant(
+        &mut scenario,
+        P1,
+        "Lightning Bolt",
+        ManaColor::Red,
+        LIGHTNING_BOLT,
+    );
+    let mut runner = scenario.build();
+
+    let legal = announced_legal_targets(&mut runner, P1, activate_action(icy, 0));
+    assert!(legal.contains(&decoy), "{legal:?}");
+    assert!(!legal.contains(&species), "{legal:?}");
+
+    let bolt = cast_action(&runner, bolt);
+    for (player, action) in [
+        (P0, activate_action(own_icy, 0)),
+        (P1, activate_action(sorcerer, 0)),
+        (P1, bolt),
+    ] {
+        let legal = announced_legal_targets(&mut runner, player, action.clone());
+        assert!(legal.contains(&species), "{action:?}: {legal:?}");
+    }
+}
+
+fn add_locutus(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature_to_hand_from_oracle(P1, "Locutus, the One Who Speaks", 1, 1, LOCUTUS)
+        .as_artifact_creature()
+        .with_color(vec![ManaColor::White, ManaColor::Black])
+        .id()
+}
+
+/// CR 113.7a: Locutus's ability is activated by discarding it, so an artifact
+/// card that was never a permanent is the source.
+#[test]
+fn species_8472_stops_an_ability_of_a_discarded_artifact_card() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fund(&mut scenario, P1, &[ManaType::White, ManaType::Black]);
+    let species = species(&mut scenario, P0);
+    let decoys = [
+        scenario.add_creature(P0, "Decoy", 2, 2).id(),
+        scenario.add_creature(P0, "Decoy", 2, 2).id(),
+    ];
+    let locutus = add_locutus(&mut scenario);
+    let mut runner = scenario.build();
+
+    let legal = announced_legal_targets(&mut runner, P1, activate_action(locutus, 0));
+    assert!(decoys.iter().all(|d| legal.contains(d)), "{legal:?}");
+    assert!(!legal.contains(&species), "{legal:?}");
+}
+
+/// P1 targets their own Species 8472 with Locutus's discard ability; P0 may take
+/// Species with Word of Seizing in response. Returns the damage dealt to Species.
+fn locutus_damage_to_species(respond: bool) -> u32 {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fund(&mut scenario, P1, &[ManaType::White, ManaType::Black]);
+    let species = species(&mut scenario, P1);
+    scenario.add_creature(P0, "Decoy", 2, 2);
+    let locutus = add_locutus(&mut scenario);
+    let word = word_of_seizing(&mut scenario, P0);
+    let mut runner = scenario.build();
+
+    activate_and_pass(&mut runner, P1, locutus, species);
+    assert_eq!(runner.state().objects[&locutus].zone, Zone::Graveyard);
+    if respond {
+        runner.cast(word).target_object(species).commit();
+        runner.resolve_top();
+        assert_eq!(runner.state().objects[&species].controller, P0);
+    }
+    runner.resolve_top();
+    assert!(runner.state().stack.is_empty());
+    runner.state().objects[&species].damage_marked(Reader::Outside)
+}
+
+/// CR 608.2b: the prohibition is checked again as the ability resolves.
+#[test]
+fn species_8472_is_rechecked_when_a_discard_ability_resolves() {
+    assert_eq!(locutus_damage_to_species(false), 2);
+    assert_eq!(locutus_damage_to_species(true), 0);
+}
+
+/// P1 sacrifices Mogg Fanatic targeting their own Species 8472, and P0 takes
+/// Species with Word of Seizing. Returns the damage dealt to Species.
+fn fanatic_damage_to_species(fanatic_is_an_artifact: bool) -> u32 {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let species = species(&mut scenario, P1);
+    let fanatic = scenario
+        .add_creature_from_oracle(
+            P1,
+            "Mogg Fanatic",
+            1,
+            1,
+            "Sacrifice this creature: It deals 1 damage to any target.",
+        )
+        .with_color(vec![ManaColor::Red])
+        .id();
+    let coating = scenario
+        .add_artifact_from_oracle(
+            P1,
+            "Liquimetal Coating",
+            "{T}: Target permanent becomes an artifact in addition to its other types until end of turn.",
+        )
+        .id();
+    let word = word_of_seizing(&mut scenario, P0);
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P1;
+    runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+
+    if fanatic_is_an_artifact {
+        runner.activate(coating, 0).target_object(fanatic).resolve();
+        assert!(runner.state().objects[&fanatic]
+            .card_types
+            .core_types
+            .contains(&CoreType::Artifact));
+    }
+    activate_and_pass(&mut runner, P1, fanatic, species);
+    assert_eq!(runner.state().objects[&fanatic].zone, Zone::Graveyard);
+    runner.cast(word).target_object(species).commit();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&species].controller, P0);
+    runner.resolve_top();
+    assert!(runner.state().stack.is_empty());
+    runner.state().objects[&species].damage_marked(Reader::Outside)
+}
+
+/// CR 113.7a: a source that left the battlefield is read as it last existed there,
+/// not as the card now in the graveyard.
+#[test]
+fn species_8472_reads_a_sacrificed_source_as_it_last_existed() {
+    assert_eq!(fanatic_damage_to_species(false), 1);
+    assert_eq!(fanatic_damage_to_species(true), 0);
+}
+
+/// The objects P1's dies trigger may target after P1 destroys its source, with
+/// Species 8472 and a decoy on P0's side: `(legal, species, decoy)`.
+fn dies_trigger_targets(
+    name: &str,
+    text: &str,
+    is_artifact: bool,
+) -> (Vec<ObjectId>, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let species = species(&mut scenario, P0);
+    let decoy = scenario.add_creature(P0, "Decoy", 2, 2).id();
+    let mut builder = scenario.add_creature_from_oracle(P1, name, 1, 1, text);
+    if is_artifact {
+        builder.as_artifact_creature();
+    }
+    let dying = builder.id();
+    let murder = free_instant(&mut scenario, P1, "Murder", ManaColor::Black, MURDER);
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P1;
+    runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+
+    runner.cast(murder).target_object(dying).commit();
+    runner.resolve_top();
+    let WaitingFor::TriggerTargetSelection { target_slots, .. } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected {name}'s target prompt, got {:?}",
+            runner.state().waiting_for
+        )
+    };
+    let legal = target_slots[0]
+        .legal_targets
+        .iter()
+        .filter_map(|t| match t {
+            TargetRef::Object(id) => Some(*id),
+            TargetRef::Player(_) => None,
+        })
+        .collect();
+    (legal, species, decoy)
+}
+
+/// CR 113.3c: a triggered ability of an artifact is an ability from an artifact source.
+#[test]
+fn species_8472_stops_an_artifact_dies_trigger() {
+    let (legal, species, decoy) = dies_trigger_targets(
+        "Perilous Myr",
+        "When this creature dies, it deals 2 damage to any target.",
+        true,
+    );
+    assert!(legal.contains(&decoy), "{legal:?}");
+    assert!(!legal.contains(&species), "{legal:?}");
+
+    let (legal, species, _) = dies_trigger_targets(
+        "Mudbutton Torchrunner",
+        "When this creature dies, it deals 3 damage to any target.",
+        false,
+    );
+    assert!(legal.contains(&species), "{legal:?}");
+}
+
+/// Artifact Ward names no controller, so it also stops its controller's own
+/// artifacts, including an equip ability.
+#[test]
+fn artifact_ward_stops_every_players_artifact_abilities() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fund(&mut scenario, P0, &[ManaType::Colorless]);
+    fund(&mut scenario, P1, &[ManaType::Colorless]);
+    let warded = scenario.add_creature(P0, "Warded", 2, 2).id();
+    // Two decoys, so equip still prompts.
+    let decoy = scenario.add_creature(P0, "Decoy", 2, 2).id();
+    scenario.add_creature(P0, "Decoy", 2, 2);
+    let own_icy = scenario
+        .add_artifact_from_oracle(P0, "Icy Manipulator", ICY_MANIPULATOR)
+        .id();
+    let sword = short_sword(&mut scenario, P0);
+    let icy = scenario
+        .add_artifact_from_oracle(P1, "Icy Manipulator", ICY_MANIPULATOR)
+        .id();
+    let sorcerer = scenario
+        .add_creature_from_oracle(P1, "Prodigal Sorcerer", 1, 1, PINGER)
+        .with_color(vec![ManaColor::Blue])
+        .id();
+    let ward = free_aura(&mut scenario, P0, "Artifact Ward", ARTIFACT_WARD);
+    let mut runner = scenario.build();
+    runner.cast(ward).target_object(warded).resolve();
+
+    let equip = equip_action(&runner, sword);
+    for (player, action) in [
+        (P0, activate_action(own_icy, 0)),
+        (P0, equip),
+        (P1, activate_action(icy, 0)),
+    ] {
+        let legal = announced_legal_targets(&mut runner, player, action.clone());
+        assert!(legal.contains(&decoy), "{action:?}: {legal:?}");
+        assert!(!legal.contains(&warded), "{action:?}: {legal:?}");
+    }
+    let legal = announced_legal_targets(&mut runner, P1, activate_action(sorcerer, 0));
+    assert!(legal.contains(&warded), "{legal:?}");
+}
+
+/// CR 112.1: an artifact spell is not an ability from an artifact source. Under
+/// Encroaching Mycosynth, P1's Pacifism is an artifact Aura spell.
+#[test]
+fn species_8472_can_be_targeted_by_an_artifact_spell() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fund(&mut scenario, P1, &[ManaType::Colorless]);
+    let species = species(&mut scenario, P0);
+    let decoy = scenario.add_creature(P0, "Decoy", 2, 2).id();
+    scenario.add_artifact_from_oracle(
+        P1,
+        "Encroaching Mycosynth",
+        "Nonland permanents you control are artifacts in addition to their other types. The same is true for permanent spells you control and nonland permanent cards you own that aren't on the battlefield.",
+    );
+    let icy = scenario
+        .add_artifact_from_oracle(P1, "Icy Manipulator", ICY_MANIPULATOR)
+        .id();
+    let pacifism = free_aura(
+        &mut scenario,
+        P1,
+        "Pacifism",
+        "Enchant creature\nEnchanted creature can't attack or block.",
+    );
+    let mut runner = scenario.build();
+
+    let legal = announced_legal_targets(&mut runner, P1, activate_action(icy, 0));
+    assert!(legal.contains(&decoy), "{legal:?}");
+    assert!(!legal.contains(&species), "{legal:?}");
+
+    runner.cast(pacifism).target_object(species).commit();
+    let spell = &runner.state().objects[&pacifism];
+    assert_eq!(spell.zone, Zone::Stack);
+    assert!(
+        spell.card_types.core_types.contains(&CoreType::Artifact),
+        "Pacifism must be an artifact spell: {:?}",
+        spell.card_types
+    );
+    runner.resolve_top();
+    assert_eq!(
+        runner.state().objects[&pacifism].attached_to,
+        Some(AttachTarget::Object(species))
+    );
+}
+
+/// "[color] spells or abilities from [color] sources", for the printed cards with it
+/// except Raiding Party, whose clause only the parser test reads: P1 announces one
+/// spell and one creature ability of each color.
+#[test]
+fn color_limited_targeting_prohibitions_cover_both_spells_and_abilities() {
+    use ManaColor::{Black, Blue, Green, Red, White};
+    let nongreen = [White, Blue, Black, Red];
+    let cards: [(&str, &str, &[ManaColor]); 6] = [
+        ("Mercenary Informer", MERCENARY_INFORMER, &[Black]),
+        ("Rebel Informer", REBEL_INFORMER, &[White]),
+        ("Suq'Ata Firewalker", SUQATA_FIREWALKER, &[Red]),
+        ("Gaea's Revenge", GAEAS_REVENGE, &nongreen),
+        ("Spellbane Centaur", SPELLBANE_CENTAUR, &[Blue]),
+        ("Thrun, Breaker of Silence", THRUN_BREAKER, &nongreen),
+    ];
+    for (name, text, stopped) in cards {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        fund(
+            &mut scenario,
+            P1,
+            &[ManaType::Colorless, ManaType::Colorless, ManaType::Green],
+        );
+        let protected = scenario.add_creature_from_oracle(P0, name, 3, 5, text).id();
+        let ally = scenario.add_creature(P0, "Ally", 2, 2).id();
+        let decoys = [
+            scenario.add_creature(P1, "Decoy", 2, 2).id(),
+            scenario.add_creature(P1, "Decoy", 2, 2).id(),
+        ];
+        let mut sources = Vec::new();
+        for (color, spell, spell_text, creature, ability) in [
+            (
+                White,
+                "Swords to Plowshares",
+                "Exile target creature. Its controller gains life equal to its power.",
+                "Samite Healer",
+                "{T}: Prevent the next 1 damage that would be dealt to any target this turn.",
+            ),
+            (Blue, "Unsummon", UNSUMMON, "Prodigal Sorcerer", PINGER),
+            (
+                Black,
+                "Murder",
+                MURDER,
+                "Royal Assassin",
+                "{T}: Destroy target tapped creature.",
+            ),
+            (
+                Red,
+                "Lightning Bolt",
+                LIGHTNING_BOLT,
+                "Prodigal Pyromancer",
+                PINGER,
+            ),
+            (
+                Green,
+                "Giant Growth",
+                "Target creature gets +3/+3 until end of turn.",
+                "Nantuko Mentor",
+                "{2}{G}, {T}: Target creature gets +X/+X until end of turn, where X is that creature's power.",
+            ),
+        ] {
+            let spell = free_instant(&mut scenario, P1, spell, color, spell_text);
+            let creature = scenario
+                .add_creature_from_oracle(P1, creature, 1, 1, ability)
+                .with_color(vec![color])
+                .id();
+            sources.push((color, spell, creature));
+        }
+        let mut runner = scenario.build();
+        // Royal Assassin targets only tapped creatures.
+        for id in [protected, ally, decoys[0], decoys[1]] {
+            tap_object(&mut runner, id);
+        }
+
+        for (color, spell, creature) in sources {
+            let stopped = stopped.contains(&color);
+            let spell = cast_action(&runner, spell);
+            for action in [spell, activate_action(creature, 0)] {
+                let legal = announced_legal_targets(&mut runner, P1, action.clone());
+                let context = format!("{name} vs {color:?} {action:?}: {legal:?}");
+                assert!(legal.contains(&decoys[0]), "{context}");
+                assert_eq!(legal.contains(&protected), !stopped, "{context}");
+                // Only Spellbane Centaur protects its controller's other creatures.
+                let ally_stopped = stopped && name == "Spellbane Centaur";
+                assert_eq!(legal.contains(&ally), !ally_stopped, "{context}");
+            }
+        }
+    }
+}
+
+/// Gaea's Revenge limits every player, a green multicolored spell is not nongreen,
+/// and "this creature" doesn't protect the spell on the stack.
+#[test]
+fn gaeas_revenge_stops_its_controllers_nongreen_sources() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fund(&mut scenario, P0, &[ManaType::Colorless]);
+    let revenge = scenario
+        .add_creature_from_oracle(P0, "Gaea's Revenge", 8, 5, GAEAS_REVENGE)
+        .with_color(vec![ManaColor::Green])
+        .id();
+    // Two decoys, so equip still prompts.
+    let decoy = scenario.add_creature(P0, "Decoy", 2, 2).id();
+    scenario.add_creature(P0, "Decoy", 2, 2);
+    let sword = short_sword(&mut scenario, P0);
+    let charm = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Selesnya Charm",
+            true,
+            "Choose one —\n• Target creature gets +2/+2 and gains trample until end of turn.\n• Exile target creature with power 5 or greater.\n• Create a 2/2 white Knight creature token with vigilance.",
+        )
+        .with_mana_cost(ManaCost::generic(0))
+        .with_color(vec![ManaColor::Green, ManaColor::White])
+        .id();
+    let second_revenge = scenario
+        .add_creature_to_hand_from_oracle(P0, "Gaea's Revenge", 8, 5, GAEAS_REVENGE)
+        .with_mana_cost(ManaCost::generic(0))
+        .with_color(vec![ManaColor::Green])
+        .id();
+    let counterspell = free_instant(
+        &mut scenario,
+        P1,
+        "Counterspell",
+        ManaColor::Blue,
+        "Counter target spell.",
+    );
+    let mut runner = scenario.build();
+
+    let equip = equip_action(&runner, sword);
+    let legal = announced_legal_targets(&mut runner, P0, equip);
+    assert!(legal.contains(&decoy), "{legal:?}");
+    assert!(!legal.contains(&revenge), "{legal:?}");
+
+    let outcome = runner
+        .cast(charm)
+        .modes(&[0])
+        .target_object(revenge)
+        .resolve();
+    outcome.assert_power_toughness(revenge, 10, 7);
+
+    runner.cast(second_revenge).commit();
+    let legal = cast_legal_targets(&mut runner, P1, counterspell);
+    assert_eq!(legal, vec![second_revenge]);
+}
+
+/// Thrun limits only opponents' spells and sources.
+#[test]
+fn thrun_can_be_targeted_by_its_controllers_nongreen_spell() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let thrun = scenario
+        .add_creature_from_oracle(P0, "Thrun, Breaker of Silence", 5, 5, THRUN_BREAKER)
+        .with_color(vec![ManaColor::Green])
+        .id();
+    scenario.add_creature(P0, "Decoy", 2, 2);
+    let unsummon = free_instant(&mut scenario, P0, "Unsummon", ManaColor::Blue, UNSUMMON);
+    let mut runner = scenario.build();
+    let action = cast_action(&runner, unsummon);
+    let legal = announced_legal_targets(&mut runner, P0, action);
+    assert!(legal.contains(&thrun), "{legal:?}");
+}
+
+/// P0 activates their own Icy Manipulator on their own Species 8472; P1 may take
+/// the Icy with Word of Seizing in response. Returns whether Species got tapped.
+fn icy_taps_species(respond: bool) -> bool {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fund(&mut scenario, P0, &[ManaType::Colorless]);
+    let species = species(&mut scenario, P0);
+    let icy = scenario
+        .add_artifact_from_oracle(P0, "Icy Manipulator", ICY_MANIPULATOR)
+        .id();
+    let word = word_of_seizing(&mut scenario, P1);
+    let mut runner = scenario.build();
+
+    activate_and_pass(&mut runner, P0, icy, species);
+    if respond {
+        runner.cast(word).target_object(icy).commit();
+        runner.resolve_top();
+        assert_eq!(runner.state().objects[&icy].controller, P1);
+    }
+    runner.resolve_top();
+    assert!(runner.state().stack.is_empty());
+    runner.state().objects[&species].tapped
+}
+
+/// CR 113.8 + CR 608.2b: "sources your opponents control" reads the source's
+/// controller, not the ability's, and reads it again on resolution.
+#[test]
+fn species_8472_rereads_the_sources_controller_on_resolution() {
+    assert!(icy_taps_species(false));
+    assert!(!icy_taps_species(true));
+}
+
+const LEYLINE_OF_ANTICIPATION: &str = "If this card is in your opening hand, you may begin the game with it on the battlefield.\nYou may cast spells as though they had flash.";
+const DISENCHANT: &str = "Destroy target artifact or enchantment.";
+const HYPOTHESIZZLE: &str = "Draw two cards. Then you may discard a nonland card. When you do, Hypothesizzle deals 4 damage to target creature.";
+const AETHERSNATCH: &str = "Gain control of target spell. You may choose new targets for it. (If that spell becomes a permanent, it enters under your control.)";
+
+fn objects_in(targets: &[TargetRef]) -> Vec<ObjectId> {
+    targets
+        .iter()
+        .filter_map(|target| match target {
+            TargetRef::Object(id) => Some(*id),
+            TargetRef::Player(_) => None,
+        })
+        .collect()
+}
+
+/// P0 equips Grizzly Bears with Short Sword and may answer with Artifact Ward on the
+/// Bears; P1 then destroys the Sword with Disenchant. Returns how the equip ability
+/// left the stack.
+fn equip_outcome_after_disenchant(ward_in_response: bool) -> StackResolutionOutcome {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fund(&mut scenario, P0, &[ManaType::Colorless]);
+    scenario
+        .add_creature(P0, "Leyline of Anticipation", 0, 0)
+        .as_enchantment()
+        .from_oracle_text(LEYLINE_OF_ANTICIPATION);
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    // A second creature, so equip still prompts.
+    scenario.add_creature(P0, "Decoy", 2, 2);
+    let sword = short_sword(&mut scenario, P0);
+    let ward = free_aura(&mut scenario, P0, "Artifact Ward", ARTIFACT_WARD);
+    let disenchant = free_instant(
+        &mut scenario,
+        P1,
+        "Disenchant",
+        ManaColor::White,
+        DISENCHANT,
+    );
+    let mut runner = scenario.build();
+
+    let equip = GameAction::Equip {
+        equipment_id: sword,
+        target_id: bears,
+    };
+    runner.act(equip.clone()).expect("equip can be activated");
+    let WaitingFor::EquipTarget { valid_targets, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected the equip target: {:?}",
+            runner.state().waiting_for
+        )
+    };
+    assert!(valid_targets.contains(&bears), "{valid_targets:?}");
+    runner
+        .act(equip)
+        .expect("Grizzly Bears is a legal target on announcement");
+    assert_eq!(runner.state().stack.len(), 1);
+    assert!(matches!(
+        runner.state().stack[0].kind,
+        StackEntryKind::KeywordAction {
+            action: KeywordAction::Equip { .. }
+        }
+    ));
+    let ability = runner.state().stack[0].id;
+
+    if ward_in_response {
+        runner.cast(ward).target_object(bears).commit();
+        runner.resolve_top();
+        assert_eq!(
+            runner.state().objects[&ward].attached_to,
+            Some(AttachTarget::Object(bears))
+        );
+    }
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(disenchant).target_object(sword).commit();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&sword].zone, Zone::Graveyard);
+    assert_eq!(runner.state().stack.len(), 1);
+
+    let mut events = runner.pass_holding_team().unwrap();
+    events.extend(runner.pass_holding_team().unwrap());
+    assert!(runner.state().stack.is_empty());
+    events
+        .into_iter()
+        .find_map(|event| match event {
+            GameEvent::StackResolved { object_id, outcome } if object_id == ability => {
+                Some(outcome)
+            }
+            _ => None,
+        })
+        .expect("the equip ability left the stack")
+}
+
+/// CR 702.6a + CR 113.7a + CR 608.2b: equip is still an ability from an artifact
+/// source after its Equipment left the battlefield.
+#[test]
+fn artifact_ward_stops_an_equip_ability_whose_equipment_is_gone() {
+    assert_eq!(
+        equip_outcome_after_disenchant(false),
+        StackResolutionOutcome::Resolved
+    );
+    assert_eq!(
+        equip_outcome_after_disenchant(true),
+        StackResolutionOutcome::AllTargetsIllegal
+    );
+}
+
+/// Hypothesizzle in `player`'s hand, with nonland cards for both players to discard
+/// and draw.
+fn hypothesizzle(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    for player in [P0, P1] {
+        for _ in 0..2 {
+            scenario.add_creature_to_hand(player, "Hill Giant", 3, 3);
+            scenario.add_card_to_library_top(player, "Hill Giant");
+        }
+    }
+    scenario
+        .add_spell_to_hand_from_oracle(player, "Hypothesizzle", true, HYPOTHESIZZLE)
+        .with_mana_cost(ManaCost::generic(0))
+        .with_color(vec![ManaColor::Blue, ManaColor::Red])
+        .id()
+}
+
+/// Resolves the Hypothesizzle on top of the stack for `player`, who discards a card.
+/// Returns the creatures its "when you do" trigger is offered and leaves that prompt
+/// open.
+fn hypothesizzle_trigger_targets(runner: &mut GameRunner, player: PlayerId) -> Vec<ObjectId> {
+    runner.resolve_top();
+    let WaitingFor::OptionalEffectChoice { player: asked, .. } = runner.state().waiting_for else {
+        panic!(
+            "expected the discard offer: {:?}",
+            runner.state().waiting_for
+        )
+    };
+    assert_eq!(asked, player);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    let WaitingFor::DiscardChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!("expected the discard: {:?}", runner.state().waiting_for)
+    };
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![cards[1]],
+        })
+        .unwrap();
+    let WaitingFor::TriggerTargetSelection {
+        player: asked,
+        target_slots,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!("expected a target: {:?}", runner.state().waiting_for)
+    };
+    assert_eq!(asked, player);
+    objects_in(&target_slots[0].legal_targets)
+}
+
+/// CR 603.12 + CR 603.7d + CR 707.10b: a "when you do" trigger is an ability, and its
+/// source is the spell that made it, for a copy too. P1's Hypothesizzle targets P0's
+/// Grizzly Bears, and P0 copies the trigger with Return the Favor. P0's Thrun can't be
+/// the copy's target, though P0 controls the copy; P1's Thrun can.
+#[test]
+fn thrun_reads_the_source_of_a_copied_reflexive_trigger() {
+    let db = crate::support::shared_card_db().expect("the checked-in fixture contains the cards");
+    for thrun_controller in [P0, P1] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        fund(&mut scenario, P0, &[ManaType::Red; 3]);
+        let thrun = scenario
+            .add_creature_from_oracle(
+                thrun_controller,
+                "Thrun, Breaker of Silence",
+                5,
+                5,
+                THRUN_BREAKER,
+            )
+            .with_color(vec![ManaColor::Green])
+            .id();
+        let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let decoy = scenario.add_creature(P1, "Decoy", 5, 5).id();
+        let favor = scenario.add_real_card(P0, "Return the Favor", Zone::Hand, db);
+        let spell = hypothesizzle(&mut scenario, P1);
+        let mut runner = scenario.build();
+        let thrun_is_legal = thrun_controller == P1;
+
+        runner.act(GameAction::PassPriority).unwrap();
+        runner.cast(spell).commit();
+        let offered = hypothesizzle_trigger_targets(&mut runner, P1);
+        assert!(offered.contains(&decoy), "{offered:?}");
+        assert_eq!(offered.contains(&thrun), thrun_is_legal, "{offered:?}");
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bears)),
+            })
+            .unwrap();
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+        assert_eq!(runner.state().stack.len(), 1);
+        let trigger = runner.state().stack[0].id;
+
+        if runner.state().priority_player == P1 {
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        runner
+            .cast(favor)
+            .modes(&[0])
+            .target_object(trigger)
+            .commit();
+        runner.resolve_top();
+        let WaitingFor::CopyRetarget {
+            player,
+            target_slots,
+            ..
+        } = runner.state().waiting_for.clone()
+        else {
+            panic!(
+                "expected new targets for the copy: {:?}",
+                runner.state().waiting_for
+            )
+        };
+        assert_eq!(player, P0);
+        let offered = objects_in(&target_slots[0].legal_alternatives);
+        assert!(offered.contains(&decoy), "{offered:?}");
+        assert_eq!(offered.contains(&thrun), thrun_is_legal, "{offered:?}");
+
+        // The copy's target is checked again as it resolves.
+        let chosen = if thrun_is_legal { thrun } else { decoy };
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(chosen)),
+            })
+            .unwrap();
+        let copy = runner.state().stack.back().unwrap();
+        assert_eq!((copy.source_id, copy.controller), (spell, P0));
+        runner.resolve_top();
+        assert_eq!(runner.state().stack.len(), 1);
+        assert_eq!(
+            runner.state().objects[&chosen].damage_marked(Reader::Ability),
+            4
+        );
+    }
+}
+
+/// CR 603.7d + CR 608.2b: Hypothesizzle is still the source of its trigger after it
+/// left the stack, so the game log names it when the trigger's only target is gone.
+#[test]
+fn the_log_names_a_departed_spell_whose_reflexive_trigger_has_no_legal_target() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    // A second creature, so the trigger still prompts.
+    scenario.add_creature(P1, "Decoy", 2, 2);
+    let spell = hypothesizzle(&mut scenario, P0);
+    let unsummon = free_instant(&mut scenario, P1, "Unsummon", ManaColor::Blue, UNSUMMON);
+    let mut runner = scenario.build();
+
+    runner.cast(spell).commit();
+    let offered = hypothesizzle_trigger_targets(&mut runner, P0);
+    assert!(offered.contains(&bears), "{offered:?}");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bears)),
+        })
+        .unwrap();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(unsummon).target_object(bears).commit();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
+    assert_eq!(runner.state().stack.len(), 1);
+
+    let mut log = runner.act(GameAction::PassPriority).unwrap().log_entries;
+    log.extend(runner.act(GameAction::PassPriority).unwrap().log_entries);
+    assert!(runner.state().stack.is_empty());
+    let row = [
+        LogSegment::CardName {
+            name: "Hypothesizzle".to_string(),
+            object_id: spell,
+        },
+        LogSegment::Text("'s ability doesn't resolve: all its targets are illegal".to_string()),
+    ];
+    assert!(log.iter().any(|entry| entry.segments == row), "{log:?}");
+}
+
+/// CR 608.2h + CR 603.7d: the source's controller is the player who last controlled
+/// the spell, not the player whose graveyard it went to. P1 takes P0's Hypothesizzle
+/// with Aethersnatch, so its trigger can't target P0's Thrun.
+#[test]
+fn thrun_reads_the_last_controller_of_a_departed_spell() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let thrun = scenario
+        .add_creature_from_oracle(P0, "Thrun, Breaker of Silence", 5, 5, THRUN_BREAKER)
+        .with_color(vec![ManaColor::Green])
+        .id();
+    let decoy = scenario.add_creature(P0, "Decoy", 2, 2).id();
+    let spell = hypothesizzle(&mut scenario, P0);
+    let aethersnatch = free_instant(
+        &mut scenario,
+        P1,
+        "Aethersnatch",
+        ManaColor::Blue,
+        AETHERSNATCH,
+    );
+    let mut runner = scenario.build();
+
+    runner.cast(spell).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(aethersnatch).target_object(spell).commit();
+    runner.resolve_top();
+    // Hypothesizzle has no targets to change.
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P1, .. }
+    ));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .unwrap();
+    let offered = hypothesizzle_trigger_targets(&mut runner, P1);
+    assert!(runner.state().players[0].graveyard.contains(&spell));
+    assert!(offered.contains(&decoy), "{offered:?}");
+    assert!(!offered.contains(&thrun), "{offered:?}");
+}
+
+/// CR 702.154a + CR 115.10a: enlist chooses a creature without targeting it, so a
+/// targeting prohibition or shroud doesn't stop the choice.
+#[test]
+fn enlist_can_choose_a_creature_that_cant_be_targeted() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let skyknight = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Coalition Skyknight",
+            2,
+            2,
+            "Flying\nEnlist (As this creature attacks, you may tap a nonattacking creature you control without summoning sickness. When you do, add its power to this creature's until end of turn.)",
+        )
+        .with_color(vec![ManaColor::White])
+        .id();
+    let revenge = scenario
+        .add_creature_from_oracle(P0, "Gaea's Revenge", 8, 5, GAEAS_REVENGE)
+        .with_color(vec![ManaColor::Green])
+        .id();
+    let insect = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Deadly Insect",
+            6,
+            1,
+            "Shroud (This creature can't be the target of spells or abilities.)",
+        )
+        .with_color(vec![ManaColor::Green])
+        .id();
+    let opposing = scenario.add_creature(P1, "Opposing Creature", 2, 2).id();
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(skyknight, AttackTarget::Player(P1))])
+        .expect("Coalition Skyknight attacks");
+    let WaitingFor::EnlistChoice { eligible, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected the enlist choice, got {:?}",
+            runner.state().waiting_for
+        )
+    };
+    assert!(eligible.contains(&revenge), "{eligible:?}");
+    assert!(eligible.contains(&insect), "{eligible:?}");
+    assert!(!eligible.contains(&opposing), "{eligible:?}");
+    runner
+        .act(GameAction::ChooseEnlist {
+            target: Some(insect),
+        })
+        .expect("Deadly Insect can be enlisted");
+    assert!(runner.state().objects[&insect].tapped);
+}
+
+const PAINTERS_SERVANT: &str = "As this creature enters, choose a color.\nAll cards that aren't on the battlefield, spells, and permanents are the chosen color in addition to their other colors.";
+const SHATTER: &str = "Destroy target artifact.";
+const PLUMES_OF_PEACE: &str = "Enchant creature\nEnchanted creature doesn't untap during its controller's untap step.\nForecast — {W}{U}, Reveal this card from your hand: Tap target creature. (Activate only during your upkeep and only once each turn.)";
+const FUNERAL_CHARM: &str = "Choose one —\n• Target player discards a card.\n• Target creature gets +2/-1 until end of turn.\n• Target creature gains swampwalk until end of turn. (It can't be blocked as long as defending player controls a Swamp.)";
+const ACERERAK: &str = "When Acererak enters, if you haven't completed Tomb of Annihilation, return Acererak to its owner's hand and venture into the dungeon.\nWhenever Acererak attacks, for each opponent, you create a 2/2 black Zombie creature token unless that player sacrifices a creature of their choice.";
+
+const BOLT_BEND: &str = "This spell costs {3} less to cast if you control a creature with power 4 or greater.\nChange the target of target spell or ability with a single target.";
+const MASKED_BANDITS: &str = "Vigilance\nMenace (This creature can't be blocked except by two or more creatures.)\n{2}, Exile this card from your hand: Target land gains \"{T}: Add {B}, {R}, or {G}\" until this card is cast from exile. You may cast this card for as long as it remains exiled.";
+
+fn is_green(runner: &GameRunner, id: ObjectId) -> bool {
+    runner.state().objects[&id]
+        .effective_colors()
+        .contains(&ManaColor::Green)
+}
+
+fn painters_servant(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    scenario
+        .add_creature_to_hand_from_oracle(player, "Painter's Servant", 1, 3, PAINTERS_SERVANT)
+        .as_artifact_creature()
+        .with_mana_cost(ManaCost::generic(0))
+        .id()
+}
+
+/// `player` casts Painter's Servant on their own turn and names green.
+fn cast_painter_naming_green(runner: &mut GameRunner, player: PlayerId, painter: ObjectId) {
+    runner.state_mut().active_player = player;
+    runner.state_mut().priority_player = player;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player };
+    cast_painter(runner, player, painter, "green");
+}
+
+/// `player`, who has priority, casts Painter's Servant and names `color`.
+fn cast_painter(runner: &mut GameRunner, player: PlayerId, painter: ObjectId, color: &str) {
+    runner.cast(painter).commit();
+    runner.resolve_top();
+    let WaitingFor::NamedChoice {
+        player: chooser,
+        options,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected a color, got {:?}", runner.state().waiting_for)
+    };
+    assert_eq!(*chooser, player);
+    let choice = options
+        .iter()
+        .find(|option| option.eq_ignore_ascii_case(color))
+        .expect("the color is offered")
+        .clone();
+    runner.act(GameAction::ChooseOption { choice }).unwrap();
+    assert_eq!(runner.state().objects[&painter].zone, Zone::Battlefield);
+}
+
+/// CR 608.2b + CR 113.7a: P1 discards Locutus while Painter's Servant makes it green, so
+/// it can target P0's Thrun. The source is still that green card after Shatter destroys
+/// Painter's Servant, though the card now in the graveyard is only white and black.
+#[test]
+fn thrun_reads_a_discarded_source_as_it_last_existed_in_hand() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fund(&mut scenario, P1, &[ManaType::White, ManaType::Black]);
+    let thrun = scenario
+        .add_creature_from_oracle(P0, "Thrun, Breaker of Silence", 5, 5, THRUN_BREAKER)
+        .with_color(vec![ManaColor::Green])
+        .id();
+    let decoys = [
+        scenario.add_creature(P0, "Decoy", 2, 2).id(),
+        scenario.add_creature(P0, "Decoy", 2, 2).id(),
+    ];
+    let locutus = add_locutus(&mut scenario);
+    let painter = painters_servant(&mut scenario, P1);
+    let shatter = free_instant(&mut scenario, P0, "Shatter", ManaColor::Red, SHATTER);
+    let mut runner = scenario.build();
+
+    // Without Painter's Servant the source isn't green, so Thrun can't be announced.
+    let legal = announced_legal_targets(&mut runner, P1, activate_action(locutus, 0));
+    assert!(decoys.iter().all(|d| legal.contains(d)), "{legal:?}");
+    assert!(!legal.contains(&thrun), "{legal:?}");
+
+    cast_painter_naming_green(&mut runner, P1, painter);
+    assert!(is_green(&runner, locutus));
+    let life = runner.state().players[P1.0 as usize].life;
+    activate_and_pass(&mut runner, P1, locutus, thrun);
+    assert_eq!(runner.state().objects[&locutus].zone, Zone::Graveyard);
+
+    runner.cast(shatter).target_object(painter).commit();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&painter].zone, Zone::Graveyard);
+    assert!(!is_green(&runner, locutus));
+
+    runner.resolve_top();
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().objects[&thrun].damage_marked(Reader::Outside),
+        2
+    );
+    assert_eq!(runner.state().players[P1.0 as usize].life, life + 2);
+}
+
+/// P1 activates Plumes of Peace's forecast targeting P0's Thrun while Painter's Servant
+/// makes Plumes green. P0 then makes P1 discard Plumes and destroys Painter's Servant,
+/// in the order given. Returns whether the forecast taps Thrun.
+fn forecast_taps_thrun(discard_first: bool) -> bool {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::Upkeep);
+    fund(&mut scenario, P1, &[ManaType::White, ManaType::Blue]);
+    scenario
+        .add_creature(P1, "Leyline of Anticipation", 0, 0)
+        .as_enchantment()
+        .from_oracle_text(LEYLINE_OF_ANTICIPATION);
+    let thrun = scenario
+        .add_creature_from_oracle(P0, "Thrun, Breaker of Silence", 5, 5, THRUN_BREAKER)
+        .with_color(vec![ManaColor::Green])
+        .id();
+    let plumes = scenario
+        .add_spell_to_hand(P1, "Plumes of Peace", false)
+        .as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .from_oracle_text_with_keywords(&["Enchant", "Forecast"], PLUMES_OF_PEACE)
+        .with_color(vec![ManaColor::White, ManaColor::Blue])
+        .id();
+    let painter = painters_servant(&mut scenario, P1);
+    let shatter = free_instant(&mut scenario, P0, "Shatter", ManaColor::Red, SHATTER);
+    let charm = free_instant(
+        &mut scenario,
+        P0,
+        "Funeral Charm",
+        ManaColor::Black,
+        FUNERAL_CHARM,
+    );
+    let mut runner = scenario.build();
+
+    cast_painter_naming_green(&mut runner, P1, painter);
+    activate_and_pass(&mut runner, P1, plumes, thrun);
+    assert_eq!(runner.state().objects[&plumes].zone, Zone::Hand);
+
+    // The last spell cast resolves first.
+    for is_charm in [!discard_first, discard_first] {
+        if is_charm {
+            runner.cast(charm).modes(&[0]).target_player(P1).commit();
+        } else {
+            runner.cast(shatter).target_object(painter).commit();
+        }
+    }
+    assert_eq!(runner.state().stack.len(), 3);
+    runner.resolve_top();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&plumes].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&painter].zone, Zone::Graveyard);
+    assert!(!is_green(&runner, plumes));
+
+    runner.resolve_top();
+    assert!(runner.state().stack.is_empty());
+    runner.state().objects[&thrun].tapped
+}
+
+/// CR 608.2b + CR 702.57a: a forecast card discarded in response is read as it last
+/// existed in the hand: green if Painter's Servant was still there, and not otherwise.
+#[test]
+fn thrun_reads_a_forecast_source_as_it_last_existed_in_hand() {
+    assert!(forecast_taps_thrun(true));
+    assert!(!forecast_taps_thrun(false));
+}
+
+/// CR 608.2b + CR 601.2h: P1 exiles Masked Bandits from their hand to give P0's Dryad Arbor
+/// a mana ability. The source left the hand as a black, red and green card, so Spellbane
+/// Centaur doesn't stop it once Painter's Servant makes the card now in exile blue.
+#[test]
+fn spellbane_centaur_reads_an_exiled_source_as_it_last_existed_in_hand() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fund(&mut scenario, P1, &[ManaType::Colorless; 4]);
+    let swamps = [0, 1].map(|_| scenario.add_land(P1, "Swamp").id());
+    scenario.add_creature_from_oracle(P0, "Spellbane Centaur", 3, 2, SPELLBANE_CENTAUR);
+    scenario
+        .add_creature(P0, "Leyline of Anticipation", 0, 0)
+        .as_enchantment()
+        .from_oracle_text(LEYLINE_OF_ANTICIPATION);
+    let arbor = scenario
+        .add_creature(P0, "Dryad Arbor", 1, 1)
+        .as_land()
+        .as_creature()
+        .with_color(vec![ManaColor::Green])
+        .id();
+    let bandits = [0, 1].map(|_| {
+        scenario
+            .add_creature_to_hand_from_oracle(P1, "Masked Bandits", 5, 5, MASKED_BANDITS)
+            .with_color(vec![ManaColor::Black, ManaColor::Red, ManaColor::Green])
+            .id()
+    });
+    let painter = painters_servant(&mut scenario, P0);
+    let mut runner = scenario.build();
+    let is_blue = |runner: &GameRunner, id: ObjectId| {
+        runner.state().objects[&id]
+            .effective_colors()
+            .contains(&ManaColor::Blue)
+    };
+    let abilities = |runner: &GameRunner| runner.state().objects[&arbor].abilities.len();
+    let printed = abilities(&runner);
+
+    activate_and_pass(&mut runner, P1, bandits[0], arbor);
+    assert_eq!(runner.state().objects[&bandits[0]].zone, Zone::Exile);
+    cast_painter(&mut runner, P0, painter, "blue");
+    assert!(is_blue(&runner, bandits[0]));
+    runner.resolve_top();
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(abilities(&runner), printed + 1);
+
+    // The other one is blue before it is exiled, so it can't target Dryad Arbor.
+    let legal = announced_legal_targets(&mut runner, P1, activate_action(bandits[1], 0));
+    assert!(swamps.iter().all(|s| legal.contains(s)), "{legal:?}");
+    assert!(!legal.contains(&arbor), "{legal:?}");
+}
+
+/// P0 ventures into Lost Mine of Phandelver three times with Acererak, up to Storeroom
+/// ("Put a +1/+1 counter on target creature"), whose target is then to be chosen.
+struct Storeroom {
+    runner: GameRunner,
+    /// P1's Gaea's Revenge.
+    revenge: ObjectId,
+    /// P1's Grizzly Bears.
+    bears: ObjectId,
+    /// The Goblin that Goblin Lair made for P0.
+    goblin: ObjectId,
+    /// P0's Acererak the Archlich, in hand after each venture.
+    acererak: ObjectId,
+    /// Painter's Servant, P0's unless another player paints.
+    painter: ObjectId,
+    /// P0's Shatter.
+    shatter: ObjectId,
+    /// P0's Bolt Bend.
+    bolt_bend: ObjectId,
+}
+
+fn venture_to_storeroom(paint_green: bool) -> Storeroom {
+    venture_to_storeroom_in(GameScenario::new(), paint_green.then_some(P0))
+}
+
+/// The same with the other cards of `scenario`, after `painted_by` names green with their
+/// Painter's Servant.
+fn venture_to_storeroom_in(mut scenario: GameScenario, painted_by: Option<PlayerId>) -> Storeroom {
+    scenario.at_phase(Phase::PreCombatMain);
+    let revenge = scenario
+        .add_creature_from_oracle(P1, "Gaea's Revenge", 8, 5, GAEAS_REVENGE)
+        .with_color(vec![ManaColor::Green])
+        .id();
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let acererak = scenario
+        .add_creature_to_hand_from_oracle(P0, "Acererak the Archlich", 5, 5, ACERERAK)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let painted_by_another = painted_by.filter(|player| ![P0, P1].contains(player));
+    for player in [P0, P1].into_iter().chain(painted_by_another) {
+        scenario
+            .add_creature(player, "Leyline of Anticipation", 0, 0)
+            .as_enchantment()
+            .from_oracle_text(LEYLINE_OF_ANTICIPATION);
+    }
+    let painter = painters_servant(&mut scenario, painted_by.unwrap_or(P0));
+    let shatter = free_instant(&mut scenario, P0, "Shatter", ManaColor::Red, SHATTER);
+    let bolt_bend = free_instant(&mut scenario, P0, "Bolt Bend", ManaColor::Red, BOLT_BEND);
+    let mut runner = scenario.build();
+    if let Some(player) = painted_by {
+        while runner.state().priority_player != player {
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        cast_painter(&mut runner, player, painter, "green");
+    }
+
+    // Cave Entrance, then Goblin Lair, then Storeroom.
+    enter_lost_mine(&mut runner, acererak);
+    runner.resolve_top();
+    for room_index in [1, 3] {
+        assert!(runner.state().stack.is_empty());
+        venture(&mut runner, acererak);
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ChooseDungeonRoom { .. }
+            ),
+            "{:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::ChooseDungeonRoom { room_index })
+            .unwrap();
+        if room_index == 1 {
+            runner.resolve_top();
+        }
+    }
+    let goblin = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| {
+            runner.state().objects[id]
+                .card_types
+                .subtypes
+                .iter()
+                .any(|subtype| subtype == "Goblin")
+        })
+        .expect("Goblin Lair made a Goblin");
+
+    Storeroom {
+        runner,
+        revenge,
+        bears,
+        goblin,
+        acererak,
+        painter,
+        shatter,
+        bolt_bend,
+    }
+}
+
+/// Each player passes once, so the top of the stack resolves.
+fn pass_around(runner: &mut GameRunner) {
+    for _ in 0..runner.state().players.len() {
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+}
+
+/// P0 casts Acererak and every player passes once, so it enters and its ability triggers.
+fn cast_acererak(runner: &mut GameRunner, acererak: ObjectId) {
+    let waiting = runner.state().stack.len();
+    runner.cast(acererak).commit();
+    pass_around(runner);
+    assert_eq!(runner.state().objects[&acererak].zone, Zone::Battlefield);
+    assert_eq!(runner.state().stack.len(), waiting + 1);
+}
+
+/// P0 ventures into the dungeon: Acererak enters and returns to P0's hand.
+fn venture(runner: &mut GameRunner, acererak: ObjectId) {
+    cast_acererak(runner, acererak);
+    pass_around(runner);
+    assert_eq!(runner.state().objects[&acererak].zone, Zone::Hand);
+}
+
+/// P0 ventures without a dungeon, or from a last room, and takes Lost Mine of Phandelver.
+fn enter_lost_mine(runner: &mut GameRunner, acererak: ObjectId) {
+    venture(runner, acererak);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ChooseDungeon { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseDungeon {
+            dungeon: DungeonId::LostMineOfPhandelver,
+        })
+        .unwrap();
+}
+
+impl Storeroom {
+    fn offered(&self) -> Vec<ObjectId> {
+        let WaitingFor::TriggerTargetSelection { target_slots, .. } =
+            &self.runner.state().waiting_for
+        else {
+            panic!(
+                "expected Storeroom's target, got {:?}",
+                self.runner.state().waiting_for
+            )
+        };
+        objects_in(&target_slots[0].legal_targets)
+    }
+
+    fn choose(&mut self, target: ObjectId) -> Result<(), EngineError> {
+        self.runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(target)),
+            })
+            .map(|_| ())
+    }
+
+    /// Resolves the rest of the stack and returns `id`'s +1/+1 counters.
+    fn counters_after_resolving(&mut self, id: ObjectId) -> u32 {
+        while !self.runner.state().stack.is_empty() {
+            self.runner.resolve_top();
+        }
+        self.runner.state().objects[&id]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+/// CR 309.4c + CR 202.2b: the source of a room ability is the colorless dungeon card, so
+/// Storeroom can't target Gaea's Revenge.
+#[test]
+fn gaeas_revenge_cant_be_the_target_of_a_dungeon_room() {
+    let mut room = venture_to_storeroom(false);
+    let offered = room.offered();
+    assert!(offered.contains(&room.goblin), "{offered:?}");
+    assert!(offered.contains(&room.bears), "{offered:?}");
+    assert!(!offered.contains(&room.revenge), "{offered:?}");
+    assert!(room.choose(room.revenge).is_err());
+    room.choose(room.goblin).unwrap();
+    assert_eq!(room.counters_after_resolving(room.goblin), 1);
+}
+
+/// CR 309.2b + CR 613.1: the dungeon card is a card that isn't on the battlefield, so
+/// Painter's Servant makes it green and Storeroom can target Gaea's Revenge.
+#[test]
+fn gaeas_revenge_can_be_the_target_of_a_green_dungeon_card() {
+    let mut room = venture_to_storeroom(true);
+    let offered = room.offered();
+    assert!(offered.contains(&room.revenge), "{offered:?}");
+    room.choose(room.revenge).unwrap();
+    assert_eq!(room.counters_after_resolving(room.revenge), 1);
+}
+
+/// CR 608.2b: the dungeon card is still in the command zone when Storeroom resolves, so it
+/// is read as it is then: colorless again once Painter's Servant is gone.
+#[test]
+fn a_dungeon_room_reads_its_card_again_on_resolution() {
+    let mut room = venture_to_storeroom(true);
+    room.choose(room.revenge).unwrap();
+    let (painter, shatter) = (room.painter, room.shatter);
+    room.runner.cast(shatter).target_object(painter).commit();
+    assert_eq!(room.runner.state().stack.len(), 2);
+    assert_eq!(room.counters_after_resolving(room.revenge), 0);
+    assert_eq!(room.runner.state().objects[&painter].zone, Zone::Graveyard);
+}
+
+/// CR 113.7a + CR 115.7a: the same holds while Storeroom waits on the stack. Once Painter's
+/// Servant is gone, Bolt Bend can't change its target to Gaea's Revenge.
+#[test]
+fn a_waiting_dungeon_room_reads_its_card_as_it_is() {
+    let mut room = venture_to_storeroom(true);
+    room.choose(room.goblin).unwrap();
+    let ability = room.runner.state().stack[0].id;
+    room.runner
+        .cast(room.shatter)
+        .target_object(room.painter)
+        .commit();
+    room.runner.resolve_top();
+    assert_eq!(
+        room.runner.state().objects[&room.painter].zone,
+        Zone::Graveyard
+    );
+    room.runner
+        .cast(room.bolt_bend)
+        .target_object(ability)
+        .commit();
+    room.runner.resolve_top();
+    let WaitingFor::RetargetChoice {
+        legal_new_targets, ..
+    } = &room.runner.state().waiting_for
+    else {
+        panic!(
+            "expected Bolt Bend's new target, got {:?}",
+            room.runner.state().waiting_for
+        )
+    };
+    let offered = objects_in(legal_new_targets);
+    assert!(offered.contains(&room.bears), "{offered:?}");
+    assert!(!offered.contains(&room.revenge), "{offered:?}");
+
+    room.runner
+        .act(GameAction::RetargetSpell {
+            new_targets: vec![Some(TargetRef::Object(room.bears))],
+        })
+        .unwrap();
+    assert_eq!(room.counters_after_resolving(room.bears), 1);
+}
+
+/// CR 113.7a + CR 400.7: while Storeroom waits, P0 completes Lost Mine and takes it again.
+/// Storeroom's source is still the first card, green as it last existed, and not the new
+/// card, which is colorless once Painter's Servant is gone.
+#[test]
+fn a_waiting_dungeon_room_keeps_its_own_card_when_the_dungeon_is_entered_again() {
+    let mut room = venture_to_storeroom(true);
+    room.choose(room.revenge).unwrap();
+    create_object(
+        room.runner.state_mut(),
+        CardId(900),
+        P0,
+        "Forest".to_string(),
+        Zone::Library,
+    );
+    let completed = |room: &Storeroom| {
+        room.runner.state().dungeon_progress[&P0]
+            .completed
+            .contains(&DungeonId::LostMineOfPhandelver)
+    };
+
+    // Temple of Dumathoin, the last room, draws the only card.
+    venture(&mut room.runner, room.acererak);
+    assert_eq!(room.runner.state().stack.len(), 2);
+    room.runner.resolve_top();
+    assert!(!completed(&room), "Storeroom still waits");
+    enter_lost_mine(&mut room.runner, room.acererak);
+    assert!(completed(&room));
+    room.runner.resolve_top();
+    assert_eq!(room.runner.state().stack.len(), 1);
+
+    room.runner
+        .cast(room.shatter)
+        .target_object(room.painter)
+        .commit();
+    room.runner.resolve_top();
+    assert_eq!(
+        room.runner.state().objects[&room.painter].zone,
+        Zone::Graveyard
+    );
+    assert_eq!(room.counters_after_resolving(room.revenge), 1);
+}
+
+/// CR 800.4a + CR 608.2b: P0 leaves the game with the dungeon card, which P1's Painter's
+/// Servant made green. P2's copy of Storeroom stays on the stack, and its source is still that
+/// green card once Painter's Servant is gone, so Gaea's Revenge is still a legal target.
+#[test]
+fn a_copied_dungeon_room_keeps_its_green_card_when_the_owner_leaves() {
+    let db = crate::support::shared_card_db().expect("the checked-in fixture contains the cards");
+    let p2 = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    fund(&mut scenario, p2, &[ManaType::Red; 3]);
+    let favor = scenario.add_real_card(p2, "Return the Favor", Zone::Hand, db);
+    let shatter = free_instant(&mut scenario, P1, "Shatter", ManaColor::Red, SHATTER);
+    let mut room = venture_to_storeroom_in(scenario, Some(P1));
+    room.choose(room.revenge).unwrap();
+    let ability = room.runner.state().stack[0].id;
+
+    while room.runner.state().priority_player != p2 {
+        room.runner.act(GameAction::PassPriority).unwrap();
+    }
+    room.runner
+        .cast(favor)
+        .modes(&[0])
+        .target_object(ability)
+        .commit();
+    room.runner.resolve_top();
+    let WaitingFor::CopyRetarget { player, .. } = room.runner.state().waiting_for else {
+        panic!(
+            "expected the copy's target, got {:?}",
+            room.runner.state().waiting_for
+        )
+    };
+    assert_eq!(player, p2);
+    room.choose(room.revenge).unwrap();
+
+    room.runner
+        .act(GameAction::Concede { player_id: P0 })
+        .unwrap();
+    assert!(room.runner.state().players[0].is_eliminated);
+    let stack = &room.runner.state().stack;
+    assert_eq!(stack.len(), 1, "only P2's copy is left");
+    assert_eq!(stack[0].controller, p2);
+
+    while room.runner.state().priority_player != P1 {
+        room.runner.act(GameAction::PassPriority).unwrap();
+    }
+    room.runner
+        .cast(shatter)
+        .target_object(room.painter)
+        .commit();
+    room.runner.resolve_top();
+    assert_eq!(
+        room.runner.state().objects[&room.painter].zone,
+        Zone::Graveyard
+    );
+    assert_eq!(room.runner.state().stack.len(), 1);
+    assert_eq!(room.counters_after_resolving(room.revenge), 1);
+}
+
+/// CR 800.4a + CR 608.2b: P2's Painter's Servant leaves the game with P2, and the dungeon card
+/// is still in the command zone, so Storeroom's source is colorless again.
+#[test]
+fn a_waiting_dungeon_room_reads_its_card_again_when_the_painter_leaves() {
+    let p2 = PlayerId(2);
+    let mut room = venture_to_storeroom_in(GameScenario::new_n_player(3, 42), Some(p2));
+    assert!(room.offered().contains(&room.revenge));
+    room.choose(room.revenge).unwrap();
+    room.runner
+        .act(GameAction::Concede { player_id: p2 })
+        .unwrap();
+    assert!(room.runner.state().players[2].is_eliminated);
+    assert_eq!(room.runner.state().stack.len(), 1);
+    assert_eq!(room.counters_after_resolving(room.revenge), 0);
+}
+
+/// CR 309.3: each player owns a dungeon card. Storeroom reads its card again while a room
+/// ability of P1's own dungeon waits too.
+#[test]
+fn the_dungeon_cards_of_two_players_are_read_in_one_pass() {
+    let assert_room_source_colors = |runner: &GameRunner, expected: &[ManaColor]| {
+        for player in [P0, P1] {
+            let source = runner
+                .state()
+                .stack
+                .iter()
+                .find(|entry| entry.controller == player)
+                .and_then(|entry| entry.ability())
+                .and_then(|ability| ability.trigger_source.as_ref())
+                .expect("each player has a waiting room with a dungeon source");
+            assert_eq!(
+                source.lki.colors.as_slice(),
+                expected,
+                "room controlled by {player:?}"
+            );
+        }
+    };
+    let mut scenario = GameScenario::new();
+    let acererak = scenario
+        .add_creature_to_hand_from_oracle(P1, "Acererak the Archlich", 5, 5, ACERERAK)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut room = venture_to_storeroom_in(scenario, Some(P0));
+    room.choose(room.revenge).unwrap();
+    room.runner.act(GameAction::PassPriority).unwrap();
+    enter_lost_mine(&mut room.runner, acererak);
+    let progress = &room.runner.state().dungeon_progress;
+    assert!([P0, P1].iter().all(|player| {
+        progress[player].current_dungeon == Some(DungeonId::LostMineOfPhandelver)
+    }));
+    assert_eq!(room.runner.state().stack.len(), 2);
+    assert_room_source_colors(&room.runner, &[ManaColor::Green]);
+    while room.runner.state().priority_player != P0 {
+        room.runner.act(GameAction::PassPriority).unwrap();
+    }
+    room.runner
+        .cast(room.shatter)
+        .target_object(room.painter)
+        .commit();
+    room.runner.resolve_top();
+    assert_eq!(room.runner.state().stack.len(), 2);
+    assert!(room.runner.state().command_zone.is_empty());
+    assert_room_source_colors(&room.runner, &[]);
+    assert_eq!(room.counters_after_resolving(room.revenge), 0);
+}
+
+/// What applying continuous effects costs each time one of three Shatters destroys an
+/// Ornithopter while `waiting` of P0's room abilities are on the stack: the full and
+/// incremental passes, in the game or a copy of it, and the copies of the game.
+fn layer_work_with_waiting_rooms(waiting: usize, paint_green: bool) -> [(u64, u64, u64); 3] {
+    let mut scenario = GameScenario::new();
+    let pairs = [(); 3].map(|()| {
+        let ornithopter = scenario
+            .add_creature(P1, "Ornithopter", 0, 2)
+            .as_artifact_creature()
+            .id();
+        let shatter = free_instant(&mut scenario, P0, "Shatter", ManaColor::Red, SHATTER);
+        (shatter, ornithopter)
+    });
+    let mut room = venture_to_storeroom_in(scenario, paint_green.then_some(P0));
+    room.choose(room.goblin).unwrap();
+    match waiting {
+        0 => pass_around(&mut room.runner),
+        1 => {}
+        _ => venture(&mut room.runner, room.acererak),
+    }
+    pairs.map(|(shatter, ornithopter)| {
+        assert_eq!(room.runner.state().stack.len(), waiting);
+        room.runner
+            .cast(shatter)
+            .target_object(ornithopter)
+            .commit();
+        perf_counters::reset();
+        perf_counters::reset_take_cost();
+        pass_around(&mut room.runner);
+        let passes = perf_counters::snapshot();
+        let copies = perf_counters::take_cost_snapshot().state_copies;
+        let state = room.runner.state();
+        assert_eq!(state.objects[&ornithopter].zone, Zone::Graveyard);
+        assert!(state.command_zone.is_empty());
+        (passes.layers_full_eval, passes.layers_incremental, copies)
+    })
+}
+
+/// CR 613.1: waiting room abilities read their dungeon card in the pass the game makes
+/// anyway. However many wait and however often continuous effects are applied again, they
+/// cost no pass and no copy of the game, with Painter's Servant reaching the card too.
+#[test]
+fn waiting_dungeon_rooms_cost_no_layer_pass_and_no_copy() {
+    for paint_green in [false, true] {
+        let none = layer_work_with_waiting_rooms(0, paint_green);
+        assert!(none.iter().all(|(full, ..)| *full > 0), "{none:?}");
+        for waiting in [1, 2] {
+            let work = layer_work_with_waiting_rooms(waiting, paint_green);
+            assert_eq!(work, none, "{waiting} waiting, painted {paint_green}");
+        }
+    }
 }

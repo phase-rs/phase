@@ -27,6 +27,7 @@ use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 
@@ -366,4 +367,71 @@ fn gluntch_chosen_player_with_two_creatures_picks_interactively() {
         runner.state().stack.is_empty(),
         "the chain must complete after the interactive creature selection"
     );
+}
+
+/// CR 115.10a: "a creature they control" is a choice, not a target, so neither
+/// Rebel Informer (Gluntch is a white source) nor a creature with shroud is
+/// excluded from it.
+#[test]
+fn gluntch_chosen_player_can_pick_a_creature_that_cant_be_targeted() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for &pid in &[P0, P1, P2] {
+        scenario.with_library_top(pid, &["Lib A", "Lib B", "Lib C", "Lib D"]);
+    }
+    scenario
+        .add_creature_from_oracle(P0, "Gluntch, the Bestower", 0, 5, GLUNTCH_TRIGGER)
+        .with_color(vec![ManaColor::Green, ManaColor::White]);
+    let informer = scenario
+        .add_creature_from_oracle(
+            P1,
+            "Rebel Informer",
+            1,
+            2,
+            "This creature can't be the target of white spells or abilities from white sources.\n{3}: Put target nontoken Rebel on the bottom of its owner's library.",
+        )
+        .with_color(vec![ManaColor::Black])
+        .id();
+    let insect = scenario
+        .add_creature_from_oracle(
+            P1,
+            "Deadly Insect",
+            6,
+            1,
+            "Shroud (This creature can't be the target of spells or abilities.)",
+        )
+        .with_color(vec![ManaColor::Green])
+        .id();
+    let p2_creature = scenario.add_creature(P2, "P2 Beast", 1, 1).id();
+    let mut runner = scenario.build();
+    let p2_hand_before = hand_count(&runner, P2);
+
+    advance_to_choice(&mut runner);
+    choose_player(&mut runner, P1);
+    advance_to_choice(&mut runner);
+    let WaitingFor::ChooseFromZoneChoice { player, cards, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected P1's creature choice, got {:?}",
+            runner.state().waiting_for
+        )
+    };
+    assert_eq!(*player, P1);
+    assert!(cards.contains(&informer), "{cards:?}");
+    assert!(cards.contains(&insect), "{cards:?}");
+    assert!(!cards.contains(&p2_creature), "{cards:?}");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![insect],
+        })
+        .expect("Deadly Insect can be chosen");
+    advance_to_choice(&mut runner);
+    choose_player(&mut runner, P2);
+    advance_to_choice(&mut runner);
+    choose_player(&mut runner, P0);
+    runner.advance_until_stack_empty();
+
+    assert_eq!(p1p1_counters(&runner, insect), 2);
+    assert_eq!(p1p1_counters(&runner, informer), 0);
+    assert_eq!(hand_count(&runner, P2), p2_hand_before + 1);
+    assert_eq!(treasure_count(&runner, P0), 2);
 }

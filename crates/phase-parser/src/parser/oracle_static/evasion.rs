@@ -4,6 +4,7 @@ use super::prelude::*;
 #[allow(unused_imports)]
 use super::support::*;
 use crate::parser::oracle_ir::ast::AnaphorNumber;
+use crate::parser::oracle_keyword::TargetingProhibition;
 use crate::parser::oracle_nom::defender_exception;
 use crate::parser::oracle_nom::defender_exception::DefenderExceptionSegment;
 use crate::parser::oracle_nom::target::{controller_phrase_among_mixed_case, ControllerPhrase};
@@ -1764,7 +1765,7 @@ pub(crate) fn try_split_and_cant_be_sacrificed(text: &str) -> Option<Vec<StaticD
 
 /// CR 115.1: fail-closed result for a targeting prohibition whose source-kind or
 /// source-quality qualifier ("of spells", "of abilities", "of black or red spells
-/// your opponents control") `StaticMode::CantBeTargeted { who }` cannot express.
+/// your opponents control") `StaticMode::CantBeTargeted` cannot express.
 /// Emitting the blanket mode would also forbid the sources the card does not name
 /// (Spectral Shield must not stop Royal Assassin's activated ability), so the
 /// clause is carried as an inert, coverage-visible `StaticMode::Other` holding the
@@ -1790,7 +1791,7 @@ pub(crate) fn source_qualified_cant_be_targeted_gap(
 /// `try_split_and_cant_be_attached`; the descriptive "can't be the target …"
 /// form is a `CantBeTargeted` `StaticMode` (or Hexproof for the opponents-only
 /// scope — CR 702.11a), not a `ContinuousModification`, so the continuous-grant
-/// default drops it. Scope classification reuses `classify_cant_be_targeted`,
+/// default drops it. The clause is read by `static_targeting_prohibition`,
 /// matching the standalone dispatch so the "your opponents control" qualifier is
 /// preserved rather than collapsed into blanket Shroud.
 pub(crate) fn try_split_and_cant_be_targeted(text: &str) -> Option<Vec<StaticDefinition>> {
@@ -1814,15 +1815,8 @@ pub(crate) fn try_split_and_cant_be_targeted(text: &str) -> Option<Vec<StaticDef
     // the unqualified form → blanket Shroud (CR 702.18a). Decline if the tail is
     // not a recognized targeting restriction.
     let targeting_clause = &lower[before.len()..];
-    let qualified =
-        crate::parser::oracle_keyword::is_source_qualified_cant_be_targeted(targeting_clause);
-    let scope = if qualified {
-        None
-    } else {
-        Some(crate::parser::oracle_keyword::classify_cant_be_targeted(
-            targeting_clause,
-        )?)
-    };
+    let prohibition =
+        crate::parser::oracle_keyword::static_targeting_prohibition(targeting_clause)?;
 
     let cut_end = before
         .trim_end_matches(|ch: char| ch == ',' || ch.is_whitespace())
@@ -1837,21 +1831,11 @@ pub(crate) fn try_split_and_cant_be_targeted(text: &str) -> Option<Vec<StaticDef
     }
 
     let affected = defs[0].affected.clone()?;
-    let companion = match scope {
-        Some(scope) => {
-            let who = match scope {
-                crate::parser::oracle_keyword::CantBeTargetedScope::OpponentsOnly => {
-                    crate::types::statics::ProhibitionScope::Opponents
-                }
-                crate::parser::oracle_keyword::CantBeTargetedScope::AnyPlayer => {
-                    crate::types::statics::ProhibitionScope::AllPlayers
-                }
-            };
-            StaticDefinition::new(StaticMode::CantBeTargeted { who })
-                .affected(affected)
-                .description(text.to_string())
-        }
-        None => source_qualified_cant_be_targeted_gap(affected, text),
+    let companion = match prohibition {
+        TargetingProhibition::Modeled(mode) => StaticDefinition::new(*mode)
+            .affected(affected)
+            .description(text.to_string()),
+        TargetingProhibition::Unmodeled => source_qualified_cant_be_targeted_gap(affected, text),
     };
     defs.push(companion);
     Some(defs)

@@ -2,6 +2,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::game::combat::AttackTarget;
+use crate::game::filter::exit_lki_for_incarnation;
 use crate::game::game_object::{DisplaySource, GameObject};
 use crate::game::match_flow::game_on_board;
 use crate::game::planechase::PlanarDieFace;
@@ -1221,16 +1222,23 @@ fn stack_failure_subject(
         StackEntryKind::ActivatedAbility { ability, .. } => {
             (entry.source_id, Some(ability.announced_source_incarnation?))
         }
-        StackEntryKind::TriggeredAbility { ability, .. } => (
-            entry.source_id,
-            Some(
-                ability
-                    .trigger_source
-                    .as_ref()
-                    .map(|context| context.identity.reference.incarnation)
-                    .or(ability.source_incarnation)?,
-            ),
-        ),
+        StackEntryKind::TriggeredAbility { ability, .. } => {
+            let source = entry.source_id;
+            let incarnation = match &ability.trigger_source {
+                Some(context) => context.identity.reference.incarnation,
+                None => {
+                    let pinned = ability.source_incarnation?;
+                    // CR 603.7d + CR 608.2h: a reflexive trigger is named after its
+                    // source as it last existed, such as the spell that made it.
+                    if let Some(departed) = exit_lki_for_incarnation(before, source, pinned) {
+                        public_card_seg(before, after, source)?;
+                        return Some((named_card(source, &departed.name)?, entry.kind.class()));
+                    }
+                    pinned
+                }
+            };
+            (source, Some(incarnation))
+        }
         StackEntryKind::CombatDamage { .. } => return None,
     };
     // CR 400.7: a source that changed zones before the action is a new object.

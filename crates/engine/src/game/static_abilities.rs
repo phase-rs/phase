@@ -1411,11 +1411,14 @@ pub(crate) fn transient_cant_be_countered_prohibits(
     transient_object_rule_applies(state, object_id, &StaticMode::CantBeCountered)
 }
 
-/// A live transient effect granting `StaticMode::CantBeTargeted`, with its `who`.
+/// A live transient effect granting an unqualified `StaticMode::CantBeTargeted`, with
+/// its `who`.
 pub(crate) type CantBeTargetedGrant<'a> = (&'a TransientContinuousEffect, &'a ProhibitionScope);
 
 /// The live transient `CantBeTargeted` grants: the target-invariant half of
 /// [`transient_cant_be_targeted_prohibits`], collected once per target enumeration.
+/// No parsed effect creates a source-qualified (`by: Some`) grant; one that does must
+/// extend this reader first, or the rule would silently not apply.
 pub(crate) fn cant_be_targeted_grants(state: &GameState) -> Vec<CantBeTargetedGrant<'_>> {
     state
         .transient_continuous_effects
@@ -1423,7 +1426,7 @@ pub(crate) fn cant_be_targeted_grants(state: &GameState) -> Vec<CantBeTargetedGr
         .filter_map(|tce| {
             let who = tce.modifications.iter().find_map(|m| match m {
                 ContinuousModification::AddStaticMode {
-                    mode: StaticMode::CantBeTargeted { who },
+                    mode: StaticMode::CantBeTargeted { who, by: None },
                 } => Some(who),
                 _ => None,
             })?;
@@ -2630,14 +2633,13 @@ pub fn all_preventing_player_protection_qualities(
 /// and no latched name. `zones::apply_zone_exit_cleanup`'s `capture_exit_lki`
 /// records an exit snapshot for every departure from Battlefield, Exile, and
 /// Graveyard, and for a Stack departure unless the incarnation already has
-/// one, so `NameOnly` with a live storage object of a different incarnation
-/// means no exit snapshot exists for the pinned incarnation: it left a zone
-/// `capture_exit_lki` does not record (the witnessed case is a Channel card
-/// discarded from hand), so its controller cannot be read. The storage object
-/// under the same
-/// `ObjectId` is the same card, whose owner never changes, so a pinned hand
-/// incarnation reanimated by Shallow Grave in response to its Channel ability
-/// still answers with its owner.
+/// one, and for a hand card that is the source of an ability on the stack. So
+/// `NameOnly` with a live storage object of a different incarnation means no
+/// exit snapshot exists for the pinned incarnation: it left a library or the
+/// command zone, or the save was written before hand exits were recorded, so
+/// its controller cannot be read. The storage object under the same `ObjectId`
+/// is the same card, whose owner never changes, so it still answers with its
+/// owner wherever it is now.
 fn hidden_zone_source_owner(
     state: &GameState,
     source: Option<ObjectId>,
@@ -4984,12 +4986,12 @@ mod tests {
         );
     }
 
-    /// CR 108.4a + CR 109.4 + CR 702.16k: a channeled card discarded from hand
-    /// has no controller, so its owner supplies the "protection from [a player]"
-    /// match. The announced incarnation no longer matches the live storage
-    /// object and no exit last-known information survives — the fail-closed
-    /// `NameOnly` shape — whether that object still sits in the graveyard or
-    /// has since been reanimated.
+    /// CR 108.4a + CR 109.4 + CR 702.16k: a card discarded from hand has no
+    /// controller, so its owner supplies the "protection from [a player]" match.
+    /// The announced incarnation no longer matches the live storage object and
+    /// there is no exit last-known information, as in a save written before hand
+    /// exits were recorded — the fail-closed `NameOnly` shape — whether that
+    /// object still sits in the graveyard or has since been reanimated.
     #[test]
     fn hidden_zone_source_owner_answers_player_protection() {
         use crate::types::keywords::{MatchedProtectionQuality, ProtectionTarget};
@@ -5019,7 +5021,8 @@ mod tests {
         // hand-discard shape with the later return under another controller.
         // Nearest printed route: Ghost-Lit Raider, "Channel — {3}{R}, Discard
         // this card: It deals 4 damage to target creature." Its public activation
-        // is covered by redirected_channel_damage_from_a_discarded_card_is_prevented.
+        // reads the card in the graveyard instead (CR 400.7j); see
+        // redirected_channel_damage_from_a_discarded_card_is_prevented.
         let discarded = create_object(
             &mut state,
             CardId(2),

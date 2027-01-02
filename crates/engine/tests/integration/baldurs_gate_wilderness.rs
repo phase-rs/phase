@@ -11,7 +11,6 @@
 //! game outcome — not just the built ability's shape.
 
 use engine::game::object_reads::Reader;
-use std::collections::BTreeSet;
 
 use engine::game::dungeon::{dungeon_sentinel_id, DungeonId, DungeonProgress};
 use engine::game::effects::venture;
@@ -76,7 +75,7 @@ fn position_marker(runner: &mut GameRunner, room: u8) {
         DungeonProgress {
             current_dungeon: Some(DungeonId::BaldursGateWilderness),
             current_room: room,
-            completed: BTreeSet::new(),
+            ..Default::default()
         },
     );
 }
