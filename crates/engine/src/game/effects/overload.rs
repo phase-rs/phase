@@ -26,6 +26,9 @@
 //!   `enters_under`/`enters_attacking`/`up_to`/`enter_with_counters` are
 //!   dropped — `ChangeZoneAll` does not carry them and the overload corpus
 //!   exiles to a hidden zone where they have no semantics.)
+//! - `TargetOnly { target }` + `CopyTokenOf { target: ParentTarget }` →
+//!   `CopyTokenOf { source_filter }` (March of Progress: copy each artifact
+//!   creature you control).
 //!
 //! Effects with no all-matching counterpart (e.g. `Counter` — Counterflux)
 //! are preserved unchanged; the overloaded cast simply has no useful effect
@@ -41,6 +44,7 @@ use crate::types::statics::StaticMode;
 /// effect into its all-matching counterpart and recurse into `sub_ability`,
 /// `else_ability`, and `mode_abilities`.
 pub fn transform_ability_def(def: &mut AbilityDefinition) {
+    promote_chosen_then_copied(def);
     // CR 702.96b + CR 611.2c: capture the pump's population BEFORE promotion
     // so an inherited evasion rider can be re-homed onto it below.
     let pump_population = match def.effect.as_ref() {
@@ -60,6 +64,44 @@ pub fn transform_ability_def(def: &mut AbilityDefinition) {
     for mode in def.mode_abilities.iter_mut() {
         transform_ability_def(mode);
     }
+}
+
+/// CR 702.96b + CR 707.2: "Choose target <permanent>. For each <noun> chosen
+/// this way, create a token that's a copy of it" (March of Progress) parses as
+/// a target declaration followed by a copy of that target. Overload leaves
+/// nothing to target, so the declaration drops out and the copy reads every
+/// matching permanent instead.
+fn promote_chosen_then_copied(def: &mut AbilityDefinition) {
+    let Effect::TargetOnly {
+        target: filter @ TargetFilter::Typed(_),
+    } = def.effect.as_ref()
+    else {
+        return;
+    };
+    let Some(copy) = def.sub_ability.as_deref() else {
+        return;
+    };
+    let Effect::CopyTokenOf {
+        target: TargetFilter::ParentTarget,
+        source_filter: None,
+        ..
+    } = copy.effect.as_ref()
+    else {
+        return;
+    };
+    let filter = filter.clone();
+    let mut promoted = copy.clone();
+    if let Effect::CopyTokenOf {
+        target,
+        source_filter,
+        ..
+    } = promoted.effect.as_mut()
+    {
+        *target = TargetFilter::None;
+        *source_filter = Some(filter);
+    }
+    promoted.description = def.description.take();
+    *def = promoted;
 }
 
 /// CR 702.96b + CR 702.96c + CR 611.2c: re-home a pump-compound

@@ -270,14 +270,32 @@ pub(crate) fn resolve_copy_token_specs(
                 _ => unreachable!("tracked-set filter resolved to non-tracked filter"),
             };
             let filter_ctx = FilterContext::from_ability(ability);
-            state
+            let members = state
                 .tracked_object_sets
                 .get(&id)
-                .into_iter()
-                .flatten()
-                .copied()
-                .filter(|id| matches_target_filter(state, *id, &effective_filter, &filter_ctx))
-                .collect()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            match &effective_filter {
+                // CR 608.2c + CR 608.2h: "each <noun> <verbed> this way" is
+                // judged as the object was when that happened to it, so the
+                // "for each" count and these copy sources share one reader.
+                TargetFilter::TrackedSetFiltered {
+                    filter, caused_by, ..
+                } => crate::game::quantity::filtered_tracked_set_members(
+                    state,
+                    id,
+                    members,
+                    filter,
+                    *caused_by,
+                    None,
+                    &filter_ctx,
+                ),
+                _ => members
+                    .iter()
+                    .copied()
+                    .filter(|id| matches_target_filter(state, *id, &effective_filter, &filter_ctx))
+                    .collect(),
+            }
         } else {
             // CR 608.2c + 603.10a: Delegate to the unified 3-tier dispatch so
             // `None` / `ParentTarget` fall back to source only when

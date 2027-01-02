@@ -3066,6 +3066,69 @@ fn copy_cast_exile_quantifier<'a>(cleaned: &'a str, parsed: &ParsedAbilities) ->
     Some(rider)
 }
 
+/// CR 608.2c + CR 707.2: "Choose target <permanent>. For each <noun> chosen
+/// this way, create a token that's a copy of it" copies the declared target,
+/// which makes one token for each one chosen, so the rider has no amount left
+/// to carry.
+fn chosen_copy_quantifier<'a>(cleaned: &'a str, parsed: &ParsedAbilities) -> Option<&'a str> {
+    let mut roots = unit_roots(parsed);
+    let producer = roots.next()?;
+    if roots.next().is_some() || producer.repeat_for.is_some() {
+        return None;
+    }
+    let Effect::TargetOnly {
+        target: TargetFilter::Typed(declared),
+    } = &*producer.effect
+    else {
+        return None;
+    };
+    let consumer = producer.sub_ability.as_deref()?;
+    let Effect::CopyTokenOf {
+        target: TargetFilter::ParentTarget,
+        source_filter: None,
+        count: QuantityExpr::Fixed { value: 1 },
+        ..
+    } = &*consumer.effect
+    else {
+        return None;
+    };
+    if consumer.repeat_for.is_some() {
+        return None;
+    }
+    let mut sentences = split_sentence_units(cleaned).into_iter();
+    sentences.next()?;
+    let rider = sentences.next()?;
+    let (tail, population) = preceded(
+        tag::<_, _, OracleError<'_>>("for each "),
+        terminated(take_until(", "), tag(", ")),
+    )
+    .parse(rider)
+    .ok()?;
+    let QuantityRef::FilteredTrackedSetSize {
+        filter,
+        caused_by: None,
+        destination: None,
+    } = super::oracle_quantity::parse_for_each_clause(population)?
+    else {
+        return None;
+    };
+    // The noun must add no restriction the declared target does not already have.
+    if !matches!(*filter, TargetFilter::Typed(ref noun)
+        if noun.controller.is_none()
+            && noun.properties.is_empty()
+            && noun.type_filters.iter().all(|kind| declared.type_filters.contains(kind)))
+    {
+        return None;
+    }
+    all_consuming((
+        tag::<_, _, OracleError<'_>>("create a token that's a copy of it"),
+        opt(tag(".")),
+    ))
+    .parse(tail)
+    .ok()?;
+    Some(rider)
+}
+
 /// Dynamic-quantity marker phrases other than " twice " (which each caller
 /// handles per-site: the has_marker gate ORs it with its activation-limit
 /// guard; the *_is_only_dynamic_marker helpers treat it as the sole/second
@@ -3553,7 +3616,9 @@ fn detect_dynamic_qty(
     // word inside the card's own name is not rules text. The probes below and
     // the reported gap keep reading `cleaned`.
     let residual;
-    let marker_text = if let Some(rider) = copy_cast_exile_quantifier(name_normalized.0, scoped) {
+    let represented_rider = copy_cast_exile_quantifier(name_normalized.0, scoped)
+        .or_else(|| chosen_copy_quantifier(name_normalized.0, scoped));
+    let marker_text = if let Some(rider) = represented_rider {
         let start = nom::Offset::offset(&name_normalized.0, &rider);
         residual = format!(
             "{} {}",
@@ -21193,6 +21258,22 @@ mod typed_carrier_tests {
             payer: TargetFilter::Controller,
         });
         assert!(dynamic_reports(&text, &gated));
+    }
+
+    #[test]
+    fn march_of_progress_rider_is_carried_by_its_declared_target() {
+        const MARCH: &str = "Choose target artifact creature you control. For each creature chosen this way, create a token that's a copy of it.\nOverload {6}{U} (You may cast this spell for its overload cost. If you do, change its text by replacing all instances of \"target\" with \"each.\")";
+        let parsed = parse(MARCH, "March of Progress", "Sorcery", &["Overload"]);
+        let text = clean(MARCH.lines().next().unwrap());
+        assert!(chosen_copy_quantifier(&text, &parsed).is_some());
+        assert!(!warned(&parsed.parse_warnings, "DynamicQty"));
+        for changed in [
+            text.replace("creature chosen", "land chosen"),
+            text.replace("a token that's a copy", "two tokens that are copies"),
+            format!("{text} for each creature you control, draw a card."),
+        ] {
+            assert!(dynamic_reports(&changed, &parsed), "{changed}");
+        }
     }
 
     #[test]

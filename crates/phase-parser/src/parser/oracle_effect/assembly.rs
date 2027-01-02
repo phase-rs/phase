@@ -95,7 +95,7 @@ use super::{
     def_is_bare_private_peek, def_is_damage_dealer, def_is_dig_look, def_is_dig_or_mill,
     def_is_generic_effect_head, def_is_keyword_counter_placement, def_is_perpetual_keyword_grant,
     demote_unbindable_batch_aggregate, draw_object_count_filter, fold_cast_copy_of_card_defs,
-    has_explicit_player_target, inject_chosen_color_choice_grant,
+    fold_per_member_token_copy_defs, has_explicit_player_target, inject_chosen_color_choice_grant,
     inject_printed_color_choice_filter, instead_override_body_mut, intrinsic_continuation_effect,
     nearest_self_move_destination, parse_spell_graveyard_replacement_rider,
     parse_spells_cast_this_way_graveyard_replacement_rider, plural_library_shuffle_recall,
@@ -5726,6 +5726,8 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // that copy during resolution. Fold the two parsed imperative clauses into
     // the dedicated engine primitive before generic chain assembly.
     fold_cast_copy_of_card_defs(&mut defs);
+
+    fold_per_member_token_copy_defs(&mut defs);
 
     // CR 706 + CR 705: Consolidate die result table lines into their parent RollDie,
     // and coin flip conditional branches into their parent FlipCoins.

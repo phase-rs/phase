@@ -49914,6 +49914,46 @@ pub(super) fn rewrite_conditional_grant_parent_to_filter(
     }
 }
 
+/// CR 608.2c + CR 707.2: "For each <noun> <verbed> this way, create a token
+/// that's a copy of it" (Hour of Eternity, Red Sun's Twilight, March of
+/// Progress). `CopyTokenOf` already makes `count` tokens for every object its
+/// source names, so a source naming the whole population must not also be
+/// repeated once per member. When the clause names an action ("destroyed this
+/// way"), the source is narrowed to the members that action happened to, not
+/// every object the earlier instruction targeted.
+fn fold_per_member_token_copy_defs(defs: &mut [AbilityDefinition]) {
+    for def in defs {
+        let Some(QuantityExpr::Ref {
+            qty:
+                QuantityRef::FilteredTrackedSetSize {
+                    filter,
+                    caused_by,
+                    destination: None,
+                },
+        }) = def.repeat_for.clone()
+        else {
+            continue;
+        };
+        let Effect::CopyTokenOf {
+            target: target @ (TargetFilter::ParentTarget | TargetFilter::TrackedSet { .. }),
+            source_filter: None,
+            ..
+        } = &mut *def.effect
+        else {
+            continue;
+        };
+        if caused_by.is_some() {
+            *target = TargetFilter::TrackedSetFiltered {
+                id: TrackedSetId(0),
+                filter,
+                caused_by,
+            };
+        }
+        def.repeat_for = None;
+        def.repeat_timing = RepeatForTiming::Sequential;
+    }
+}
+
 fn fold_cast_copy_of_card_defs(defs: &mut Vec<AbilityDefinition>) {
     let mut index = 0;
     while index + 1 < defs.len() {
