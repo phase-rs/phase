@@ -5,7 +5,7 @@
   "icon": "G",
   "format": "modern",
   "version": 1,
-  "updated": "2026-12-31T00:00:00Z",
+  "updated": "2027-01-02T00:00:00Z",
   "source": "https://www.mtggoldfish.com/metagame/modern",
   "decks": [
     {
@@ -330,153 +330,6 @@
       ]
     },
     {
-      "name": "Affinity",
-      "author": "MTGGoldfish",
-      "colors": [
-        "U",
-        "R"
-      ],
-      "tags": [
-        "modern"
-      ],
-      "main": [
-        {
-          "count": 4,
-          "name": "Pinnacle Emissary"
-        },
-        {
-          "count": 4,
-          "name": "Tormod's Crypt"
-        },
-        {
-          "count": 4,
-          "name": "Fiery Islet"
-        },
-        {
-          "count": 3,
-          "name": "Claws of Gix"
-        },
-        {
-          "count": 1,
-          "name": "Steam Vents"
-        },
-        {
-          "count": 2,
-          "name": "Metallic Rebuke"
-        },
-        {
-          "count": 4,
-          "name": "Spirebluff Canal"
-        },
-        {
-          "count": 2,
-          "name": "Shivan Reef"
-        },
-        {
-          "count": 4,
-          "name": "Engineered Explosives"
-        },
-        {
-          "count": 1,
-          "name": "Shadowspear"
-        },
-        {
-          "count": 1,
-          "name": "Skateboard"
-        },
-        {
-          "count": 1,
-          "name": "Island"
-        },
-        {
-          "count": 4,
-          "name": "Weapons Manufacturing"
-        },
-        {
-          "count": 2,
-          "name": "Welding Jar"
-        },
-        {
-          "count": 1,
-          "name": "Pithing Needle"
-        },
-        {
-          "count": 1,
-          "name": "Island"
-        },
-        {
-          "count": 4,
-          "name": "Mox Opal"
-        },
-        {
-          "count": 2,
-          "name": "Emry, Lurker of the Loch"
-        },
-        {
-          "count": 4,
-          "name": "Urza's Saga"
-        },
-        {
-          "count": 4,
-          "name": "Kappa Cannoneer"
-        },
-        {
-          "count": 2,
-          "name": "Preordain"
-        },
-        {
-          "count": 1,
-          "name": "Salvage Titan"
-        },
-        {
-          "count": 4,
-          "name": "Mishra's Bauble"
-        }
-      ],
-      "sideboard": [
-        {
-          "count": 2,
-          "name": "Consign to Memory"
-        },
-        {
-          "count": 2,
-          "name": "Damping Sphere"
-        },
-        {
-          "count": 1,
-          "name": "Whipflare"
-        },
-        {
-          "count": 1,
-          "name": "Swan Song"
-        },
-        {
-          "count": 1,
-          "name": "Mystical Dispute"
-        },
-        {
-          "count": 3,
-          "name": "Galvanic Blast"
-        },
-        {
-          "count": 1,
-          "name": "Disruptor Flute"
-        },
-        {
-          "count": 1,
-          "name": "Shattering Spree"
-        },
-        {
-          "count": 2,
-          "name": "Blood Moon"
-        },
-        {
-          "count": 1,
-          "name": "Metallic Rebuke"
-        }
-      ]
-    },
-    {
       "name": "Dimir Midrange",
       "author": "MTGGoldfish",
       "colors": [
@@ -628,6 +481,153 @@
       ]
     },
     {
+      "name": "Affinity",
+      "author": "MTGGoldfish",
+      "colors": [
+        "U",
+        "R"
+      ],
+      "tags": [
+        "modern"
+      ],
+      "main": [
+        {
+          "count": 4,
+          "name": "Pinnacle Emissary"
+        },
+        {
+          "count": 4,
+          "name": "Tormod's Crypt"
+        },
+        {
+          "count": 4,
+          "name": "Fiery Islet"
+        },
+        {
+          "count": 3,
+          "name": "Claws of Gix"
+        },
+        {
+          "count": 1,
+          "name": "Steam Vents"
+        },
+        {
+          "count": 2,
+          "name": "Metallic Rebuke"
+        },
+        {
+          "count": 4,
+          "name": "Spirebluff Canal"
+        },
+        {
+          "count": 2,
+          "name": "Shivan Reef"
+        },
+        {
+          "count": 4,
+          "name": "Engineered Explosives"
+        },
+        {
+          "count": 1,
+          "name": "Shadowspear"
+        },
+        {
+          "count": 1,
+          "name": "Skateboard"
+        },
+        {
+          "count": 1,
+          "name": "Island"
+        },
+        {
+          "count": 4,
+          "name": "Weapons Manufacturing"
+        },
+        {
+          "count": 2,
+          "name": "Welding Jar"
+        },
+        {
+          "count": 1,
+          "name": "Pithing Needle"
+        },
+        {
+          "count": 1,
+          "name": "Island"
+        },
+        {
+          "count": 4,
+          "name": "Mox Opal"
+        },
+        {
+          "count": 2,
+          "name": "Emry, Lurker of the Loch"
+        },
+        {
+          "count": 4,
+          "name": "Urza's Saga"
+        },
+        {
+          "count": 4,
+          "name": "Kappa Cannoneer"
+        },
+        {
+          "count": 2,
+          "name": "Preordain"
+        },
+        {
+          "count": 1,
+          "name": "Salvage Titan"
+        },
+        {
+          "count": 4,
+          "name": "Mishra's Bauble"
+        }
+      ],
+      "sideboard": [
+        {
+          "count": 2,
+          "name": "Consign to Memory"
+        },
+        {
+          "count": 2,
+          "name": "Damping Sphere"
+        },
+        {
+          "count": 1,
+          "name": "Whipflare"
+        },
+        {
+          "count": 1,
+          "name": "Swan Song"
+        },
+        {
+          "count": 1,
+          "name": "Mystical Dispute"
+        },
+        {
+          "count": 3,
+          "name": "Galvanic Blast"
+        },
+        {
+          "count": 1,
+          "name": "Disruptor Flute"
+        },
+        {
+          "count": 1,
+          "name": "Shattering Spree"
+        },
+        {
+          "count": 2,
+          "name": "Blood Moon"
+        },
+        {
+          "count": 1,
+          "name": "Metallic Rebuke"
+        }
+      ]
+    },
+    {
       "name": "Amulet Titan",
       "author": "MTGGoldfish",
       "colors": [
@@ -638,20 +638,16 @@
       ],
       "main": [
         {
-          "count": 1,
-          "name": "Aftermath Analyst"
-        },
-        {
-          "count": 1,
-          "name": "Vesuva"
+          "count": 2,
+          "name": "Summoner's Pact"
         },
         {
           "count": 4,
-          "name": "Urza's Saga"
+          "name": "Arboreal Grazer"
         },
         {
-          "count": 1,
-          "name": "Tolaria West"
+          "count": 3,
+          "name": "Boseiju, Who Endures"
         },
         {
           "count": 4,
@@ -659,30 +655,18 @@
         },
         {
           "count": 1,
-          "name": "The Mycosynth Gardens"
+          "name": "Cultivator Colossus"
         },
         {
-          "count": 2,
-          "name": "Summoner's Pact"
+          "count": 1,
+          "name": "Echoing Deeps"
         },
         {
           "count": 4,
           "name": "Simic Growth Chamber"
         },
         {
-          "count": 1,
-          "name": "Shifting Woodland"
-        },
-        {
-          "count": 3,
-          "name": "Scapeshift"
-        },
-        {
-          "count": 1,
-          "name": "Roiling Canopy"
-        },
-        {
-          "count": 3,
+          "count": 4,
           "name": "Primeval Titan"
         },
         {
@@ -694,7 +678,7 @@
           "name": "Mirrorpool"
         },
         {
-          "count": 3,
+          "count": 4,
           "name": "Gruul Turf"
         },
         {
@@ -702,36 +686,16 @@
           "name": "Green Sun's Zenith"
         },
         {
-          "count": 2,
-          "name": "Genesis Device"
-        },
-        {
-          "count": 3,
-          "name": "Forest"
-        },
-        {
-          "count": 4,
-          "name": "Explore"
-        },
-        {
           "count": 4,
           "name": "Spelunking"
         },
         {
-          "count": 1,
-          "name": "Echoing Deeps"
-        },
-        {
-          "count": 1,
-          "name": "Cultivator Colossus"
-        },
-        {
-          "count": 3,
-          "name": "Boseiju, Who Endures"
+          "count": 4,
+          "name": "Forest"
         },
         {
           "count": 4,
-          "name": "Arboreal Grazer"
+          "name": "Urza's Saga"
         },
         {
           "count": 4,
@@ -739,21 +703,65 @@
         },
         {
           "count": 1,
-          "name": "Yavimaya, Cradle of Growth"
-        }
-      ],
-      "sideboard": [
-        {
-          "count": 3,
-          "name": "Trinisphere"
+          "name": "Tolaria West"
         },
         {
-          "count": 3,
-          "name": "Surgical Extraction"
+          "count": 1,
+          "name": "Vesuva"
+        },
+        {
+          "count": 1,
+          "name": "Yavimaya, Cradle of Growth"
+        },
+        {
+          "count": 1,
+          "name": "Roiling Canopy"
         },
         {
           "count": 1,
           "name": "Otawara, Soaring City"
+        },
+        {
+          "count": 3,
+          "name": "Scapeshift"
+        },
+        {
+          "count": 3,
+          "name": "Genesis Device"
+        },
+        {
+          "count": 1,
+          "name": "Shifting Woodland"
+        },
+        {
+          "count": 1,
+          "name": "Aftermath Analyst"
+        }
+      ],
+      "sideboard": [
+        {
+          "count": 1,
+          "name": "Soul-Guide Lantern"
+        },
+        {
+          "count": 3,
+          "name": "Dismember"
+        },
+        {
+          "count": 2,
+          "name": "Trinisphere"
+        },
+        {
+          "count": 1,
+          "name": "Six"
+        },
+        {
+          "count": 1,
+          "name": "Vexing Bauble"
+        },
+        {
+          "count": 1,
+          "name": "Ba Sing Se"
         },
         {
           "count": 2,
@@ -761,19 +769,19 @@
         },
         {
           "count": 1,
-          "name": "Engineered Explosives"
-        },
-        {
-          "count": 3,
-          "name": "Dismember"
-        },
-        {
-          "count": 1,
-          "name": "Boseiju, Who Endures"
+          "name": "Icetill Explorer"
         },
         {
           "count": 1,
           "name": "Bojuka Bog"
+        },
+        {
+          "count": 1,
+          "name": "Firespout"
+        },
+        {
+          "count": 1,
+          "name": "Skyline Cascade"
         }
       ]
     },
@@ -925,8 +933,9 @@
       "name": "Ruby Storm",
       "author": "MTGGoldfish",
       "colors": [
+        "B",
         "R",
-        "G"
+        "W"
       ],
       "tags": [
         "modern"
@@ -934,43 +943,39 @@
       "main": [
         {
           "count": 2,
-          "name": "Arid Mesa"
+          "name": "Scalding Tarn"
         },
         {
-          "count": 2,
+          "count": 1,
           "name": "Artist's Talent"
         },
         {
-          "count": 2,
-          "name": "Bloodstained Mire"
-        },
-        {
-          "count": 2,
-          "name": "Boseiju, Who Endures"
-        },
-        {
-          "count": 2,
-          "name": "Commercial District"
+          "count": 1,
+          "name": "Blood Crypt"
         },
         {
           "count": 4,
-          "name": "Desperate Ritual"
+          "name": "Ruby Medallion"
+        },
+        {
+          "count": 1,
+          "name": "Elegant Parlor"
+        },
+        {
+          "count": 4,
+          "name": "Ral, Monsoon Mage"
         },
         {
           "count": 4,
           "name": "Hex Magic"
         },
         {
-          "count": 4,
-          "name": "Manamorphose"
-        },
-        {
-          "count": 4,
-          "name": "Mountain"
-        },
-        {
           "count": 3,
           "name": "Past in Flames"
+        },
+        {
+          "count": 1,
+          "name": "Raucous Theater"
         },
         {
           "count": 4,
@@ -978,23 +983,23 @@
         },
         {
           "count": 4,
-          "name": "Ral, Monsoon Mage"
+          "name": "Manamorphose"
         },
         {
-          "count": 3,
+          "count": 4,
           "name": "Reckless Impulse"
         },
         {
           "count": 4,
-          "name": "Ruby Medallion"
+          "name": "Desperate Ritual"
         },
         {
-          "count": 2,
-          "name": "Scalding Tarn"
+          "count": 3,
+          "name": "Bloodstained Mire"
         },
         {
           "count": 1,
-          "name": "Stomping Ground"
+          "name": "Sacred Foundry"
         },
         {
           "count": 2,
@@ -1010,57 +1015,57 @@
         },
         {
           "count": 3,
-          "name": "Wooded Foothills"
+          "name": "Arid Mesa"
         },
         {
-          "count": 3,
+          "count": 4,
           "name": "Wrenn's Resolve"
         },
         {
+          "count": 3,
+          "name": "Wooded Foothills"
+        },
+        {
           "count": 1,
-          "name": "Gemstone Caverns"
+          "name": "Mountain"
+        },
+        {
+          "count": 1,
+          "name": "Mountain"
+        },
+        {
+          "count": 1,
+          "name": "Mountain"
         }
       ],
       "sideboard": [
-        {
-          "count": 1,
-          "name": "Brotherhood's End"
-        },
-        {
-          "count": 1,
-          "name": "Galvanic Relay"
-        },
-        {
-          "count": 1,
-          "name": "Untimely Malfunction"
-        },
-        {
-          "count": 3,
-          "name": "Nature's Claim"
-        },
         {
           "count": 1,
           "name": "Past in Flames"
         },
         {
           "count": 1,
-          "name": "Stormscale Scion"
-        },
-        {
-          "count": 1,
           "name": "Grapeshot"
         },
         {
-          "count": 2,
-          "name": "Defense Grid"
+          "count": 1,
+          "name": "Empty the Warrens"
         },
         {
-          "count": 1,
-          "name": "Meltdown"
+          "count": 4,
+          "name": "Prismatic Ending"
         },
         {
           "count": 3,
-          "name": "Veil of Summer"
+          "name": "Wear // Tear"
+        },
+        {
+          "count": 4,
+          "name": "Thoughtseize"
+        },
+        {
+          "count": 1,
+          "name": "Brotherhood's End"
         }
       ]
     },
@@ -1192,154 +1197,6 @@
         {
           "count": 2,
           "name": "Tormod's Crypt"
-        }
-      ]
-    },
-    {
-      "name": "Grixis Reanimator",
-      "author": "MTGGoldfish",
-      "colors": [
-        "U",
-        "B",
-        "R"
-      ],
-      "tags": [
-        "modern"
-      ],
-      "main": [
-        {
-          "count": 1,
-          "name": "Thundering Falls"
-        },
-        {
-          "count": 4,
-          "name": "Archon of Cruelty"
-        },
-        {
-          "count": 4,
-          "name": "Thoughtseize"
-        },
-        {
-          "count": 4,
-          "name": "Thought Scour"
-        },
-        {
-          "count": 2,
-          "name": "Watery Grave"
-        },
-        {
-          "count": 1,
-          "name": "Swamp"
-        },
-        {
-          "count": 4,
-          "name": "Unearth"
-        },
-        {
-          "count": 4,
-          "name": "Psychic Frog"
-        },
-        {
-          "count": 4,
-          "name": "Persist"
-        },
-        {
-          "count": 1,
-          "name": "Steam Vents"
-        },
-        {
-          "count": 1,
-          "name": "Scalding Tarn"
-        },
-        {
-          "count": 1,
-          "name": "Raucous Theater"
-        },
-        {
-          "count": 1,
-          "name": "Island"
-        },
-        {
-          "count": 2,
-          "name": "Spell Pierce"
-        },
-        {
-          "count": 4,
-          "name": "Polluted Delta"
-        },
-        {
-          "count": 1,
-          "name": "Swamp"
-        },
-        {
-          "count": 4,
-          "name": "Faithless Looting"
-        },
-        {
-          "count": 4,
-          "name": "Bloodstained Mire"
-        },
-        {
-          "count": 1,
-          "name": "Blood Crypt"
-        },
-        {
-          "count": 1,
-          "name": "Undercity Sewers"
-        },
-        {
-          "count": 4,
-          "name": "Fatal Push"
-        },
-        {
-          "count": 4,
-          "name": "Abhorrent Oculus"
-        },
-        {
-          "count": 3,
-          "name": "Emperor of Bones"
-        }
-      ],
-      "sideboard": [
-        {
-          "count": 4,
-          "name": "Consign to Memory"
-        },
-        {
-          "count": 1,
-          "name": "Damping Sphere"
-        },
-        {
-          "count": 1,
-          "name": "Nihil Spellbomb"
-        },
-        {
-          "count": 2,
-          "name": "Force of Negation"
-        },
-        {
-          "count": 1,
-          "name": "Meltdown"
-        },
-        {
-          "count": 1,
-          "name": "Mystical Dispute"
-        },
-        {
-          "count": 1,
-          "name": "Pyroclasm"
-        },
-        {
-          "count": 2,
-          "name": "Spell Snare"
-        },
-        {
-          "count": 1,
-          "name": "Engineered Explosives"
-        },
-        {
-          "count": 1,
-          "name": "Vexing Bauble"
         }
       ]
     },
@@ -1505,6 +1362,159 @@
         {
           "count": 1,
           "name": "March of Otherworldly Light"
+        }
+      ]
+    },
+    {
+      "name": "Living End",
+      "author": "MTGGoldfish",
+      "colors": [
+        "R",
+        "G",
+        "U",
+        "W"
+      ],
+      "tags": [
+        "modern"
+      ],
+      "main": [
+        {
+          "count": 1,
+          "name": "Stomping Ground"
+        },
+        {
+          "count": 4,
+          "name": "Subtlety"
+        },
+        {
+          "count": 1,
+          "name": "Colossal Skyturtle"
+        },
+        {
+          "count": 4,
+          "name": "Street Wraith"
+        },
+        {
+          "count": 2,
+          "name": "Seasoned Cryomancer"
+        },
+        {
+          "count": 4,
+          "name": "Shardless Agent"
+        },
+        {
+          "count": 4,
+          "name": "Misty Rainforest"
+        },
+        {
+          "count": 3,
+          "name": "Generous Ent"
+        },
+        {
+          "count": 3,
+          "name": "Living End"
+        },
+        {
+          "count": 1,
+          "name": "Island"
+        },
+        {
+          "count": 1,
+          "name": "Hedge Maze"
+        },
+        {
+          "count": 1,
+          "name": "Steam Vents"
+        },
+        {
+          "count": 1,
+          "name": "Temple Garden"
+        },
+        {
+          "count": 1,
+          "name": "Forest"
+        },
+        {
+          "count": 4,
+          "name": "Endurance"
+        },
+        {
+          "count": 1,
+          "name": "Sink into Stupor"
+        },
+        {
+          "count": 1,
+          "name": "Thundering Falls"
+        },
+        {
+          "count": 1,
+          "name": "Breeding Pool"
+        },
+        {
+          "count": 4,
+          "name": "Violent Outburst"
+        },
+        {
+          "count": 1,
+          "name": "Commercial District"
+        },
+        {
+          "count": 4,
+          "name": "Wistfulness"
+        },
+        {
+          "count": 4,
+          "name": "Oliphaunt"
+        },
+        {
+          "count": 1,
+          "name": "Sacred Foundry"
+        },
+        {
+          "count": 1,
+          "name": "Valakut Awakening"
+        },
+        {
+          "count": 4,
+          "name": "Force of Negation"
+        },
+        {
+          "count": 2,
+          "name": "Striped Riverwinder"
+        },
+        {
+          "count": 1,
+          "name": "Waker of Waves"
+        }
+      ],
+      "sideboard": [
+        {
+          "count": 1,
+          "name": "Teferi, Time Raveler"
+        },
+        {
+          "count": 4,
+          "name": "Mystical Dispute"
+        },
+        {
+          "count": 3,
+          "name": "Clarion Conqueror"
+        },
+        {
+          "count": 3,
+          "name": "Force of Vigor"
+        },
+        {
+          "count": 2,
+          "name": "Inevitable Betrayal"
+        },
+        {
+          "count": 1,
+          "name": "Brotherhood's End"
+        },
+        {
+          "count": 1,
+          "name": "Teferi, Time Raveler"
         }
       ]
     }
