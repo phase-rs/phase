@@ -1,4 +1,5 @@
 use crate::game::object_reads::Reader;
+use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -1033,9 +1034,8 @@ pub(crate) fn control_count_tally(
     filter: &TargetFilter,
     source_id: ObjectId,
     stack_trigger_context: Option<crate::game::targeting::StackTriggerContext<'_>>,
-) -> Vec<(PlayerId, i32)> {
-    let mut tally: Vec<(PlayerId, i32)> =
-        candidates.into_iter().map(|player| (player, 0)).collect();
+) -> SmallVec<[(PlayerId, i32); 4]> {
+    let mut tally: SmallVec<[_; 4]> = candidates.into_iter().map(|player| (player, 0)).collect();
     if tally.is_empty() {
         return tally;
     }
