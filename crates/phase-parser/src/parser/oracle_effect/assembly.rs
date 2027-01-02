@@ -8065,8 +8065,16 @@ mod arena_tests {
             let nodes: Vec<_> =
                 std::iter::successors(Some(&root), |node| node.sub_ability.as_deref()).collect();
             assert_eq!(nodes.len(), choices.len() + 1);
-            for (node, effect) in nodes.iter().zip(&choices) {
-                assert_eq!(&*node.effect, effect);
+            for (node, mut effect) in nodes.iter().zip(choices) {
+                if let Effect::Choose {
+                    choice_type: ChoiceType::NumberRange { .. },
+                    persist,
+                    ..
+                } = &mut effect
+                {
+                    *persist = expected.is_some();
+                }
+                assert_eq!(*node.effect, effect);
             }
             let Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly { count, .. },
