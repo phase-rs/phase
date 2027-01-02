@@ -1467,7 +1467,6 @@ fn reject_pre_unspent_mana_choice_recording(
     let lost_an_option = before.open_choice.is_some_and(|(chooser, options)| {
         matches!(recorded.action, GameAction::Concede { .. })
             && players::is_alive(state, chooser)
-            && state.game_end.is_none()
             && state.pending_step_end_mana_handlers != options
     });
     if offered_protection || lost_an_option {
