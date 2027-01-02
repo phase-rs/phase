@@ -4,6 +4,7 @@
 //! - Class C: `Effect::CastCopyOfCard` whole-set `TotalManaValue` constraint, permanent-spell copy → token, Aura copy announcement, and `{X}` → X=0 — CR 707.12 + CR 707.12a + CR 707.10f + CR 608.3c/f + CR 303.4a + CR 107.3b + CR 202.3e
 
 use engine::ai_support::{candidate_actions, legal_actions};
+use engine::game::engine::EngineError;
 use engine::game::game_object::BackFaceData;
 use engine::game::object_reads::Reader;
 use engine::game::printed_cards::{apply_card_face_to_back_face, apply_card_face_to_object};
@@ -3567,4 +3568,413 @@ fn uldaros_theorix_eight_card_high_mv_board_legal_actions() {
         .map(|c| c.action)
         .collect();
     assert_eq!(cand_actions, expected);
+}
+
+/// CR 709.4c + CR 716.4: `CharacteristicView::core_types` exposes both halves
+/// of an off-stack split card (`Commit // Memory`, Instant // Sorcery) to
+/// `TargetSelectionConstraint::DistinctCardTypes`, while an Adventure card
+/// (`Bonecrusher Giant // Stomp`, Creature main / Instant Adventure) keeps only
+/// its normal creature characteristics in the graveyard.
+#[test]
+fn uldaros_theorix_split_card_covers_second_half_while_adventure_uses_main_face_only() {
+    const COMMIT: &str =
+        "Put target spell or nonland permanent into its owner's library second from the top.";
+    const MEMORY: &str = "Aftermath (Cast this spell only from your graveyard. Then exile it.)\nEach player shuffles their hand and graveyard into their library, then draws seven cards.";
+    const BONECRUSHER_GIANT: &str = "Whenever this creature becomes the target of a spell, this creature deals 2 damage to that spell's controller.";
+    const STOMP: &str = "Damage can't be prevented this turn. Stomp deals 2 damage to any target.";
+
+    // Part A (CR 709.4c positive): Commit // Memory (Instant // Sorcery) in P0's
+    // graveyard pairs with Lightning Bolt (Instant) so both are targetable and exiled.
+    {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        sc.with_mana_pool(P0, uldaros_mana_pool());
+        let uldaros = add_uldaros_to_hand(&mut sc, P0);
+        let bolt = sc
+            .add_spell_to_graveyard(P0, "Lightning Bolt", true)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 0,
+            })
+            .from_oracle_text(LIGHTNING_BOLT)
+            .id();
+        let commit_memory = sc.add_spell_to_graveyard(P0, "Commit", true).id();
+        let mut runner = sc.build();
+
+        let commit_face = build_split_face(
+            "Commit",
+            CoreType::Instant,
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue],
+                generic: 3,
+            },
+            COMMIT,
+        );
+        let memory_face = build_split_face(
+            "Memory",
+            CoreType::Sorcery,
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+                generic: 4,
+            },
+            MEMORY,
+        );
+        attach_split_card(
+            &mut runner,
+            commit_memory,
+            &commit_face,
+            &memory_face,
+            false,
+        );
+
+        cast_from_hand(&mut runner, uldaros);
+        advance_to_prompt_or_empty_stack(&mut runner);
+
+        // Slot 0: pick Lightning Bolt (Instant).
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bolt)),
+            })
+            .expect("pick Lightning Bolt");
+
+        // Slot 1: Commit // Memory MUST remain legal via its Sorcery half (CR 709.4c).
+        let WaitingFor::TriggerTargetSelection { selection, .. } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected TriggerTargetSelection for slot 1, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert!(
+            selection
+                .current_legal_targets
+                .contains(&TargetRef::Object(commit_memory)),
+            "Commit // Memory (Instant // Sorcery) must remain targetable alongside Lightning Bolt (CR 709.4c)"
+        );
+
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(commit_memory)),
+            })
+            .expect("pick Commit // Memory as Sorcery");
+        advance_to_prompt_or_empty_stack(&mut runner);
+
+        assert_eq!(runner.state().objects[&bolt].zone, Zone::Exile);
+        assert_eq!(runner.state().objects[&commit_memory].zone, Zone::Exile);
+    }
+
+    // Part B (CR 716.4 negative control + reach-guard): Bonecrusher Giant // Stomp
+    // (Creature main / Instant Adventure) has ONLY Creature in the graveyard.
+    {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        sc.with_mana_pool(P0, uldaros_mana_pool());
+        let uldaros = add_uldaros_to_hand(&mut sc, P0);
+        let bonecrusher = sc
+            .add_creature_to_graveyard(P0, "Bonecrusher Giant", 4, 3)
+            .with_subtypes(vec!["Giant"])
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 2,
+            })
+            .from_oracle_text(BONECRUSHER_GIANT)
+            .id();
+        let bear = sc
+            .add_creature_to_graveyard(P0, "Grizzly Bears", 2, 2)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Green],
+                generic: 1,
+            })
+            .id();
+        let bolt = sc
+            .add_spell_to_graveyard(P0, "Lightning Bolt", true)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 0,
+            })
+            .from_oracle_text(LIGHTNING_BOLT)
+            .id();
+        let mut runner = sc.build();
+
+        let stomp_parsed = parse_oracle_text(
+            STOMP,
+            "Stomp",
+            &[],
+            &["Instant".to_string()],
+            &["Adventure".to_string()],
+        );
+        let stomp_face = CardFace {
+            name: "Stomp".to_string(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 1,
+            },
+            card_type: CardType {
+                core_types: vec![CoreType::Instant],
+                subtypes: vec!["Adventure".to_string()],
+                ..Default::default()
+            },
+            oracle_text: Some(STOMP.to_string()),
+            keywords: stomp_parsed.extracted_keywords,
+            abilities: stomp_parsed.abilities,
+            triggers: stomp_parsed.triggers,
+            static_abilities: stomp_parsed.statics,
+            replacements: stomp_parsed.replacements,
+            additional_cost: stomp_parsed.additional_cost,
+            ..Default::default()
+        };
+        {
+            let obj = runner
+                .state_mut()
+                .objects
+                .get_mut(&bonecrusher)
+                .expect("Bonecrusher Giant exists");
+            let mut back_data = BackFaceData::default();
+            apply_card_face_to_back_face(&mut back_data, &stomp_face);
+            back_data.layout_kind = Some(LayoutKind::Adventure);
+            obj.back_face = Some(back_data);
+        }
+
+        cast_from_hand(&mut runner, uldaros);
+        advance_to_prompt_or_empty_stack(&mut runner);
+
+        // Positive reach-guard: before Slot 0 picks Bonecrusher Giant, all three
+        // graveyard cards (including Grizzly Bears) are individually legal targets.
+        let WaitingFor::TriggerTargetSelection { selection, .. } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected TriggerTargetSelection for slot 0, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        for id in [bear, bonecrusher, bolt] {
+            assert!(
+                selection
+                    .current_legal_targets
+                    .contains(&TargetRef::Object(id)),
+                "reach-guard: slot 0 must offer {id:?} as an individually legal target"
+            );
+        }
+
+        // Slot 0: pick Bonecrusher Giant // Stomp (Creature only in graveyard, CR 716.4).
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bonecrusher)),
+            })
+            .expect("pick Bonecrusher Giant");
+
+        // Slot 1: Grizzly Bears (Creature) MUST be pruned and rejected, while paired
+        // positive reach-guard confirms Lightning Bolt (Instant) IS legal.
+        let WaitingFor::TriggerTargetSelection { selection, .. } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected TriggerTargetSelection for slot 1, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert!(
+            !selection
+                .current_legal_targets
+                .contains(&TargetRef::Object(bear)),
+            "Adventure Instant half must NOT make Grizzly Bears legal alongside Bonecrusher Giant (CR 716.4)"
+        );
+        assert!(
+            selection
+                .current_legal_targets
+                .contains(&TargetRef::Object(bolt)),
+            "reach-guard: Lightning Bolt (Instant) must remain legal alongside Bonecrusher Giant"
+        );
+        let err = runner.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bear)),
+        });
+        assert!(
+            matches!(
+                err,
+                Err(EngineError::InvalidAction(ref msg)) if msg == "Illegal target selected"
+            ),
+            "selecting Grizzly Bears alongside Bonecrusher Giant must be rejected by DistinctCardTypes pruning (CR 716.4); got {err:?}"
+        );
+
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bolt)),
+            })
+            .expect("pick Lightning Bolt");
+        advance_to_prompt_or_empty_stack(&mut runner);
+
+        assert_eq!(runner.state().objects[&bonecrusher].zone, Zone::Exile);
+        assert_eq!(runner.state().objects[&bolt].zone, Zone::Exile);
+        assert_eq!(runner.state().objects[&bear].zone, Zone::Graveyard);
+    }
+}
+
+/// CR 608.2b + CR 608.2h + CR 709.4c: When Uldaros Theorix announces
+/// `Commit // Memory` (Instant // Sorcery) and `Lightning Bolt` (Instant), and
+/// `Cling to Dust` exiles `Commit // Memory` before Uldaros's trigger resolves,
+/// exit LKI preserves both `Instant` and `Sorcery` for `Commit // Memory`.
+/// Uldaros's trigger therefore still exiles `Lightning Bolt` and offers its copy.
+#[test]
+fn uldaros_theorix_split_card_partial_graveyard_departure_still_exiles_bolt() {
+    const COMMIT: &str =
+        "Put target spell or nonland permanent into its owner's library second from the top.";
+    const MEMORY: &str = "Aftermath (Cast this spell only from your graveyard. Then exile it.)\nEach player shuffles their hand and graveyard into their library, then draws seven cards.";
+
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.with_mana_pool(P0, uldaros_mana_pool());
+    sc.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![])],
+    );
+    let uldaros = add_uldaros_to_hand(&mut sc, P0);
+    let commit_memory = sc.add_spell_to_graveyard(P0, "Commit", true).id();
+    let bolt = sc
+        .add_spell_to_graveyard(P0, "Lightning Bolt", true)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 0,
+        })
+        .from_oracle_text(LIGHTNING_BOLT)
+        .id();
+    let cling = sc
+        .add_spell_to_hand_from_oracle(P1, "Cling to Dust", true, CLING_TO_DUST)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black],
+            generic: 0,
+        })
+        .id();
+    sc.add_card_to_library_top(P1, "Swamp");
+    let mut runner = sc.build();
+
+    let commit_face = build_split_face(
+        "Commit",
+        CoreType::Instant,
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 3,
+        },
+        COMMIT,
+    );
+    let memory_face = build_split_face(
+        "Memory",
+        CoreType::Sorcery,
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+            generic: 4,
+        },
+        MEMORY,
+    );
+    attach_split_card(
+        &mut runner,
+        commit_memory,
+        &commit_face,
+        &memory_face,
+        false,
+    );
+
+    // Verify all three LKI/zone-change/event-object snapshot siblings preserve
+    // both split halves' card types off the stack (CR 709.4c).
+    let commit_obj = &runner.state().objects[&commit_memory];
+    let public_types = commit_obj.snapshot_public_characteristics().card_types;
+    assert!(
+        public_types.contains(&CoreType::Instant) && public_types.contains(&CoreType::Sorcery),
+        "snapshot_public_characteristics must preserve both split halves; got {public_types:?}"
+    );
+    let zone_change_types = commit_obj
+        .snapshot_for_zone_change(commit_memory, Some(Zone::Graveyard), Zone::Exile)
+        .core_types;
+    assert!(
+        zone_change_types.contains(&CoreType::Instant)
+            && zone_change_types.contains(&CoreType::Sorcery),
+        "snapshot_for_zone_change must preserve both split halves; got {zone_change_types:?}"
+    );
+    let event_types = runner
+        .state()
+        .capture_event_object_snapshot(commit_memory)
+        .expect("event-object snapshot must exist for Commit // Memory")
+        .core_types;
+    assert!(
+        event_types.contains(&CoreType::Instant) && event_types.contains(&CoreType::Sorcery),
+        "capture_event_object_snapshot must preserve both split halves; got {event_types:?}"
+    );
+
+    // Announce Uldaros Theorix targeting Commit // Memory + Lightning Bolt.
+    cast_from_hand(&mut runner, uldaros);
+    advance_to_prompt_or_empty_stack(&mut runner);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ),
+        "expected TriggerTargetSelection, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(commit_memory)),
+        })
+        .expect("target Commit // Memory");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bolt)),
+        })
+        .expect("target Lightning Bolt");
+
+    // P0 passes priority; P1 casts Cling to Dust targeting Commit // Memory.
+    let p1_lib_before = runner.state().players[1].library.len();
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    let cling_card = runner.state().objects[&cling].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: cling,
+            card_id: cling_card,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 casts Cling to Dust");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ),
+        "casting Cling to Dust must open TargetSelection, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(commit_memory)),
+        })
+        .expect("P1 targets Commit // Memory with Cling to Dust");
+
+    // Resolve Cling to Dust and then Uldaros's ETB trigger.
+    advance_to_prompt_or_empty_stack(&mut runner);
+
+    assert_eq!(
+        runner.state().objects[&commit_memory].zone,
+        Zone::Exile,
+        "reach-guard: Cling to Dust must exile Commit // Memory"
+    );
+    assert_eq!(
+        runner.state().players[1].library.len(),
+        p1_lib_before - 1,
+        "reach-guard: Cling to Dust non-creature branch must draw a card for P1"
+    );
+    assert_eq!(
+        runner.state().objects[&bolt].zone,
+        Zone::Exile,
+        "CR 608.2b + CR 608.2h + CR 709.4c: exit LKI for Commit // Memory keeps [Instant, Sorcery], so Lightning Bolt must still be exiled"
+    );
+    match &runner.state().waiting_for {
+        WaitingFor::ChooseFromZoneChoice { player, cards, .. } => {
+            assert_eq!(*player, P0);
+            assert_eq!(
+                cards,
+                &vec![bolt],
+                "Uldaros Theorix must still offer Lightning Bolt's copy after Commit // Memory leaves the graveyard"
+            );
+        }
+        other => {
+            panic!("expected ChooseFromZoneChoice offering Lightning Bolt's copy, got {other:?}")
+        }
+    }
 }

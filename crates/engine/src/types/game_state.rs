@@ -52038,7 +52038,9 @@ impl GameState {
                 owner: object.owner,
                 zone: object.zone,
                 name: object.name.clone(),
-                core_types: object.card_types.core_types.clone(),
+                // CR 709.4c + CR 709.4d: preserve combined split-card types
+                // off the stack (and fused on the stack) in event-object snapshots.
+                core_types: object.effective_core_types().into_owned(),
                 subtypes: object.card_types.subtypes.clone(),
                 supertypes: object.card_types.supertypes.clone(),
                 colors: object.effective_colors(),

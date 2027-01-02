@@ -5423,6 +5423,11 @@ export interface DerivedViews {
   shown_result?: number;
   choice_presentation?: ChoicePresentation;
   choice_source?: ChoiceSourceView;
+  /** Engine-authored effective card types (CR 709.4c + CR 712.6a + CR 716.4)
+   *  for candidates in a `DistinctCardTypes` `ChooseFromZoneChoice` prompt,
+   *  projected only for the authorized chooser. Mirrors
+   *  `engine::game::derived_views::DerivedViews::choice_card_types`. */
+  choice_card_types?: Record<ObjectId, string[]>;
   /** Where the viewer's next pass leads. `null` is the engine withholding it
    *  (an explicit null on the wire); absent means a writer that predates it. */
   pass_destination?: PassDestination | null;

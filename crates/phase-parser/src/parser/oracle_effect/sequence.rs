@@ -1311,12 +1311,6 @@ fn parse_rest_on_bottom(input: &str) -> OracleResult<'_, DigRestOrder> {
     Ok((input, rest_order.unwrap_or(DigRestOrder::Preserve)))
 }
 
-/// Whole-line dig continuation matcher — delegates to [`parse_put_rest_on_bottom_line`]
-/// so continuation detection cannot drift from the combinator grammar.
-fn matches_put_rest_on_bottom_line(lower: &str) -> bool {
-    parse_put_rest_on_bottom_line(lower.trim()).is_ok()
-}
-
 pub(super) fn parse_choice_partition_destination(
     input: &str,
 ) -> Result<(&str, Zone), nom::Err<OracleError<'_>>> {
@@ -6552,6 +6546,36 @@ pub(super) fn dig_patch_represents_from_among(
     enters_under.is_none() && face_down_profile.is_none()
 }
 
+/// CR 608.2c + CR 701.20a + CR 701.20b + CR 701.20d + CR 400.5 + CR 401.4:
+/// Lower a mass move of revealed cards still in the library
+/// (`TargetFilter::LastRevealed` intersected with `origin: Some(Zone::Library)`),
+/// placing library destinations on the bottom and forwarding random ordering.
+fn last_revealed_library_move(
+    kind: AbilityKind,
+    destination: Zone,
+    rest_order: DigRestOrder,
+) -> AbilityDefinition {
+    AbilityDefinition::new(
+        kind,
+        Effect::ChangeZoneAll {
+            actor: crate::types::ability::LibraryInstructionActor::Controller,
+            origin: Some(Zone::Library),
+            destination,
+            target: TargetFilter::LastRevealed,
+            enters_under: None,
+            enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            enters_attacking: false,
+            enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
+            face_down_profile: None,
+            library_position: (destination == Zone::Library).then_some(LibraryPosition::Bottom),
+            library_shuffle: Default::default(),
+            random_order: matches!(rest_order, DigRestOrder::Random),
+            host_restriction: None,
+        },
+    )
+}
+
 /// Apply a clause's continuation to the defs built so far. `gated_by` is the
 /// condition of the clause that owns the continuation text — the
 /// conditional-second-keep fence reads only its presence.
@@ -7089,25 +7113,7 @@ pub(super) fn apply_clause_continuation(
             });
             if for_each_bound.is_some() && destination != Zone::Hand && complement_of_put.is_none()
             {
-                defs.push(AbilityDefinition::new(
-                    kind,
-                    Effect::ChangeZoneAll {
-                        actor: crate::types::ability::LibraryInstructionActor::Controller,
-                        origin: Some(Zone::Library),
-                        destination,
-                        target: TargetFilter::LastRevealed,
-                        enters_under: None,
-                        enter_tapped: crate::types::zones::EtbTapState::Unspecified,
-                        enters_attacking: false,
-                        enter_with_counters: vec![],
-                        conditional_enter_with_counters: vec![],
-                        face_down_profile: None,
-                        library_position: None,
-                        library_shuffle: Default::default(),
-                        random_order: false,
-                        host_restriction: None,
-                    },
-                ));
+                defs.push(last_revealed_library_move(kind, destination, rest_order));
                 return;
             }
             // Absorbed into preceding Dig or RevealUntil — sets rest_destination
@@ -7155,27 +7161,7 @@ pub(super) fn apply_clause_continuation(
                 // for the revealed-library remainder instead of patching an
                 // unused field (Sunbird's Invocation / Enshrined Memories class).
                 if !reorder_all && dig_needs_last_revealed_rest_sibling(&defs[bound_index].effect) {
-                    let library_position =
-                        (destination == Zone::Library).then_some(LibraryPosition::Bottom);
-                    defs.push(AbilityDefinition::new(
-                        kind,
-                        Effect::ChangeZoneAll {
-                            actor: crate::types::ability::LibraryInstructionActor::Controller,
-                            origin: Some(Zone::Library),
-                            destination,
-                            target: TargetFilter::LastRevealed,
-                            enters_under: None,
-                            enter_tapped: crate::types::zones::EtbTapState::Unspecified,
-                            enters_attacking: false,
-                            enter_with_counters: vec![],
-                            conditional_enter_with_counters: vec![],
-                            face_down_profile: None,
-                            library_position,
-                            library_shuffle: Default::default(),
-                            random_order: matches!(rest_order, DigRestOrder::Random),
-                            host_restriction: None,
-                        },
-                    ));
+                    defs.push(last_revealed_library_move(kind, destination, rest_order));
                     return;
                 }
                 // CR 401.4 + CR 701.20e: "put the rest on top" is the degenerate
@@ -7308,26 +7294,7 @@ pub(super) fn apply_clause_continuation(
                 ));
                 return;
             }
-            defs.push(AbilityDefinition::new(
-                kind,
-                Effect::ChangeZoneAll {
-                    actor: crate::types::ability::LibraryInstructionActor::Controller,
-                    origin: Some(Zone::Library),
-                    destination,
-                    target: TargetFilter::LastRevealed,
-                    enters_under: None,
-                    enter_tapped: crate::types::zones::EtbTapState::Unspecified,
-                    enters_attacking: false,
-                    enter_with_counters: vec![],
-                    conditional_enter_with_counters: vec![],
-                    face_down_profile: None,
-                    library_position: (destination == Zone::Library)
-                        .then_some(LibraryPosition::Bottom),
-                    library_shuffle: Default::default(),
-                    random_order: matches!(rest_order, DigRestOrder::Random),
-                    host_restriction: None,
-                },
-            ));
+            defs.push(last_revealed_library_move(kind, destination, rest_order));
         }
         ContinuationAst::SelectionFilterUnreadable { gap, fragment } => {
             append_unreadable_selection(defs, kind, gap, fragment);
@@ -7995,19 +7962,17 @@ pub(super) fn apply_clause_continuation(
                 previous.face_down_in_exile = ExileConcealment::FaceDown;
             }
         }
-        ContinuationAst::PutChoiceRemainderOnBottom => {
+        ContinuationAst::PutChoiceRemainderOnBottom { rest_order } => {
             let Some(previous) = defs.last_mut() else {
                 return;
             };
-            let bottom_def = AbilityDefinition::new(
-                kind,
-                Effect::PutAtLibraryPosition {
-                    target: TargetFilter::ExiledBySource,
-                    count: crate::types::ability::QuantityExpr::Fixed { value: 0 },
-                    position: crate::types::ability::LibraryPosition::Bottom,
-                    arranger: None,
-                },
-            );
+            // CR 608.2c + CR 701.20a + CR 701.20b + CR 701.20d + CR 400.5 + CR 401.4:
+            // "the rest" after a library-to-hand choice from revealed cards names the
+            // revealed cards still in the library (`LastRevealed` intersected with
+            // `origin: Library`), never `ExiledBySource`. `ChangeZoneAll` preserves
+            // `rest_order` (random shuffle vs CR 401.4 owner arrangement) and settles
+            // CR 701.20d reveal retirement via `LibraryReorderOperation`.
+            let bottom_def = last_revealed_library_move(kind, Zone::Library, rest_order);
             // Walk into the sub_ability chain to find the right attachment point.
             // For ChooseFromZone, the sub_ability is ChangeZone(Library→Hand) and we
             // attach the bottom-placement as *its* sub_ability (unchosen targets flow there).
@@ -8550,29 +8515,11 @@ pub(super) fn apply_clause_continuation(
                         *matched_disposition = RevealUntilDisposition::RevealOnly;
                         *kept_destination = Zone::Library;
                         *rest_destination = Zone::Library;
-                        let mut placement = AbilityDefinition::new(
-                            kind,
-                            Effect::ChangeZoneAll {
-                                actor: crate::types::ability::LibraryInstructionActor::Controller,
-                                origin: Some(Zone::Library),
-                                destination,
-                                // The cards this reveal revealed — those still in the
-                                // library: a card an intervening replacement moved
-                                // elsewhere (Swans's draw) is no longer part of the pile.
-                                target: TargetFilter::LastRevealed,
-                                enters_under: None,
-                                enter_tapped: crate::types::zones::EtbTapState::Unspecified,
-                                enters_attacking: false,
-                                enter_with_counters: vec![],
-                                conditional_enter_with_counters: vec![],
-                                face_down_profile: None,
-                                library_position: (destination == Zone::Library)
-                                    .then_some(LibraryPosition::Bottom),
-                                library_shuffle: Default::default(),
-                                random_order: matches!(rest_order, DigRestOrder::Random),
-                                host_restriction: None,
-                            },
-                        );
+                        // The cards this reveal revealed — those still in the
+                        // library: a card an intervening replacement moved
+                        // elsewhere (Swans's draw) is no longer part of the pile.
+                        let mut placement =
+                            last_revealed_library_move(kind, destination, rest_order);
                         // An independent following instruction, performed on every
                         // branch of an intervening "instead" override.
                         placement.sub_link = SubAbilityLink::SequentialSibling;
@@ -9271,7 +9218,7 @@ pub(super) fn continuation_absorbs_current(
         ContinuationAst::SearchRevealResult => true,
         ContinuationAst::SearchResultClauseHandled => true,
         ContinuationAst::ExileSearchResultFaceDown => true,
-        ContinuationAst::PutChoiceRemainderOnBottom => true,
+        ContinuationAst::PutChoiceRemainderOnBottom { .. } => true,
         ContinuationAst::ChoicePartitionDestinations { .. } => true,
         ContinuationAst::PutChosenCardsAtLibraryPosition { .. } => true,
         // Recognition is gated on a self multi-zone SearchLibrary, and lowering
@@ -12022,8 +11969,10 @@ pub(super) fn parse_followup_continuation_ast_with_provenance(
             .map(|(_, source_keyword_condition)| ContinuationAst::ExcessDamageToController {
                 source_keyword_condition,
             }),
-        Effect::ChooseFromZone { .. } if parse_put_rest_on_bottom_line(&lower).is_ok() => {
-            Some(ContinuationAst::PutChoiceRemainderOnBottom)
+        Effect::ChooseFromZone { .. }
+            if let Ok((_, rest_order)) = parse_put_rest_on_bottom_line(lower.trim()) =>
+        {
+            Some(ContinuationAst::PutChoiceRemainderOnBottom { rest_order })
         }
         Effect::ChooseFromZone { .. } => parse_choice_partition_destinations(&lower)
             .map(|(chosen_destination, rest_destination, rest_enter_tapped)| {
@@ -12159,9 +12108,8 @@ pub(super) fn parse_followup_continuation_ast_with_provenance(
             origin: Some(Zone::Library),
             destination: Zone::Hand,
             ..
-        } if matches_put_rest_on_bottom_line(&lower) =>
-        {
-            Some(ContinuationAst::PutChoiceRemainderOnBottom)
+        } if let Ok((_, rest_order)) = parse_put_rest_on_bottom_line(lower.trim()) => {
+            Some(ContinuationAst::PutChoiceRemainderOnBottom { rest_order })
         }
         // CR 614.12 + CR 122.6: an unconditional "… enters with … counter(s) on it"
         // rider after a battlefield mover becomes that mover's own entry counters.

@@ -96,7 +96,6 @@ face = [
   { key = "at least it's a dry heat", class = "missing_effect", clauses = ["This damage can't be prevented, redirected, cause damage to be dealt to a player, or be compared to damage dealt by sources on the east coast."] },
   { key = "athreos, shroud-veiled", class = "trigger_wrong", clauses = ["Whenever a creature with a coin counter on it dies or is put into exile, return that card to the battlefield under your control."] },
   { key = "atlantis attacks", class = "wrong_count", clauses = ["Choose one. If this spell was cast using teamwork, choose both instead."] },
-  { key = "atraxa, grand unifier", class = "wrong_object", clauses = ["For each card type, you may put a card of that type from among the revealed cards into your hand.", "Put the rest on the bottom of your library in a random order."] },
   { key = "atreus, impulsive son", class = "dropped_qualifier", clauses = ["Partner—Father & son"] },
   { key = "aurelia's vindicator", class = "target_wrong", clauses = ["When this creature is turned face up, exile up to X other target creatures from the battlefield and/or creature cards from graveyards."] },
   { key = "aurelia, exemplar of justice", class = "missing_effect", clauses = ["Until end of turn, that creature gets +2/+0", "gains trample if it's red"] },

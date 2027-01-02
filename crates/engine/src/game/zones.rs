@@ -266,7 +266,9 @@ pub(super) fn capture_exit_lki(
         mana_value: obj.effective_mana_value(),
         controller: obj.controller,
         owner: obj.owner,
-        card_types: obj.card_types.core_types.clone(),
+        // CR 709.4c + CR 709.4d + CR 608.2h: preserve combined split-card types
+        // off the stack (and fused on the stack) in exit LKI.
+        card_types: obj.effective_core_types().into_owned(),
         subtypes: obj.card_types.subtypes.clone(),
         supertypes: obj.card_types.supertypes.clone(),
         keywords: obj.keywords.clone(),

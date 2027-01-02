@@ -3817,6 +3817,34 @@ impl GameObject {
                 .is_some_and(|half| half.card_types.core_types.contains(&core))
     }
 
+    /// CR 709.4c + CR 712.6a + CR 716.4: this object's effective card types in its
+    /// current zone. Off the stack (and on the stack when fused, CR 709.4d), a
+    /// face-up uncommitted split card has each card type specified on either of
+    /// its halves; Adventures, double-faced cards, and non-split layouts keep only
+    /// `self.card_types.core_types`.
+    pub(crate) fn effective_core_types(&self) -> std::borrow::Cow<'_, [CoreType]> {
+        let split_half = (!self.face_down && !self.cast_face_committed)
+            .then(|| self.split_half_to_combine(self.zone))
+            .flatten();
+        if let Some(half) = split_half {
+            if half
+                .card_types
+                .core_types
+                .iter()
+                .any(|ct| !self.card_types.core_types.contains(ct))
+            {
+                let mut combined = self.card_types.core_types.clone();
+                for ct in &half.card_types.core_types {
+                    if !combined.contains(ct) {
+                        combined.push(*ct);
+                    }
+                }
+                return std::borrow::Cow::Owned(combined);
+            }
+        }
+        std::borrow::Cow::Borrowed(&self.card_types.core_types)
+    }
+
     /// CR 709.3a + CR 709.4b: An elected split half may lose the other
     /// half's mana value and colors as it moves to the stack.
     pub(super) fn cast_changes_own_targeting_characteristics(&self) -> bool {
@@ -4062,7 +4090,9 @@ impl GameObject {
         crate::types::game_state::ZoneChangeRecord {
             object_id,
             name: self.name.clone(),
-            core_types: self.card_types.core_types.clone(),
+            // CR 709.4c + CR 709.4d + CR 603.10: preserve combined split-card types
+            // off the stack (and fused on the stack) in zone-change snapshots.
+            core_types: self.effective_core_types().into_owned(),
             subtypes: self.card_types.subtypes.clone(),
             supertypes: self.card_types.supertypes.clone(),
             keywords: self.keywords.clone(),
@@ -4523,7 +4553,9 @@ impl GameObject {
             mana_value: self.effective_mana_value(),
             controller: self.controller,
             owner: self.owner,
-            card_types: self.card_types.core_types.clone(),
+            // CR 709.4c + CR 709.4d + CR 608.2h: preserve combined split-card types
+            // off the stack (and fused on the stack) in public-characteristics LKI.
+            card_types: self.effective_core_types().into_owned(),
             subtypes: self.card_types.subtypes.clone(),
             supertypes: self.card_types.supertypes.clone(),
             keywords: self.keywords.clone(),

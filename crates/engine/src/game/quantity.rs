@@ -424,13 +424,18 @@ enum CharacteristicMember {
 }
 
 impl<'a> CharacteristicView<'a> {
-    /// CR 205.2a: the member's card types.
-    pub(super) fn core_types(&self) -> &[CoreType] {
+    /// CR 205.2a + CR 709.4c: the member's effective card types (including both
+    /// halves for an off-stack face-up split card).
+    pub(super) fn core_types(&self) -> std::borrow::Cow<'_, [CoreType]> {
         match self {
-            CharacteristicView::Object(obj) => &obj.card_types.core_types,
-            CharacteristicView::Lki(lki) => &lki.card_types,
-            CharacteristicView::AttackDeclaration(record) => &record.lki.card_types,
-            CharacteristicView::SpellRecord(record) => &record.core_types,
+            CharacteristicView::Object(obj) => obj.effective_core_types(),
+            CharacteristicView::Lki(lki) => std::borrow::Cow::Borrowed(&lki.card_types),
+            CharacteristicView::AttackDeclaration(record) => {
+                std::borrow::Cow::Borrowed(&record.lki.card_types)
+            }
+            CharacteristicView::SpellRecord(record) => {
+                std::borrow::Cow::Borrowed(&record.core_types)
+            }
         }
     }
 
@@ -6827,7 +6832,7 @@ fn resolve_ref_exact(
                 controller,
                 controller,
                 &mut |_, view, _| {
-                    for ct in view.core_types() {
+                    for ct in view.core_types().iter() {
                         seen.insert(*ct);
                     }
                 },
@@ -6862,7 +6867,7 @@ fn resolve_ref_exact(
                 controller,
                 controller,
                 &mut |_, view, _| {
-                    for ct in view.core_types() {
+                    for ct in view.core_types().iter() {
                         if subject_types.contains(ct) {
                             shared.insert(*ct);
                         }

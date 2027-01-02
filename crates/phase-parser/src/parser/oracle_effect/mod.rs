@@ -11994,7 +11994,10 @@ fn try_parse_distinct_card_types_from_revealed(tp: TextPair<'_>) -> Option<Parse
             zone_owner: crate::types::ability::ZoneOwner::Controller,
             filter: None,
             chooser: crate::types::ability::Chooser::Controller.into(),
-            candidate_source: crate::types::ability::ZoneChoiceCandidateSource::Legacy,
+            // CR 608.2d + CR 701.20b: "from among the revealed cards" binds strictly to
+            // this resolution's tracked reveal set — never falling back to a stale
+            // tracked set or scanning the entire unrevealed library.
+            candidate_source: crate::types::ability::ZoneChoiceCandidateSource::Tracked,
             reciprocal_role: None,
             gather_role: None,
             up_to: true,
