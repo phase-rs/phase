@@ -137,7 +137,8 @@ fn spawns_given_an_ability_by_a_following_sentence_have_it_once() {
         assert_eq!(abilities.len(), 2, "{abilities:?}");
         assert!(abilities.iter().all(is_mana_ability), "{abilities:?}");
         assert_eq!(
-            abilities[0], abilities[1],
+            abilities[0].clone().without_acquisition(),
+            abilities[1].clone().without_acquisition(),
             "the two holdings are the same defining effect applied twice"
         );
     }

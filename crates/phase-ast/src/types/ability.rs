@@ -6294,6 +6294,7 @@ impl AbilityDefinition {
         self.granting_object = None;
         self.grant_chain.clear();
         self.activated_ability_grant = None;
+        self.granted_pair_index = None;
         self.activation_mana_spend_concession = None;
         self
     }
@@ -42336,6 +42337,10 @@ pub struct AbilityDefinition {
     pub activation_mana_spend_concession: Option<ManaSpendConcession>,
     /// CR 113.2c: The installed grant instance covered by the payment concession.
     pub activated_ability_grant: Option<ActivatedAbilityGrant>,
+    /// CR 607.5: which linked-ability pair of the grant that installed this
+    /// ability it belongs to. One grant can acquire several independent donor
+    /// pairs; pair members share this slot while separate pairs stay distinct.
+    pub granted_pair_index: Option<u64>,
     /// CR 602.2a: Who may begin to activate this ability. `None` = only the
     /// permanent's controller. `Some(All)` = any player. `Some(Opponent)` =
     /// only opponents of the permanent's controller.
@@ -42877,6 +42882,8 @@ struct AbilityDefinitionRepr<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     activated_ability_grant: &'a Option<ActivatedAbilityGrant>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    granted_pair_index: &'a Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     activator_filter: &'a Option<PlayerFilter>,
     #[serde(skip_serializing_if = "Option::is_none")]
     activation_zone: &'a Option<Zone>,
@@ -42979,6 +42986,7 @@ impl Serialize for AbilityDefinition {
             activation_mana_payment_restriction,
             activation_mana_spend_concession,
             activated_ability_grant,
+            granted_pair_index,
             activator_filter,
             activation_zone,
             ability_tag,
@@ -43041,6 +43049,7 @@ impl Serialize for AbilityDefinition {
             activation_mana_payment_restriction,
             activation_mana_spend_concession,
             activated_ability_grant,
+            granted_pair_index,
             activator_filter,
             activation_zone,
             ability_tag,
@@ -43155,6 +43164,8 @@ struct AbilityDefinitionDe {
     activation_mana_spend_concession: Option<ManaSpendConcession>,
     #[serde(default)]
     activated_ability_grant: Option<ActivatedAbilityGrant>,
+    #[serde(default)]
+    granted_pair_index: Option<u64>,
     #[serde(default)]
     activator_filter: Option<PlayerFilter>,
     #[serde(default)]
@@ -43502,6 +43513,7 @@ impl<'de> Deserialize<'de> for AbilityDefinition {
             activation_mana_payment_restriction: de.activation_mana_payment_restriction,
             activation_mana_spend_concession: de.activation_mana_spend_concession,
             activated_ability_grant: de.activated_ability_grant,
+            granted_pair_index: de.granted_pair_index,
             activator_filter: de.activator_filter,
             activation_zone: de.activation_zone,
             ability_tag: de.ability_tag,
@@ -43950,6 +43962,7 @@ impl AbilityDefinition {
             activation_mana_payment_restriction: None,
             activation_mana_spend_concession: None,
             activated_ability_grant: None,
+            granted_pair_index: None,
             activator_filter: None,
             activation_zone: None,
             ability_tag: None,

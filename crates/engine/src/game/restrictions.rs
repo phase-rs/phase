@@ -1537,11 +1537,16 @@ pub(crate) fn ability_text_fingerprint(definition: &AbilityDefinition) -> String
 }
 
 /// CR 113.2c + CR 602.5c: identical abilities carrying concessions from
-/// different transient modifications have independent activation budgets.
+/// different transient modifications or separately acquired provider pairs
+/// have independent activation budgets.
 pub fn ability_fingerprint(definition: &AbilityDefinition) -> String {
     let text = ability_text_fingerprint(definition);
-    match definition.activated_ability_grant {
+    let text = match definition.activated_ability_grant {
         Some(grant) => format!("{text}@{}:{}", grant.transient_id, grant.mod_index),
+        None => text,
+    };
+    match definition.granted_pair_index {
+        Some(pair_index) => format!("{text}#{pair_index}"),
         None => text,
     }
 }
@@ -1563,6 +1568,329 @@ pub fn ability_usage_key_for_definition(
     }
 }
 
+fn transient_grant_recipients(
+    state: &crate::types::game_state::GameState,
+    effect: &crate::types::game_state::TransientContinuousEffect,
+) -> Vec<ObjectIncarnationRef> {
+    let mut recipients = Vec::new();
+    if let Some(recipient) = effect.affected_recipient {
+        if recipient.is_current(state) {
+            recipients.push(recipient);
+        }
+        return recipients;
+    }
+    if let Some(fixed) = &effect.fixed_affected_set {
+        recipients.extend(
+            fixed
+                .iter()
+                .copied()
+                .filter(|recipient| recipient.is_current(state)),
+        );
+        recipients.sort();
+        recipients.dedup();
+        return recipients;
+    }
+    let object_id = match &effect.affected {
+        TargetFilter::SpecificObject { id } => Some(*id),
+        TargetFilter::SelfRef => Some(effect.source_id),
+        _ => None,
+    };
+    if let Some(id) = object_id {
+        if let Some(object) = state.objects.get(&id) {
+            recipients.push(ObjectIncarnationRef::of(object.id, object.incarnation));
+        }
+    }
+    recipients
+}
+
+fn installed_transient_grant_definition(
+    state: &crate::types::game_state::GameState,
+    effect: &crate::types::game_state::TransientContinuousEffect,
+    mod_index: usize,
+    recipient: ObjectIncarnationRef,
+    definition: &AbilityDefinition,
+) -> AbilityDefinition {
+    let mut installed =
+        crate::game::layers::stamped_transient_grant_definition(state, effect, definition);
+    crate::game::layers::stamp_transient_activated_grant(
+        &mut installed,
+        Some(effect.id),
+        mod_index,
+        recipient,
+        effect.controller,
+    );
+    installed
+}
+
+/// CR 609.4b + CR 113.2c: the definition a released writer installed for a
+/// transient grant before every activated grant carried occurrence identity.
+fn released_transient_grant_definition(
+    stamped: &AbilityDefinition,
+    effect_id: u64,
+    mod_index: usize,
+    recipient: ObjectIncarnationRef,
+    beneficiary: PlayerId,
+) -> AbilityDefinition {
+    let mut granted = stamped.clone();
+    if granted.kind == crate::types::ability::AbilityKind::Activated {
+        if granted.activated_ability_grant.take().is_some() {
+            granted.activation_mana_spend_concession = None;
+        }
+        if granted.activation_mana_spend_concession.is_some() {
+            granted.activated_ability_grant = Some(crate::types::ability::ActivatedAbilityGrant {
+                transient_id: effect_id,
+                mod_index,
+                recipient,
+                beneficiary,
+            });
+        }
+    }
+    granted
+}
+
+/// CR 607.5 + CR 613.1f: whether the decoded save still holds a transient
+/// `GrantAbility` installed before the writer stamped transient grant identity
+/// on plain grants. Current writers stamp the installed copy, so a released
+/// payload either has an installed ability exactly equal to its unstamped
+/// transient grant definition or — when a layer effect such as Dress Down
+/// suppresses the installed copy — still records the grant's bare usage key in
+/// a persisted ledger or announced-key carrier.
+pub(crate) fn has_legacy_unstamped_transient_grant(
+    state: &mut crate::types::game_state::GameState,
+) -> bool {
+    let evidence = state.persisted_usage_key_evidence();
+    for effect in &state.transient_continuous_effects {
+        if !crate::game::layers::transient_effect_is_live(state, effect) {
+            continue;
+        }
+        let recipients = transient_grant_recipients(state, effect);
+        for (mod_index, modification) in effect.modifications.iter().enumerate() {
+            let crate::types::ability::ContinuousModification::GrantAbility { definition } =
+                modification
+            else {
+                continue;
+            };
+            for recipient in &recipients {
+                let Some(object) = state.objects.get(&recipient.object_id) else {
+                    continue;
+                };
+                if object.incarnation != recipient.incarnation {
+                    continue;
+                }
+                let already_stamped = object.abilities.iter().any(|ability| {
+                    ability.activated_ability_grant.is_some_and(|grant| {
+                        grant.recipient == *recipient
+                            && grant.transient_id == effect.id
+                            && grant.mod_index == mod_index
+                    })
+                });
+                if already_stamped {
+                    continue;
+                }
+                if object.abilities.iter().any(|ability| {
+                    ability.activated_ability_grant.is_none() && ability == definition.as_ref()
+                }) {
+                    return true;
+                }
+                let installed = installed_transient_grant_definition(
+                    state, effect, mod_index, *recipient, definition,
+                );
+                let current_key = ability_usage_key_for_definition(recipient.object_id, &installed);
+                if evidence.contains(&current_key) {
+                    continue;
+                }
+                let stamped = crate::game::layers::stamped_transient_grant_definition(
+                    state, effect, definition,
+                );
+                let released = released_transient_grant_definition(
+                    &stamped,
+                    effect.id,
+                    mod_index,
+                    *recipient,
+                    effect.controller,
+                );
+                let released_key = ability_usage_key_for_definition(recipient.object_id, &released);
+                let mut bare_key = current_key.clone();
+                bare_key.fingerprint = ability_text_fingerprint(&installed);
+                if evidence.contains(&released_key) || evidence.contains(&bare_key) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+/// CR 113.2c + CR 602.5c: migrate a released save's plain usage keys to the
+/// transient/pair-scoped fingerprint that restore's layer pass now installs.
+/// Released writers recorded a continuing plain grant's usage under the bare
+/// ability-text fingerprint; the restored definition carries a transient grant
+/// identity (and possibly an acquisition pair slot), so without this mapping
+/// the spent limit would be forgotten.
+///
+/// Returns a refusal when a legacy plain key could belong to more than one
+/// distinct installed ability (the save cannot prove which budget was spent)
+/// or when it matches both a current unstamped ability and a stamped one.
+pub(crate) fn migrate_restored_activation_usage_keys(
+    state: &mut crate::types::game_state::GameState,
+) -> Result<(), crate::types::game_state::PersistedRestoreError> {
+    use std::collections::{BTreeSet, HashMap};
+
+    let mut current_keys = BTreeSet::new();
+    let mut legacy_candidates: HashMap<AbilityUsageKey, BTreeSet<AbilityUsageKey>> = HashMap::new();
+    for (&source_id, object) in &state.objects {
+        for definition in object.abilities.iter() {
+            let current = ability_usage_key_for_definition(source_id, definition);
+            current_keys.insert(current.clone());
+            let text = ability_text_fingerprint(definition);
+            let legacy_with_grant = definition
+                .activated_ability_grant
+                .map(|grant| format!("{text}@{}:{}", grant.transient_id, grant.mod_index))
+                .unwrap_or_else(|| text.clone());
+            for fingerprint in [text, legacy_with_grant] {
+                if fingerprint == current.fingerprint {
+                    continue;
+                }
+                let mut old = current.clone();
+                old.fingerprint = fingerprint;
+                legacy_candidates
+                    .entry(old)
+                    .or_default()
+                    .insert(current.clone());
+            }
+        }
+    }
+    // A layer effect such as Dress Down can suppress the installed copy while
+    // the transient grant and its spent usage key remain in the save. Register
+    // the layer-stamped key the grant regains when that suppression ends, and
+    // the bare key a released writer recorded.
+    for effect in &state.transient_continuous_effects {
+        if !crate::game::layers::transient_effect_is_live(state, effect) {
+            continue;
+        }
+        let recipients = transient_grant_recipients(state, effect);
+        for (mod_index, modification) in effect.modifications.iter().enumerate() {
+            let crate::types::ability::ContinuousModification::GrantAbility { definition } =
+                modification
+            else {
+                continue;
+            };
+            for recipient in &recipients {
+                let Some(object) = state.objects.get(&recipient.object_id) else {
+                    continue;
+                };
+                if object.incarnation != recipient.incarnation {
+                    continue;
+                }
+                let installed = installed_transient_grant_definition(
+                    state, effect, mod_index, *recipient, definition,
+                );
+                let current = ability_usage_key_for_definition(recipient.object_id, &installed);
+                current_keys.insert(current.clone());
+                let stamped = crate::game::layers::stamped_transient_grant_definition(
+                    state, effect, definition,
+                );
+                let released = released_transient_grant_definition(
+                    &stamped,
+                    effect.id,
+                    mod_index,
+                    *recipient,
+                    effect.controller,
+                );
+                let released_key = ability_usage_key_for_definition(recipient.object_id, &released);
+                for old in [
+                    released_key,
+                    AbilityUsageKey {
+                        fingerprint: ability_text_fingerprint(&installed),
+                        ..current.clone()
+                    },
+                ] {
+                    if old != current {
+                        legacy_candidates
+                            .entry(old)
+                            .or_default()
+                            .insert(current.clone());
+                    }
+                }
+            }
+        }
+    }
+    let mut remap: HashMap<AbilityUsageKey, AbilityUsageKey> = HashMap::new();
+    let mut ambiguous: BTreeSet<AbilityUsageKey> = BTreeSet::new();
+    for (old, candidates) in legacy_candidates {
+        if candidates.len() == 1 && !current_keys.contains(&old) {
+            if let Some(new) = candidates.into_iter().next() {
+                remap.insert(old, new);
+            }
+        } else {
+            ambiguous.insert(old);
+        }
+    }
+    let mut remap_key = |key: &AbilityUsageKey| {
+        if ambiguous.contains(key) {
+            return Err(
+                crate::types::game_state::PersistedRestoreError::AmbiguousLegacyGrantUsage {
+                    object_id: key.source,
+                },
+            );
+        }
+        Ok(remap.get(key).cloned())
+    };
+
+    for map in [
+        &mut state.activated_abilities_this_turn,
+        &mut state.activated_abilities_this_game,
+    ] {
+        let keys: Vec<AbilityUsageKey> = map.keys().cloned().collect();
+        for old in keys {
+            if let Some(new) = remap_key(&old)? {
+                if let Some(count) = map.remove(&old) {
+                    map.entry(new)
+                        .and_modify(|existing| *existing = (*existing).max(count))
+                        .or_insert(count);
+                }
+            }
+        }
+    }
+    for map in [
+        &mut state.departed_activated_abilities_this_turn,
+        &mut state.departed_activated_abilities_this_game,
+    ] {
+        let keys: Vec<(AbilityUsageKey, u64)> = map.keys().cloned().collect();
+        for (old_key, incarnation) in keys {
+            if let Some(new_key) = remap_key(&old_key)? {
+                let old = (old_key, incarnation);
+                let new = (new_key, incarnation);
+                if let Some(count) = map.remove(&old) {
+                    map.entry(new)
+                        .and_modify(|existing| *existing = (*existing).max(count))
+                        .or_insert(count);
+                }
+            }
+        }
+    }
+    let resolution_keys: Vec<AbilityResolutionKey> = state
+        .ability_resolutions_this_turn
+        .keys()
+        .cloned()
+        .collect();
+    for old in resolution_keys {
+        let AbilityResolutionKey::Activated(usage) = &old else {
+            continue;
+        };
+        if let Some(new_key) = remap_key(usage.as_ref())? {
+            let new = AbilityResolutionKey::Activated(Box::new(new_key));
+            if let Some(count) = state.ability_resolutions_this_turn.remove(&old) {
+                state
+                    .ability_resolutions_this_turn
+                    .entry(new)
+                    .and_modify(|existing| *existing = (*existing).max(count))
+                    .or_insert(count);
+            }
+        }
+    }
+    state.remap_persisted_announced_usage_keys(&mut remap_key)?;
+    Ok(())
+}
 /// CR 602.2 + CR 601.2i: `record` is the activation's facts captured before
 /// its cost was paid; it joins the activator's turn journal here. `key` is
 /// the announcement-bound usage key the placement consumed off the placed
@@ -3604,6 +3932,53 @@ mod tests {
     use crate::types::game_state::{ArrivalIdentity, WaitingFor, ZoneChangeRecord};
     use crate::types::identifiers::CardId;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn migration_refuses_ambiguous_legacy_plain_usage_key() {
+        let mut state = crate::types::game_state::GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Ambiguous Source".to_string(),
+            Zone::Battlefield,
+        );
+        let printed = AbilityDefinition::new(AbilityKind::Activated, Effect::NoOp);
+        let mut granted = printed.clone();
+        let source_ref = {
+            let object = state.objects.get_mut(&source).unwrap();
+            let source_ref =
+                crate::types::identifiers::ObjectIncarnationRef::of(object.id, object.incarnation);
+            granted.activated_ability_grant = Some(crate::types::ability::ActivatedAbilityGrant {
+                transient_id: 7,
+                mod_index: 0,
+                recipient: source_ref,
+                beneficiary: PlayerId(0),
+            });
+            object.abilities = std::sync::Arc::new(vec![printed.clone(), granted]);
+            source_ref
+        };
+        assert_eq!(
+            source_ref.object_id, source,
+            "reach: the source incarnation is installed"
+        );
+        let legacy_key = ability_usage_key_for_definition(source, &printed);
+        state.activated_abilities_this_game.insert(legacy_key, 1);
+        let error = migrate_restored_activation_usage_keys(&mut state)
+            .expect_err("a plain key shared by printed and granted copies is ambiguous");
+        assert!(
+            matches!(
+                error,
+                crate::types::game_state::PersistedRestoreError::AmbiguousLegacyGrantUsage {
+                    object_id
+                } if object_id == source
+            ),
+            "got {error:?}"
+        );
+        assert!(error
+            .to_string()
+            .contains("RESTORE_INCOMPATIBLE_GRANT_USAGE_KEY"));
+    }
 
     #[test]
     fn suspended_source_restriction_reads_the_grant_on_the_exiled_card() {

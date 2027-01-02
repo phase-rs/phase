@@ -1840,7 +1840,18 @@ pub(crate) fn exiled_by_source_fallback_binding(
     ability: &ResolvedAbility,
     target_filter: &TargetFilter,
 ) -> ExiledBySourceBinding {
-    let linked = crate::game::players::linked_exile_cards_for_source(state, ability.source_id);
+    // CR 607.2a + CR 607.5: the resolving cast ability reads only the cards
+    // exiled by its own linked ability pair, never a card exiled by a granted
+    // ability or by a different acquired pair. The shared exile-link authority
+    // maps the resolving ability to its supplier, and the link store records
+    // each exile's supplier.
+    let reader_supplier =
+        crate::game::exile_links::ability_exile_supplier(state, ability.source_id, ability);
+    let linked: Vec<_> =
+        crate::game::players::linked_exile_cards_for_source(state, ability.source_id)
+            .into_iter()
+            .filter(|link| crate::game::players::pair_compatible(link.supplier, reader_supplier))
+            .collect();
     let current_linked_ids: Vec<_> = state
         .last_zone_changed_ids
         .iter()

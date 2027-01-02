@@ -43433,6 +43433,15 @@ fn bind_activation_provenance(
     let source = state.objects.get(&source_id);
     let provenance = source.map(|source| source.activated_ability_provenance(ability_index));
     ability.set_source_ability_provenance_recursive(provenance);
+    // CR 607.1a + CR 607.2a + CR 607.5: bind the linked-exile supplier pair
+    // before costs can move the source or strip its granted abilities.
+    let bound_supplier = crate::game::exile_links::activation_exile_supplier(
+        state,
+        source_id,
+        ability_index,
+        provenance,
+    );
+    ability.set_bound_exile_supplier_recursive(bound_supplier);
     // CR 113.7a: a copy may show another card once this ability resolves.
     if state.copied_card_data == CopiedCardData::BroughtByAbility && copied_from(ability).is_some()
     {

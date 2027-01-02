@@ -1685,10 +1685,9 @@ fn self_ref_donor_completion_and_draw(stale: bool) {
                     .any(|m| matches!(m, ContinuousModification::GrantAbility { .. }))));
     } else {
         // CR 611.2c: AllOther snapshots only the independent marker.
-        assert_eq!(
-            runner.state().objects[&recipient].abilities.as_slice(),
-            &[marker]
-        );
+        let installed = &runner.state().objects[&recipient].abilities;
+        assert_eq!(installed.len(), 1);
+        assert_eq!(installed[0].clone().without_acquisition(), marker);
         let outcome = runner.activate(recipient, 0).resolve();
         outcome.assert_life_delta(P0, 3);
         outcome.assert_life_delta(P1, 0);

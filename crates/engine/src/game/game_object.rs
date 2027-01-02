@@ -582,15 +582,37 @@ impl From<LinkedAbilitySource> for PairedExileSupplier {
     }
 }
 
+/// CR 607.5 + CR 201.5b: identity of the acquisition a pair of granted
+/// linked abilities shares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum GrantedExileOrigin {
+    /// Static donor-acquisition grant: abilities acquired from this provider
+    /// incarnation, with `pair_index` selecting the donor pair within the
+    /// acquisition (`0` for its first pair).
+    Provider {
+        provider: ObjectIncarnationRef,
+        pair_index: u64,
+    },
+    /// Transient same-effect grant: abilities installed by this
+    /// continuous-effect instance, with `pair_index` selecting the donor pair
+    /// within the acquisition (`0` for its first pair).
+    TransientEffect { effect_id: u64, pair_index: u64 },
+}
+
 /// CR 607.1 + CR 607.5 + CR 613.1f: known provenance of a linked exile.
-/// `Granted` is foreign to every characteristic pair and is never mirrored
-/// to an emblem. The grant's effect identity is not tracked (CR 607.5), and this
-/// implementation does not model the printed self-grant exception of CR 607.1a. A tracked exile from a runtime
-/// slot classified as granted (such as equip or cycling) also records `Granted`.
+/// Layer-6 grants (`Granted` and `GrantedFrom`) are foreign to every
+/// characteristic pair and are never mirrored to an emblem. `GrantedFrom`
+/// preserves the `(recipient, origin)` acquisition identity so linked abilities
+/// acquired together from the same donor or effect (CR 607.5, e.g. Necrotic
+/// Ooze inheriting Izzet Chemister's activated pair) pair with each other while
+/// staying foreign to the recipient's own abilities and to other acquisitions.
+/// `Granted` is the fallback when no acquisition identity is known — for example
+/// a tracked exile from a runtime slot classified as granted (such as equip or
+/// cycling) or a layer-6 grant with no donor stamp.
 ///
 /// `PartialEq`/`Eq` exist only because the containing link types derive `Eq`;
-/// two `Granted` suppliers are equal but don't establish a strict pair.
-/// Use [`ExileSupplier::pairs_with`] for strict pairing. Latched and LKI
+/// use [`ExileSupplier::pairs_with`] for strict pairing. Latched and LKI
 /// trigger reads apply a separate compatibility fallback
 /// (`pair_compatible` in `game/players.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -598,16 +620,34 @@ impl From<LinkedAbilitySource> for PairedExileSupplier {
 pub enum ExileSupplier {
     Paired(PairedExileSupplier),
     Granted,
+    GrantedFrom {
+        recipient: ObjectIncarnationRef,
+        origin: GrantedExileOrigin,
+    },
 }
 
 impl ExileSupplier {
-    /// CR 607.1 + CR 607.5: strict pairing requires the same characteristic pair.
+    /// CR 607.1 + CR 607.5: strict pairing requires the same characteristic pair
+    /// or the same `(recipient, origin)` acquisition.
     pub(crate) fn pairs_with(self, reader: Self) -> bool {
-        use ExileSupplier::{Granted, Paired};
+        use ExileSupplier::{Granted, GrantedFrom, Paired};
 
         match (self, reader) {
             (Paired(supplier), Paired(reader)) => supplier.pair == reader.pair,
-            (Granted, Paired(_) | Granted) | (Paired(_), Granted) => false,
+            (
+                GrantedFrom {
+                    recipient: supplier_recipient,
+                    origin: supplier_origin,
+                },
+                GrantedFrom {
+                    recipient: reader_recipient,
+                    origin: reader_origin,
+                },
+            ) => supplier_recipient == reader_recipient && supplier_origin == reader_origin,
+            (Granted, _)
+            | (_, Granted)
+            | (Paired(_), GrantedFrom { .. })
+            | (GrantedFrom { .. }, Paired(_)) => false,
         }
     }
 }

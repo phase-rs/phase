@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Add ExileSupplier::GrantedFrom and bound linked-exile supplier identity for acquired ability pairs (CR 607.5)"
+}

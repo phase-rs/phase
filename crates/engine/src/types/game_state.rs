@@ -1129,6 +1129,63 @@ mod ability_usage_key_map_tests {
 }
 
 #[cfg(test)]
+mod restored_grant_usage_migration_tests {
+    use super::*;
+
+    #[test]
+    fn recovery_checkpoint_migrates_released_grant_usage_keys() {
+        let bytes = include_bytes!(
+            "../../tests/fixtures/legacy_saves/v0_154_0/kraj_touch_untap_spent.json.gz"
+        );
+        let saved: PersistedGameState =
+            serde_json::from_reader(flate2::read::GzDecoder::new(&bytes[..]))
+                .expect("frozen v0.154.0 save decodes");
+        let mut legacy_state = saved.into_game_state_unchecked();
+        legacy_state.layers_dirty.mark_full();
+        let mut checkpoint = PaymentRecoveryCheckpoint {
+            state: Box::new(legacy_state),
+            events: Vec::new(),
+            log_entries: Vec::new(),
+            consumed: 0,
+        };
+        reconcile_recovered_checkpoint_layers_and_grant_usage(&mut checkpoint, true)
+            .expect("checkpoint migration succeeds");
+
+        let state = &checkpoint.state;
+        let kraj = state
+            .objects
+            .values()
+            .find(|object| object.name == "Experiment Kraj")
+            .expect("Kraj exists in the checkpoint")
+            .id;
+        let untap = state.objects[&kraj]
+            .abilities
+            .iter()
+            .position(|definition| {
+                matches!(
+                    &*definition.effect,
+                    crate::types::ability::Effect::SetTapState {
+                        state: crate::types::ability::TapStateChange::Untap,
+                        ..
+                    }
+                )
+            })
+            .expect("restored Kraj has the Touch untap");
+        let key = crate::game::restrictions::ability_usage_key(state, kraj, untap)
+            .expect("restored untap has a usage key");
+        assert!(
+            key.fingerprint.contains('@'),
+            "test precondition: restore stamped the transient grant identity"
+        );
+        assert_eq!(
+            state.activated_abilities_this_game.get(&key),
+            Some(&1),
+            "the checkpoint's spent budget moved to the layer-stamped grant key"
+        );
+    }
+}
+
+#[cfg(test)]
 mod legacy_trigger_definition_ref_map {
     use super::*;
 
@@ -16668,6 +16725,71 @@ impl PendingCostMoveResume {
             _ => None,
         }
     }
+
+    /// CR 602.2a + CR 605.3b: rewrite announced usage keys on every parked
+    /// cast, effect, or mana-ability activation this cost-move root retains.
+    pub(crate) fn remap_announced_usage_keys(
+        &mut self,
+        remap: &mut impl FnMut(
+            &AbilityUsageKey,
+        ) -> Result<Option<AbilityUsageKey>, PersistedRestoreError>,
+    ) -> Result<(), PersistedRestoreError> {
+        match self {
+            Self::Cast {
+                pending: Some(pending),
+                ..
+            }
+            | Self::SacrificeForCost {
+                pending: Some(pending),
+                ..
+            }
+            | Self::CounterCostRemovalPayment {
+                pending: Some(pending),
+                ..
+            }
+            | Self::ActivationMillPayment { pending, .. } => {
+                pending.ability.remap_announced_usage_key_recursive(remap)?;
+            }
+            Self::WardSacrificePayment { pending_effect, .. }
+            | Self::UnlessBouncePayment { pending_effect, .. }
+            | Self::CounterAdditionUnlessPayment { pending_effect, .. } => {
+                pending_effect.remap_announced_usage_key_recursive(remap)?;
+            }
+            Self::ManaAbilityPayment { pending, cursor } => {
+                pending.remap_announced_usage_keys(remap)?;
+                remap_mana_ability_cursor_usage_keys(cursor, remap)?;
+            }
+            Self::CollectEvidencePayment { resume, .. } => {
+                remap_collect_evidence_resume_usage_keys(resume, remap)?;
+            }
+            Self::LoyaltyActivation { resolved, .. } => {
+                resolved.remap_announced_usage_key_recursive(remap)?;
+            }
+            Self::ChosenDiscardUnlessPayment(resume) => {
+                resume
+                    .pending_effect
+                    .remap_announced_usage_key_recursive(remap)?;
+            }
+            Self::RandomDiscardUnlessPayment(resume) => {
+                resume
+                    .pending_effect
+                    .remap_announced_usage_key_recursive(remap)?;
+            }
+            Self::PlayerScopeUnlessSettlement(settlement) => {
+                if let Some(punishment) = settlement.punishment.as_deref_mut() {
+                    punishment.remap_announced_usage_key_recursive(remap)?;
+                }
+            }
+            Self::Cast { pending: None, .. }
+            | Self::SacrificeForCost { pending: None, .. }
+            | Self::CounterCostRemovalPayment { pending: None, .. }
+            | Self::ReplacementMayCost { .. }
+            | Self::ReplacementMayCostInnerChoice { .. }
+            | Self::Foretell { .. }
+            | Self::TurnFaceUpCostMove { .. } => {}
+        }
+        Ok(())
+    }
 }
 
 /// CR 702.37e: The kind of cost move being performed to turn a permanent face up.
@@ -18881,6 +19003,242 @@ impl WaitingFor {
             _ => {}
         }
     }
+
+    /// CR 602.2a + CR 605.3b: rewrite announced usage keys on every ability,
+    /// pending cast and parked mana-ability chain this prompt owns.
+    pub(crate) fn remap_suspended_announced_usage_keys(
+        &mut self,
+        remap: &mut impl FnMut(
+            &AbilityUsageKey,
+        ) -> Result<Option<AbilityUsageKey>, PersistedRestoreError>,
+    ) -> Result<(), PersistedRestoreError> {
+        match self {
+            WaitingFor::UnlessPayment { pending_effect, .. }
+            | WaitingFor::UnlessPaymentChooseCost { pending_effect, .. }
+            | WaitingFor::WardDiscardChoice { pending_effect, .. }
+            | WaitingFor::UnlessBlightChoice { pending_effect, .. }
+            | WaitingFor::WardSacrificeChoice { pending_effect, .. }
+            | WaitingFor::UnlessBounceChoice { pending_effect, .. } => {
+                pending_effect.remap_announced_usage_key_recursive(remap)?
+            }
+            WaitingFor::ExploreChoice { pending_effect, .. }
+            | WaitingFor::ReturnAsAuraTarget { pending_effect, .. }
+            | WaitingFor::MoveCountersDistribution { pending_effect, .. }
+            | WaitingFor::RemoveCountersChoice { pending_effect, .. } => {
+                pending_effect.remap_announced_usage_key_recursive(remap)?;
+            }
+            WaitingFor::MultiTargetSelection {
+                pending_ability, ..
+            }
+            | WaitingFor::ChooseTokenHost {
+                pending_ability, ..
+            } => pending_ability.remap_announced_usage_key_recursive(remap)?,
+            WaitingFor::RepeatDecision { ability, .. }
+            | WaitingFor::ClashChooseOpponent { ability, .. }
+            | WaitingFor::ChooseFromZoneOpponentChooser { ability, .. } => {
+                ability.remap_announced_usage_key_recursive(remap)?;
+            }
+            WaitingFor::ChooseOneOfBranch {
+                continuation: Some(node),
+                ..
+            } => node.remap_announced_usage_key_recursive(remap)?,
+            WaitingFor::CollectEvidenceChoice { resume, .. } => {
+                remap_collect_evidence_resume_usage_keys(resume, remap)?;
+            }
+            WaitingFor::PayManaAbilityMana {
+                pending_mana_ability,
+                ..
+            }
+            | WaitingFor::ManaAbilityManaPayment {
+                pending_mana_ability,
+                ..
+            } => pending_mana_ability.remap_announced_usage_keys(remap)?,
+            WaitingFor::PayAmountChoice {
+                pending_mana_ability: Some(pending),
+                ..
+            }
+            | WaitingFor::RevealChoice {
+                pending_mana_ability: Some(pending),
+                ..
+            } => pending.remap_announced_usage_keys(remap)?,
+            WaitingFor::PayCost { resume, .. } => {
+                remap_cost_resume_usage_keys(resume, remap)?;
+            }
+            WaitingFor::ChooseManaColor { context, .. } => {
+                remap_mana_choice_context_usage_keys(context, remap)?;
+            }
+            WaitingFor::NamedChoice {
+                source:
+                    Some(NamedChoiceSource {
+                        pending_mana_ability: Some(pending),
+                        ..
+                    }),
+                ..
+            } => pending.remap_announced_usage_keys(remap)?,
+            WaitingFor::DigRestSplitChoice { completion, .. } => {
+                if let Some(LibraryPlacementContinuation::Requests(completion)) =
+                    completion.as_mut()
+                {
+                    remap_batch_completion_usage_keys(completion, remap)?;
+                }
+            }
+            WaitingFor::ChooseXValue { pending_cast, .. }
+            | WaitingFor::TargetSelection { pending_cast, .. }
+            | WaitingFor::ModeChoice { pending_cast, .. }
+            | WaitingFor::OptionalCostChoice { pending_cast, .. }
+            | WaitingFor::ChooseGiftRecipient { pending_cast, .. }
+            | WaitingFor::SpliceOffer { pending_cast, .. }
+            | WaitingFor::DefilerPayment { pending_cast, .. }
+            | WaitingFor::OrderCostReductions { pending_cast, .. }
+            | WaitingFor::ActivationCostOneOfChoice { pending_cast, .. }
+            | WaitingFor::CostTypeChoice { pending_cast, .. }
+            | WaitingFor::BlightChoice { pending_cast, .. }
+            | WaitingFor::HarmonizeTapChoice { pending_cast, .. }
+            | WaitingFor::ChooseAnnouncingOpponent { pending_cast, .. } => {
+                remap_pending_cast_usage_keys(pending_cast, remap)?;
+            }
+            // Exhaustive no-chain classification mirrored from
+            // `visit_waiting_for_chains`: none of these embeds a `ResolvedAbility`,
+            // `PendingCast`, or `PendingManaAbility` in its own fields.
+            WaitingFor::ChooseOneOfBranch {
+                continuation: None, ..
+            }
+            | WaitingFor::PayAmountChoice {
+                pending_mana_ability: None,
+                ..
+            }
+            | WaitingFor::RevealChoice {
+                pending_mana_ability: None,
+                ..
+            }
+            | WaitingFor::NamedChoice { source: None, .. }
+            | WaitingFor::NamedChoice {
+                source:
+                    Some(NamedChoiceSource {
+                        pending_mana_ability: None,
+                        ..
+                    }),
+                ..
+            }
+            | WaitingFor::Priority { .. }
+            | WaitingFor::AuctionBid { .. }
+            | WaitingFor::ResolveAllConsent { .. }
+            | WaitingFor::ResolveAllReady { .. }
+            | WaitingFor::MeldPairChoice { .. }
+            | WaitingFor::MeldAttackTargetChoice { .. }
+            | WaitingFor::EntryAttackTargetChoice { .. }
+            | WaitingFor::EntryBlockingAttackerChoice { .. }
+            | WaitingFor::MulliganDecision { .. }
+            | WaitingFor::OpeningHandBottomCards { .. }
+            | WaitingFor::ManaPayment { .. }
+            | WaitingFor::ManaSourceSelection { .. }
+            | WaitingFor::AssistChoosePlayer { .. }
+            | WaitingFor::AssistPayment { .. }
+            | WaitingFor::DeclareAttackers { .. }
+            | WaitingFor::DeclareBlockers { .. }
+            | WaitingFor::UntapChoice { .. }
+            | WaitingFor::ChooseUntapSubset { .. }
+            | WaitingFor::ExertChoice { .. }
+            | WaitingFor::EnlistChoice { .. }
+            | WaitingFor::GameOver { .. }
+            | WaitingFor::ReplacementChoice { .. }
+            | WaitingFor::EntryControllerChoice { .. }
+            | WaitingFor::ReplacementDecisionOrder { .. }
+            | WaitingFor::OrderTriggers { .. }
+            | WaitingFor::CopyTargetChoice { .. }
+            | WaitingFor::EquipTarget { .. }
+            | WaitingFor::CrewVehicle { .. }
+            | WaitingFor::StationTarget { .. }
+            | WaitingFor::SaddleMount { .. }
+            | WaitingFor::ScryChoice { .. }
+            | WaitingFor::RippleRevealChoice { .. }
+            | WaitingFor::RippleBottomOrder { .. }
+            | WaitingFor::RevealUntilBottomOrder { .. }
+            | WaitingFor::DigBottomOrder { .. }
+            | WaitingFor::LibraryTopArrangement { .. }
+            | WaitingFor::ArrangePlanarDeckTopChoice { .. }
+            | WaitingFor::RedistributeLifeTotals { .. }
+            | WaitingFor::CoinFlipKeepChoice { .. }
+            | WaitingFor::DieKeepChoice { .. }
+            | WaitingFor::DigChoice { .. }
+            | WaitingFor::SurveilChoice { .. }
+            | WaitingFor::SearchChoice { .. }
+            | WaitingFor::SearchPartitionChoice { .. }
+            | WaitingFor::OutsideGameChoice { .. }
+            | WaitingFor::ChooseFromZoneChoice { .. }
+            | WaitingFor::BeholdChoice { .. }
+            | WaitingFor::EmpowerJaceChoice { .. }
+            | WaitingFor::MemberOrderChoice { .. }
+            | WaitingFor::ConniveDiscard { .. }
+            | WaitingFor::DiscardChoice { .. }
+            | WaitingFor::EffectZoneChoice { .. }
+            | WaitingFor::HeroEventChoice { .. }
+            | WaitingFor::DrawnThisTurnTopdeckChoice { .. }
+            | WaitingFor::LearnChoice { .. }
+            | WaitingFor::ManifestDreadChoice { .. }
+            | WaitingFor::TriggerTargetSelection { .. }
+            | WaitingFor::BetweenGamesSideboard { .. }
+            | WaitingFor::BetweenGamesChoosePlayDraw { .. }
+            | WaitingFor::ChooseStartingPlayer { .. }
+            | WaitingFor::ChooseDrawStepOrder { .. }
+            | WaitingFor::OpponentGuess { .. }
+            | WaitingFor::SpellbookDraft { .. }
+            | WaitingFor::DamageSourceChoice { .. }
+            | WaitingFor::DiscardToHandSize { .. }
+            | WaitingFor::CastOffer { .. }
+            | WaitingFor::ModalFaceChoice { .. }
+            | WaitingFor::AlternativeCastChoice { .. }
+            | WaitingFor::MutateMergeChoice { .. }
+            | WaitingFor::CipherEncodeChoice { .. }
+            | WaitingFor::CastingVariantChoice { .. }
+            | WaitingFor::ChoosePermanentTypeSlot { .. }
+            | WaitingFor::AbilityModeChoice { .. }
+            | WaitingFor::OptionalEffectChoice { .. }
+            | WaitingFor::ResolutionOptionalPaymentChoice { .. }
+            | WaitingFor::PairChoice { .. }
+            | WaitingFor::TributeChoice { .. }
+            | WaitingFor::MiracleReveal { .. }
+            | WaitingFor::OpponentMayChoice { .. }
+            | WaitingFor::LoopShortcut { .. }
+            | WaitingFor::RespondToShortcut { .. }
+            | WaitingFor::PrecastCopyShortcutOffer { .. }
+            | WaitingFor::RespondToPrecastCopyShortcut { .. }
+            | WaitingFor::ChooseRingBearer { .. }
+            | WaitingFor::ChooseRoomDoor { .. }
+            | WaitingFor::ChooseDungeon { .. }
+            | WaitingFor::ChooseDungeonRoom { .. }
+            | WaitingFor::SpecializeColor { .. }
+            | WaitingFor::RevealUntilKeptChoice { .. }
+            | WaitingFor::TopOrBottomChoice { .. }
+            | WaitingFor::PopulateChoice { .. }
+            | WaitingFor::ClashCardPlacement { .. }
+            | WaitingFor::PhysicalContest { .. }
+            | WaitingFor::VoteChoice { .. }
+            | WaitingFor::SeparatePilesChooseOpponent { .. }
+            | WaitingFor::SeparatePilesPartition { .. }
+            | WaitingFor::SeparatePilesChoice { .. }
+            | WaitingFor::SecretAgendaChoice { .. }
+            | WaitingFor::CompanionReveal { .. }
+            | WaitingFor::ChooseLegend { .. }
+            | WaitingFor::CommanderZoneChoice { .. }
+            | WaitingFor::BattleProtectorChoice { .. }
+            | WaitingFor::ProliferateChoice { .. }
+            | WaitingFor::TimeTravelChoice { .. }
+            | WaitingFor::ChooseObjectsSelection { .. }
+            | WaitingFor::CategoryChoice { .. }
+            | WaitingFor::EachPlayerCopyChosenSelection { .. }
+            | WaitingFor::KeepWithinTotalPowerChoice { .. }
+            | WaitingFor::KeepExactPermanentsChoice { .. }
+            | WaitingFor::CopyRetarget { .. }
+            | WaitingFor::AssignCombatDamage { .. }
+            | WaitingFor::AssignBlockerDamage { .. }
+            | WaitingFor::DistributeAmong { .. }
+            | WaitingFor::RetargetChoice { .. }
+            | WaitingFor::CombatTaxPayment { .. }
+            | WaitingFor::PhyrexianPayment { .. } => {}
+        }
+        Ok(())
+    }
 }
 
 impl ManaAbilityResume {
@@ -19384,6 +19742,26 @@ impl PendingManaAbility {
         })
     }
 
+    /// CR 602.2a + CR 602.5c: rewrite this activation's announced usage key and
+    /// every suspended nested pending activation's key.
+    pub(crate) fn remap_announced_usage_keys(
+        &mut self,
+        remap: &mut impl FnMut(
+            &AbilityUsageKey,
+        ) -> Result<Option<AbilityUsageKey>, PersistedRestoreError>,
+    ) -> Result<(), PersistedRestoreError> {
+        if let Some(key) = self.announced_usage_key.as_ref() {
+            if let Some(new_key) = remap(key)? {
+                self.announced_usage_key = Some(new_key);
+            }
+        }
+        remap_mana_ability_resume_usage_keys(&mut self.resume, remap)?;
+        if let Some(resume) = self.cost_move_resume.as_mut() {
+            remap_mana_ability_resume_usage_keys(resume, remap)?;
+        }
+        Ok(())
+    }
+
     /// CR 601.2g-h + CR 605.3a: whether finishing this activation, or any
     /// activation suspended beneath it at a payment window, returns to a cast's
     /// or activation's cost payment (so `GameState::pending_cast` is live).
@@ -19400,6 +19778,186 @@ impl PendingManaAbility {
     /// activation for as long as it stands begun: whatever is begun meanwhile stands above it.
     pub(crate) fn chain_place(&self) -> usize {
         self.suspended_chain().skip(1).count()
+    }
+}
+
+fn remap_mana_ability_resume_usage_keys(
+    resume: &mut ManaAbilityResume,
+    remap: &mut impl FnMut(&AbilityUsageKey) -> Result<Option<AbilityUsageKey>, PersistedRestoreError>,
+) -> Result<(), PersistedRestoreError> {
+    match resume {
+        ManaAbilityResume::ManaAbilityManaPayment {
+            pending_mana_ability,
+        } => pending_mana_ability.remap_announced_usage_keys(remap)?,
+        ManaAbilityResume::EffectPayCost { ability, .. } => {
+            ability.remap_announced_usage_key_recursive(remap)?;
+        }
+        ManaAbilityResume::UnlessPayment { pending_effect, .. } => {
+            pending_effect.remap_announced_usage_key_recursive(remap)?;
+        }
+        ManaAbilityResume::Priority
+        | ManaAbilityResume::CompanionToHand { .. }
+        | ManaAbilityResume::PlanarDieRoll { .. }
+        | ManaAbilityResume::TurnFaceUp { .. }
+        | ManaAbilityResume::EndContinuousEffect { .. }
+        | ManaAbilityResume::RoomUnlock { .. }
+        | ManaAbilityResume::Foretell { .. }
+        | ManaAbilityResume::ManaPayment { .. }
+        | ManaAbilityResume::ManaSourceSelection { .. }
+        | ManaAbilityResume::OptionalEffectPayment { .. }
+        | ManaAbilityResume::CombatTaxPayment { .. }
+        | ManaAbilityResume::PhyrexianCastPayment { .. }
+        | ManaAbilityResume::FinalizePendingManaPayment { .. } => {}
+    }
+    Ok(())
+}
+
+fn remap_mana_ability_cursor_usage_keys(
+    cursor: &mut ManaAbilityCostCursor,
+    remap: &mut impl FnMut(&AbilityUsageKey) -> Result<Option<AbilityUsageKey>, PersistedRestoreError>,
+) -> Result<(), PersistedRestoreError> {
+    if let Some(parent) = cursor.parent.as_deref_mut() {
+        parent.pending.remap_announced_usage_keys(remap)?;
+        remap_mana_ability_cursor_usage_keys(&mut parent.cursor, remap)?;
+    }
+    Ok(())
+}
+
+fn remap_pending_cast_usage_keys(
+    pending: &mut PendingCast,
+    remap: &mut impl FnMut(&AbilityUsageKey) -> Result<Option<AbilityUsageKey>, PersistedRestoreError>,
+) -> Result<(), PersistedRestoreError> {
+    pending.ability.remap_announced_usage_key_recursive(remap)?;
+    if let Some(collection) = pending.activation_trigger_collection.as_deref_mut() {
+        if let Some(ability) = collection.announced_ability_mut() {
+            ability.remap_announced_usage_key_recursive(remap)?;
+        }
+    }
+    Ok(())
+}
+
+fn remap_collect_evidence_resume_usage_keys(
+    resume: &mut CollectEvidenceResume,
+    remap: &mut impl FnMut(&AbilityUsageKey) -> Result<Option<AbilityUsageKey>, PersistedRestoreError>,
+) -> Result<(), PersistedRestoreError> {
+    match resume {
+        CollectEvidenceResume::Casting { pending_cast, .. } => {
+            remap_pending_cast_usage_keys(pending_cast, remap)
+        }
+        CollectEvidenceResume::Effect { pending_ability } => {
+            pending_ability.remap_announced_usage_key_recursive(remap)
+        }
+        CollectEvidenceResume::ManaAbility {
+            pending_mana_ability,
+        } => pending_mana_ability.remap_announced_usage_keys(remap),
+        CollectEvidenceResume::Resolution { .. } => Ok(()),
+    }
+}
+
+fn remap_cost_resume_usage_keys(
+    resume: &mut CostResume,
+    remap: &mut impl FnMut(&AbilityUsageKey) -> Result<Option<AbilityUsageKey>, PersistedRestoreError>,
+) -> Result<(), PersistedRestoreError> {
+    match resume {
+        CostResume::Spell { spell } | CostResume::SpellCost { spell, .. } => {
+            remap_pending_cast_usage_keys(spell, remap)
+        }
+        CostResume::ManaAbility { mana_ability } => mana_ability.remap_announced_usage_keys(remap),
+        CostResume::Resolution
+        | CostResume::TeamTapPayment { .. }
+        | CostResume::TurnFaceUp { .. } => Ok(()),
+    }
+}
+
+fn remap_mana_choice_context_usage_keys(
+    context: &mut ManaChoiceContext,
+    remap: &mut impl FnMut(&AbilityUsageKey) -> Result<Option<AbilityUsageKey>, PersistedRestoreError>,
+) -> Result<(), PersistedRestoreError> {
+    match context {
+        ManaChoiceContext::ManaAbility(pending) => pending.remap_announced_usage_keys(remap),
+        ManaChoiceContext::ResolvingEffect(ability) => {
+            ability.remap_announced_usage_key_recursive(remap)
+        }
+    }
+}
+
+fn remap_library_search_resume_usage_keys(
+    resume: &mut LibrarySearchDeliveryResume,
+    remap: &mut impl FnMut(&AbilityUsageKey) -> Result<Option<AbilityUsageKey>, PersistedRestoreError>,
+) -> Result<(), PersistedRestoreError> {
+    match resume {
+        LibrarySearchDeliveryResume::Scoped {
+            after_scope: Some(after_scope),
+            ..
+        } => after_scope.remap_announced_usage_key_recursive(remap),
+        LibrarySearchDeliveryResume::Scoped {
+            after_scope: None, ..
+        }
+        | LibrarySearchDeliveryResume::Standard { .. } => Ok(()),
+    }
+}
+
+fn remap_batch_completion_usage_keys(
+    completion: &mut BatchCompletion,
+    remap: &mut impl FnMut(&AbilityUsageKey) -> Result<Option<AbilityUsageKey>, PersistedRestoreError>,
+) -> Result<(), PersistedRestoreError> {
+    match completion {
+        BatchCompletion::CastFromZoneExileDeliveryComplete { ability, .. }
+        | BatchCompletion::TopCardContestRoundComplete { ability, .. }
+        | BatchCompletion::DestroyPopulationSettled { ability, .. }
+        | BatchCompletion::ForEachCategoryExileComplete { ability, .. } => {
+            ability.remap_announced_usage_key_recursive(remap)
+        }
+        BatchCompletion::LibrarySearchDeliverySettled { resume }
+        | BatchCompletion::SearchPartitionPrimaryDelivered { resume, .. } => {
+            remap_library_search_resume_usage_keys(resume, remap)
+        }
+        BatchCompletion::ExploreSettled { then, .. } => {
+            if let Some(inner) = then.as_deref_mut() {
+                remap_batch_completion_usage_keys(inner, remap)?;
+            }
+            Ok(())
+        }
+        BatchCompletion::ChangeZonePopulationSettled { .. }
+        | BatchCompletion::DestroyEventsOnlySettled
+        | BatchCompletion::StateBasedDestroyPopulationSettled { .. }
+        | BatchCompletion::CounterDelivery { .. }
+        | BatchCompletion::RecordInstructionZoneResult { .. }
+        | BatchCompletion::PrivateLibraryPiles
+        | BatchCompletion::PublishPausedZoneResult { .. }
+        | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
+        | BatchCompletion::CloakExileDeliveryComplete { .. }
+        | BatchCompletion::ExileFaceDownPileDeliveryComplete { .. }
+        | BatchCompletion::ExileFaceDownPileReturnComplete { .. }
+        | BatchCompletion::CascadeExileLoopComplete { .. }
+        | BatchCompletion::CascadeBottomComplete { .. }
+        | BatchCompletion::RippleTerminalComplete { .. }
+        | BatchCompletion::DiscoverBottomComplete { .. }
+        | BatchCompletion::DiscoverPlacementComplete { .. }
+        | BatchCompletion::DiscoverDeclined { .. }
+        | BatchCompletion::ResolutionCastRejectedToHand { .. }
+        | BatchCompletion::DiscoverDeclinedComplete { .. }
+        | BatchCompletion::ResolutionCastRejectionComplete { .. }
+        | BatchCompletion::PutOnTopComplete { .. }
+        | BatchCompletion::TopOrBottomComplete { .. }
+        | BatchCompletion::EffectZonePutAtLibraryPositionComplete { .. }
+        | BatchCompletion::DrawnThisTurnTopdeckComplete { .. }
+        | BatchCompletion::SurveilKeepOnTop { .. }
+        | BatchCompletion::ManifestDreadCleanup { .. }
+        | BatchCompletion::RevealRestPile { .. }
+        | BatchCompletion::DigMassPutAllRestComplete { .. }
+        | BatchCompletion::DigMassPutAllComplete { .. }
+        | BatchCompletion::DigPriorLookRestComplete { .. }
+        | BatchCompletion::RemoveExileLinks { .. }
+        | BatchCompletion::NinjutsuPlacement { .. }
+        | BatchCompletion::AttractionOpenRemainder { .. }
+        | BatchCompletion::ContraptionAssembleRemainder { .. }
+        | BatchCompletion::SearchFoundZoneDelivery { .. }
+        | BatchCompletion::MeldExile { .. }
+        | BatchCompletion::MeldEntry { .. }
+        | BatchCompletion::MeldRedirect { .. }
+        | BatchCompletion::MilledDeliveryComplete { .. }
+        | BatchCompletion::HordeMillFromLossDeliveryComplete { .. } => Ok(()),
     }
 }
 
@@ -30068,6 +30626,9 @@ pub struct PreparedPersistedGameState {
     /// (`triggers::settle_unattributed_legacy_tap_counts`).
     unattributed_tap_counts: crate::game::triggers::UnattributedLegacyTapCounts,
     checkpoint_unattributed_tap_counts: crate::game::triggers::UnattributedLegacyTapCounts,
+    /// CR 113.2c + CR 602.5c: a released-writer save installed a plain transient
+    /// grant without the grant identity this build stamps on layer restore.
+    legacy_grant_usage_keys: bool,
 }
 
 /// CR 601.2i + CR 707.10: What a legacy record proves about whether live play
@@ -30274,6 +30835,13 @@ pub enum PersistedRestoreError {
     /// history is never invented as a quiet turn, so restore refuses when the
     /// restored game contains an ability that checks it (including a graveyard
     /// ability installed by current card-DB face rehydration).
+    /// CR 113.2c + CR 602.5c: a released writer keyed a plain granted ability's
+    /// spent activation by its bare text, while restore's layer pass can now
+    /// expose more than one distinct installed copy of that same text. The
+    /// save cannot prove which copy spent the use, so it is refused rather
+    /// than exposing a free activation on a grant that may already be spent.
+    #[error("RESTORE_INCOMPATIBLE_GRANT_USAGE_KEY: this saved game contains an ambiguous spent activation for a continuing grant on {object_id:?}; it cannot be continued safely. Load a current save or start a new game.")]
+    AmbiguousLegacyGrantUsage { object_id: ObjectId },
     #[error("RESTORE_INCOMPATIBLE_LAST_TURN_DAMAGE_HISTORY: This saved game was made by an earlier version of the game that did not record what damage was dealt last turn, and the restored game contains an ability that checks that history. It cannot be continued. Load a current save or start a new game.")]
     LegacyLastTurnDamageHistoryNotRestorable,
     /// CR 608.2c + CR 603.2c: a discard instruction paused at a replacement
@@ -30578,6 +31146,20 @@ impl GameState {
     }
 }
 
+/// CR 613.1f + CR 113.2c: apply layers to a staged recovery checkpoint before
+/// its prompt is validated, and carry released-save activation budgets to the
+/// layer-stamped grant keys when the payload predates that identity.
+fn reconcile_recovered_checkpoint_layers_and_grant_usage(
+    checkpoint: &mut PaymentRecoveryCheckpoint,
+    legacy_grant_usage_keys: bool,
+) -> Result<(), PersistedRestoreError> {
+    crate::game::layers::flush_layers(&mut checkpoint.state);
+    if legacy_grant_usage_keys {
+        crate::game::restrictions::migrate_restored_activation_usage_keys(&mut checkpoint.state)?;
+    }
+    Ok(())
+}
+
 impl PreparedPersistedGameState {
     pub fn local_checkpoint_boundary(&self) -> LocalCheckpointBoundary {
         self.state.local_checkpoint_boundary()
@@ -30702,12 +31284,19 @@ impl PreparedPersistedGameState {
             .as_deref_mut()
             .and_then(|transaction| transaction.recovered.as_deref_mut())
         {
-            crate::game::layers::flush_layers(&mut checkpoint.state);
+            reconcile_recovered_checkpoint_layers_and_grant_usage(
+                checkpoint,
+                self.legacy_grant_usage_keys,
+            )?;
         }
         state
             .validate_recovered_prompt_answerable()
             .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
-        crate::game::engine::finalize_persisted_restore(&mut state, self.recovered_terminal_rest)?;
+        crate::game::engine::finalize_persisted_restore(
+            &mut state,
+            self.recovered_terminal_rest,
+            self.legacy_grant_usage_keys,
+        )?;
         state.validate_restored_optional_payment_choice()?;
         // CR 601.2h + CR 107.3a: both boards have their layers applied (the
         // live one by `finalize_persisted_restore`, the checkpoint above).
@@ -31038,6 +31627,19 @@ impl PersistedGameState {
             Self::Trusted(envelope) => envelope.state.refuse_exhausted_rules_journal()?,
         }
         let mut state = self.into_game_state_unchecked();
+        let live_legacy_grant_usage_keys =
+            crate::game::restrictions::has_legacy_unstamped_transient_grant(&mut state);
+        let checkpoint_legacy_grant_usage_keys = state
+            .payment_transaction
+            .as_deref_mut()
+            .and_then(|transaction| transaction.recovered.as_deref_mut())
+            .is_some_and(|checkpoint| {
+                crate::game::restrictions::has_legacy_unstamped_transient_grant(
+                    &mut checkpoint.state,
+                )
+            });
+        let legacy_grant_usage_keys =
+            live_legacy_grant_usage_keys || checkpoint_legacy_grant_usage_keys;
         crate::game::costs::refuse_legacy_graveyard_cost_choice(&state)?;
         state.validate_persisted_staged_copy_ids()?;
         if let Some(checkpoint) = state
@@ -31222,6 +31824,7 @@ impl PersistedGameState {
             recovered_terminal_rest,
             unattributed_tap_counts,
             checkpoint_unattributed_tap_counts,
+            legacy_grant_usage_keys,
         })
     }
 
@@ -60522,6 +61125,85 @@ impl GameState {
         for trigger in self.delayed_triggers.iter_mut() {
             f(trigger.source_id, &mut trigger.ability);
         }
+    }
+
+    /// CR 602.2a + CR 602.5c: every persisted activation usage key a released
+    /// save can carry — ledger entries plus announced keys on stack, trigger,
+    /// cost, waiting, and paused resolution carriers. Used to recognize legacy
+    /// grant budgets when the installed grant is temporarily suppressed by a
+    /// layer effect such as Dress Down.
+    pub(crate) fn persisted_usage_key_evidence(&mut self) -> BTreeSet<AbilityUsageKey> {
+        let mut keys = BTreeSet::new();
+        keys.extend(self.activated_abilities_this_turn.keys().cloned());
+        keys.extend(self.activated_abilities_this_game.keys().cloned());
+        keys.extend(
+            self.departed_activated_abilities_this_turn
+                .keys()
+                .map(|(key, _)| key.clone()),
+        );
+        keys.extend(
+            self.departed_activated_abilities_this_game
+                .keys()
+                .map(|(key, _)| key.clone()),
+        );
+        keys.extend(
+            self.ability_resolutions_this_turn
+                .keys()
+                .filter_map(|key| match key {
+                    AbilityResolutionKey::Activated(usage) => Some(usage.as_ref().clone()),
+                    _ => None,
+                }),
+        );
+        self.remap_persisted_announced_usage_keys(&mut |key| {
+            keys.insert(key.clone());
+            Ok(None)
+        })
+        .expect("recording persisted announced keys never remaps them");
+        keys
+    }
+
+    /// CR 602.2a + CR 602.5c: rewrite persisted announced activation usage
+    /// keys on stack/trigger/ability carriers, parked casts, departed spell
+    /// snapshots, mana-ability chains, and the pending-activation guard list.
+    pub(crate) fn remap_persisted_announced_usage_keys(
+        &mut self,
+        remap: &mut impl FnMut(
+            &AbilityUsageKey,
+        ) -> Result<Option<AbilityUsageKey>, PersistedRestoreError>,
+    ) -> Result<(), PersistedRestoreError> {
+        let mut outcome = Ok(());
+        self.for_each_loop_ability_carrier_mut(&mut |_, ability| {
+            if outcome.is_ok() {
+                if let Err(error) = ability.remap_announced_usage_key_recursive(remap) {
+                    outcome = Err(error);
+                }
+            }
+        });
+        outcome?;
+        if let Some(pending) = self.pending_cast.as_deref_mut() {
+            pending.ability.remap_announced_usage_key_recursive(remap)?;
+        }
+        for (_, records) in self.departed_stack_spells.iter_mut() {
+            for (_, spell) in records.iter_mut() {
+                if let Some(ability) = spell.entry.ability_mut() {
+                    ability.remap_announced_usage_key_recursive(remap)?;
+                }
+            }
+        }
+        if let Some(resume) = self.pending_cost_move_resume.as_mut() {
+            resume.remap_announced_usage_keys(remap)?;
+        }
+        self.waiting_for
+            .remap_suspended_announced_usage_keys(remap)?;
+        for ability in self.resolution_stack.paused_abilities_mut() {
+            ability.remap_announced_usage_key_recursive(remap)?;
+        }
+        let pending = std::mem::take(&mut self.pending_activations);
+        self.pending_activations = pending
+            .into_iter()
+            .map(|key| Ok(remap(&key)?.unwrap_or(key)))
+            .collect::<Result<Vec<_>, PersistedRestoreError>>()?;
+        Ok(())
     }
 
     /// The pending, deferred and ordering triggers, and a paused triggered mana ability's.

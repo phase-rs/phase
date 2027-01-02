@@ -212,6 +212,12 @@ fn snapshot_granted_modifications(
     scope: GrantedAbilityScope,
     concession: Option<crate::types::ability::ManaSpendConcession>,
 ) -> Vec<ContinuousModification> {
+    // CR 607.5: Preserve each donor pair's membership. A donor can already
+    // carry several independent acquisitions (for example a Quicksilver
+    // Elemental that gained Izzet Chemister's abilities twice); copying them
+    // in one new grant must keep those pairs separate instead of collapsing
+    // them onto the new effect alone.
+    let mut pair_slots = crate::game::exile_links::AcquiredPairSlotAllocator::new();
     let mut mods = Vec::new();
     for a in donor.abilities.iter() {
         match scope {
@@ -230,8 +236,10 @@ fn snapshot_granted_modifications(
             }
         }
         let mut definition = a.clone();
-        // CR 609.4b: A donor's concession names the donor's instance.
+        // CR 607.5 + CR 613.1f: carry the donor pair slot into this new grant.
         definition.activated_ability_grant = None;
+        definition.granted_pair_index = pair_slots.assign_slot(donor, a);
+        // CR 609.4b: A donor's concession names the donor's instance.
         definition.activation_mana_spend_concession = concession;
         mods.push(ContinuousModification::GrantAbility {
             definition: Box::new(definition),
@@ -489,7 +497,7 @@ mod tests {
             runner.state().objects[&quicksilver]
                 .abilities
                 .iter()
-                .any(|a| *a == draw_ability()),
+                .any(|a| a.clone().without_acquisition() == draw_ability()),
             "Quicksilver must gain the donor's activated ability; got {:?}",
             runner.state().objects[&quicksilver].abilities
         );
@@ -576,7 +584,9 @@ mod tests {
         crate::game::layers::evaluate_layers(runner.state_mut());
 
         assert_eq!(
-            runner.state().objects[&quicksilver].abilities[0],
+            runner.state().objects[&quicksilver].abilities[0]
+                .clone()
+                .without_acquisition(),
             self_sacrifice_ability(),
             "Quicksilver gained the self-sacrifice ability"
         );
@@ -668,14 +678,14 @@ mod tests {
             state.objects[&quicksilver]
                 .abilities
                 .iter()
-                .any(|a| *a == draw_ability()),
+                .any(|a| a.clone().without_acquisition() == draw_ability()),
             "first donor's ability retained after second grant"
         );
         assert!(
             state.objects[&quicksilver]
                 .abilities
                 .iter()
-                .any(|a| *a == self_sacrifice_ability()),
+                .any(|a| a.clone().without_acquisition() == self_sacrifice_ability()),
             "second donor's ability also gained (independent TCEs, no overwrite)"
         );
     }
@@ -705,7 +715,7 @@ mod tests {
             state.objects[&quicksilver]
                 .abilities
                 .iter()
-                .any(|a| *a == draw_ability()),
+                .any(|a| a.clone().without_acquisition() == draw_ability()),
             "no controller restriction on the donor target (per the card's ruling)"
         );
     }
@@ -749,7 +759,7 @@ mod tests {
             state.objects[&quicksilver]
                 .abilities
                 .iter()
-                .all(|a| *a == draw_ability()),
+                .all(|a| a.clone().without_acquisition() == draw_ability()),
             "only the originally-snapshotted ability remains"
         );
     }
@@ -810,14 +820,14 @@ mod tests {
             state.objects[&horror_a]
                 .abilities
                 .iter()
-                .any(|a| *a == draw_ability()),
+                .any(|a| a.clone().without_acquisition() == draw_ability()),
             "Horror A must gain the ability"
         );
         assert!(
             state.objects[&horror_b]
                 .abilities
                 .iter()
-                .any(|a| *a == draw_ability()),
+                .any(|a| a.clone().without_acquisition() == draw_ability()),
             "Horror B must gain the ability"
         );
         assert!(
@@ -896,7 +906,7 @@ mod tests {
             state.objects[&horror]
                 .abilities
                 .iter()
-                .any(|a| *a == draw_ability()),
+                .any(|a| a.clone().without_acquisition() == draw_ability()),
             "CR 109.5 + CR 113.8: the grant must still land on the ORIGINAL ability \
              controller's (P0) Horror even though the source has left play \
              and `state.objects` no longer has an entry for it"
@@ -969,7 +979,7 @@ mod tests {
             state.objects[&horror_p0]
                 .abilities
                 .iter()
-                .any(|a| *a == draw_ability()),
+                .any(|a| a.clone().without_acquisition() == draw_ability()),
             "the grant must land on the ORIGINAL ability controller's (P0) Horror"
         );
         assert!(
@@ -1094,7 +1104,7 @@ mod tests {
             state.objects[&recipient]
                 .abilities
                 .iter()
-                .any(|a| *a == draw_ability()),
+                .any(|a| a.clone().without_acquisition() == draw_ability()),
             "the donor's non-granting activated ability must transfer"
         );
         // S4: the granting ability itself is EXCLUDED ("OTHER abilities").

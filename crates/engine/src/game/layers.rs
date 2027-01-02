@@ -9966,6 +9966,63 @@ fn stamp_grant(modification: &mut ContinuousModification, granter: ObjectIncarna
     granter_symbols_mut::each_node_in(modification, &mut stamp_granter(granter));
 }
 
+/// CR 201.5a + CR 613.1f: the granter-stamped `GrantAbility` body a transient
+/// effect installs, before the transient grant occurrence itself is bound.
+pub(crate) fn stamped_transient_grant_definition(
+    state: &GameState,
+    effect: &TransientContinuousEffect,
+    definition: &AbilityDefinition,
+) -> AbilityDefinition {
+    let mut modification = ContinuousModification::GrantAbility {
+        definition: Box::new(definition.clone()),
+    };
+    if grant_names_granter(&modification) {
+        if let Some(granter) = state
+            .objects
+            .get(&effect.source_id)
+            .map(ObjectIncarnationRef::from_object)
+        {
+            stamp_grant(&mut modification, granter);
+        }
+    }
+    match modification {
+        ContinuousModification::GrantAbility { definition } => *definition,
+        _ => unreachable!("GrantAbility modification must stay GrantAbility"),
+    }
+}
+
+/// CR 113.2c + CR 607.5 + CR 613.1f: bind a transient `GrantAbility` occurrence
+/// to the specific installed activated ability, replacing any prior grant the
+/// body carried and its donor-only payment concession (CR 609.4b).
+pub(crate) fn stamp_transient_activated_grant(
+    granted: &mut AbilityDefinition,
+    transient_id: Option<u64>,
+    mod_index: usize,
+    recipient: ObjectIncarnationRef,
+    beneficiary: PlayerId,
+) {
+    if granted.kind != AbilityKind::Activated {
+        return;
+    }
+    if granted.activated_ability_grant.take().is_some() {
+        // CR 609.4b: A donor concession belongs to the original grant's
+        // activation costs, not a later plain grant.
+        granted.activation_mana_spend_concession = None;
+    }
+    // CR 113.2c + CR 607.5 + CR 613.1f: Bind the grant occurrence to this
+    // specific installed ability BEFORE deduplication, so two simultaneously
+    // active grants of the same donor stay independent. The payment
+    // concession remains optional; the grant identity does not depend on it.
+    if let Some(transient_id) = transient_id {
+        granted.activated_ability_grant = Some(crate::types::ability::ActivatedAbilityGrant {
+            transient_id,
+            mod_index,
+            recipient,
+            beneficiary,
+        });
+    }
+}
+
 /// CR 201.5a: latches a resolving ability's grants to its source as it was then, and
 /// "the player who cast <granter>" to its caster (CR 601.2a), or to nobody.
 pub(crate) fn latch_grants(
@@ -10502,6 +10559,7 @@ fn expand_granted_activated_abilities(
             let Some(provider) = state.objects.get(&provider_id) else {
                 continue;
             };
+            let mut pair_slots = crate::game::exile_links::AcquiredPairSlotAllocator::new();
             for ability in provider.abilities.iter() {
                 if ability.kind != crate::types::ability::AbilityKind::Activated {
                     continue;
@@ -10521,6 +10579,7 @@ fn expand_granted_activated_abilities(
                 // Guard against duplicating an identical restriction the provider
                 // already prints. `None` (every other grant) leaves it uncapped.
                 let mut donated = ability.clone();
+                donated.granted_pair_index = pair_slots.assign_slot(provider, ability);
                 if let Some(restriction) = cap {
                     if !donated.activation_restrictions.contains(restriction) {
                         donated.activation_restrictions.push(restriction.clone());
@@ -16129,31 +16188,20 @@ fn apply_continuous_effect_filtered(
             // modifications (e.g., Ragost parses the "have ..." clause twice)
             // or from multiple static sources giving the same definition —
             // is collapsed by `grant_ability_is_duplicate` when the full
-            // definitions match. A granter stamp (CR 201.5a) or a bound
-            // mana-spend concession keeps independent copies distinct (CR 113.2c).
+            // definitions match. A granter stamp (CR 201.5a) or a bound grant
+            // occurrence keeps independent copies distinct (CR 113.2c).
             ContinuousModification::GrantAbility { definition } => {
                 let mut granted = *definition.clone();
-                // CR 609.4b: A previously bound concession applies to the
-                // original grant's activation costs.
-                if granted.kind == AbilityKind::Activated {
-                    if granted.activated_ability_grant.take().is_some() {
-                        granted.activation_mana_spend_concession = None;
-                    }
-                    // CR 113.2c + CR 613.1f: Bind the rider to this specific
-                    // installed ability, including across identical grants.
-                    if let (Some(_), Some(transient_id)) = (
-                        granted.activation_mana_spend_concession,
-                        effect.transient_id,
-                    ) {
-                        granted.activated_ability_grant =
-                            Some(crate::types::ability::ActivatedAbilityGrant {
-                                transient_id,
-                                mod_index: effect.mod_index,
-                                recipient: ObjectIncarnationRef::of(obj.id, obj.incarnation),
-                                beneficiary: effect.controller,
-                            });
-                    }
-                }
+                // CR 609.4b + CR 113.2c + CR 607.5 + CR 613.1f: bind this grant
+                // occurrence before deduplication while preserving an original
+                // bound donor concession rule.
+                stamp_transient_activated_grant(
+                    &mut granted,
+                    effect.transient_id,
+                    effect.mod_index,
+                    ObjectIncarnationRef::of(obj.id, obj.incarnation),
+                    effect.controller,
+                );
                 if !grant_ability_is_duplicate(obj, &granted) {
                     // CR 613.1f + CR 607.1: layer-6 grants follow the
                     // characteristic prefix; the first one marks its end.
@@ -20347,10 +20395,16 @@ mod tests {
             },
         );
         relayer(&mut state);
+        let abilities = &state.objects[&ooze].abilities;
         assert_eq!(
-            state.objects[&ooze].abilities.as_slice(),
-            &[draw_ability(5)],
+            abilities.len(),
+            1,
             "reach: the grant is the object's only ability"
+        );
+        assert_eq!(
+            abilities[0].clone().without_acquisition(),
+            draw_ability(5),
+            "the installed ability is the granted definition"
         );
         install_until_end_of_turn(&mut state, ooze, removal_of(draw_ability(5)));
         relayer(&mut state);
@@ -27281,7 +27335,14 @@ mod tests {
                 );
                 for def in expected {
                     assert_eq!(
-                        held.iter().filter(|a| a == &def).count(),
+                        held.iter()
+                            .filter(|held_def| {
+                                let mut actual = (**held_def).clone();
+                                // This comparison checks the grant provider and chain.
+                                actual.granted_pair_index = def.granted_pair_index;
+                                &actual == def
+                            })
+                            .count(),
                         1,
                         "{label}: single copy of {def:?} expected; got {held:?}"
                     );

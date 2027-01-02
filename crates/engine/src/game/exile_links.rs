@@ -713,10 +713,14 @@ fn printed_exile_supplier(
 }
 
 /// CR 607.1 + CR 607.2a + CR 607.5 + CR 113.7a: attribution of a resolving
-/// ability of `source_id`. A characteristic ability carries the incarnation
-/// that put it on the stack and its copiable set; a granted ability is foreign
-/// to that pair, but its granting effect is unknown. `None` when no activated
-/// or triggered ability of `source_id` is resolving or its provenance is unknown.
+/// ability of `source_id`. The single authority shared by exile writers,
+/// static permission pools, and linked cast readers. A characteristic ability
+/// carries its acting incarnation — an activation's announcement epoch
+/// (pre-costs), a trigger's push-time epoch — and its copiable set. An acquired
+/// ability carries the `(recipient, origin)` pair of the grant that supplied it
+/// so abilities from different donors never share a pile. `None` when no
+/// activated or triggered ability of `source_id` is resolving or its
+/// provenance is unknown.
 pub(crate) fn resolving_exile_supplier(
     state: &GameState,
     source_id: ObjectId,
@@ -737,18 +741,188 @@ pub(crate) fn resolving_exile_supplier(
             return Some(ExileSupplier::Paired(supplier));
         }
     }
+    ability_exile_supplier(state, source_id, ability)
+}
+
+/// CR 607.1 + CR 607.2a + CR 607.5 + CR 113.7a: the exile supplier pair a
+/// resolved ability belongs to, reading the supplier bound at activation
+/// announcement first so later cost-driven zone changes cannot re-pair it. A
+/// granted ability with a provider stamp carries that acquisition identity; an
+/// unattributed grant falls back to `Granted`.
+pub(crate) fn ability_exile_supplier(
+    state: &GameState,
+    source_id: ObjectId,
+    ability: &ResolvedAbility,
+) -> Option<ExileSupplier> {
+    if let Some(bound) = ability.context.bound_exile_supplier {
+        return Some(bound);
+    }
+    let activated = state.resolving_stack_entry.as_ref().is_some_and(|entry| {
+        entry.source_id == source_id
+            && matches!(entry.kind, StackEntryKind::ActivatedAbility { .. })
+    });
+    let mut source = ability.source_ref(state)?;
+    if activated && source.object_id == source_id {
+        if let Some(announced) = ability.announced_source_incarnation {
+            source.incarnation = announced;
+        }
+    }
     match ability.source_ability_provenance()? {
-        // CR 400.7 + CR 113.7a: the push-time capture names the object that
-        // put the ability on the stack even after it changed zones.
         AbilityProvenance::Characteristic(characteristic_set) => Some(ExileSupplier::Paired(
             LinkedAbilitySource {
-                creator: ability.source_ref(state)?,
+                creator: source,
                 characteristic_set,
             }
             .into(),
         )),
-        AbilityProvenance::Granted => Some(ExileSupplier::Granted),
+        AbilityProvenance::Granted => {
+            if let Some(granter) = ability
+                .context
+                .granting_object
+                .filter(|granter| granter.object_id != source_id)
+            {
+                Some(ExileSupplier::GrantedFrom {
+                    recipient: source,
+                    origin: crate::game::game_object::GrantedExileOrigin::Provider {
+                        provider: granter,
+                        pair_index: 0,
+                    },
+                })
+            } else {
+                Some(ExileSupplier::Granted)
+            }
+        }
     }
+}
+
+/// CR 607.5 + CR 613.1f: the single authority for an installed ability's
+/// acquired pair identity. Returns `None` for a characteristic (printed) pair.
+/// A transient grant binds its continuous-effect id and donor pair slot; a
+/// static provider grant binds the provider incarnation and donor pair slot.
+pub(crate) fn installed_acquired_pair(
+    source: &crate::game::game_object::GameObject,
+    definition: &crate::types::ability::AbilityDefinition,
+) -> Option<crate::game::game_object::GrantedExileOrigin> {
+    let creator = ObjectIncarnationRef::of(source.id, source.incarnation);
+    let pair_index = definition.granted_pair_index.unwrap_or(0);
+    if let Some(grant) = definition
+        .activated_ability_grant
+        .filter(|grant| grant.recipient == creator)
+    {
+        return Some(
+            crate::game::game_object::GrantedExileOrigin::TransientEffect {
+                effect_id: grant.transient_id,
+                pair_index,
+            },
+        );
+    }
+    if let Some(provider) = definition
+        .granting_object
+        .filter(|provider| provider.object_id != source.id)
+    {
+        return Some(crate::game::game_object::GrantedExileOrigin::Provider {
+            provider,
+            pair_index,
+        });
+    }
+    None
+}
+
+/// CR 607.5 + CR 613.1f: maps each donor pair encountered in one new grant to
+/// the stored `granted_pair_index` slot. This is the single writer convention
+/// for both transient snapshots and static provider expansion: slot zero is
+/// stored as `None` (the omitted-field wire form), later slots as `Some(n)`.
+#[derive(Debug, Default)]
+pub(crate) struct AcquiredPairSlotAllocator {
+    groups: Vec<Option<crate::game::game_object::GrantedExileOrigin>>,
+}
+
+impl AcquiredPairSlotAllocator {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn assign_slot(
+        &mut self,
+        source: &crate::game::game_object::GameObject,
+        definition: &crate::types::ability::AbilityDefinition,
+    ) -> Option<u64> {
+        let membership = installed_acquired_pair(source, definition);
+        let pair_index = match self.groups.iter().position(|key| *key == membership) {
+            Some(index) => index as u64,
+            None => {
+                let index = self.groups.len() as u64;
+                self.groups.push(membership);
+                index
+            }
+        };
+        (pair_index != 0).then_some(pair_index)
+    }
+}
+
+/// CR 607.1a + CR 607.2a + CR 607.5 + CR 602.2a: bind the exile-supplier
+/// identity of an activated ability from the source object as it exists at
+/// announcement, before any cost moves it or removes its abilities. A printed
+/// self-grant counts as printed on the object (CR 607.1a) and pairs with that
+/// object's characteristic set; a foreign provider-stamped grant carries the
+/// same `(recipient, provider)` origin its donor acquisition created.
+pub(crate) fn activation_exile_supplier(
+    state: &GameState,
+    source_id: ObjectId,
+    ability_index: usize,
+    provenance: Option<AbilityProvenance>,
+) -> Option<ExileSupplier> {
+    let source = state.objects.get(&source_id)?;
+    let creator = ObjectIncarnationRef::of(source.id, source.incarnation);
+    match provenance? {
+        AbilityProvenance::Characteristic(characteristic_set) => Some(ExileSupplier::Paired(
+            LinkedAbilitySource {
+                creator,
+                characteristic_set,
+            }
+            .into(),
+        )),
+        AbilityProvenance::Granted => {
+            let definition = source.abilities.get(ability_index)?;
+            // CR 607.5: read the installed pair through the same authority the
+            // acquisition paths use, so overlapping grants and multi-pair
+            // acquisitions stay independently linked until announcement.
+            if let Some(origin) = installed_acquired_pair(source, definition) {
+                return Some(ExileSupplier::GrantedFrom {
+                    recipient: creator,
+                    origin,
+                });
+            }
+            if definition.granting_object.is_none() && source_prints_self_grant(source, definition)
+            {
+                return Some(ExileSupplier::Paired(
+                    LinkedAbilitySource {
+                        creator,
+                        characteristic_set: source.characteristic_set(),
+                    }
+                    .into(),
+                ));
+            }
+            Some(ExileSupplier::Granted)
+        }
+    }
+}
+
+/// CR 607.1a: whether `definition` is printed inside one of `source`'s own
+/// static abilities that grants it to the source itself.
+fn source_prints_self_grant(
+    source: &crate::game::GameObject,
+    definition: &crate::types::ability::AbilityDefinition,
+) -> bool {
+    source.static_definitions.iter_all().any(|static_def| {
+        static_def.modifications.iter().any(|modification| {
+            matches!(
+                modification,
+                crate::types::ability::ContinuousModification::GrantAbility { definition: granted }
+                    if granted.as_ref() == definition
+            )
+        })
+    })
 }
 
 /// CR 607.2a: A permission supplied by the object's characteristic activated
@@ -2566,6 +2740,58 @@ mod tests {
                 Some(serde_json::json!({ "type": "Paired", "data": pair })),
             ),
             (
+                Some(ExileSupplier::GrantedFrom {
+                    recipient: ObjectIncarnationRef::of(source, 2),
+                    origin: crate::game::game_object::GrantedExileOrigin::Provider {
+                        provider: ObjectIncarnationRef::of(source, 5),
+                        pair_index: 0,
+                    },
+                }),
+                Some(serde_json::json!({ "type": "GrantedFrom", "data": {
+                    "recipient": ObjectIncarnationRef::of(source, 2),
+                    "origin": { "type": "Provider", "data": {"provider": ObjectIncarnationRef::of(source, 5), "pair_index": 0} },
+                } })),
+            ),
+            (
+                Some(ExileSupplier::GrantedFrom {
+                    recipient: ObjectIncarnationRef::of(source, 2),
+                    origin: crate::game::game_object::GrantedExileOrigin::Provider {
+                        provider: ObjectIncarnationRef::of(source, 5),
+                        pair_index: 1,
+                    },
+                }),
+                Some(serde_json::json!({ "type": "GrantedFrom", "data": {
+                    "recipient": ObjectIncarnationRef::of(source, 2),
+                    "origin": { "type": "Provider", "data": {"provider": ObjectIncarnationRef::of(source, 5), "pair_index": 1} },
+                } })),
+            ),
+            (
+                Some(ExileSupplier::GrantedFrom {
+                    recipient: ObjectIncarnationRef::of(source, 2),
+                    origin: crate::game::game_object::GrantedExileOrigin::TransientEffect {
+                        effect_id: 19,
+                        pair_index: 0,
+                    },
+                }),
+                Some(serde_json::json!({ "type": "GrantedFrom", "data": {
+                    "recipient": ObjectIncarnationRef::of(source, 2),
+                    "origin": { "type": "TransientEffect", "data": {"effect_id": 19, "pair_index": 0} },
+                } })),
+            ),
+            (
+                Some(ExileSupplier::GrantedFrom {
+                    recipient: ObjectIncarnationRef::of(source, 2),
+                    origin: crate::game::game_object::GrantedExileOrigin::TransientEffect {
+                        effect_id: 19,
+                        pair_index: 2,
+                    },
+                }),
+                Some(serde_json::json!({ "type": "GrantedFrom", "data": {
+                    "recipient": ObjectIncarnationRef::of(source, 2),
+                    "origin": { "type": "TransientEffect", "data": {"effect_id": 19, "pair_index": 2} },
+                } })),
+            ),
+            (
                 Some(ExileSupplier::Paired(PairedExileSupplier {
                     pair,
                     slot: Some(CharacteristicTriggerSlot::Printed {
@@ -2600,6 +2826,12 @@ mod tests {
                     None => assert!(decoded.is_none()),
                     Some(ExileSupplier::Granted) => {
                         assert!(matches!(decoded, Some(ExileSupplier::Granted)));
+                    }
+                    Some(ExileSupplier::GrantedFrom { recipient, origin }) => {
+                        assert_eq!(
+                            decoded,
+                            Some(ExileSupplier::GrantedFrom { recipient, origin })
+                        );
                     }
                     Some(ExileSupplier::Paired(pair)) => assert!(matches!(
                         decoded,

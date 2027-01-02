@@ -336,7 +336,7 @@ fn granted_exile_is_not_assimilated(exile_before_attack: bool) {
         Some(&1)
     );
     assert_eq!(runner.state().objects[&granted_exile].zone, Zone::Exile);
-    assert!(matches!(supplier, Some(ExileSupplier::Granted)));
+    assert!(matches!(supplier, Some(ExileSupplier::GrantedFrom { .. })));
 }
 
 fn is_exile(effect: &Effect) -> bool {

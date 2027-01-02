@@ -4164,9 +4164,30 @@ impl AdvanceOperands for LinkedExileSnapshot {
         } = self;
         f(Operand::Incarnation(*exiled_id, incarnation));
         exiled_id.operands(f);
-        match supplier {
-            Some(ExileSupplier::Paired(source)) => source.operands(f),
-            Some(ExileSupplier::Granted) | None => {}
+        if let Some(supplier) = supplier {
+            supplier.operands(f);
+        }
+    }
+}
+
+impl AdvanceOperands for ExileSupplier {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::Paired(source) => source.operands(f),
+            Self::Granted => {}
+            Self::GrantedFrom { recipient, origin } => {
+                recipient.operands(f);
+                origin.operands(f);
+            }
+        }
+    }
+}
+
+impl AdvanceOperands for crate::game::game_object::GrantedExileOrigin {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::Provider { provider, .. } => provider.operands(f),
+            Self::TransientEffect { .. } => {}
         }
     }
 }
@@ -4528,6 +4549,7 @@ impl AdvanceOperands for SpellContext {
             announced_this_ability: _,
             copied_face: _,
             linked_exile_reader,
+            bound_exile_supplier,
             prior_player_choices: _,
             table_quality_choice_seat: _,
             pending_team_seats: _,
@@ -4551,6 +4573,7 @@ impl AdvanceOperands for SpellContext {
         triggering_spell.operands(f);
         triggering_spell_target.operands(f);
         linked_exile_reader.operands(f);
+        bound_exile_supplier.operands(f);
         pending_choice_member.operands(f);
         for tapped in cost_tapped_permanents.iter_mut().flatten() {
             tapped.operands(f);

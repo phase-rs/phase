@@ -3003,10 +3003,17 @@ fn is_orphaned_spell_resolution_at_priority_boundary(state: &GameState) -> bool 
 pub(crate) fn finalize_persisted_restore(
     state: &mut GameState,
     recovered_terminal_rest: bool,
+    migrate_legacy_grant_usage_keys: bool,
 ) -> Result<(), PersistedRestoreError> {
     super::combat::restore_declared_block_pairs(state)
         .map_err(PersistedRestoreError::RehydrationFailed)?;
     finalize_rules_state(state);
+    if migrate_legacy_grant_usage_keys {
+        // CR 113.2c + CR 602.5c: a released save keyed plain continuing grants by
+        // bare ability text; the layer pass above installs current transient/pair
+        // identities, so carry the spent activation budgets to those restored keys.
+        super::restrictions::migrate_restored_activation_usage_keys(state)?;
+    }
     super::casting_costs::restore_additional_cost_prompt_key(state);
     super::casting_costs::validate_restored_spell_costs(state)
         .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;

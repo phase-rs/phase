@@ -2579,9 +2579,15 @@ fn tibalt_granted_ability_provenance_is_fixed_at_announcement() {
     );
     engine::game::layers::mark_layers_full(runner.state_mut());
     engine::game::layers::flush_layers(runner.state_mut());
+    let installed = &runner.state().objects[&tibalt].abilities;
     assert_eq!(
-        runner.state().objects[&tibalt].abilities.as_slice(),
-        &[granted],
+        installed.len(),
+        1,
+        "reach: only the grant is live at announcement"
+    );
+    assert_eq!(
+        installed[0].clone().without_acquisition(),
+        granted,
         "reach: only the grant is live at announcement"
     );
 

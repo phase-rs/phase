@@ -2907,6 +2907,12 @@ pub struct SpellContext {
     /// CR 602.2a + CR 607.2a: the exact supplier captured by this activation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_exile_reader: Option<crate::game::game_object::PairedExileSupplier>,
+    /// CR 602.2a + CR 607.2a + CR 607.5: the linked-exile supplier pair bound
+    /// at activation announcement, before any cost can change or remove the
+    /// source. Shared by the exile writers, static permission pools, and cast
+    /// readers so each acquired ability keeps its own pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_exile_supplier: Option<crate::game::game_object::ExileSupplier>,
     /// CR 602.2a + CR 707.9a: the "this ability" text bound at this
     /// activation's announcement (`casting::record_activation_announcement`),
     /// on every node of an activation whose copy effect keeps it, and on every
@@ -6735,6 +6741,28 @@ impl ResolvedAbility {
         }
     }
 
+    /// CR 602.2a + CR 602.5c: rewrite a restored legacy save's announced
+    /// activation usage key through every branch of the ability chain.
+    pub(crate) fn remap_announced_usage_key_recursive(
+        &mut self,
+        remap: &mut impl FnMut(
+            &crate::types::game_state::AbilityUsageKey,
+        ) -> Result<
+            Option<crate::types::game_state::AbilityUsageKey>,
+            crate::types::game_state::PersistedRestoreError,
+        >,
+    ) -> Result<(), crate::types::game_state::PersistedRestoreError> {
+        if let Some(key) = self.announced_usage_key.as_deref() {
+            if let Some(new_key) = remap(key)? {
+                self.announced_usage_key = Some(Box::new(new_key));
+            }
+        }
+        for (_, child) in self.child_links_mut() {
+            child.remap_announced_usage_key_recursive(remap)?;
+        }
+        Ok(())
+    }
+
     /// CR 602.2a + CR 607.1: Propagate the announced activated ability's
     /// provenance through every branch of the ability.
     pub fn set_source_ability_provenance_recursive(
@@ -6744,6 +6772,18 @@ impl ResolvedAbility {
         self.context.source_ability_provenance = provenance;
         for (_, child) in self.child_links_mut() {
             child.set_source_ability_provenance_recursive(provenance);
+        }
+    }
+
+    /// CR 602.2a + CR 607.2a + CR 607.5: Propagate the activation's bound
+    /// linked-exile supplier pair through every branch of the ability.
+    pub fn set_bound_exile_supplier_recursive(
+        &mut self,
+        supplier: Option<crate::game::game_object::ExileSupplier>,
+    ) {
+        self.context.bound_exile_supplier = supplier;
+        for (_, child) in self.child_links_mut() {
+            child.set_bound_exile_supplier_recursive(supplier);
         }
     }
 
