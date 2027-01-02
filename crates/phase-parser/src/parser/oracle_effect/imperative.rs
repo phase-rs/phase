@@ -37959,9 +37959,8 @@ mod tests {
     /// The counted hand-exile faces, verbatim Oracle text, must parse with
     /// their counted pick intact and no refusal gap. `whole_card` selects the
     /// guard's reach; it does not by itself claim a release: Perfect
-    /// Intimidation parses whole-card while remaining fenced at runtime, and
-    /// Mind Swords keeps its `confirmed-misparses.toml` row and is guarded
-    /// only through its counted pick.
+    /// Intimidation and Mind Swords keep their `confirmed-misparses.toml` rows,
+    /// and Mind Swords is guarded only through its counted pick.
     #[test]
     fn release_cards_parse_without_unimplemented() {
         // Whole-card guard selector. Typed, so the loop never dispatches on a
