@@ -1334,7 +1334,8 @@ export type AbilityTag = {
     | "PowerUp"
     | "Equip"
     | "Augment"
-    | "Modular";
+    | "Modular"
+    | "Devour";
 };
 
 export type ZoneSpendPolarity = "From" | "NotFrom";

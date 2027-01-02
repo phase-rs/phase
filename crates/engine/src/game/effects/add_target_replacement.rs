@@ -469,6 +469,7 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
         | QuantityRef::Devotion { .. }
         | QuantityRef::CardsExiledBySource { .. }
         | QuantityRef::CrewHistoryCount { .. }
+        | QuantityRef::DevouredCount { .. }
         | QuantityRef::DeployedBossCount
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::BasicLandTypeCount { .. }

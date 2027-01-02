@@ -869,6 +869,7 @@ fn object_fingerprint(state: &GameState, id: ObjectId) -> Option<ObjectFingerpri
         || obj.paired_with.is_some()
         || obj.pair_controller.is_some()
         || !obj.convoked_creatures.is_empty()
+        || !obj.devour.is_default()
         || !obj.merged_components.is_empty()
         || obj.merge_kind.is_some()
         || obj.merge_layer_effect_id.is_some()

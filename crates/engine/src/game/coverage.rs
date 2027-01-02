@@ -2471,6 +2471,9 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             }
         }
         QuantityRef::ConvokedCreatureCount => "creatures that convoked this spell".into(),
+        QuantityRef::DevouredCount { filter } => {
+            format!("{} it devoured", fmt_target(filter))
+        }
         QuantityRef::CrewHistoryCount { relation } => match relation {
             CrewRelation::CrewedSource => "creatures that crewed it this turn".into(),
             CrewRelation::CrewedBySource => "Vehicles it crewed this turn".into(),
@@ -10633,7 +10636,7 @@ fn ability_definitions_have_unimplemented_parts(abilities: &[AbilityDefinition])
     })
 }
 
-fn trigger_has_unimplemented_parts(trigger: &TriggerDefinition) -> bool {
+pub(crate) fn trigger_has_unimplemented_parts(trigger: &TriggerDefinition) -> bool {
     trigger.execute.as_ref().is_some_and(|execute| {
         ability_definition_has_unimplemented_parts(execute, TokenStaticTraversal::Include)
     })
@@ -12994,6 +12997,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::DevouredCount { .. }
         | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
@@ -13631,6 +13635,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             ("AdditionalCostPaymentCountFor", Handled)
         }
         QuantityRef::ConvokedCreatureCount => ("ConvokedCreatureCount", Handled),
+        QuantityRef::DevouredCount { .. } => ("DevouredCount", Handled),
         QuantityRef::CrewHistoryCount { .. } => ("CrewHistoryCount", Handled),
         QuantityRef::TimesCostPaidThisResolution => ("TimesCostPaidThisResolution", Handled),
         QuantityRef::ManaSpentToCast { .. } => ("ManaSpentToCast", Handled),

@@ -4562,6 +4562,9 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             measure: _,
         } => Axes::NONE,
         QuantityRef::ConvokedCreatureCount => Axes::NONE,
+        QuantityRef::DevouredCount { filter } => {
+            scan_target_filter(filter, FilterReadContext::SnapshotOrEvent, mode)
+        }
         QuantityRef::CrewHistoryCount { relation: _ } => Axes::NONE,
         QuantityRef::TimesCostPaidThisResolution => Axes {
             event: true,

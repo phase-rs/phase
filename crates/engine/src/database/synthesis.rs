@@ -9452,7 +9452,7 @@ pub fn synthesize_devour(face: &mut CardFace) {
         // permanents" — a ranged `UpTo` choice bounded by the controller's
         // eligible pool of `quality` permanents, `min_count: 0` so an empty
         // choice is legal. `quality` is `Creature` for the CR 702.82a default.
-        let sacrifice = AbilityDefinition::new(
+        let mut sacrifice = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Sacrifice {
                 target: TargetFilter::Typed(
@@ -9475,6 +9475,8 @@ pub fn synthesize_devour(face: &mut CardFace) {
             if n == 1 { "" } else { "s" }
         ))
         .sub_ability(put_counters);
+        // CR 702.82b: only a sacrifice made for a devour ability is "devoured".
+        sacrifice.ability_tag = Some(AbilityTag::Devour);
 
         let replacement = ReplacementDefinition {
             event: ReplacementEvent::Moved,
@@ -9522,45 +9524,75 @@ fn is_devour_etb_replacement(
     let Some(execute) = replacement.execute.as_deref() else {
         return false;
     };
-    // CR 702.82c: the sacrifice pool's quality must match. `TypedFilter::new`
-    // mirrors the synthesizer, so a full `TargetFilter` equality check on the
-    // expected shape discriminates the quality axis.
-    let expected_target = TargetFilter::Typed(
-        TypedFilter::new(expected_quality.clone()).controller(ControllerRef::You),
-    );
-    let Effect::Sacrifice { target, .. } = &*execute.effect else {
-        return false;
+    devour_sacrifice_shape(execute) == Some((expected_n, expected_quality))
+}
+
+/// The N and the quality of a synthesized devour `execute`: the ranged sacrifice of
+/// your permanents of one quality, then N +1/+1 counters on `SelfRef` for each.
+fn devour_sacrifice_shape(execute: &AbilityDefinition) -> Option<(u32, &TypeFilter)> {
+    let Effect::Sacrifice {
+        target: target @ TargetFilter::Typed(pool),
+        count,
+        min_count: 0,
+    } = &*execute.effect
+    else {
+        return None;
     };
-    if *target != expected_target {
-        return false;
+    let [quality] = &pool.type_filters[..] else {
+        return None;
+    };
+    // CR 702.82c: `TypedFilter::new` mirrors the synthesizer, so full equality
+    // admits no pool with another restriction.
+    let any_number = QuantityExpr::up_to(QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount {
+            filter: target.clone(),
+        },
+    });
+    if *target
+        != TargetFilter::Typed(TypedFilter::new(quality.clone()).controller(ControllerRef::You))
+        || *count != any_number.into()
+    {
+        return None;
     }
-    let Some(sub) = execute.sub_ability.as_deref() else {
-        return false;
-    };
+    let n = devour_counters_per_sacrifice(&execute.sub_ability.as_deref()?.effect)?;
+    Some((n, quality))
+}
+
+/// CR 702.82a: the N of a devour ability's counter placement, "N +1/+1 counters on it
+/// for each creature sacrificed this way".
+fn devour_counters_per_sacrifice(effect: &Effect) -> Option<u32> {
     let Effect::PutCounter {
-        counter_type,
+        counter_type: CounterType::Plus1Plus1,
         count,
         target: TargetFilter::SelfRef,
-    } = &*sub.effect
+    } = effect
     else {
-        return false;
+        return None;
     };
-    if *counter_type != CounterType::Plus1Plus1 {
-        return false;
+    let per_sacrifice = |count: &QuantityExpr| {
+        matches!(
+            count,
+            QuantityExpr::Ref {
+                qty: QuantityRef::PreviousEffectCount
+            }
+        )
+    };
+    match count {
+        QuantityExpr::Multiply { factor, inner } if per_sacrifice(inner) => {
+            u32::try_from(*factor).ok()
+        }
+        count => per_sacrifice(count).then_some(1),
     }
-    let expected_count = if expected_n == 1 {
-        QuantityExpr::Ref {
-            qty: QuantityRef::PreviousEffectCount,
-        }
-    } else {
-        QuantityExpr::Multiply {
-            factor: expected_n as i32,
-            inner: Box::new(QuantityExpr::Ref {
-                qty: QuantityRef::PreviousEffectCount,
-            }),
-        }
-    };
-    *count == expected_count
+}
+
+/// CR 702.82a + CR 702.82c: whether a saved `execute` is a synthesized devour, of any N
+/// and quality. The quality must be one card type or subtype, as on every printed devour.
+/// Devouring Hellion ("creatures and/or planeswalkers") has no devour and isn't parsed today;
+/// its sacrifice must not be taken for one when it is.
+pub(crate) fn is_synthesized_devour_sacrifice(execute: &AbilityDefinition) -> bool {
+    devour_sacrifice_shape(execute).is_some_and(|(_, quality)| {
+        quality.named_card_type().is_some() || matches!(quality, TypeFilter::Subtype(_))
+    })
 }
 
 /// CR 702.38a: Amplify N — "As this permanent enters, reveal any number of
@@ -25973,6 +26005,24 @@ mod devour_synthesis_tests {
             .filter(|r| is_devour_etb_replacement(r, 2, &TypeFilter::Creature))
             .count();
         assert_eq!(count, 1, "running synthesis twice must not duplicate");
+    }
+
+    /// CR 702.82b: only the sacrifice is stamped as devour's, and the stamp keeps
+    /// synthesis idempotent.
+    #[test]
+    fn synthesize_devour_tags_only_the_sacrifice() {
+        let mut face = face_with_devour(2);
+        synthesize_devour(&mut face);
+        synthesize_devour(&mut face);
+        let [replacement] = &face.replacements[..] else {
+            panic!("one devour replacement: {:?}", face.replacements);
+        };
+        let sacrifice = replacement.execute.as_deref().unwrap();
+        assert!(matches!(*sacrifice.effect, Effect::Sacrifice { .. }));
+        assert_eq!(sacrifice.ability_tag, Some(AbilityTag::Devour));
+        let counters = sacrifice.sub_ability.as_deref().unwrap();
+        assert!(matches!(*counters.effect, Effect::PutCounter { .. }));
+        assert_eq!(counters.ability_tag, None);
     }
 
     /// A face with no Devour keyword gets no Devour replacement.

@@ -108,10 +108,11 @@ use super::resolved_commands::{
     ResolvedInformationReplayInvariantError, ResolvedKeyEdit, ResolvedLoopDecisionCounter,
     ResolvedManaInsertCommand, ResolvedManaPoolEditCommand, ResolvedManaReplayInvariantError,
     ResolvedManaSpendCommand, ResolvedPlayerEdit, ResolvedPlayerEditCommand,
-    ResolvedPlayerEditReplayInvariantError, ResolvedPoolUnitEdit, ResolvedRandomDrawCommand,
-    ResolvedRandomDrawReplayInvariantError, ResolvedRngReplayInvariantError, ResolvedRowEdit,
-    ResolvedRowEditInvariantError, ResolvedRowRewrite, ResolvedRulesCommand, ResolvedRulesJournal,
-    ResolvedRulesJournalError, RulesExecutionNodeRef,
+    ResolvedPlayerEditReplayInvariantError, ResolvedPoolUnitEdit, ResolvedPromptTransition,
+    ResolvedRandomDrawCommand, ResolvedRandomDrawReplayInvariantError,
+    ResolvedRngReplayInvariantError, ResolvedRowEdit, ResolvedRowEditInvariantError,
+    ResolvedRowRewrite, ResolvedRulesCommand, ResolvedRulesJournal, ResolvedRulesJournalError,
+    RulesExecutionNodeRef,
 };
 use super::triggers::TriggerMode;
 use super::zones::{ChainReferentIntent, EtbTapState};
@@ -127,7 +128,8 @@ use crate::game::target_occurrences::{
 use crate::game::triggers::trigger_source_context_for_latch;
 
 use crate::game::game_object::{
-    AttachTarget, BackFaceData, CaseState, GameObject, LinkedColor, PhaseStatus,
+    AttachTarget, BackFaceData, CaseState, DevourChoice, DevourRecord, GameObject, LinkedColor,
+    PhaseStatus,
 };
 
 fn default_rng() -> GameRng {
@@ -1510,6 +1512,9 @@ pub struct TriggerSourceContext {
     pub saddled_by: Vec<ObjectIncarnationRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub convoked_creatures: Vec<ObjectId>,
+    /// CR 702.82b + CR 113.7a: what the source had devoured when it was observed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devoured: Vec<CostPaidObjectSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case_state: Option<CaseState>,
     /// Class level is a source characteristic used by "becomes level N"
@@ -1645,6 +1650,7 @@ impl PartialEq for TriggerSourceContext {
             harnessed,
             saddled_by,
             convoked_creatures,
+            devoured,
             case_state,
             class_level,
             trigger_entries,
@@ -1694,6 +1700,7 @@ impl PartialEq for TriggerSourceContext {
             && harnessed == &other.harnessed
             && saddled_by == &other.saddled_by
             && convoked_creatures == &other.convoked_creatures
+            && devoured == &other.devoured
             && case_state == &other.case_state
             && class_level == &other.class_level
             && trigger_entries == &other.trigger_entries
@@ -1750,6 +1757,7 @@ impl std::fmt::Debug for TriggerSourceContext {
             harnessed,
             saddled_by,
             convoked_creatures,
+            devoured,
             case_state,
             class_level,
             trigger_entries,
@@ -1812,6 +1820,9 @@ impl std::fmt::Debug for TriggerSourceContext {
         }
         if !convoked_creatures.is_empty() {
             debug.field("convoked_creatures", convoked_creatures);
+        }
+        if !devoured.is_empty() {
+            debug.field("devoured", devoured);
         }
         if case_state.is_some() {
             debug.field("case_state", case_state);
@@ -2254,6 +2265,14 @@ impl<'context, 'state> TriggerSourceRead<'context, 'state> {
         match self {
             Self::ExactLive(object) => object.convoked_creatures.clone(),
             Self::Latched(context) => context.convoked_creatures.clone(),
+        }
+    }
+
+    /// CR 702.82b + CR 113.7a: what the source devoured as it entered.
+    pub fn devoured(self) -> Vec<CostPaidObjectSnapshot> {
+        match self {
+            Self::ExactLive(object) => object.devour.devoured.clone(),
+            Self::Latched(context) => context.devoured.clone(),
         }
     }
 
@@ -9181,12 +9200,12 @@ pub struct PendingPlayerScopeSacrificeCompletion {
     /// that reuse this queue for a broader resolution instruction override it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effect_kind: Option<EffectKind>,
-    /// A per-permanent event that must follow every completed sacrifice, even
+    /// A per-permanent consequence that must follow every completed sacrifice, even
     /// when delivery crossed a replacement-choice action boundary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_up: Option<PendingPlayerScopeSacrificeFollowUp>,
-    /// Completed follow-up events, retained so a resumed event buffer can never
-    /// emit the same per-sacrifice event twice.
+    /// Sacrifices whose follow-up has been applied, retained so a resumed event
+    /// buffer can never apply the same follow-up twice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub followed_up_sacrifices: Vec<ObjectId>,
     /// The completed sacrifice publishes its sacrificed members into the
@@ -9231,6 +9250,12 @@ pub enum PendingPlayerScopeSacrificeFollowUp {
         exploiter: ObjectId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exploiter_incarnation: Option<u64>,
+    },
+    /// CR 702.82b: Record each permanent sacrificed as a result of `devourer`'s
+    /// devour ability on that permanent.
+    Devour {
+        devourer: ObjectId,
+        devourer_incarnation: u64,
     },
 }
 
@@ -16665,6 +16690,24 @@ impl PendingCostMoveResume {
                 departure_snapshots,
                 ..
             } if !departure_snapshots.is_empty() => Some(departure_snapshots.as_slice()),
+            _ => None,
+        }
+    }
+
+    fn departure_snapshots_mut(&mut self) -> Option<&mut Vec<DepartureCombatSnapshot>> {
+        match self {
+            Self::Cast {
+                departure_snapshots,
+                ..
+            }
+            | Self::SacrificeForCost {
+                departure_snapshots,
+                ..
+            }
+            | Self::TurnFaceUpCostMove {
+                departure_snapshots,
+                ..
+            } => Some(departure_snapshots),
             _ => None,
         }
     }
@@ -27582,6 +27625,124 @@ impl GameState {
         }
     }
 
+    /// The events that an open replacement choice, or the payment of one's cost, holds back.
+    fn held_back_events_mut(&mut self) -> impl Iterator<Item = &mut ProposedEvent> {
+        let paying_life = match self.pending_deferred_life_cost_resume.as_mut() {
+            Some(DeferredLifeCostResume::PayAmount { pending_entry, .. }) => {
+                pending_entry.as_mut().map(|entry| &mut entry.proposed)
+            }
+            _ => None,
+        };
+        let paying_cost = match self.pending_cost_move_resume.as_mut() {
+            Some(PendingCostMoveResume::ReplacementMayCost {
+                outer_replacement: Some(outer),
+                ..
+            })
+            | Some(PendingCostMoveResume::ReplacementMayCostInnerChoice {
+                outer_replacement: outer,
+            }) => Some(&mut outer.proposed),
+            _ => None,
+        };
+        self.pending_replacement
+            .as_mut()
+            .map(|pending| &mut pending.proposed)
+            .into_iter()
+            .chain(paying_life)
+            .chain(paying_cost)
+    }
+
+    /// The spells that can still be copied, or are copies still to be put on the stack, although
+    /// they aren't on it (CR 707.10 + CR 608.2h).
+    pub(crate) fn spells_held_for_copying_mut(&mut self) -> impl Iterator<Item = &mut GameObject> {
+        let departed = self
+            .departed_stack_spells
+            .iter_mut()
+            .flat_map(|(_, records)| records.iter_mut())
+            .map(|(_, record)| &mut *record.object);
+        self.resolution_stack
+            .held_spell_copies_mut()
+            .chain(departed)
+    }
+
+    /// CR 707.2: change the triggers in every saved set of copied values that a token can
+    /// still get, where `reread` returns new ones. These are the copies still to be made
+    /// (waiting, entering, or offered to a replacement effect) and the last known values of
+    /// a permanent that left, or that is leaving in an unfinished event (CR 608.2h). Returns
+    /// whether any set changed.
+    ///
+    /// Not read again: a card's own `ZoneChange::enter_as_copy`. The parked delivery compares
+    /// that event exactly with the one it expects.
+    pub(crate) fn reread_copied_triggers(
+        &mut self,
+        reread: impl Fn(&CopiableValues) -> Option<Arc<Vec<TriggerDefinition>>>,
+    ) -> bool {
+        let mut changed = false;
+        let mut repair = |values: &mut CopiableValues| {
+            if let Some(triggers) = reread(values) {
+                values.trigger_definitions = triggers;
+                changed = true;
+            }
+        };
+        for entry in self.liminal_entries.values_mut() {
+            if let Some(copy) = &mut entry.copy_resume {
+                repair(&mut copy.values);
+            }
+            if let Some(settlement) = &mut entry.copy_settlement {
+                repair(&mut settlement.copy_values);
+            }
+        }
+        for copy in self.resolution_stack.unfinished_token_copies_mut() {
+            repair(&mut copy.values);
+        }
+        for event in self.held_back_events_mut() {
+            if let ProposedEvent::CreateToken { copy, appended, .. } = event {
+                let added = appended.iter_mut().map(|batch| &mut batch.copy);
+                for copy in std::iter::once(copy).chain(added).flatten() {
+                    repair(&mut copy.values);
+                }
+            }
+        }
+        for (_, values) in self.lki_copiable_values.iter_mut() {
+            repair(values);
+        }
+        for (_, history) in self.lki_copiable_values_by_incarnation.iter_mut() {
+            for (_, values) in history.iter_mut() {
+                repair(values);
+            }
+        }
+        let departed = self
+            .zone_changes_this_turn
+            .iter_mut()
+            .map(|record| &mut record.departure_copy);
+        let sacrificed = self
+            .pending_player_scope_sacrifice_choice
+            .iter_mut()
+            .flat_map(|choice| &mut choice.completion.departure_snapshots);
+        let paid = self
+            .pending_cost_move_resume
+            .iter_mut()
+            .filter_map(PendingCostMoveResume::departure_snapshots_mut)
+            .flatten();
+        let departing = self
+            .resolution_stack
+            .departure_snapshots_mut()
+            .chain(sacrificed)
+            .chain(paid)
+            .map(|snapshot| &mut snapshot.departure_copy);
+        for observation in departed.chain(departing) {
+            let departed = observation
+                .as_mut()
+                .and_then(|observation| observation.source.as_mut());
+            if let Some((departed, triggers)) = departed
+                .and_then(|departed| reread(&departed.values).map(|triggers| (departed, triggers)))
+            {
+                Arc::make_mut(departed).values.trigger_definitions = triggers;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// CR 509.4 + CR 614.6 load migration: copy a pre-rewrite token event's
     /// blocking intent, controller, and source from its wrapper `spec` onto
     /// its `copy` payload.
@@ -27633,26 +27794,7 @@ impl GameState {
             }
         }
 
-        if let Some(pending) = self.pending_replacement.as_mut() {
-            repair_event(&mut pending.proposed);
-        }
-        if let Some(DeferredLifeCostResume::PayAmount {
-            pending_entry: Some(entry),
-            ..
-        }) = self.pending_deferred_life_cost_resume.as_mut()
-        {
-            repair_event(&mut entry.proposed);
-        }
-        match self.pending_cost_move_resume.as_mut() {
-            Some(PendingCostMoveResume::ReplacementMayCost {
-                outer_replacement: Some(outer),
-                ..
-            })
-            | Some(PendingCostMoveResume::ReplacementMayCostInnerChoice {
-                outer_replacement: outer,
-            }) => repair_event(&mut outer.proposed),
-            _ => {}
-        }
+        self.held_back_events_mut().for_each(repair_event);
         for queue in self.resolution_stack.counter_additions_mut() {
             let Some(completion) = queue.completion.as_mut() else {
                 continue;
@@ -38893,6 +39035,16 @@ impl TokenProjection {
     pub fn linked_color_mut(&mut self) -> &mut LinkedColor {
         &mut self.0.linked_color
     }
+
+    /// CR 707.2: the copied triggers, narrow for the same reason.
+    pub fn set_base_trigger_definitions(&mut self, triggers: Arc<Vec<TriggerDefinition>>) {
+        self.0.set_base_trigger_definitions(triggers);
+    }
+
+    /// CR 702.82b: the entrant's devour record, narrow for the same reason.
+    pub fn devour_record_mut(&mut self) -> &mut DevourRecord {
+        &mut self.0.devour
+    }
 }
 
 /// CR 614.12: the entrant of a liminal (decided-but-not-yet-entered) projection.
@@ -38956,6 +39108,15 @@ impl LiminalEntrant {
         match self {
             Self::Token(token) => token.linked_color_mut(),
             Self::Card(object) => &mut object.linked_color,
+        }
+    }
+
+    /// CR 702.82b: the entrant's devour record. See
+    /// [`TokenProjection::devour_record_mut`].
+    pub fn devour_record_mut(&mut self) -> &mut DevourRecord {
+        match self {
+            Self::Token(token) => token.devour_record_mut(),
+            Self::Card(object) => &mut object.devour,
         }
     }
 
@@ -44209,6 +44370,241 @@ fn is_untagged_serialized_modular_dies_transfer_trigger(
         })
 }
 
+/// CR 702.82b: restores the keyword origin (`AbilityTag::Devour`) on the devour
+/// sacrifices of a save from before the origin existed (v0.57.0 to v0.154.0), and
+/// returns whether there were any. A sacrifice is the `execute` of an as-enters
+/// replacement, or that `execute` parked as a post-replacement continuation. Like
+/// Modular's, the origin is fully determined by the synthesized shape, and rehydration
+/// does not refresh a token, a copy payload or a parked continuation.
+fn migrate_legacy_devour_origins(value: &mut serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Array(values) => {
+            let mut migrated = false;
+            for value in values {
+                migrated |= migrate_legacy_devour_origins(value);
+            }
+            migrated
+        }
+        serde_json::Value::Object(object) => {
+            let carrier = if object.get("event").and_then(serde_json::Value::as_str)
+                == Some("Moved")
+                && object
+                    .get("valid_card")
+                    .and_then(|filter| filter.get("type"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("SelfRef")
+            {
+                Some("execute")
+            } else if object.get("kind").and_then(serde_json::Value::as_str) == Some("Template") {
+                Some("ability")
+            } else {
+                None
+            };
+            let sacrifice = carrier
+                .and_then(|key| object.get_mut(key))
+                .filter(|ability| is_untagged_serialized_devour_sacrifice(ability))
+                .and_then(serde_json::Value::as_object_mut);
+            let mut migrated = sacrifice.is_some();
+            if let Some(sacrifice) = sacrifice {
+                sacrifice.insert(
+                    "ability_tag".to_string(),
+                    serde_json::to_value(super::ability::AbilityTag::Devour)
+                        .expect("a unit ability tag serializes"),
+                );
+            }
+            for value in object.values_mut() {
+                migrated |= migrate_legacy_devour_origins(value);
+            }
+            migrated
+        }
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => false,
+    }
+}
+
+/// A serialized `AbilityDefinition` that records no keyword origin and has the devour
+/// shape. The JSON checks only keep the typed decode off every other definition.
+fn is_untagged_serialized_devour_sacrifice(ability: &serde_json::Value) -> bool {
+    ability["ability_tag"].is_null()
+        && ability["effect"]["type"] == "Sacrifice"
+        && ability["sub_ability"]["effect"]["type"] == "PutCounter"
+        && serde_json::from_value::<super::ability::AbilityDefinition>(ability.clone()).is_ok_and(
+            |ability| crate::database::synthesis::is_synthesized_devour_sacrifice(&ability),
+        )
+}
+
+/// CR 702.82b: restores the devours in progress in a save whose devour origins
+/// `migrate_legacy_devour_origins` restored, so that a permanent whose enters trigger is
+/// not collected yet counts what it devours. That is the choice the save was written at,
+/// a sacrifice paused at a replacement choice, devour counters paused at one, and what the
+/// other permanents of the same batch of entries have already devoured.
+fn restore_legacy_devours_in_progress(state: &mut GameState) {
+    let devour_counters = |state: &GameState, id: ObjectId| -> Vec<super::ability::Effect> {
+        state
+            .entering_or_live_object(id)
+            .into_iter()
+            .flat_map(|object| object.replacement_definitions.iter_all())
+            .filter_map(|replacement| replacement.execute.as_deref())
+            .filter(|execute| execute.ability_tag == Some(super::ability::AbilityTag::Devour))
+            .filter_map(|execute| execute.sub_ability.as_deref())
+            .map(|counters| (*counters.effect).clone())
+            .collect()
+    };
+    // The sacrifice is devour's when the counters waiting on it are.
+    let awaits_devour_counters = |state: &GameState, id: ObjectId| {
+        let counters = devour_counters(state, id);
+        state
+            .resolution_stack
+            .ability_continuations()
+            .any(|pending| {
+                pending.chain.source_id == id && counters.contains(&pending.chain.effect)
+            })
+    };
+
+    if let WaitingFor::EffectZoneChoice {
+        source_id,
+        effect_kind: crate::types::ability::EffectKind::Sacrifice,
+        ..
+    } = state.waiting_for
+    {
+        if awaits_devour_counters(state, source_id) {
+            if let Some(devour) = state.devour_record_mut(source_id) {
+                devour.choice = DevourChoice::Open;
+            }
+        }
+    }
+
+    let paused = state
+        .pending_player_scope_sacrifice_choice
+        .as_ref()
+        .map(|batch| batch.ability.source_id)
+        .filter(|id| awaits_devour_counters(state, *id))
+        .and_then(|id| Some((id, state.entering_or_live_object(id)?.incarnation)));
+    if let Some((devourer, devourer_incarnation)) = paused {
+        let mut departed = Vec::new();
+        if let Some(batch) = &mut state.pending_player_scope_sacrifice_choice {
+            let completion = &mut batch.completion;
+            completion.follow_up = Some(PendingPlayerScopeSacrificeFollowUp::Devour {
+                devourer,
+                devourer_incarnation,
+            });
+            // A choice within a replacement's own work can follow the first departures.
+            completion.followed_up_sacrifices = completion.sacrificed.clone();
+            departed = completion
+                .departed_zone_change_indices
+                .iter()
+                .filter_map(|index| state.zone_changes_this_turn.get(*index))
+                .map(CostPaidObjectSnapshot::from_departure_record)
+                .collect();
+        }
+        if let Some(devour) = state.devour_record_mut(devourer) {
+            devour.devoured = departed;
+        }
+    }
+
+    // A batch still delivering its permanents, or a permanent whose devour counters are
+    // being placed. Counters that another permanent enters with (Bloodspore Thrinax) are
+    // part of that permanent's entry and have a different completion kind.
+    let entered: Vec<ObjectId> = state
+        .resolution_stack
+        .iter()
+        .flat_map(|frame| match frame {
+            ResolutionFrame::BatchDelivery(batch) => batch.attempted.clone(),
+            ResolutionFrame::CounterAdditions(queue) => queue
+                .completion
+                .iter()
+                .filter(|completion| {
+                    completion.kind == crate::types::ability::EffectKind::PutCounter
+                })
+                .map(|completion| completion.source_id)
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    for &id in &entered {
+        if paused.is_some_and(|(devourer, _)| devourer == id)
+            || devour_counters(state, id).is_empty()
+        {
+            continue;
+        }
+        // No player gets priority between this permanent's entry and its devour counters or
+        // the next entry of its batch, so what was sacrificed in between, it devoured.
+        let Some(entry) = state
+            .zone_changes_this_turn
+            .iter()
+            .rposition(|record| record.object_id == id && record.to_zone == Zone::Battlefield)
+        else {
+            continue;
+        };
+        let devoured: Vec<CostPaidObjectSnapshot> = state
+            .zone_changes_this_turn
+            .iter()
+            .skip(entry + 1)
+            .take_while(|record| {
+                record.to_zone != Zone::Battlefield || !entered.contains(&record.object_id)
+            })
+            .filter(|record| {
+                record.from_zone == Some(Zone::Battlefield)
+                    && state
+                        .sacrificed_permanents_this_turn
+                        .iter()
+                        .any(|sacrificed| sacrificed.object_id == record.object_id)
+            })
+            .map(CostPaidObjectSnapshot::from_departure_record)
+            .collect();
+        if let Some(devour) = state.devour_record_mut(id) {
+            devour.devoured = devoured;
+        }
+    }
+
+    // A token copy is asked before it enters, so its entry does not tell the sacrifices of the
+    // tokens made with it apart. The first answer at a prompt of its own does.
+    let answered: Vec<(ObjectId, Vec<ObjectId>)> = state
+        .resolved_rules_journal
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry.command.as_ref()? {
+            ResolvedRulesCommand::PromptTransition(command) => match &command.transition {
+                ResolvedPromptTransition::Answer {
+                    prompt:
+                        WaitingFor::EffectZoneChoice {
+                            source_id,
+                            effect_kind: crate::types::ability::EffectKind::Sacrifice,
+                            ..
+                        },
+                    answer: GameAction::SelectCards { cards },
+                } => Some((*source_id, cards.clone())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    for (id, cards) in answered.into_iter().rev() {
+        let entered = state
+            .objects
+            .get(&id)
+            .is_some_and(|object| object.is_token && object.zone == Zone::Battlefield);
+        if !entered || devour_counters(state, id).is_empty() {
+            continue;
+        }
+        // CR 400.7: a card can have left before, as another object.
+        let devoured = cards
+            .iter()
+            .filter_map(|card| {
+                state.zone_changes_this_turn.iter().rfind(|record| {
+                    record.from_zone == Some(Zone::Battlefield) && record.object_id == *card
+                })
+            })
+            .map(CostPaidObjectSnapshot::from_departure_record)
+            .collect();
+        if let Some(devour) = state.devour_record_mut(id) {
+            devour.devoured = devoured;
+        }
+    }
+}
+
 /// Rejects a snapshot that still carries the removed `deferred_spell_delivery` record.
 ///
 /// CR 608.2n + CR 702.88a: before the final part of an instant or sorcery's
@@ -46849,6 +47245,7 @@ impl GameStateDecode {
         migrate_legacy_batched_zone_change_trigger_fired(&mut value)?;
         migrate_legacy_unrecognized_static_conditions(&mut value);
         migrate_legacy_modular_trigger_origins(&mut value);
+        let legacy_devours = migrate_legacy_devour_origins(&mut value);
         migrate_legacy_pending_cast_timing(&mut value);
         migrate_legacy_remove_counters_choice(&mut value);
         flag_legacy_unmarked_placement_queue(&mut value);
@@ -46885,6 +47282,9 @@ impl GameStateDecode {
             .map(ResolutionStateWire::into_game_state)
             .map_err(|error| error.to_string())?;
         state.missing_player_damage_history = missing_player_damage_history;
+        if legacy_devours {
+            restore_legacy_devours_in_progress(&mut state);
+        }
         // `attackers` answers for a save older than the declaration ledger.
         state.legacy_unrecorded_attack_requirements = attack_cost_unanswered
             || (attack_requirements_absent
@@ -55320,6 +55720,15 @@ impl GameState {
             .map(|object| &mut object.linked_color)
     }
 
+    /// CR 702.82b: the devour record of the object `id` names, with the same
+    /// liminal precedence as [`GameState::chosen_attributes_mut`].
+    pub fn devour_record_mut(&mut self, id: ObjectId) -> Option<&mut DevourRecord> {
+        if let Some(entry) = self.liminal_entries.get_mut(&id) {
+            return Some(entry.object.devour_record_mut());
+        }
+        self.objects.get_mut(&id).map(|object| &mut object.devour)
+    }
+
     /// CR 614.1c + CR 122.6a: schedule counters onto a TOKEN entrant whose entry
     /// has been decided but has not yet committed, so they are placed AS it enters
     /// rather than added to it afterwards.
@@ -58188,7 +58597,7 @@ impl GameState {
         /// the LKI snapshot, the attachments and linked-exile snapshots, the trigger
         /// entries' occurrences and layer-6 grant generations, the captured combat
         /// target, the saddle riders, every mana-spent source snapshot, the cast's paid
-        /// object and the granting object.
+        /// object, the devoured permanents and the granting object.
         fn trigger_source_context_incarnations<I, G>(
             context: &mut TriggerSourceContext,
             incarnations: &mut I,
@@ -58215,6 +58624,7 @@ impl GameState {
                 harnessed: _,
                 saddled_by,
                 convoked_creatures: _,
+                devoured,
                 case_state: _,
                 class_level: _,
                 trigger_entries,
@@ -58273,13 +58683,13 @@ impl GameState {
             for ManaSpentSourceSnapshot { source_id: _, lki } in mana_spent_source_snapshots {
                 lki_incarnations(lki, incarnations);
             }
-            if let Some(CostPaidObjectSnapshot {
+            for CostPaidObjectSnapshot {
                 object_id,
                 lki,
                 incarnation,
                 resolution_read_zone: _,
                 cost_origin: _,
-            }) = cast_cost_paid_object
+            } in cast_cost_paid_object.iter_mut().chain(devoured)
             {
                 incarnations(*object_id, incarnation);
                 lki_incarnations(lki, incarnations);
@@ -97078,6 +97488,62 @@ mod legacy_modular_trigger_restore_tests {
     fn untagged_non_modular_counter_trigger_is_kept() {
         let state = with_pending_trigger(pending(single_counter(), None));
         assert_eq!(state.refuse_legacy_untagged_modular_trigger(), Ok(()));
+    }
+
+    /// CR 702.82b: a saved devour sacrifice gets its origin back wherever a save holds one,
+    /// whatever its quality. Another sacrifice, or devour's under another event, does not,
+    /// and nothing changes in a save that already records the origin.
+    #[test]
+    fn legacy_devour_origin_migration_restores_only_devour_sacrifices() {
+        use crate::types::ability::TypeFilter;
+
+        let devour = |n: u32, quality: TypeFilter, tagged: bool| {
+            let mut face = crate::types::card::CardFace::default();
+            face.keywords
+                .push(crate::types::keywords::Keyword::Devour { n, quality });
+            crate::database::synthesis::synthesize_devour(&mut face);
+            let [replacement] = &mut face.replacements[..] else {
+                panic!("one devour replacement");
+            };
+            if !tagged {
+                replacement.execute.as_mut().unwrap().ability_tag = None;
+            }
+            serde_json::to_value(replacement).expect("a replacement serializes")
+        };
+        let creature = |tagged| devour(1, TypeFilter::Creature, tagged);
+        let land = |tagged| devour(3, TypeFilter::Land, tagged);
+        let food = |tagged| devour(3, TypeFilter::Subtype("Food".to_string()), tagged);
+        // Synthetic: no printed devour has a quality of two card types. The nearest card is
+        // Devouring Hellion, which has no devour ("you may sacrifice any number of creatures
+        // and/or planeswalkers. If you do, it enters with twice that many +1/+1 counters on
+        // it.") and isn't parsed today. Once it is, its sacrifice can look like this.
+        let either = devour(
+            2,
+            TypeFilter::AnyOf(vec![TypeFilter::Creature, TypeFilter::Planeswalker]),
+            false,
+        );
+        let mut other_event = creature(false);
+        other_event["event"] = serde_json::json!("Discard");
+
+        let tree = |tagged| {
+            serde_json::json!({
+                "objects": { "1": {
+                    "replacement_definitions": [creature(tagged)],
+                    "base_replacement_definitions": [land(tagged)]
+                } },
+                "modifications": [{
+                    "type": "CopyValues",
+                    "values": { "replacement_definitions": [food(tagged)] }
+                }],
+                "parked": { "kind": "Template", "ability": creature(tagged)["execute"] },
+                "decoys": [either, other_event]
+            })
+        };
+        let mut legacy = tree(false);
+        assert!(migrate_legacy_devour_origins(&mut legacy));
+        assert_eq!(legacy, tree(true));
+        assert!(!migrate_legacy_devour_origins(&mut legacy));
+        assert_eq!(legacy, tree(true));
     }
 
     /// A serialized "when this dies, you may `effect`" trigger definition in

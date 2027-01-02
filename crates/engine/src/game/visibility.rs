@@ -2834,6 +2834,20 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             );
         }
     }
+    // CR 400.2 + CR 708.5: a devour record would name a devoured card that is now hidden
+    // or face down. No client consumes it, so every audience's copy drops it, here and in
+    // the latched contexts (`redact_source_context_hidden_members`).
+    let devourer_ids: Vec<ObjectId> = filtered
+        .objects
+        .iter()
+        .filter(|(_, obj)| !obj.devour.devoured.is_empty())
+        .map(|(id, _)| *id)
+        .collect();
+    for id in devourer_ids {
+        if let Some(obj) = filtered.objects.get_mut(&id) {
+            obj.devour.devoured.clear();
+        }
+    }
     // CR 106.3 + CR 400.2: a pool names the sources of its mana too.
     for player in filtered.players.iter_mut() {
         for source in player.mana_pool.sources_mut() {
@@ -6644,7 +6658,9 @@ fn redact_ability_triggered_causes(event: &mut GameEvent, hidden_ids: &HashSet<O
 /// Out of scope: the `cast_cost_paid_object` family (`GameObject`, `TriggerSourceContext`,
 /// `PendingManaAbility.cost_paid_object`, `SpellContext.cost_paid_object(s)`/
 /// `effect_context_object`/`amassed_army_object`), a different payload
-/// (`CostPaidObjectSnapshot`) and writer set; event carriers outside the loops above;
+/// (`CostPaidObjectSnapshot`) and writer set; the devour record (`GameObject.devour`,
+/// `TriggerSourceContext.devoured`), which has that payload and which
+/// every projection drops; event carriers outside the loops above;
 /// raw-event transport; stable-id tracking and `proposer_hidden_view` (#9377 section 1).
 ///
 /// The payment wire census covers only the `mana_spent_source_snapshots` key;
@@ -6683,8 +6699,8 @@ fn linked_exile_names_hidden_member(
         .any(|member| hidden_ids.contains(&member.exiled_id))
 }
 
-/// Blanks the hidden-source payment entries and zeroes hidden linked-exile members of one
-/// latched source context.
+/// Blanks the hidden-source payment entries, zeroes hidden linked-exile members and drops
+/// the devoured entries of one latched source context.
 fn redact_source_context_hidden_members(
     context: &mut crate::types::game_state::TriggerSourceContext,
     hidden_ids: &HashSet<ObjectId>,
@@ -6693,6 +6709,7 @@ fn redact_source_context_hidden_members(
         redact_payment_source_snapshots(&mut context.mana_spent_source_snapshots, hidden_ids);
         redact_linked_exile_members(&mut context.linked_exile_snapshot, hidden_ids);
     }
+    context.devoured.clear();
     if context.face_down || hidden_ids.contains(&context.identity.reference.object_id) {
         context.case_state = None;
         crate::game::effects::spellbook::clear_source_books(context);
@@ -6720,13 +6737,14 @@ fn source_context_needs_redaction(
 }
 
 /// Read-only twin of `redact_source_context_hidden_members`: does the context name a hidden
-/// mana source or a hidden linked-exile member?
+/// mana source or a hidden linked-exile member, or hold devoured entries?
 fn source_context_names_hidden_member(
     context: &crate::types::game_state::TriggerSourceContext,
     hidden_ids: &HashSet<ObjectId>,
 ) -> bool {
     payment_names_hidden_source(&context.mana_spent_source_snapshots, hidden_ids)
         || linked_exile_names_hidden_member(&context.linked_exile_snapshot, hidden_ids)
+        || !context.devoured.is_empty()
         || ((context.face_down || hidden_ids.contains(&context.identity.reference.object_id))
             && (context.case_state.is_some()
                 || crate::game::effects::spellbook::source_has_book(context)))
@@ -7110,9 +7128,9 @@ fn redact_waiting_for_payment(
 /// CR 601.2h + CR 113.7a + CR 400.2: the root-held paused abilities every viewer receives
 /// (a paused cast, a player-scope sacrifice, return or unless-payment, a scoped library search and
 /// its delivery, an Epic spell copy, and a resolution-installed prevention rider,
-/// CR 615.5). Only hidden-source payment entries are blanked and hidden linked-exile
-/// members' mana values zeroed, except that a `replacement_continuations` entry no shield
-/// names any more is blanked whole once it names a hidden object.
+/// CR 615.5). Each latched source context is redacted by `redact_source_context`, except
+/// that a `replacement_continuations` entry no shield names any more is blanked whole once
+/// it names a hidden object or holds devoured entries.
 fn redact_paused_ability_payment(
     state: &mut GameState,
     hidden_ids: &HashSet<ObjectId>,
@@ -7165,12 +7183,11 @@ fn redact_paused_ability_payment(
     // riders whose shield ended and riders whose host this projection hid (`hide_card` ran
     // above and cleared the host's definitions). An entry that no `runtime_execute` in the
     // projected state names, and that names a hidden object as its source, or whose latched
-    // source context names a hidden mana source or linked-exile member, becomes an inert
-    // `NoOp` with source `ObjectId(0)`, so a single snapshot
+    // source context names a hidden mana source or linked-exile member or holds devoured
+    // entries, becomes an inert `NoOp` with source `ObjectId(0)`, so a single snapshot
     // cannot pair that hidden id with the rider's effect. Its position stays, because live
     // handles resolve by position. A rider some definition still names keeps the payment
-    // redaction below unchanged. When no rider names a hidden object, the reference walk
-    // is skipped.
+    // redaction below unchanged. When no rider qualifies, the reference walk is skipped.
     let hidden_source_riders: Vec<usize> = state
         .replacement_continuations
         .iter()

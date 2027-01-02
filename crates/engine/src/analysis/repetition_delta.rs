@@ -4278,6 +4278,7 @@ impl AdvanceOperands for TriggerSourceContext {
             harnessed: _,
             saddled_by,
             convoked_creatures,
+            devoured,
             case_state: _,
             class_level: _,
             trigger_entries: _,
@@ -4315,6 +4316,7 @@ impl AdvanceOperands for TriggerSourceContext {
         lki_operands(lki, identity.reference.object_id, f);
         saddled_by.operands(f);
         convoked_creatures.operands(f);
+        devoured.operands(f);
         f(Operand::Id(Allocator::Timestamp, timestamp));
         paired_with.operands(f);
         attached_to.operands(f);

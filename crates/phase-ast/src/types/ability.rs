@@ -11117,6 +11117,7 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::ControlledByEachPlayer { filter, .. }
         | QuantityRef::EnteredThisTurn { filter }
         | QuantityRef::SacrificedThisTurn { filter, .. }
+        | QuantityRef::DevouredCount { filter }
         | QuantityRef::BattlefieldEntriesThisTurn { filter, .. }
         | QuantityRef::ZoneChangeCountThisTurn { filter, .. }
         | QuantityRef::ZoneChangeAggregateThisTurn { filter, .. }
@@ -11929,6 +11930,7 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::ControlledByEachPlayer { filter, .. }
         | QuantityRef::EnteredThisTurn { filter }
         | QuantityRef::SacrificedThisTurn { filter, .. }
+        | QuantityRef::DevouredCount { filter }
         | QuantityRef::BattlefieldEntriesThisTurn { filter, .. }
         | QuantityRef::ZoneChangeCountThisTurn { filter, .. }
         | QuantityRef::ZoneChangeAggregateThisTurn { filter, .. }
@@ -14834,6 +14836,7 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::ObjectCountBySharedQuality { filter, .. }
         | QuantityRef::CountersOnObjects { filter, .. }
         | QuantityRef::EnteredThisTurn { filter }
+        | QuantityRef::DevouredCount { filter }
         | QuantityRef::ZoneChangeCountThisTurn { filter, .. }
         | QuantityRef::ZoneChangeAggregateThisTurn { filter, .. }
         | QuantityRef::CounterAddedThisTurn { target: filter, .. }
@@ -16729,6 +16732,11 @@ pub enum QuantityRef {
     /// spell that became the source permanent. Reads `GameObject::convoked_creatures`;
     /// ETB replacement contexts resolve against the entering object.
     ConvokedCreatureCount,
+    /// CR 702.82b: Number of permanents matching `filter` that the source permanent
+    /// devoured ("each creature it devoured", "the number of Goblins it devoured").
+    /// Reads `GameObject::devour`; `filter` is judged against each one as it last
+    /// existed on the battlefield (CR 608.2h).
+    DevouredCount { filter: TargetFilter },
     /// CR 603.12a: Number of times the controller paid the repeated optional
     /// cost during THIS ability's resolution ("you may pay {C} up to N times").
     /// Resolution-local and transient: read from
@@ -17001,6 +17009,7 @@ impl QuantityRef {
             | QuantityRef::AdditionalCostPaymentCount
             | QuantityRef::AdditionalCostPaymentCountFor { .. }
             | QuantityRef::ConvokedCreatureCount
+            | QuantityRef::DevouredCount { .. }
             | QuantityRef::CrewHistoryCount { .. }
             | QuantityRef::TimesCostPaidThisResolution
             | QuantityRef::ManaSpentToCast { .. }
@@ -17056,6 +17065,7 @@ impl QuantityRef {
             | QuantityRef::ControlledByEachPlayer { filter, .. }
             | QuantityRef::EnteredThisTurn { filter }
             | QuantityRef::SacrificedThisTurn { filter, .. }
+            | QuantityRef::DevouredCount { filter }
             | QuantityRef::BattlefieldEntriesThisTurn { filter, .. }
             | QuantityRef::ZoneChangeCountThisTurn { filter, .. }
             | QuantityRef::ZoneChangeAggregateThisTurn { filter, .. }
@@ -17294,6 +17304,7 @@ impl QuantityRef {
             | QuantityRef::AdditionalCostPaymentCount
             | QuantityRef::AdditionalCostPaymentCountFor { .. }
             | QuantityRef::ConvokedCreatureCount
+            | QuantityRef::DevouredCount { .. }
             | QuantityRef::CrewHistoryCount { .. }
             | QuantityRef::TimesCostPaidThisResolution
             | QuantityRef::ManaSpentToCast { .. }
@@ -18316,6 +18327,7 @@ pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
         | QuantityRef::AdditionalCostPaymentCount | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::CrewHistoryCount { .. }
+        | QuantityRef::DevouredCount { .. }
         | QuantityRef::ColorsInCommandersColorIdentity | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::DieResultCount { .. }
         | QuantityRef::CoinFlipCount { .. }
@@ -32571,6 +32583,7 @@ pub fn quantity_ref_target_slot_spec(qty: &QuantityRef) -> Option<QuantitySlotDe
         // `PlayerScope`-carrying history refs.
         | QuantityRef::BattlefieldEntriesThisTurn { filter, .. }
         | QuantityRef::SacrificedThisTurn { filter, .. }
+        | QuantityRef::DevouredCount { filter }
         | QuantityRef::ZoneChangeCountThisTurn { filter, .. }
         | QuantityRef::ZoneChangeAggregateThisTurn { filter, .. }
         | QuantityRef::CounterAddedThisTurn { target: filter, .. }
@@ -32879,6 +32892,7 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::ObjectCountBySharedQuality { filter, .. }
         | QuantityRef::CountersOnObjects { filter, .. }
         | QuantityRef::EnteredThisTurn { filter }
+        | QuantityRef::DevouredCount { filter }
         | QuantityRef::DistinctCounterKindsAmong { filter } => mode.nested(|| filter_recipient_read(filter)),
         QuantityRef::FilteredTrackedSetSize { filter, .. } => mode.nested(|| filter_recipient_read(filter)),
         QuantityRef::ZoneCardCount { filter, .. }
@@ -41893,6 +41907,8 @@ pub enum AbilityTag {
     Augment,
     /// CR 702.43a: This ability originated from a Modular keyword definition — stamped only on the dies-transfer triggered ability, never on the "enters with N +1/+1 counters" static half.
     Modular,
+    /// CR 702.82a: This is the as-enters sacrifice of a Devour keyword definition.
+    Devour,
 }
 
 impl AbilityTag {
@@ -41912,6 +41928,7 @@ impl AbilityTag {
             AbilityTag::Equip => "equip",
             AbilityTag::Augment => "augment",
             AbilityTag::Modular => "modular",
+            AbilityTag::Devour => "devour",
         }
     }
 
@@ -41929,6 +41946,7 @@ impl AbilityTag {
             "equip" => Some(AbilityTag::Equip),
             "augment" => Some(AbilityTag::Augment),
             "modular" => Some(AbilityTag::Modular),
+            "devour" => Some(AbilityTag::Devour),
             _ => None,
         }
     }

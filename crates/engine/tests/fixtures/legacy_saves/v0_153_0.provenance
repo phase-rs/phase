@@ -1,0 +1,790 @@
+Frozen unedited v0.153.0 saves for PR #13135. Never regenerate with a newer engine.
+Generating tag and commit: v0.153.0, b0426e07d890f4064c8de2a241d5fec1fa9bf189
+Toolchain: rustc 1.102.0-nightly (65ce8611f 2026-11-18), nightly-2026-11-19.
+
+The released writer did not record what a permanent devours: neither the open devour
+choice nor the origin of the sacrifice it asks for.
+- voracious_dragon_devour: Voracious Dragon (5) is entering. P0 is asked what to
+  sacrifice for devour 1 and controls one Raging Goblin (6).
+- two_voracious_dragons_devour: Twilight's Call (5) returns two Voracious Dragons (6, 7).
+  P0 is asked for the first one (6) and controls two Raging Goblins (8, 9). The second
+  one's choice has not been offered.
+- second_voracious_dragon_devour: the same game after 6 devoured 8. P0 is asked for 7.
+- voracious_dragon_devour_replacement: Voracious Dragon (5) is entering with two Raging
+  Goblins (6, 7) chosen for its devour. P0 is asked which Rest in Peace (8, 9) replaces
+  the first Goblin's move to the graveyard. Neither has left.
+- second_voracious_dragon_devour_kalitas: Twilight's Call again, with three Raging Goblins
+  (8, 9, 10) and P1's Kalitas, Traitor of Ghet. The first Dragon (6) devoured 8 and 9,
+  and Kalitas made a Zombie for each. P0 is asked for 7.
+- voracious_dragon_devour_jinnie_fay: Voracious Dragon (5) devours two Raging Goblins
+  (6, 7). P1 has Kalitas and Jinnie Fay, Jetmir's Second. 6 is exiled, and P1 is asked
+  whether Jinnie Fay replaces the Zombie. 7 has not left.
+- voracious_dragon_devour_counters: Zombify (5) returned Voracious Dragon (6), which devoured
+  Raging Goblin (7). P0 is asked whether Hardened Scales or Branching Evolution applies
+  first to its counters.
+- voracious_dragon_helm_token_devour: Helm of the Host (6), equipped to Voracious
+  Dragon (5), makes a copy (9). P0 is asked what the copy devours and controls one
+  Raging Goblin (7).
+- voracious_dragon_saw_in_half_devour: Saw in Half (6) destroyed Voracious Dragon (5) and
+  makes two copies. P0 is asked what the first one (9) devours and controls two Raging
+  Goblins (7, 8). The second one's choice has not been offered.
+- second_voracious_dragon_saw_in_half_devour: the same game, where Cloudshift exiled and
+  returned 7 before Saw in Half was cast. The first copy (11) devoured 7. P0 is asked for
+  the second one (12).
+- voracious_dragon_twinflame_devour: Twinflame (7) copies two Voracious Dragons (5, 6; 6
+  was returned by Zombify and devoured nothing). P0 is asked what the first copy (12)
+  devours and controls two Raging Goblins (8, 9). The second copy is still to be made.
+- voracious_dragon_kiki_jiki_jinnie_fay: Kiki-Jiki, Mirror Breaker (6) copies Voracious
+  Dragon (5). P0 is asked whether their Jinnie Fay (7) replaces the token. Nothing has been
+  devoured.
+- voracious_dragon_twinflame_jinnie_fay: the Twinflame game above, where P0 is asked first
+  whether their Jinnie Fay (11) replaces the two copies.
+- voracious_dragon_clone: Clone (7) entered as a copy of Voracious Dragon (5). P0 has
+  priority, and Kiki-Jiki, Mirror Breaker (6) is untapped.
+- departed_voracious_dragon_nightmare_shepherd: Murder destroyed Voracious Dragon (5). The
+  trigger of Nightmare Shepherd (6) is on the stack, and P0 controls a Raging Goblin (7).
+- countered_voracious_dragon_volo: P0 countered their own Voracious Dragon (5) spell in
+  response to the trigger of Volo, Guide to Monsters (6), which will copy that spell. P0
+  controls a Raging Goblin (7).
+- departed_voracious_dragon_mystic_reflection: Mystic Reflection chose the token (11) that
+  Kiki-Jiki (6) made as a copy of Voracious Dragon (5), and Murder destroyed that token. P0
+  has priority, with Krenko's Command (9) in hand.
+- departing_voracious_dragon_innocent_blood: P0 sacrifices a Raging Goblin and P1 sacrifices
+  their Voracious Dragon. P1's Kalitas exiled the Goblin, and P1 is asked whether their Jinnie
+  Fay replaces the Zombie, before the Dragon leaves. P1 has a Nightmare Shepherd and a Goblin.
+- departing_voracious_dragon_reckless_spite: the same board, where Reckless Spite destroys that
+  Goblin and the Dragon.
+- departing_voracious_dragon_bankrupt_in_blood: P0 sacrifices a Raging Goblin (6) and then
+  Voracious Dragon (5) for a cost, and P1 is asked the same question in between.
+- copied_voracious_dragon_ulalek: Ulalek, Fused Atrocity (7) copies P0's Voracious Dragon (5)
+  spell and then Kozilek's Command (6), whose copy may choose new targets first. P0 controls a
+  Raging Goblin (8).
+- mirrorwoven_voracious_dragons: Mirrorweave made Voracious Dragon (5), the token that Cackling
+  Counterpart made as a copy of it, and Kiki-Jiki (7) copies of a Raging Goblin (6) until end of
+  turn. P0 has Cloudshift (10) in hand.
+- face_down_voracious_dragon: Cyber Conversion turned Voracious Dragon (5) face down.
+  P0 has Cloudshift (8) in hand and controls a Raging Goblin (7).
+
+GameScenario with public actions and the tag's integration database. No engine changes or
+edits to the serialized state. The writer captures the RNG position and serializes
+PersistedGameState::capture.
+
+Commands (Linux, in a checkout of the tag, with the source below added as
+crates/engine/tests/integration/zz_devour_v0_153_gen.rs and a matching
+`mod zz_devour_v0_153_gen;` line in shard_4.rs)
+  FIXTURE_DIR=<out> cargo test --locked -p phase-parser -p phase-engine \
+    --features phase-engine/test-support --test integration_4 -- generate_devour_v0_153_save
+  gzip -9nc <out>/<name>.json > <name>.json.gz
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/voracious_dragon_devour.json.gz
+  gzip size: 9282 bytes
+  gzip SHA-256: ad832c8c485760cc2060eaad25f337ac732fd8f0c805ece727cd4a37dc6ec5f0
+  uncompressed JSON: 77666 bytes, SHA-256
+    c9f5c12948387f0d746094b7656dad5bd1e09d579355f721ccfd10d120f26541
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/two_voracious_dragons_devour.json.gz
+  gzip size: 10606 bytes
+  gzip SHA-256: 896152aa2b4dee1c8823788230d45a42b8d6b2ee5b1a9f43ef91d5c1c2fe8975
+  uncompressed JSON: 96062 bytes, SHA-256
+    e3735a1dea705fa1d127548f02300a732fccdccf46f575b7a0d00cc6e49e1cc5
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/second_voracious_dragon_devour.json.gz
+  gzip size: 13503 bytes
+  gzip SHA-256: dfaa5bdbdb3e4673de7284fb0baf4cba03f8fee1ff7a66b8ef3aaa8d69b09b2d
+  uncompressed JSON: 138203 bytes, SHA-256
+    ad95c826b6f7620702052f5f9b3d383b9c25800a48c5342ddefbd2266ea9269e
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/voracious_dragon_devour_replacement.json.gz
+  gzip size: 12259 bytes
+  gzip SHA-256: c2bf528ef7d88394b0365ed46f3b818ec8244fed80e9665da8eba7c607e777f2
+  uncompressed JSON: 117530 bytes, SHA-256
+    fcc7abfe66b4f63f4917a26bcbd1a8c1d38384a0ab2f57ed0e1d52b945717aa4
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/second_voracious_dragon_devour_kalitas.json.gz
+  gzip size: 18441 bytes
+  gzip SHA-256: 8ba5004682059cecc3d948a2662f0c778f5f344efc5ace8422a5f3a860372269
+  uncompressed JSON: 210753 bytes, SHA-256
+    5211ec6cdac899b8de2bfbdb52fcc88ca619f365beb2062fbe099d88663fdbcf
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/voracious_dragon_devour_jinnie_fay.json.gz
+  gzip size: 14296 bytes
+  gzip SHA-256: 1836248ecb0bc052848a97cbde212eaf51e287376474ef3921cbef38da3eb127
+  uncompressed JSON: 128994 bytes, SHA-256
+    67cc31f7ab29b01274df429545e9b56c61a5a5bc8c8d37be637c3b524a87e66d
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/voracious_dragon_devour_counters.json.gz
+  gzip size: 13082 bytes
+  gzip SHA-256: 1040107646f18ebd27396e6305c4ea2b7034dede2932c68c49aecbff03626020
+  uncompressed JSON: 111595 bytes, SHA-256
+    67723c408b5322adfd0df03af0ea1b8b8f3f5cb35b9af334f63df7270abb7f5d
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/voracious_dragon_helm_token_devour.json.gz
+  gzip size: 11094 bytes
+  gzip SHA-256: cc8230e6deeecfa5acc5d4e06d7c1af5f09ade7ba7b77bab1d4e243bc8a7662f
+  uncompressed JSON: 121128 bytes, SHA-256
+    514fa616ab4224f54f1326174394e2443867955fed4286cf03a0163b5739aa22
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/voracious_dragon_saw_in_half_devour.json.gz
+  gzip size: 13833 bytes
+  gzip SHA-256: e7c02dd0f3340bd9b4312ebb097514f92f2ffa73f9aa24801f9c07f1004bdef8
+  uncompressed JSON: 155082 bytes, SHA-256
+    629b580c5fb5de352cc973d93d031ea127ddffc40941837417a48ef8e6bbbbaa
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/second_voracious_dragon_saw_in_half_devour.json.gz
+  gzip size: 24297 bytes
+  gzip SHA-256: 4a6f04ab32412f1264df22c1ab94e7c6717f2b3deaff2ae444bca7daeb353456
+  uncompressed JSON: 297400 bytes, SHA-256
+    93b622bb369e753f3458c14fcb950c48727ec87ced45abb1d28f1b26e7ef4ec9
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/voracious_dragon_twinflame_devour.json.gz
+  gzip size: 19140 bytes
+  gzip SHA-256: 0f51c470c5ed8e64cdcec54e52e8af3cc8d485f7be4ddcaa97e493a3f0e21371
+  uncompressed JSON: 332500 bytes, SHA-256
+    246ab6e3dede9eef57896b9e16fac5ea2bf00723a064a4fd5e5bc29af39bf3f5
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/voracious_dragon_kiki_jiki_jinnie_fay.json.gz
+  gzip size: 9759 bytes
+  gzip SHA-256: e647f2828300a80eb29a6ca5b5785d832e202954fa850351bc13cc13b875339b
+  uncompressed JSON: 75219 bytes, SHA-256
+    2a5d315ed82a6c64d6395422c8bf085f0a3d840692efe269f47ad7c1cc976a65
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/voracious_dragon_twinflame_jinnie_fay.json.gz
+  gzip size: 20200 bytes
+  gzip SHA-256: 55733ef541213364a6bd62a1b83c9d88dacbe6555b63f0c4352ae9567e97dcc7
+  uncompressed JSON: 342814 bytes, SHA-256
+    9205a96068b1a13d51c85e36d9f22a4382f079e858d9c99a27a709e9d97c7e90
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/voracious_dragon_clone.json.gz
+  gzip size: 12732 bytes
+  gzip SHA-256: 07137bd530f1a15b2b41788e5f44ff3670f0e130016e16dc7e4cf9300116a799
+  uncompressed JSON: 121390 bytes, SHA-256
+    0ba501e080a757b2ffda02191222d9c15f07241ed8fd6b826652a9b692e3a462
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/departed_voracious_dragon_nightmare_shepherd.json.gz
+  gzip size: 14672 bytes
+  gzip SHA-256: 776c2391ac775eea3124611fbeee91d7173d8f9e50592d97378088badb477946
+  uncompressed JSON: 213613 bytes, SHA-256
+    ab689999cc1f4da8b0f16e56a0b651e9740b89eacb3eaaa4ac4d5d669b934316
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/countered_voracious_dragon_volo.json.gz
+  gzip size: 13488 bytes
+  gzip SHA-256: ae96776a27e16787183249cb414d4bd89117345a799aa3070f3055d544ffc00a
+  uncompressed JSON: 143557 bytes, SHA-256
+    e7c8dcafe51c1bbb550cac55165c995c39dd54f99801fe6d260ea0051e10abd7
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/departed_voracious_dragon_mystic_reflection.json.gz
+  gzip size: 21586 bytes
+  gzip SHA-256: 9fcbca887874272cc64e86c3d51e27f111d75132589b8f6e80466fcabefea4b1
+  uncompressed JSON: 292862 bytes, SHA-256
+    5326a8606ea37acdd5706c31b5cef7ff3cb167420cfd7ef13abe9dd47dd8887b
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/departing_voracious_dragon_innocent_blood.json.gz
+  gzip size: 14548 bytes
+  gzip SHA-256: 176480223328dfe483f558338c8cb24491889c404c842dbf5390f455ccbf74e7
+  uncompressed JSON: 131388 bytes, SHA-256
+    440114958b8e9a20c822f14dda79583c61e7c364e0a8af165d3bdc216a58fd82
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/departing_voracious_dragon_reckless_spite.json.gz
+  gzip size: 17485 bytes
+  gzip SHA-256: e07b208e22f3b823ba285a0d6d8f39a530bbb266f951200b6224535768ea0fe4
+  uncompressed JSON: 190047 bytes, SHA-256
+    999ce53f2f3140dc7443a190d732679d582367e048d753a9985090f4e960c149
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/departing_voracious_dragon_bankrupt_in_blood.json.gz
+  gzip size: 15098 bytes
+  gzip SHA-256: 2d0a21c832ece7477a3d836a2e771314d1c4ac9968d9b99690449e70c132301f
+  uncompressed JSON: 153843 bytes, SHA-256
+    56205b94f5bc68239d732f783a7941ee3add4cacf6e4aadce4ab5f09c9feac22
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/copied_voracious_dragon_ulalek.json.gz
+  gzip size: 21504 bytes
+  gzip SHA-256: cb6b7699567c068fa776f8dd8a8b0fe149218ff2b8766fb08e40d79955570b93
+  uncompressed JSON: 370777 bytes, SHA-256
+    5159ad4ac680a624dd5a60ecd4e8450c2750f500973cb75b6b972de2bf31abfe
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/mirrorwoven_voracious_dragons.json.gz
+  gzip size: 18990 bytes
+  gzip SHA-256: c45fdf11c9565c57dc3e76a279daa71f8dd795b248629a20e732b695b183bfe6
+  uncompressed JSON: 232160 bytes, SHA-256
+    ffe6f80149be41c8c1f8bc2688a2109e2e5f9f20f198c2728bbfdce44b2cad8e
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/face_down_voracious_dragon.json.gz
+  gzip size: 11079 bytes
+  gzip SHA-256: 45992bad87edbb6ba292a4efcbda61378a6ba129f4667db2eced7e618fa5e1ab
+  uncompressed JSON: 92409 bytes, SHA-256
+    ea45cd6822dc4790b3c14f7796911e853cdab3fd741e306e55ab3c1d2a8195f6
+
+Generator source
+
+//! v0.153.0 saves written while a devour choice is open.
+use engine::game::effects::attach::attach_to;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::actions::GameAction;
+use engine::types::game_state::{CastPaymentMode, PersistedGameState, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+use crate::support::{pass_until_prompt, shared_card_db};
+
+/// P0 has `cards`, P1 has `opposing` on the battlefield.
+fn board(cards: &[(&str, Zone)], opposing: &[&str]) -> (GameRunner, Vec<ObjectId>) {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mana = [ManaType::Red, ManaType::Black, ManaType::Colorless]
+        .into_iter()
+        .flat_map(|color| vec![ManaUnit::new(color, ObjectId(0), false, vec![]); 4])
+        .collect();
+    scenario.with_mana_pool(P0, mana);
+    scenario.with_library_top(P0, &["Forest"; 4]);
+    let ids = cards
+        .iter()
+        .map(|(name, zone)| scenario.add_real_card(P0, name, *zone, db))
+        .collect();
+    for name in opposing {
+        scenario.add_real_card(P1, name, Zone::Battlefield, db);
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+    (runner, ids)
+}
+
+fn cast(runner: &mut GameRunner, spell: ObjectId) {
+    drop(runner.cast(spell).commit());
+    pass_until_prompt(runner);
+}
+
+fn sacrifice(runner: &mut GameRunner, cards: Vec<ObjectId>) {
+    runner
+        .act(GameAction::SelectCards { cards })
+        .expect("sacrifice");
+}
+
+fn write(runner: &mut GameRunner, name: &str) {
+    println!("GEN {name}: {:?}", runner.state().waiting_for);
+    let state = runner.state_mut();
+    state.capture_rng_word_pos();
+    let save = PersistedGameState::capture(state.clone());
+    let dir = std::env::var("FIXTURE_DIR").expect("FIXTURE_DIR set");
+    std::fs::write(
+        format!("{dir}/{name}.json"),
+        serde_json::to_string(&save).expect("serialize"),
+    )
+    .expect("write");
+}
+
+#[test]
+fn generate_devour_v0_153_saves() {
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Hand),
+            ("Raging Goblin", Zone::Battlefield),
+        ],
+        &[],
+    );
+    cast(&mut runner, ids[0]);
+    write(&mut runner, "voracious_dragon_devour");
+
+    let (mut runner, ids) = board(
+        &[
+            ("Twilight's Call", Zone::Hand),
+            ("Voracious Dragon", Zone::Graveyard),
+            ("Voracious Dragon", Zone::Graveyard),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+        ],
+        &[],
+    );
+    cast(&mut runner, ids[0]);
+    write(&mut runner, "two_voracious_dragons_devour");
+    sacrifice(&mut runner, vec![ids[3]]);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::EffectZoneChoice { .. }
+    ));
+    write(&mut runner, "second_voracious_dragon_devour");
+
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Hand),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Rest in Peace", Zone::Battlefield),
+            ("Rest in Peace", Zone::Battlefield),
+        ],
+        &[],
+    );
+    cast(&mut runner, ids[0]);
+    sacrifice(&mut runner, vec![ids[1], ids[2]]);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ));
+    write(&mut runner, "voracious_dragon_devour_replacement");
+
+    let (mut runner, ids) = board(
+        &[
+            ("Twilight's Call", Zone::Hand),
+            ("Voracious Dragon", Zone::Graveyard),
+            ("Voracious Dragon", Zone::Graveyard),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+        ],
+        &["Kalitas, Traitor of Ghet"],
+    );
+    cast(&mut runner, ids[0]);
+    sacrifice(&mut runner, vec![ids[3], ids[4]]);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::EffectZoneChoice { .. }
+    ));
+    write(&mut runner, "second_voracious_dragon_devour_kalitas");
+
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Hand),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+        ],
+        &["Kalitas, Traitor of Ghet", "Jinnie Fay, Jetmir's Second"],
+    );
+    cast(&mut runner, ids[0]);
+    sacrifice(&mut runner, vec![ids[1], ids[2]]);
+    assert_eq!(runner.state().objects[&ids[1]].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&ids[2]].zone, Zone::Battlefield);
+    write(&mut runner, "voracious_dragon_devour_jinnie_fay");
+
+    let (mut runner, ids) = board(
+        &[
+            ("Zombify", Zone::Hand),
+            ("Voracious Dragon", Zone::Graveyard),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Hardened Scales", Zone::Battlefield),
+            ("Branching Evolution", Zone::Battlefield),
+        ],
+        &[],
+    );
+    cast(&mut runner, ids[0]);
+    sacrifice(&mut runner, vec![ids[2]]);
+    assert_eq!(runner.state().objects[&ids[2]].zone, Zone::Graveyard);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ));
+    write(&mut runner, "voracious_dragon_devour_counters");
+}
+
+#[test]
+fn generate_devour_v0_153_save_of_a_copy() {
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Battlefield),
+            ("Helm of the Host", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+        ],
+        &[],
+    );
+    attach_to(runner.state_mut(), ids[1], ids[0]);
+    runner.advance_to_phase(Phase::BeginCombat);
+    pass_until_prompt(&mut runner);
+    write(&mut runner, "voracious_dragon_helm_token_devour");
+}
+
+#[test]
+fn generate_devour_v0_153_save_of_two_copies() {
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Battlefield),
+            ("Saw in Half", Zone::Hand),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+        ],
+        &[],
+    );
+    drop(runner.cast(ids[1]).target_object(ids[0]).commit());
+    pass_until_prompt(&mut runner);
+    write(&mut runner, "voracious_dragon_saw_in_half_devour");
+}
+
+#[test]
+fn generate_devour_v0_153_save_at_the_second_copys_choice() {
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Battlefield),
+            ("Saw in Half", Zone::Hand),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Plains", Zone::Battlefield),
+            ("Cloudshift", Zone::Hand),
+        ],
+        &[],
+    );
+    runner.cast(ids[5]).target_object(ids[2]).resolve();
+    drop(runner.cast(ids[1]).target_object(ids[0]).commit());
+    pass_until_prompt(&mut runner);
+    sacrifice(&mut runner, vec![ids[2]]);
+    write(&mut runner, "second_voracious_dragon_saw_in_half_devour");
+}
+
+#[test]
+fn generate_devour_v0_153_save_of_copies_of_two_creatures() {
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Battlefield),
+            ("Voracious Dragon", Zone::Graveyard),
+            ("Twinflame", Zone::Hand),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Zombify", Zone::Hand),
+        ],
+        &[],
+    );
+    cast(&mut runner, ids[5]);
+    sacrifice(&mut runner, vec![]);
+    assert_eq!(runner.state().objects[&ids[1]].zone, Zone::Battlefield);
+    runner.advance_until_stack_empty();
+    drop(runner.cast(ids[2]).target_objects(&ids[..2]).commit());
+    pass_until_prompt(&mut runner);
+    write(&mut runner, "voracious_dragon_twinflame_devour");
+}
+
+/// P0 activates `source`'s first ability for `target` and passes until somebody is asked.
+fn activate(runner: &mut GameRunner, source: ObjectId, target: ObjectId) {
+    announce(runner, source, target);
+    pass_until_prompt(runner);
+}
+
+fn announce(runner: &mut GameRunner, source: ObjectId, target: ObjectId) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate");
+    if matches!(runner.state().waiting_for, WaitingFor::TargetSelection { .. }) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(target)),
+            })
+            .expect("target");
+    }
+}
+
+fn add_blue(runner: &mut GameRunner) {
+    for _ in 0..8 {
+        let blue = ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]);
+        let _ = runner.state_mut().add_mana_to_pool(P0, blue);
+    }
+}
+
+#[test]
+fn generate_devour_v0_153_save_at_a_token_replacement() {
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Battlefield),
+            ("Kiki-Jiki, Mirror Breaker", Zone::Battlefield),
+            ("Jinnie Fay, Jetmir's Second", Zone::Battlefield),
+        ],
+        &[],
+    );
+    activate(&mut runner, ids[1], ids[0]);
+    write(&mut runner, "voracious_dragon_kiki_jiki_jinnie_fay");
+}
+
+#[test]
+fn generate_devour_v0_153_save_at_a_replacement_of_two_copies() {
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Battlefield),
+            ("Voracious Dragon", Zone::Graveyard),
+            ("Twinflame", Zone::Hand),
+            ("Zombify", Zone::Hand),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Jinnie Fay, Jetmir's Second", Zone::Battlefield),
+        ],
+        &[],
+    );
+    cast(&mut runner, ids[3]);
+    sacrifice(&mut runner, vec![]);
+    runner.advance_until_stack_empty();
+    drop(runner.cast(ids[2]).target_objects(&ids[..2]).commit());
+    pass_until_prompt(&mut runner);
+    write(&mut runner, "voracious_dragon_twinflame_jinnie_fay");
+}
+
+#[test]
+fn generate_devour_v0_153_save_before_the_departed_dragon_is_copied() {
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Battlefield),
+            ("Nightmare Shepherd", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Murder", Zone::Hand),
+        ],
+        &[],
+    );
+    for _ in 0..3 {
+        let black = ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]);
+        let _ = runner.state_mut().add_mana_to_pool(P0, black);
+    }
+    drop(runner.cast(ids[3]).target_object(ids[0]).commit());
+    runner.pass_both_players();
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().objects[&ids[0]].zone, Zone::Graveyard);
+    write(&mut runner, "departed_voracious_dragon_nightmare_shepherd");
+}
+
+/// P0 counters their own `spell` with `counterspell` and nothing else resolves.
+fn counter(runner: &mut GameRunner, counterspell: ObjectId, spell: ObjectId) {
+    add_blue(runner);
+    let waiting = runner.state().stack.len();
+    drop(runner.cast(counterspell).target_object(spell).commit());
+    runner.pass_both_players();
+    assert_eq!(runner.state().stack.len(), waiting - 1);
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+}
+
+#[test]
+fn generate_devour_v0_153_save_before_a_countered_dragon_spell_is_copied() {
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Hand),
+            ("Volo, Guide to Monsters", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Counterspell", Zone::Hand),
+        ],
+        &[],
+    );
+    drop(runner.cast(ids[0]).commit());
+    assert_eq!(runner.state().stack.len(), 2);
+    counter(&mut runner, ids[3], ids[0]);
+    write(&mut runner, "countered_voracious_dragon_volo");
+}
+
+#[test]
+fn generate_devour_v0_153_save_before_tokens_enter_as_a_departed_dragon_token() {
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Battlefield),
+            ("Kiki-Jiki, Mirror Breaker", Zone::Battlefield),
+            ("Mystic Reflection", Zone::Hand),
+            ("Murder", Zone::Hand),
+            ("Krenko's Command", Zone::Hand),
+        ],
+        &[],
+    );
+    activate(&mut runner, ids[1], ids[0]);
+    let WaitingFor::EffectZoneChoice { source_id, .. } = runner.state().waiting_for else {
+        panic!("{:?}", runner.state().waiting_for);
+    };
+    sacrifice(&mut runner, vec![]);
+    runner.advance_until_stack_empty();
+    add_blue(&mut runner);
+    runner.cast(ids[2]).target_object(source_id).resolve();
+    runner.cast(ids[3]).target_object(source_id).resolve();
+    assert!(!runner.state().objects.contains_key(&source_id));
+    write(&mut runner, "departed_voracious_dragon_mystic_reflection");
+}
+
+/// P1's side for a save in the middle of a simultaneous departure: Kalitas exiles P0's Raging
+/// Goblin and makes a Zombie, which Jinnie Fay may replace before Voracious Dragon leaves.
+const OPPOSING: [&str; 5] = [
+    "Voracious Dragon",
+    "Raging Goblin",
+    "Nightmare Shepherd",
+    "Kalitas, Traitor of Ghet",
+    "Jinnie Fay, Jetmir's Second",
+];
+
+fn opposing_dragon(runner: &GameRunner) -> ObjectId {
+    let dragon = |id: &&ObjectId| {
+        let object = &runner.state().objects[*id];
+        object.name == "Voracious Dragon" && object.controller == P1
+    };
+    *runner.state().battlefield.iter().find(dragon).unwrap()
+}
+
+fn assert_zombie_replacement(runner: &GameRunner) {
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { player: P1, .. }
+    ));
+}
+
+#[test]
+fn generate_devour_v0_153_save_before_the_dragon_is_sacrificed_with_another() {
+    let (mut runner, ids) = board(
+        &[
+            ("Innocent Blood", Zone::Hand),
+            ("Raging Goblin", Zone::Battlefield),
+        ],
+        &OPPOSING,
+    );
+    cast(&mut runner, ids[0]);
+    while let WaitingFor::EffectZoneChoice { player, .. } = runner.state().waiting_for {
+        let victim = if player == P0 { ids[1] } else { opposing_dragon(&runner) };
+        sacrifice(&mut runner, vec![victim]);
+    }
+    assert_zombie_replacement(&runner);
+    write(&mut runner, "departing_voracious_dragon_innocent_blood");
+}
+
+#[test]
+fn generate_devour_v0_153_save_before_the_dragon_is_destroyed_with_another() {
+    let (mut runner, ids) = board(
+        &[
+            ("Reckless Spite", Zone::Hand),
+            ("Raging Goblin", Zone::Battlefield),
+        ],
+        &OPPOSING,
+    );
+    let dragon = opposing_dragon(&runner);
+    drop(runner.cast(ids[0]).target_objects(&[ids[1], dragon]).commit());
+    pass_until_prompt(&mut runner);
+    assert_zombie_replacement(&runner);
+    write(&mut runner, "departing_voracious_dragon_reckless_spite");
+}
+
+#[test]
+fn generate_devour_v0_153_save_before_the_dragon_is_sacrificed_for_a_cost() {
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Bankrupt in Blood", Zone::Hand),
+        ],
+        &OPPOSING[2..],
+    );
+    runner
+        .act(GameAction::CastSpell {
+            object_id: ids[2],
+            card_id: runner.state().objects[&ids[2]].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast");
+    sacrifice(&mut runner, vec![ids[1], ids[0]]);
+    assert_zombie_replacement(&runner);
+    write(&mut runner, "departing_voracious_dragon_bankrupt_in_blood");
+}
+
+#[test]
+fn generate_devour_v0_153_save_before_a_copied_dragon_spell_is_put_on_the_stack() {
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Hand),
+            ("Kozilek's Command", Zone::Hand),
+            ("Ulalek, Fused Atrocity", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+        ],
+        &[],
+    );
+    drop(runner.cast(ids[0]).commit());
+    for _ in 0..4 {
+        let colorless = ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]);
+        let _ = runner.state_mut().add_mana_to_pool(P0, colorless);
+    }
+    drop(
+        runner
+            .cast(ids[1])
+            .x(0)
+            .modes(&[0, 1])
+            .target_players(&[P0, P0])
+            .commit(),
+    );
+    for _ in 0..8 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::MemberOrderChoice { .. } => GameAction::SelectCards {
+                cards: vec![ids[0]],
+            },
+            _ => break,
+        };
+        runner.act(action).expect("copy the Dragon first");
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::CopyRetarget { player: P0, .. }
+    ));
+    write(&mut runner, "copied_voracious_dragon_ulalek");
+}
+
+#[test]
+fn generate_devour_v0_153_save_before_a_dragon_stops_being_a_copy() {
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Kiki-Jiki, Mirror Breaker", Zone::Battlefield),
+            ("Cackling Counterpart", Zone::Hand),
+            ("Mirrorweave", Zone::Hand),
+            ("Cloudshift", Zone::Hand),
+        ],
+        &[],
+    );
+    add_blue(&mut runner);
+    drop(runner.cast(ids[3]).target_object(ids[0]).commit());
+    pass_until_prompt(&mut runner);
+    sacrifice(&mut runner, vec![]);
+    runner.advance_until_stack_empty();
+    runner.cast(ids[4]).target_object(ids[1]).resolve();
+    let white = ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]);
+    let _ = runner.state_mut().add_mana_to_pool(P0, white);
+    write(&mut runner, "mirrorwoven_voracious_dragons");
+}
+
+#[test]
+fn generate_devour_v0_153_save_before_a_face_down_dragon_returns() {
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Battlefield),
+            ("Cyber Conversion", Zone::Hand),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Cloudshift", Zone::Hand),
+        ],
+        &[],
+    );
+    add_blue(&mut runner);
+    let white = ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]);
+    let _ = runner.state_mut().add_mana_to_pool(P0, white);
+    runner.cast(ids[1]).target_object(ids[0]).resolve();
+    assert!(runner.state().objects[&ids[0]].face_down);
+    write(&mut runner, "face_down_voracious_dragon");
+}
+
+#[test]
+fn generate_devour_v0_153_save_of_a_clone() {
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Battlefield),
+            ("Kiki-Jiki, Mirror Breaker", Zone::Battlefield),
+            ("Clone", Zone::Hand),
+        ],
+        &[],
+    );
+    add_blue(&mut runner);
+    cast(&mut runner, ids[2]);
+    for _ in 0..4 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::ReplacementChoice { .. } => GameAction::ChooseReplacement { index: 0 },
+            WaitingFor::CopyTargetChoice { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(ids[0])),
+            },
+            WaitingFor::EffectZoneChoice { .. } => GameAction::SelectCards { cards: vec![] },
+            _ => break,
+        };
+        println!("CLONE {:?}", runner.state().waiting_for);
+        runner.act(action).expect("copy the Dragon");
+    }
+    runner.advance_until_stack_empty();
+    write(&mut runner, "voracious_dragon_clone");
+}

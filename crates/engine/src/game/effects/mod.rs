@@ -29989,7 +29989,7 @@ fn perform_player_scope_sacrifices(
     // event outcome for its already-announced permanent before processing the
     // next selection, even when that pause had no queue tail.
     let completed = record_sacrifice_batch_events(&mut completion, events);
-    emit_sacrifice_batch_follow_ups(&mut completion, completed, events);
+    emit_sacrifice_batch_follow_ups(state, &mut completion, completed, events);
 
     // CR 101.4: after every player has made the required APNAP choice, first
     // consult every chosen permanent's outer Sacrifice and inner ZoneChange
@@ -30092,7 +30092,7 @@ fn perform_player_scope_sacrifices(
         };
         let completed =
             record_sacrifice_batch_events(&mut completion, &events[events_before_card..]);
-        emit_sacrifice_batch_follow_ups(&mut completion, completed, events);
+        emit_sacrifice_batch_follow_ups(state, &mut completion, completed, events);
         match outcome {
             crate::game::sacrifice::SacrificeDelivery::Delivered
             | crate::game::sacrifice::SacrificeDelivery::Skipped => {}
@@ -30107,7 +30107,7 @@ fn perform_player_scope_sacrifices(
 
     let completed =
         record_sacrifice_batch_events(&mut completion, &events[events_before_sacrifice..]);
-    emit_sacrifice_batch_follow_ups(&mut completion, completed, events);
+    emit_sacrifice_batch_follow_ups(state, &mut completion, completed, events);
     if !completion.deferred_events.is_empty() {
         let deferred_events = std::mem::take(&mut completion.deferred_events);
         events.splice(
@@ -30378,12 +30378,13 @@ fn record_sacrifice_batch_events(
     completed
 }
 
-/// CR 702.110b + CR 701.21a + CR 616.1: Emit each configured per-sacrifice
+/// CR 702.110b + CR 702.82b + CR 701.21a + CR 616.1: Apply each configured per-sacrifice
 /// follow-up only after the sacrifice event has completed. The completion ledger
 /// survives a replacement choice, so a resumed event is neither skipped nor
 /// emitted twice.
 #[allow(clippy::vec_box)]
 fn emit_sacrifice_batch_follow_ups(
+    state: &mut GameState,
     completion: &mut PendingPlayerScopeSacrificeCompletion,
     completed: Vec<Box<ZoneChangeRecord>>,
     events: &mut Vec<GameEvent>,
@@ -30408,6 +30409,22 @@ fn emit_sacrifice_batch_follow_ups(
                     sacrificed,
                     record,
                 });
+            }
+            PendingPlayerScopeSacrificeFollowUp::Devour {
+                devourer,
+                devourer_incarnation,
+            } => {
+                // CR 400.7: a devourer that left is a new object that devoured nothing.
+                if state
+                    .entering_or_live_object(devourer)
+                    .is_some_and(|object| object.incarnation == devourer_incarnation)
+                {
+                    if let Some(devour) = state.devour_record_mut(devourer) {
+                        devour
+                            .devoured
+                            .push(CostPaidObjectSnapshot::from_departure_record(&record));
+                    }
+                }
             }
         }
         completion.followed_up_sacrifices.push(sacrificed);
@@ -53264,6 +53281,7 @@ mod tests {
     #[test]
     fn exploit_follow_up_uses_the_actual_departure_record_once_in_any_event_order() {
         let (exploiter, victim, sacrifice_events, expected_record) = real_sacrifice_events();
+        let mut state = GameState::new_two_player(42);
 
         for events in [sacrifice_events.clone(), {
             let mut reversed = sacrifice_events.clone();
@@ -53273,7 +53291,7 @@ mod tests {
             let mut completion = exploit_completion(exploiter, victim);
             let completed = record_sacrifice_batch_events(&mut completion, &events);
             let mut emitted = Vec::new();
-            emit_sacrifice_batch_follow_ups(&mut completion, completed, &mut emitted);
+            emit_sacrifice_batch_follow_ups(&mut state, &mut completion, completed, &mut emitted);
             assert_eq!(completion.sacrificed, vec![victim]);
             assert_eq!(emitted.len(), 1);
             assert!(matches!(
@@ -53289,7 +53307,7 @@ mod tests {
             ));
 
             let completed = record_sacrifice_batch_events(&mut completion, &events);
-            emit_sacrifice_batch_follow_ups(&mut completion, completed, &mut emitted);
+            emit_sacrifice_batch_follow_ups(&mut state, &mut completion, completed, &mut emitted);
             assert_eq!(
                 emitted.len(),
                 1,
@@ -53301,6 +53319,7 @@ mod tests {
     #[test]
     fn exploit_follow_up_requires_an_announced_battlefield_departure_record() {
         let (exploiter, victim, sacrifice_events, _) = real_sacrifice_events();
+        let mut state = GameState::new_two_player(42);
         let permanent_sacrificed = sacrifice_events
             .iter()
             .find(|event| matches!(event, GameEvent::PermanentSacrificed { .. }))
@@ -53313,7 +53332,7 @@ mod tests {
             std::slice::from_ref(&permanent_sacrificed),
         );
         let mut emitted = Vec::new();
-        emit_sacrifice_batch_follow_ups(&mut completion, completed, &mut emitted);
+        emit_sacrifice_batch_follow_ups(&mut state, &mut completion, completed, &mut emitted);
         assert_eq!(completion.sacrificed, vec![victim]);
         assert!(
             emitted.is_empty(),
@@ -53322,7 +53341,7 @@ mod tests {
 
         let mut unannounced = exploit_completion(exploiter, ObjectId(victim.0 + 1));
         let completed = record_sacrifice_batch_events(&mut unannounced, &sacrifice_events);
-        emit_sacrifice_batch_follow_ups(&mut unannounced, completed, &mut emitted);
+        emit_sacrifice_batch_follow_ups(&mut state, &mut unannounced, completed, &mut emitted);
         assert!(emitted.is_empty());
     }
 

@@ -1,5 +1,5 @@
 // engine-citation-gate: symbol anchors only
-use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::game_object::{DevourChoice, ObjectIncarnationRefExt};
 use crate::types::game_state::RandomDraw;
 use std::collections::{HashMap, HashSet};
 
@@ -18,8 +18,8 @@ use crate::types::game_state::{
     ChosenDamageSource, ContinuationXAnnouncement, CopyChosenSelection, CostResume,
     EntryWithheldKeep, EntryWithheldPick, GameState, HighBid, LibraryPlacementContinuation,
     ManaAmountComposition, OutsideGameChoiceSource, PayCostKind, PayableResource,
-    PendingContinuation, PendingPlayerScopeSacrificeCompletion, VoteRoundState, WaitingFor,
-    ZoneOpponentChooserPurpose,
+    PendingContinuation, PendingPlayerScopeSacrificeCompletion,
+    PendingPlayerScopeSacrificeFollowUp, VoteRoundState, WaitingFor, ZoneOpponentChooserPurpose,
 };
 use crate::types::identifiers::{ObjectId, TrackedSetId};
 use crate::types::resolved_commands::{
@@ -4918,6 +4918,24 @@ fn finish_damage_rider_choices(
     Ok(ResolutionChoiceOutcome::WaitingFor(
         state.waiting_for.clone(),
     ))
+}
+
+/// CR 702.82b: settle the devour choice that the answered sacrifice prompt of
+/// `source_id` was, and name that permanent as the one that devours. `None` when the
+/// prompt was not a devour ability's.
+fn take_open_devour_choice(
+    state: &mut GameState,
+    source_id: ObjectId,
+) -> Option<PendingPlayerScopeSacrificeFollowUp> {
+    let devourer_incarnation = state
+        .entering_or_live_object(source_id)
+        .filter(|source| source.devour.choice == DevourChoice::Open)?
+        .incarnation;
+    state.devour_record_mut(source_id)?.choice = DevourChoice::Settled;
+    Some(PendingPlayerScopeSacrificeFollowUp::Devour {
+        devourer: source_id,
+        devourer_incarnation,
+    })
 }
 
 fn advance_auction(
@@ -10663,6 +10681,15 @@ pub(super) fn handle_resolution_choice(
                 }
             }
 
+            // CR 702.82b: an answered devour choice names the permanent that devours
+            // what is sacrificed. Taken before the empty answer returns, so the mark
+            // never outlives its prompt.
+            let devour_follow_up = if effect_kind == EffectKind::Sacrifice {
+                take_open_devour_choice(state, source_id)
+            } else {
+                None
+            };
+
             if chosen.is_empty() {
                 if let Some((occurrence_id, result_id)) = pending_return_result_producer {
                     effects::publish_return_result(state, occurrence_id, result_id, Vec::new())
@@ -10743,6 +10770,7 @@ pub(super) fn handle_resolution_choice(
                         effect_kind: Some(EffectKind::Sacrifice),
                         publish_tracked_set: state.active_ability_continuation().is_some(),
                         propagate_parent_context: true,
+                        follow_up: devour_follow_up,
                         ..Default::default()
                     };
                     match effects::perform_collected_player_scope_sacrifices_with_completion(

@@ -40,6 +40,39 @@ pub use crate::types::object_data::{
     AttachTarget, BackFaceData, DisplayIdentity, DisplaySource, RoomDoor,
 };
 
+/// CR 702.82b: what a permanent devoured, meaning what was sacrificed as a result
+/// of its devour ability as it entered the battlefield.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DevourRecord {
+    /// Each devoured permanent as it last existed on the battlefield (CR 608.2h).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devoured: Vec<CostPaidObjectSnapshot>,
+    /// Whether the open sacrifice prompt naming this permanent is its devour choice.
+    #[serde(default, skip_serializing_if = "DevourChoice::is_settled")]
+    pub choice: DevourChoice,
+}
+
+impl DevourRecord {
+    pub fn is_default(&self) -> bool {
+        self.devoured.is_empty() && self.choice.is_settled()
+    }
+}
+
+/// CR 702.82a: whether a permanent's devour ability is waiting for its controller
+/// to choose what to sacrifice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DevourChoice {
+    #[default]
+    Settled,
+    Open,
+}
+
+impl DevourChoice {
+    pub fn is_settled(&self) -> bool {
+        matches!(self, Self::Settled)
+    }
+}
+
 /// The [`ObjectIncarnationRef`] constructor and check that read a live
 /// [`GameObject`] or [`GameState`], defined here beside the object they read.
 pub trait ObjectIncarnationRefExt {
@@ -1724,6 +1757,9 @@ pub struct GameObject {
     /// currently resolves the count.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub convoked_creatures: Vec<ObjectId>,
+    /// CR 702.82b: what this permanent devoured as it entered.
+    #[serde(default, skip_serializing_if = "DevourRecord::is_default")]
+    pub devour: DevourRecord,
     /// CR 700.2a + CR 700.2d: The modal-mode indices chosen for this spell as it
     /// was cast (ascending, with repeats per CR 700.2d), latched from
     /// `SpellContext.chosen_modes` at cast finalize and surviving on the stack
@@ -2528,6 +2564,9 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         additional_cost_payment_count: _,
         additional_cost_payments: _,
         convoked_creatures: _,
+        // OMITTED: a latched entry fact like `convoked_creatures`, fixed once the
+        // permanent has entered (CR 702.82b).
+        devour: _,
         chosen_modes: _,
         bestow_form: _,
         prototype_form: _,
@@ -3065,6 +3104,12 @@ impl GameObject {
                 )
             })
             .collect();
+    }
+
+    /// Replaces the printed triggers of the same base set, and the live ones made from them.
+    pub fn set_base_trigger_definitions(&mut self, triggers: Arc<Vec<TriggerDefinition>>) {
+        self.base_trigger_definitions = triggers;
+        self.materialize_base_trigger_definitions();
     }
 
     /// CR 611.2a + CR 614.3 + CR 613.1: install a replacement effect created by the
@@ -4092,6 +4137,7 @@ impl GameObject {
                 harnessed: self.harnessed,
                 saddled_by: self.saddled_by.clone(),
                 convoked_creatures: self.convoked_creatures.clone(),
+                devoured: self.devour.devoured.clone(),
                 case_state: crate::game::printed_cards::effective_case_state(self),
                 class_level: self.class_level,
                 trigger_entries: self.trigger_definitions.iter_all().cloned().collect(),
@@ -4407,6 +4453,7 @@ impl GameObject {
             additional_cost_payment_count: 0,
             additional_cost_payments: Vec::new(),
             convoked_creatures: Vec::new(),
+            devour: DevourRecord::default(),
             chosen_modes: Vec::new(),
             bestow_form: None,
             prototype_form: None,
@@ -4626,6 +4673,10 @@ impl GameObject {
         self.harnessed = context.harnessed;
         self.saddled_by = context.saddled_by.clone();
         self.convoked_creatures = context.convoked_creatures.clone();
+        self.devour = DevourRecord {
+            devoured: context.devoured.clone(),
+            choice: DevourChoice::Settled,
+        };
         self.case_state = context.case_state.clone();
         self.class_level = context.class_level;
         self.timestamp = context.timestamp;
@@ -4803,6 +4854,9 @@ impl GameObject {
         // spell-resolution event that created this object. A re-entering
         // permanent has no memory of a prior convoke payment.
         self.convoked_creatures.clear();
+        // CR 400.7: a permanent that enters has no memory of what an earlier
+        // object with this id devoured.
+        self.devour = DevourRecord::default();
         self.goaded_by.clear();
         self.detained_by.clear();
 
@@ -5420,6 +5474,8 @@ impl GameObject {
         self.protection_start_snapshots.clear();
         self.legacy_protection_start_exempt_attachments.clear();
         self.convoked_creatures.clear();
+        // CR 400.7: the object this permanent becomes devoured nothing.
+        self.devour = DevourRecord::default();
         // CR 702.103f: `bestow_form` is intentionally NOT cleared here.
         // The zone-exit cleanup in `apply_zone_exit_cleanup` (zones.rs) reads
         // the flag to decide whether to revert the bestow type-changing effect

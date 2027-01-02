@@ -884,6 +884,7 @@ fn reads_suffix_result(producer: &Effect, reader: &Effect) -> bool {
             | QuantityRef::AdditionalCostPaymentCountFor { .. }
             | QuantityRef::CrewHistoryCount { .. }
             | QuantityRef::ConvokedCreatureCount
+            | QuantityRef::DevouredCount { .. }
             | QuantityRef::TimesCostPaidThisResolution
             | QuantityRef::ManaSpentToCast { .. }
             | QuantityRef::ColorsInCommandersColorIdentity

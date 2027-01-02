@@ -12,7 +12,7 @@ use crate::types::zones::Zone;
 
 use crate::game::casting;
 use crate::game::engine::{PriorityAnnouncementFacadeAccess, PriorityPrincipal};
-use crate::game::game_object::{GameObject, PhaseStatus, PreparedState};
+use crate::game::game_object::{DevourRecord, GameObject, PhaseStatus, PreparedState};
 use crate::game::printed_cards::{apply_back_face_to_object, effective_prepare_face};
 
 /// An engine-authored prepared-copy announcement for the Priority preflight.
@@ -575,6 +575,8 @@ pub(crate) fn strip_non_copiable_state(copy: &mut GameObject) {
     copy.cast_variant_paid = None;
     copy.cast_timing_permission = None;
     copy.cast_cost_paid_object = None;
+    // CR 707.2: what the original permanent devoured is not a copiable value.
+    copy.devour = DevourRecord::default();
     copy.fused_split_spell = false;
     copy.cast_occurrence = None;
     copy.cast_permission_enter_tapped = crate::types::zones::EtbTapState::Unspecified;
