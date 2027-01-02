@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "FilterProp gains CreatedBySource (CR 607.2c) and token births, tokens and delayed abilities carry their linked ability source; older full-game and P2P peers cannot parse the filter; GameState records which triggers of a merge effect its survivor supplies."
+}

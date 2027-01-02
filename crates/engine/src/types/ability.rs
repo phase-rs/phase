@@ -2907,6 +2907,13 @@ pub struct SpellContext {
     /// CR 602.2a + CR 607.2a: the exact supplier captured by this activation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_exile_reader: Option<crate::game::game_object::PairedExileSupplier>,
+    /// CR 603.7e + CR 607.2c: for a delayed triggered ability, the linked source
+    /// of the ability that created it, latched at creation. The delayed ability's
+    /// own source reference follows the object to its new zone (CR 400.7e), so it
+    /// cannot name the object the linked tokens were created with. `None` on
+    /// every other ability; read through [`ResolvedAbility::linked_ability_source`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delayed_linked_source: Option<crate::game::game_object::LinkedAbilitySource>,
     /// CR 602.2a + CR 707.9a: the "this ability" text bound at this
     /// activation's announcement (`casting::record_activation_announcement`),
     /// on every node of an activation whose copy effect keeps it, and on every
@@ -3006,6 +3013,163 @@ pub enum AnnouncedThisAbility {
 }
 
 impl SpellContext {
+    /// CR 603.7e + CR 607.2c: equality of everything but
+    /// [`Self::delayed_linked_source`], the creator a delayed triggered ability
+    /// names, for callers that already ignore which source an ability came from
+    /// and resolve each ability from its own context. Allocates nothing. The
+    /// destructuring is exhaustive, so a new field cannot silently drop out.
+    pub(crate) fn eq_ignoring_delayed_linked_source(&self, other: &Self) -> bool {
+        let Self {
+            granted_activation_mana_spending,
+            branch_instruction_card_type,
+            revealed_cards_by_player,
+            resolving_controller,
+            delayed_watch_incarnation,
+            settled_damage_guards,
+            parked_damage_batch,
+            face_down_in_exile,
+            discard_cause,
+            granting_object,
+            creation_lookback_event,
+            outer_declared_players,
+            creation_illegal_referents,
+            boon_captured_noted_number,
+            boon_trigger_batch_objects,
+            forwarded_result_context,
+            pending_forwarded_zone_result,
+            exile_until_batch,
+            duration_events,
+            pay_cost_paid_life_amount,
+            cost_removed_counter_amount,
+            cost_tapped_permanents,
+            loyalty_counters_removed,
+            mana_tap_state,
+            direct_discard_result,
+            instructed_token_name,
+            direct_damage_result,
+            damage_delivery_owner,
+            damage_batch_id,
+            joined_damage_run,
+            parent_target_iteration_members,
+            prior_effect_result,
+            announcing_opponent,
+            gift_recipient,
+            additional_cost_paid,
+            alternative_mana_cost_paid,
+            alt_cost_grant_source,
+            graveyard_permission_authority,
+            graveyard_permission_latch,
+            top_of_library_cast_latch,
+            additional_cost_payment_count,
+            additional_cost_payments,
+            kickers_paid,
+            chosen_modes,
+            mode_chooser,
+            optional_effect_performed,
+            unperformed_compound_instruction,
+            guess_outcome,
+            accepting_player,
+            cast_from_zone,
+            cast_controller,
+            cast_active_player,
+            cast_phase,
+            chain_root_targets,
+            coin_branch_slot_base,
+            controller_controlled_as_cast,
+            ability_tag,
+            source_transformation_count,
+            attach_target_bindings,
+            target_damage_source,
+            triggering_spell,
+            triggering_spell_target,
+            source_ability_provenance,
+            linked_exile_reader,
+            delayed_linked_source: _,
+            announced_this_ability,
+            copied_face,
+            prior_player_choices,
+            table_quality_choice_seat,
+            table_quality_choice_team,
+            object_player_assignment,
+            pending_choice_member,
+            trigger_bound_player,
+            performed_actions_this_way,
+        } = self;
+        *granted_activation_mana_spending == other.granted_activation_mana_spending
+            && *branch_instruction_card_type == other.branch_instruction_card_type
+            && *revealed_cards_by_player == other.revealed_cards_by_player
+            && *resolving_controller == other.resolving_controller
+            && *delayed_watch_incarnation == other.delayed_watch_incarnation
+            && *settled_damage_guards == other.settled_damage_guards
+            && *parked_damage_batch == other.parked_damage_batch
+            && *face_down_in_exile == other.face_down_in_exile
+            && *discard_cause == other.discard_cause
+            && *granting_object == other.granting_object
+            && *creation_lookback_event == other.creation_lookback_event
+            && *outer_declared_players == other.outer_declared_players
+            && *creation_illegal_referents == other.creation_illegal_referents
+            && *boon_captured_noted_number == other.boon_captured_noted_number
+            && *boon_trigger_batch_objects == other.boon_trigger_batch_objects
+            && *forwarded_result_context == other.forwarded_result_context
+            && *pending_forwarded_zone_result == other.pending_forwarded_zone_result
+            && *exile_until_batch == other.exile_until_batch
+            && *duration_events == other.duration_events
+            && *pay_cost_paid_life_amount == other.pay_cost_paid_life_amount
+            && *cost_removed_counter_amount == other.cost_removed_counter_amount
+            && *cost_tapped_permanents == other.cost_tapped_permanents
+            && *loyalty_counters_removed == other.loyalty_counters_removed
+            && *mana_tap_state == other.mana_tap_state
+            && *direct_discard_result == other.direct_discard_result
+            && *instructed_token_name == other.instructed_token_name
+            && *direct_damage_result == other.direct_damage_result
+            && *damage_delivery_owner == other.damage_delivery_owner
+            && *damage_batch_id == other.damage_batch_id
+            && *joined_damage_run == other.joined_damage_run
+            && *parent_target_iteration_members == other.parent_target_iteration_members
+            && *prior_effect_result == other.prior_effect_result
+            && *announcing_opponent == other.announcing_opponent
+            && *gift_recipient == other.gift_recipient
+            && *additional_cost_paid == other.additional_cost_paid
+            && *alternative_mana_cost_paid == other.alternative_mana_cost_paid
+            && *alt_cost_grant_source == other.alt_cost_grant_source
+            && *graveyard_permission_authority == other.graveyard_permission_authority
+            && *graveyard_permission_latch == other.graveyard_permission_latch
+            && *top_of_library_cast_latch == other.top_of_library_cast_latch
+            && *additional_cost_payment_count == other.additional_cost_payment_count
+            && *additional_cost_payments == other.additional_cost_payments
+            && *kickers_paid == other.kickers_paid
+            && *chosen_modes == other.chosen_modes
+            && *mode_chooser == other.mode_chooser
+            && *optional_effect_performed == other.optional_effect_performed
+            && *unperformed_compound_instruction == other.unperformed_compound_instruction
+            && *guess_outcome == other.guess_outcome
+            && *accepting_player == other.accepting_player
+            && *cast_from_zone == other.cast_from_zone
+            && *cast_controller == other.cast_controller
+            && *cast_active_player == other.cast_active_player
+            && *cast_phase == other.cast_phase
+            && *chain_root_targets == other.chain_root_targets
+            && *coin_branch_slot_base == other.coin_branch_slot_base
+            && *controller_controlled_as_cast == other.controller_controlled_as_cast
+            && *ability_tag == other.ability_tag
+            && *source_transformation_count == other.source_transformation_count
+            && *attach_target_bindings == other.attach_target_bindings
+            && *target_damage_source == other.target_damage_source
+            && *triggering_spell == other.triggering_spell
+            && *triggering_spell_target == other.triggering_spell_target
+            && *source_ability_provenance == other.source_ability_provenance
+            && *linked_exile_reader == other.linked_exile_reader
+            && *announced_this_ability == other.announced_this_ability
+            && *copied_face == other.copied_face
+            && *prior_player_choices == other.prior_player_choices
+            && *table_quality_choice_seat == other.table_quality_choice_seat
+            && *table_quality_choice_team == other.table_quality_choice_team
+            && *object_player_assignment == other.object_player_assignment
+            && *pending_choice_member == other.pending_choice_member
+            && *trigger_bound_player == other.trigger_bound_player
+            && *performed_actions_this_way == other.performed_actions_this_way
+    }
+
     /// CR 608.2c + CR 608.2d: ordered, idempotent union of `other`'s player
     /// choice records — the reference set and the per-object assignment —
     /// into this context. The single place that lists the record fields, so
@@ -6160,8 +6324,23 @@ impl ResolvedAbility {
     /// Clears provenance that distinguishes otherwise identical triggered
     /// abilities for structural comparison. This deliberately clears the
     /// complete owned authorities together; retaining either a source context
-    /// or a definition occurrence would reintroduce object-identity drift.
+    /// or a definition occurrence would reintroduce object-identity drift. The
+    /// one kept identity is the creator a delayed ability's own text names.
     pub fn clear_trigger_identity_recursive(&mut self) {
+        // CR 603.3b + CR 603.7e + CR 607.2c: every delayed triggered ability
+        // latches its creator's link, but only one that reads per-source storage
+        // ("exile all tokens created with it") does something else for another
+        // creator. On the rest it is provenance: two Mishra's Baubles' "Draw a
+        // card" are the same ability. A reader keeps it, because one object that
+        // left twice (CR 400.7) gives two abilities with the same source id and
+        // different tokens, which the conflict profile's shared-source row takes
+        // for one ability. Cleared here and not in `clear_source_provenance`:
+        // the loop form shares that and compares the ranked link.
+        if self.context.delayed_linked_source.is_some()
+            && !crate::game::ability_rw::ability_rw_profile(self).reads_member_bound()
+        {
+            self.context.delayed_linked_source = None;
+        }
         self.clear_source_provenance();
         // CR 603.3b: `normalize_ability_identity` decides whether two triggered
         // abilities are genuinely indistinguishable for auto-ordering — a
@@ -6393,6 +6572,21 @@ impl ResolvedAbility {
         }
         for (_, child) in self.child_links_mut() {
             child.for_each_loop_pin_mut(source_id, f);
+        }
+    }
+
+    /// CR 607.2c + CR 603.7e + CR 400.7: the creator each delayed ability in this
+    /// chain is linked to, for loop normalization to rank with the pins
+    /// [`Self::for_each_loop_pin_mut`] visits. Visited apart from them because
+    /// it reads no departure snapshot and needs no live object: it is only
+    /// compared with the creator each token latched, so it keeps no
+    /// last-known-information row and is as good once its object is gone.
+    pub(crate) fn for_each_linked_creator_mut(&mut self, f: &mut impl FnMut(ObjectId, &mut u64)) {
+        if let Some(link) = self.context.delayed_linked_source.as_mut() {
+            f(link.creator.object_id, &mut link.creator.incarnation);
+        }
+        for (_, child) in self.child_links_mut() {
+            child.for_each_linked_creator_mut(f);
         }
     }
 
@@ -6761,6 +6955,45 @@ impl ResolvedAbility {
         for (_, child) in self.child_links_mut() {
             child.set_copied_face_recursive(face.clone());
         }
+    }
+
+    /// CR 603.7e + CR 607.2c: keep the creating ability's linked source with
+    /// every branch of a delayed triggered ability.
+    pub(crate) fn set_delayed_linked_source_recursive(
+        &mut self,
+        link: Option<crate::game::game_object::LinkedAbilitySource>,
+    ) {
+        self.context.delayed_linked_source = link;
+        for (_, child) in self.child_links_mut() {
+            child.set_delayed_linked_source_recursive(link);
+        }
+    }
+
+    /// CR 607.2c + CR 607.5 + CR 400.7 + CR 113.7a: the exact object, and the
+    /// copiable ability set, this ability is linked within. A delayed triggered
+    /// ability reads its creator's (CR 603.7e). `None` for an ability granted to
+    /// its source, which is linked to none of the source's own abilities, and
+    /// when the ability's provenance is unknown. A merged permanent's own
+    /// abilities stay in the set they had before the merge (CR 702.140e).
+    pub(crate) fn linked_ability_source(
+        &self,
+        state: &crate::types::game_state::GameState,
+    ) -> Option<crate::game::game_object::LinkedAbilitySource> {
+        self.context
+            .delayed_linked_source
+            .or_else(|| match self.source_ability_provenance()? {
+                AbilityProvenance::Characteristic(characteristic_set) => {
+                    Some(crate::game::game_object::LinkedAbilitySource {
+                        creator: self.source_ref(state)?,
+                        characteristic_set: crate::game::merge::linked_characteristic_set(
+                            state,
+                            self,
+                            characteristic_set,
+                        ),
+                    })
+                }
+                AbilityProvenance::Granted => None,
+            })
     }
 
     /// CR 607.1 + CR 113.7a: single read authority for the provenance of the
@@ -8760,6 +8993,46 @@ mod tests {
         let decoded: SpellContext = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded, populated);
         assert_eq!(decoded.creation_illegal_referents, vec![pin]);
+    }
+
+    /// CR 603.3b + CR 603.7e + CR 607.2c: trigger identity drops a delayed ability's creator
+    /// unless the ability reads its creator's tokens. The reader is synthetic (Arcane Artisan
+    /// exiles them); the two incarnations are one Artisan that left twice.
+    #[test]
+    fn trigger_identity_keeps_a_delayed_creator_only_for_its_reader() {
+        let made_by = |effect: &Effect, incarnation: u64| {
+            let mut ability = ResolvedAbility::new(
+                effect.clone(),
+                vec![],
+                ObjectId(900),
+                crate::types::player::PlayerId(0),
+            );
+            ability.set_delayed_linked_source_recursive(Some(
+                crate::game::game_object::LinkedAbilitySource {
+                    creator: ObjectIncarnationRef::of(ObjectId(900), incarnation),
+                    characteristic_set: CharacteristicSetRef::Own,
+                },
+            ));
+            ability
+        };
+        let same_identity = |effect: &Effect| {
+            let (mut first, mut second) = (made_by(effect, 1), made_by(effect, 2));
+            assert_ne!(first, second, "reach: the creators differ");
+            first.clear_trigger_identity_recursive();
+            second.clear_trigger_identity_recursive();
+            first == second
+        };
+        assert!(same_identity(&Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Controller,
+        }));
+        assert!(!same_identity(&Effect::DestroyAll {
+            target: TargetFilter::Typed(
+                TypedFilter::default()
+                    .properties(vec![FilterProp::Token, FilterProp::CreatedBySource]),
+            ),
+            cant_regenerate: false,
+        }));
     }
 
     #[test]

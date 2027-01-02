@@ -55,6 +55,7 @@ use crate::game::zone_pipeline::{self, BatchMoveResult, ZoneMoveRequest};
 use crate::types::ability::{
     CharacteristicSetRef, ContinuousModification, CopiableValues, CopyEffectInstanceRef, Duration,
     Effect, LibraryPosition, LibraryShuffleMode, ResolvedAbility, TargetFilter, ThisWayCause,
+    TriggerDefinitionOccurrenceRef,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
@@ -195,8 +196,9 @@ pub fn merge_object_onto(
         .and_then(|survivor| survivor.merge_layer_effect_id);
     remove_merge_layer_effect(state, target_id);
 
-    let (values, display) = merged_copiable_values(state, &ordered, topmost_id)
-        .expect("all merge components were checked before absorption");
+    let (values, display, survivor_slots) =
+        merged_copiable_values(state, &ordered, topmost_id, target_id)
+            .expect("all merge components were checked before absorption");
 
     if let Some(survivor) = state.objects.get_mut(&target_id) {
         survivor.merged_components = ordered;
@@ -230,6 +232,7 @@ pub fn merge_object_onto(
     }
 
     install_merge_layer_effect(state, target_id, controller, values, display);
+    record_survivor_triggers(state, target_id, survivor_slots);
     move_linked_color_to_merge(state, target_id, previous_merge);
 
     // CR 702.140c-d: the mutation is observable. NO ETB (CR 731.2b/c).
@@ -243,24 +246,27 @@ pub fn merge_object_onto(
 
 /// CR 731.2a + CR 702.140e: Build the copiable values for a merged permanent:
 /// the topmost component's copiable characteristics, with the ability sets
-/// replaced by the union of every component's intrinsic abilities.
+/// replaced by the union of every component's intrinsic abilities. Also returns
+/// the trigger slots that `survivor_id`'s component supplies.
 fn merged_copiable_values(
     state: &GameState,
     ordered: &[ObjectId],
     topmost_id: ObjectId,
-) -> Option<(CopiableValues, DisplayIdentity)> {
+    survivor_id: ObjectId,
+) -> Option<(CopiableValues, DisplayIdentity, Vec<usize>)> {
     let topmost = state.objects.get(&topmost_id)?;
     let values = crate::game::layers::compute_current_copiable_values(state, topmost_id)
         .unwrap_or_else(|| intrinsic_copiable_values(topmost));
-    merged_copiable_values_from(state, ordered, topmost_id, values)
+    merged_copiable_values_from(state, ordered, topmost_id, survivor_id, values)
 }
 
 fn merged_copiable_values_from(
     state: &GameState,
     ordered: &[ObjectId],
     topmost_id: ObjectId,
+    survivor_id: ObjectId,
     mut values: CopiableValues,
-) -> Option<(CopiableValues, DisplayIdentity)> {
+) -> Option<(CopiableValues, DisplayIdentity, Vec<usize>)> {
     let topmost = state.objects.get(&topmost_id)?;
     let printed_ref = topmost
         .base_printed_ref
@@ -275,6 +281,7 @@ fn merged_copiable_values_from(
     };
     let mut abilities = Vec::new();
     let mut triggers = Vec::new();
+    let mut survivor_slots = Vec::new();
     let mut trigger_printed_origins = Vec::new();
     let mut statics = Vec::new();
     let mut replacements = Vec::new();
@@ -318,7 +325,14 @@ fn merged_copiable_values_from(
             obj.base_keywords.clone(),
         );
         abilities.extend(abil.iter().cloned());
+        let first_slot = triggers.len();
         triggers.extend(trig.iter().cloned());
+        if component_id == survivor_id {
+            survivor_slots = own_linked_slots(obj)
+                .into_iter()
+                .map(|slot| first_slot + slot)
+                .collect();
+        }
         trigger_printed_origins.extend(
             crate::game::printed_cards::base_trigger_printed_origins(obj)
                 .iter()
@@ -350,7 +364,7 @@ fn merged_copiable_values_from(
     values.replacement_definitions = Arc::new(replacements);
     values.keywords = keywords;
     values.solve_condition = solve_condition;
-    Some((values, display))
+    Some((values, display, survivor_slots))
 }
 
 /// CR 731.2i + CR 731.2a + CR 702.140e: a turned component changes the pile's
@@ -388,7 +402,8 @@ pub(crate) fn rederive_merge_layer_effect(state: &mut GameState, survivor_id: Ob
     ) else {
         return;
     };
-    let Some((values, display)) = merged_copiable_values_from(state, &ordered, topmost_id, values)
+    let Some((values, display, survivor_slots)) =
+        merged_copiable_values_from(state, &ordered, topmost_id, survivor_id, values)
     else {
         return;
     };
@@ -402,7 +417,91 @@ pub(crate) fn rederive_merge_layer_effect(state: &mut GameState, survivor_id: Ob
             display,
         }];
     }
+    // CR 731.2i: the turned face may have another number of triggers.
+    record_survivor_triggers(state, survivor_id, survivor_slots);
     crate::game::layers::mark_layers_full(state);
+}
+
+/// CR 607.2c: the base trigger slots of `component` that can be linked to its
+/// "created with" ability. Such a pair is printed on one card. A copy of a mutated
+/// permanent has the text of several (CR 702.140e), and the others' triggers, such as
+/// Cubwarden's, are not linked to it. Every slot when no trigger refers to created
+/// tokens. At most one card of a pile does: no printed card with mutate has such an
+/// ability.
+fn own_linked_slots(component: &GameObject) -> Vec<usize> {
+    let triggers = &component.base_trigger_definitions;
+    let origins = crate::game::printed_cards::base_trigger_printed_origins(component);
+    let card = |slot: usize| {
+        origins
+            .get(slot)
+            .and_then(Option::as_ref)
+            .map(|origin| &origin.printed_ref)
+    };
+    let reader = triggers.iter().position(|trigger| {
+        crate::game::ability_scan::trigger_definition_history(trigger).reads_created_with_source()
+    });
+    (0..triggers.len())
+        .filter(|slot| reader.is_none_or(|reader| card(*slot) == card(reader)))
+        .collect()
+}
+
+/// CR 607.2c + CR 702.140e: remember which slots of `survivor_id`'s merge effect
+/// its own component supplies.
+fn record_survivor_triggers(state: &mut GameState, survivor_id: ObjectId, slots: Vec<usize>) {
+    let effect = state
+        .objects
+        .get(&survivor_id)
+        .and_then(|obj| obj.merge_layer_effect_id);
+    if let Some(effect_id) = effect {
+        state.merge_survivor_triggers.insert(effect_id, slots);
+    }
+}
+
+/// CR 607.2c + CR 702.140e + CR 731.2c: the set `ability` is linked within. A
+/// merged permanent is the same object and keeps its own component's abilities,
+/// so they stay in the set they were in before it merged. A trigger that another
+/// component supplied is not linked to them (CR 607.1), and neither is an ability
+/// of any other copy effect (CR 607.5).
+///
+/// Activated abilities have no slot and are taken as the survivor's: no printed
+/// card with mutate has one that makes tokens.
+pub(crate) fn linked_characteristic_set(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    set: CharacteristicSetRef,
+) -> CharacteristicSetRef {
+    let CharacteristicSetRef::Copied(effect) = set else {
+        return set;
+    };
+    let Some(slots) = state
+        .merge_survivor_triggers
+        .get(&effect.continuous_effect_id)
+    else {
+        return set;
+    };
+    let own = match ability
+        .trigger_definition_ref
+        .as_ref()
+        .map(|definition| &definition.occurrence)
+    {
+        None => true,
+        Some(TriggerDefinitionOccurrenceRef::CopiedValue { copied_slot, .. }) => {
+            slots.contains(copied_slot)
+        }
+        Some(
+            TriggerDefinitionOccurrenceRef::Printed { .. }
+            | TriggerDefinitionOccurrenceRef::KeywordCompanion { .. }
+            | TriggerDefinitionOccurrenceRef::CopyRetained { .. }
+            | TriggerDefinitionOccurrenceRef::Granted { .. }
+            | TriggerDefinitionOccurrenceRef::ExpandedGrant { .. }
+            | TriggerDefinitionOccurrenceRef::Unmaterialized,
+        ) => false,
+    };
+    if own {
+        CharacteristicSetRef::Own
+    } else {
+        set
+    }
 }
 
 pub(crate) fn remove_merge_layer_effect(state: &mut GameState, target_id: ObjectId) {
@@ -2183,7 +2282,7 @@ mod tests {
         // Non-topmost cloaked face-down component carries ward {2}.
         let buried = make_face_down(&mut state, player, FaceDownProfile::cloaked_2_2());
 
-        let (values, _) = merged_copiable_values(&state, &[top, buried], top).unwrap();
+        let (values, ..) = merged_copiable_values(&state, &[top, buried], top, top).unwrap();
         assert!(values.keywords.contains(&Keyword::Flying)); // allow-raw-authority: merged_copiable_values snapshot struct, not a GameObject
         assert!(
             !values.keywords.contains(&ward_2()), // allow-raw-authority: merged_copiable_values snapshot struct, not a GameObject
@@ -2193,7 +2292,7 @@ mod tests {
         // NEGATIVE: a non-topmost FACE-UP component IS unioned.
         let buried_up = make_creature(&mut state, 2, player, "BuriedUp", 1, 1);
         state.objects.get_mut(&buried_up).unwrap().base_keywords = vec![Keyword::Trample];
-        let (values2, _) = merged_copiable_values(&state, &[top, buried_up], top).unwrap();
+        let (values2, ..) = merged_copiable_values(&state, &[top, buried_up], top, top).unwrap();
         assert!(
             values2.keywords.contains(&Keyword::Trample), // allow-raw-authority: merged_copiable_values snapshot struct, not a GameObject
             "a face-up non-topmost component's keywords are unioned (CR 702.140e)"
@@ -2230,7 +2329,7 @@ mod tests {
         Arc::make_mut(&mut obj.base_replacement_definitions)
             .extend([die_exile.clone(), printed.clone()]);
 
-        let (values, _) = merged_copiable_values(&state, &[top, marked], top).unwrap();
+        let (values, ..) = merged_copiable_values(&state, &[top, marked], top, top).unwrap();
         assert!(
             !values.replacement_definitions.contains(&die_exile),
             "CR 707.2: merge/mutate must not copy a target-bound turn-long die-exile rider"
@@ -2239,5 +2338,144 @@ mod tests {
             values.replacement_definitions.contains(&printed),
             "CR 707.2: genuine printed replacements remain copiable"
         );
+    }
+
+    const FAERIE_ARTISANS: &str = "Whenever a nontoken creature an opponent controls enters, create a token that's a copy of that creature except it's an artifact in addition to its other types. Then exile all other tokens created with this creature.";
+    const CUBWARDEN: &str =
+        "Whenever this creature mutates, create two 1/1 white Cat creature tokens with lifelink.";
+
+    /// Gives `id` one printed trigger for each text of `texts`.
+    fn add_base_triggers(state: &mut GameState, id: ObjectId, texts: &[&str]) {
+        let object = state.objects.get_mut(&id).unwrap();
+        for text in texts {
+            let parsed =
+                parse_oracle_text(text, &object.base_name, &[], &["Creature".to_string()], &[]);
+            assert_eq!(parsed.triggers.len(), 1, "one trigger: {text}");
+            Arc::make_mut(&mut object.base_trigger_definitions).extend(parsed.triggers);
+        }
+    }
+
+    fn merge(state: &mut GameState, merging: ObjectId, host: ObjectId, side: MergeSide) -> u64 {
+        assert!(merge_object_onto(
+            state,
+            merging,
+            host,
+            side,
+            &mut Vec::new()
+        ));
+        state.objects[&host].merge_layer_effect_id.expect("merged")
+    }
+
+    fn copied(continuous_effect_id: u64) -> CharacteristicSetRef {
+        CharacteristicSetRef::Copied(CopyEffectInstanceRef {
+            continuous_effect_id,
+            modification_index: 0,
+        })
+    }
+
+    /// CR 607.2c + CR 702.140e + CR 607.1: Faerie Artisans between two Cubwardens. Only the
+    /// triggers of its own component stay in the set they were in before the merges.
+    #[test]
+    fn only_the_survivors_triggers_stay_in_its_own_set() {
+        let mut state = GameState::new_two_player(42);
+        let player = PlayerId(0);
+        let below = make_creature(&mut state, 1, player, "Cubwarden", 3, 5);
+        let host = make_creature(&mut state, 2, player, "Faerie Artisans", 2, 2);
+        let above = make_creature(&mut state, 3, player, "Cubwarden", 3, 5);
+        add_base_triggers(&mut state, below, &[CUBWARDEN]);
+        add_base_triggers(&mut state, host, &[FAERIE_ARTISANS, FAERIE_ARTISANS]);
+        add_base_triggers(&mut state, above, &[CUBWARDEN]);
+        merge(&mut state, below, host, MergeSide::Bottom);
+        let effect = merge(&mut state, above, host, MergeSide::Top);
+        assert_eq!(
+            state.objects[&host].merged_components,
+            vec![above, host, below]
+        );
+
+        let activated = ResolvedAbility::new(
+            draw_n_ability(1).effect.as_ref().clone(),
+            vec![],
+            host,
+            player,
+        );
+        let survivor = &state.objects[&host];
+        let read: Vec<CharacteristicSetRef> = survivor
+            .trigger_definitions
+            .iter_all()
+            .map(|entry| {
+                let mut ability = activated.clone();
+                ability
+                    .set_trigger_definition_ref_recursive(survivor.trigger_definition_ref(entry));
+                linked_characteristic_set(&state, &ability, copied(effect))
+            })
+            .collect();
+        assert_eq!(
+            read,
+            vec![
+                copied(effect),
+                CharacteristicSetRef::Own,
+                CharacteristicSetRef::Own,
+                copied(effect)
+            ]
+        );
+        let set = |set| linked_characteristic_set(&state, &activated, set);
+        assert_eq!(set(copied(effect)), CharacteristicSetRef::Own);
+        assert_eq!(set(CharacteristicSetRef::Own), CharacteristicSetRef::Own);
+        assert_eq!(
+            set(copied(effect + 1)),
+            copied(effect + 1),
+            "CR 607.5: an effect that is no mutate merge"
+        );
+    }
+
+    /// CR 607.2c + CR 702.140e + CR 731.2i: every merge has its own entry, a rederived merge
+    /// rewrites its entry, and an entry outlives its effect.
+    #[test]
+    fn each_merge_records_its_survivors_slots_for_good() {
+        let mut state = GameState::new_two_player(42);
+        let player = PlayerId(0);
+        let host = make_creature(&mut state, 1, player, "Faerie Artisans", 2, 2);
+        let above = make_creature(&mut state, 2, player, "Cubwarden", 3, 5);
+        let below = make_creature(&mut state, 3, player, "Cubwarden", 3, 5);
+        add_base_triggers(&mut state, host, &[FAERIE_ARTISANS]);
+        add_base_triggers(&mut state, above, &[CUBWARDEN]);
+        add_base_triggers(&mut state, below, &[CUBWARDEN]);
+
+        let first = merge(&mut state, below, host, MergeSide::Bottom);
+        let second = merge(&mut state, above, host, MergeSide::Top);
+        assert_ne!(first, second);
+        let record = |state: &GameState| -> Vec<(u64, Vec<usize>)> {
+            state
+                .merge_survivor_triggers
+                .iter()
+                .map(|(id, slots)| (*id, slots.clone()))
+                .collect()
+        };
+        assert_eq!(record(&state), vec![(first, vec![0]), (second, vec![1])]);
+
+        add_base_triggers(&mut state, host, &[FAERIE_ARTISANS]);
+        rederive_merge_layer_effect(&mut state, host);
+        assert_eq!(record(&state), vec![(first, vec![0]), (second, vec![1, 2])]);
+
+        detach_merge_for_serial_delivery(&mut state, host);
+        assert_eq!(state.objects[&host].merge_layer_effect_id, None);
+        assert_eq!(record(&state), vec![(first, vec![0]), (second, vec![1, 2])]);
+
+        // CR 708.2a + CR 731.2e: a buried face-down survivor supplies no trigger.
+        let hidden = make_face_down(&mut state, player, FaceDownProfile::vanilla_2_2());
+        let third = make_creature(&mut state, 4, player, "Cubwarden", 3, 5);
+        add_base_triggers(&mut state, third, &[CUBWARDEN]);
+        let buried = merge(&mut state, third, hidden, MergeSide::Top);
+        assert!(state.merge_survivor_triggers[&buried].is_empty());
+
+        // Meld and augment install the same layer effect and record nothing.
+        let melded = make_creature(&mut state, 5, player, "Melded", 1, 1);
+        let object = &state.objects[&melded];
+        let (values, display) = (intrinsic_copiable_values(object), object.display_identity());
+        install_merge_layer_effect(&mut state, melded, player, values, display);
+        let effect = state.objects[&melded]
+            .merge_layer_effect_id
+            .expect("installed");
+        assert!(!state.merge_survivor_triggers.contains_key(&effect));
     }
 }

@@ -1280,6 +1280,11 @@ pub struct ResolvedTokenCreationCommand {
     /// `skip_serializing_if` keeps the ordinary case byte-identical on the wire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_zone: Option<Zone>,
+    /// CR 607.2c: the linked source of the ability this token was created as a
+    /// result of, latched onto the token at birth. `None` for a token no
+    /// attributable activated or triggered ability created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_ability_source: Option<crate::game::game_object::LinkedAbilitySource>,
     pub cause: RulesExecutionNodeRef,
 }
 
@@ -2715,6 +2720,9 @@ impl ResolvedRulesCommand {
             Self::CombatMembership(_) => JournalRetention::Turn,
             // Read as `JournalRetention::Action` says. A zone change a player's leave
             // caused (CR 800.4a) belongs to that leave's node and is kept with it.
+            // `restore_legacy_token_links` reads `TokenCreation` and `StackRemoval` only
+            // from saves older than the token link, whose journals are already written,
+            // so a longer retention here would give it nothing.
             Self::PlayerEdit(_)
             | Self::ObjectEdit(_)
             | Self::ObjectCounter(_)

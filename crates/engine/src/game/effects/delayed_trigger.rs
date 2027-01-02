@@ -1249,6 +1249,10 @@ pub fn resolve(
             }
         }
         delayed_ability.set_trigger_source_recursive(source_context);
+        // CR 603.7e + CR 607.2c: "tokens created with it" still names the object
+        // the creating ability was linked to, which `source_context` may already
+        // have followed to its new zone (CR 400.7e).
+        delayed_ability.set_delayed_linked_source_recursive(ability.linked_ability_source(state));
         // CR 603.7d + CR 603.7e: the delayed ability is controlled by the player
         // who controlled its creator as it resolved. The source-context setter
         // stamps the source's controller, which is another player when the creator

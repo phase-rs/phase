@@ -12815,6 +12815,10 @@ impl DelayedTriggerEventScope {
 /// otherwise two outcome-identical triggers off different cards would ride in the
 /// derived `==` as distinguishable and lose their CR 603.3b auto-ordering.
 ///
+/// One identity stays: the creator a delayed ability latched (CR 603.7e), when its
+/// text reads that creator's linked objects (CR 607.2c). See
+/// `ResolvedAbility::clear_trigger_identity_recursive`.
+///
 /// `pub(crate)` so `analysis::resource`'s coverability stack-normalizer shares this
 /// exact identity-stripping rather than keeping a drift-prone parallel copy.
 pub(crate) fn normalize_ability_identity(ability: &mut ResolvedAbility) {
@@ -20641,6 +20645,7 @@ fn latched_property_kind(
         | FilterProp::SaddledSource
         | FilterProp::CrewedThisTurn { .. }
         | FilterProp::ConvokedSource
+        | FilterProp::CreatedBySource
         | FilterProp::ProtectorMatches { .. }
         | FilterProp::HasHasteOrControlledSinceTurnBegan
         | FilterProp::CanEnchant { .. }
@@ -23291,6 +23296,9 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         //
         // CR 115.1: the parent target's NAME, read through `ability.targets`.
         FilterProp::SameNameAsParentTarget
+        // CR 607.2c: the reading ability's linked source, which a context with no
+        // ability cannot name.
+        | FilterProp::CreatedBySource
         // CR 613.4c: the per-recipient referent, which the fire-time
         // `FilterContext` carries as `None` — the prop-level counterpart of
         // `ObjectScope::Recipient`.
@@ -41842,6 +41850,7 @@ pub mod tests {
         for prop in [
             // Reads the resolving ability.
             FilterProp::SameNameAsParentTarget,
+            FilterProp::CreatedBySource,
             FilterProp::AttachedTo {
                 to: AttachmentReferent::Recipient,
             },

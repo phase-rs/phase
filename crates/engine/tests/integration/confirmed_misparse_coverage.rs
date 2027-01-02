@@ -1588,6 +1588,19 @@ fn chaos_mutation_census_row_is_retired() {
     assert_released_census_row_retired("chaos mutation", MisparseClass::WrongZone);
 }
 
+/// Runtime witnesses live in `created_with_source_linked_tokens.rs`.
+#[test]
+fn created_with_source_census_rows_are_retired() {
+    for (key, class) in [
+        ("arcane artisan", MisparseClass::WrongObject),
+        ("faerie artisans", MisparseClass::DroppedQualifier),
+        ("tetravus", MisparseClass::DroppedQualifier),
+        ("tombstone stairwell", MisparseClass::DroppedQualifier),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
 /// Runtime witnesses live in `rain_of_riches_mana_source_ordinal.rs`.
 #[test]
 fn rain_of_riches_census_row_is_retired() {

@@ -89437,6 +89437,7 @@ fn prop_has_chosen_color(p: &FilterProp) -> bool {
         | FilterProp::SaddledSource
         | FilterProp::CrewedThisTurn { .. }
         | FilterProp::ConvokedSource
+        | FilterProp::CreatedBySource
         | FilterProp::ProtectorMatches { .. }
         | FilterProp::HasHasteOrControlledSinceTurnBegan
         | FilterProp::WithKeyword { .. }
@@ -131679,14 +131680,11 @@ fn brudiclad_intervening_choice_preserves_another_on_mass_copy() {
     );
 }
 
-/// SHAPE — Faerie Artisans negative fence (`confirmed-misparses.toml` `dropped_qualifier`):
-/// "Then exile all other tokens created with this creature." carries an unmodeled
-/// creator-provenance qualifier ("created with <source>"), so
-/// `exclude_created_tokens_from_other_population` must fence it out and preserve
-/// `FilterProp::Another` rather than rewriting it to `DistinctFrom { LastCreated }`
-/// (which would still lack creator provenance and exile unrelated tokens).
+/// SHAPE (runtime witness: `created_with_source_linked_tokens.rs`): "Then exile all other tokens
+/// created with this creature." CR 607.2c: "created with this creature" stays on the filter; CR
+/// 608.2c: "other" names the token the preceding instruction created.
 #[test]
-fn faerie_artisans_created_with_qualifier_is_fenced_from_last_created_rewrite() {
+fn faerie_artisans_exile_keeps_the_created_with_qualifier_and_the_new_token_exemption() {
     let parsed = parse_oracle_text(
         "Flying\nWhenever a nontoken creature an opponent controls enters, create a token that's a copy of that creature except it's an artifact in addition to its other types. Then exile all other tokens created with this creature.",
         "Faerie Artisans",
@@ -131719,18 +131717,56 @@ fn faerie_artisans_created_with_qualifier_is_fenced_from_last_created_rewrite() 
             exile_all.effect
         );
     };
-    assert!(
-        typed.properties.contains(&FilterProp::Another),
-        "Faerie Artisans ChangeZoneAll must retain FilterProp::Another while creator provenance is unmodeled, got {:?}",
-        typed.properties
+    assert_eq!(
+        typed.properties,
+        [
+            FilterProp::DistinctFrom {
+                reference: Box::new(TargetFilter::LastCreated),
+            },
+            FilterProp::Token,
+            FilterProp::CreatedBySource,
+        ]
     );
-    assert!(
-        !typed.properties.contains(&FilterProp::DistinctFrom {
-            reference: Box::new(TargetFilter::LastCreated),
-        }),
-        "Faerie Artisans ChangeZoneAll must be fenced out of DistinctFrom {{ LastCreated }}, got {:?}",
-        typed.properties
-    );
+}
+
+/// SHAPE: every printed "created with [this object]" clause keeps its CR 607.2c qualifier.
+/// Tombstone Stairwell prints one clause for two trigger events.
+#[test]
+fn created_with_source_clauses_keep_their_qualifier() {
+    /// How many property lists under `value` hold both `Token` and `CreatedBySource`.
+    fn linked_token_filters(value: &serde_json::Value) -> usize {
+        match value {
+            serde_json::Value::Array(items) => {
+                let holds = |prop: FilterProp| {
+                    items.contains(&serde_json::to_value(prop).expect("a property serializes"))
+                };
+                usize::from(holds(FilterProp::Token) && holds(FilterProp::CreatedBySource))
+                    + items.iter().map(linked_token_filters).sum::<usize>()
+            }
+            serde_json::Value::Object(fields) => fields.values().map(linked_token_filters).sum(),
+            serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::String(_) => 0,
+        }
+    }
+    for (name, core_type, clauses, text) in [
+        ("Faerie Artisans", "Creature", 1, "Whenever a nontoken creature an opponent controls enters, create a token that's a copy of that creature except it's an artifact in addition to its other types. Then exile all other tokens created with this creature."),
+        ("Tombstone Stairwell", "Enchantment", 2, "At the beginning of each end step and when this enchantment leaves the battlefield, destroy all tokens created with this enchantment. They can't be regenerated."),
+        ("Arcane Artisan", "Creature", 1, "When this creature leaves the battlefield, exile all tokens created with it at the beginning of the next end step."),
+        ("Dual Nature", "Enchantment", 1, "When this enchantment leaves the battlefield, exile all tokens created with this enchantment."),
+        ("Tetravus", "Creature", 1, "At the beginning of your upkeep, you may exile any number of tokens created with this creature. If you do, put that many +1/+1 counters on this creature."),
+        ("Saproling Burst", "Enchantment", 1, "When this enchantment leaves the battlefield, destroy all tokens created with this enchantment. They can't be regenerated."),
+        ("Form of the Stax Player", "Enchantment", 1, "When Form of the Stax Player leaves the battlefield, sacrifice each token created with it."),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &[core_type.to_string()], &[]);
+        assert_eq!(
+            linked_token_filters(&serde_json::to_value(&parsed.triggers).expect("triggers serialize")),
+            clauses,
+            "{name}: {:#?}",
+            parsed.triggers
+        );
+    }
 }
 
 /// Building-block unit test for `oracle_target::exclude_last_created_from_others`:

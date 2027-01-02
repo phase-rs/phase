@@ -5423,6 +5423,13 @@ fn parse_type_phrase_folding_unbound<'a>(
         pos += consumed;
     }
 
+    // CR 607.2c: "tokens created with ~ / it / this <type>" (Faerie Artisans,
+    // Arcane Artisan, Tombstone Stairwell).
+    if let Ok((rest, prop)) = parse_created_with_source_suffix(&lower[pos..]) {
+        properties.push(prop);
+        pos = lower.len() - rest.len();
+    }
+
     // CR 302.6 + CR 508.1a: trailing continuity exemption "..., except for
     // creatures [the/that player] hasn't controlled continuously since the
     // beginning of the turn" (Total War). The exempted set — creatures NOT
@@ -7148,6 +7155,7 @@ fn prop_reads_creature_pt(prop: &FilterProp) -> bool {
         | FilterProp::SaddledSource
         | FilterProp::CrewedThisTurn { .. }
         | FilterProp::ConvokedSource
+        | FilterProp::CreatedBySource
         | FilterProp::ProtectorMatches { .. }
         | FilterProp::HasHasteOrControlledSinceTurnBegan
         | FilterProp::WithKeyword { .. }
@@ -11882,6 +11890,30 @@ pub(crate) fn parse_bare_was_dealt_damage_suffix(text: &str) -> Option<(FilterPr
         FilterProp::WasDealtDamageThisTurn,
         leading_ws + (trimmed.len() - rest.len()),
     ))
+}
+
+/// CR 607.2c: "created with [this object]" after a token noun phrase, whose
+/// object is `~`, the anaphoric "it" (Arcane Artisan: "exile all tokens created
+/// with it"), or the demonstrative "this <type>". Same source references as the
+/// "exiled with ~ / it / this <type>" qualifier.
+fn parse_created_with_source_suffix(input: &str) -> OracleResult<'_, FilterProp> {
+    value(
+        FilterProp::CreatedBySource,
+        (
+            space0,
+            tag("created with "),
+            alt((
+                value((), tag("~")),
+                value((), tag("it")),
+                value(
+                    (),
+                    (tag("this "), take_till1(|c: char| !c.is_alphanumeric())),
+                ),
+            )),
+            not(satisfy(|c: char| c.is_alphanumeric() || c == '_')),
+        ),
+    )
+    .parse(input)
 }
 
 /// CR 109.4 + CR 608.2i: "whose controller <look-back> this turn" possessive-relative
@@ -28373,6 +28405,32 @@ mod tests {
             "must require colored permanents, got {:?}",
             tf.properties
         );
+    }
+
+    #[test]
+    fn created_with_source_suffix_reads_each_source_reference() {
+        for (text, left) in [
+            ("created with ~", ""),
+            (" created with ~.", "."),
+            (" created with it at the beginning", " at the beginning"),
+            (" created with this creature", ""),
+            (" created with this enchantment. they", ". they"),
+        ] {
+            assert_eq!(
+                parse_created_with_source_suffix(text),
+                Ok((left, FilterProp::CreatedBySource)),
+                "{text:?}"
+            );
+        }
+        for text in [
+            "created with ~x",
+            "created with its",
+            "created with him",
+            "created with this",
+            "created this way",
+        ] {
+            assert!(parse_created_with_source_suffix(text).is_err(), "{text:?}");
+        }
     }
 
     #[test]

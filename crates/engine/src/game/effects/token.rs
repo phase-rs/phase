@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::game::exile_links::resolving_linked_ability_source;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::game_object::{
     AttachTarget, BackFaceData, DisplayIdentity, DisplaySource, GameObject,
@@ -2279,12 +2280,10 @@ fn apply_create_token_batch(
                 entry_choices: Vec::new(),
                 resulting_next_object_id: state.next_object_id,
                 entry_zone: redirected_to,
+                linked_ability_source: resolving_linked_ability_source(state),
                 cause,
             };
-            state
-                .resolved_rules_journal
-                .record_token_creation(command)
-                .expect("resolved token creation must have a live journal cause");
+            record_token_birth(state, command);
         }
 
         // CR 614.6 + CR 111.1: the entry was replaced, so the token never
@@ -2622,6 +2621,7 @@ pub fn apply_resolved_token_creation(
         ),
     }
 
+    object.linked_ability_source = command.linked_ability_source;
     state.objects.insert(object_id, object);
     // allow-raw-zone: replay materializes a token birth, which has no from-zone move (CR 111.1 + CR 614.12).
     zones::add_to_zone(state, object_id, birth_zone, command.owner);
@@ -3442,6 +3442,20 @@ pub(crate) fn place_liminal_token_on_battlefield(
     place_liminal_token_in_zone(state, entry_ref, object, Zone::Battlefield);
 }
 
+/// CR 607.2c + CR 701.7a: the seam every journaled live token birth passes
+/// (Incubate places its token directly and records no link). Latches the
+/// linked source of the creating ability onto the token, which already exists,
+/// and journals the creation, so live play and replay install the same link.
+pub(crate) fn record_token_birth(state: &mut GameState, command: ResolvedTokenCreationCommand) {
+    if let Some(token) = state.objects.get_mut(&command.object.object_id) {
+        token.linked_ability_source = command.linked_ability_source;
+    }
+    state
+        .resolved_rules_journal
+        .record_token_creation(command)
+        .expect("resolved token creation must have a live journal cause");
+}
+
 /// CR 614.6: [`place_liminal_token_on_battlefield`] for a liminal token whose
 /// entry a replacement sent to `zone` instead; the token is born there, with no
 /// from-zone move.
@@ -3592,6 +3606,7 @@ pub(crate) fn commit_liminal_token_entry_with_replacement_state(
             // one past this id when it drew it, however many were drawn since.
             resulting_next_object_id: entry_ref.0 + 1,
             entry_zone: redirected_to,
+            linked_ability_source: resolving_linked_ability_source(state),
             cause: state.current_or_begin_rules_execution_node(),
         }
     });
@@ -3605,13 +3620,10 @@ pub(crate) fn commit_liminal_token_entry_with_replacement_state(
     // `last_created_token_ids` publication `finalize_committed_liminal_token_
     // entry_from_action` ends with.
     if let Some(zone) = redirected_to {
-        if let Some(command) = birth_command {
-            state
-                .resolved_rules_journal
-                .record_token_creation(command)
-                .expect("resolved copy-token creation must have a live journal cause");
-        }
         place_liminal_token_in_zone(state, entry_ref, entry.object.into_projected(), zone);
+        if let Some(command) = birth_command {
+            record_token_birth(state, command);
+        }
         publish_redirected_token_creation(
             state,
             entry_ref,
@@ -3718,10 +3730,7 @@ pub(crate) fn commit_liminal_token_entry_with_replacement_state(
     }
 
     if let Some(command) = birth_command {
-        state
-            .resolved_rules_journal
-            .record_token_creation(command)
-            .expect("resolved copy-token creation must have a live journal cause");
+        record_token_birth(state, command);
     }
 
     match mode {

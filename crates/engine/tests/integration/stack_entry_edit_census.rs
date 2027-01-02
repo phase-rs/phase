@@ -88,6 +88,8 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "types/game_state.rs",
         "resolve_legacy_give_control_recipients_untargeted",
     ),
+    ("game/exile_links.rs", "restore_waiting_abilities"),
+    ("game/exile_links.rs", "restore_departed_triggers"),
 ];
 
 fn is_cfg_test(attrs: &[Attribute]) -> bool {

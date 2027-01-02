@@ -1042,6 +1042,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                 .into(),
             ),
             FilterProp::ConvokedSource => parts.push("convoked the source".into()),
+            FilterProp::CreatedBySource => parts.push("created with the source".into()),
             FilterProp::ProtectorMatches { .. } => parts.push("protector matches".into()),
             FilterProp::Untapped => parts.push("untapped".into()),
             FilterProp::HasHasteOrControlledSinceTurnBegan => {
