@@ -7,12 +7,13 @@ use crate::game::quantity::{
 };
 use crate::types::ability::{
     quantity_expr_uses_recipient, ContinuousModification, ControllerRef, Duration, Effect,
-    EffectError, EffectKind, QuantityExpr, QuantityRef, ResolvedAbility, StaticCondition,
-    StaticDefinition, TargetFilter, TargetRef, TypedFilter, UnlessPayScaling,
+    EffectError, EffectKind, PlayerScope, QuantityExpr, QuantityRef, ResolvedAbility,
+    StaticCondition, StaticDefinition, TargetFilter, TargetRef, TypedFilter, UnlessPayScaling,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{EndEffectPermission, GameState, TransientContinuousEffectBindings};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
 use crate::types::statics::StaticMode;
 
@@ -458,6 +459,17 @@ fn bind_transient_effect(
         // who is fixed as the effect is applied.
         _ => {
             bound_duration = lower_target_scoped_duration(state, ability, duration.clone());
+            // CR 608.2b: once its target is illegal, "target player's next untap
+            // step" (Blinding Beam) names no step, so nothing is held.
+            if matches!(
+                bound_duration,
+                Duration::UntilNextStepOf {
+                    step: Phase::Untap,
+                    player: PlayerScope::Target,
+                }
+            ) {
+                return;
+            }
             &bound_duration
         }
     };

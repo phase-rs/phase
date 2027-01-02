@@ -18,11 +18,10 @@
 //!     lowered to `Effect::Unimplemented` and nothing happened at all.
 //!
 //! Coverage honesty: recognizing the duration does not by itself make all of
-//! those cards supported. Most carry a second, independent gap in the same
-//! clause (Cycle of Life's "target creature you cast this turn" restriction,
-//! Spatial Binding's "can't phase out", Xenic Poltergeist's "becomes an artifact
-//! creature with power and toughness each equal to its mana value"), which still
-//! lowers to `Effect::unimplemented`. Only the duration axis is claimed here.
+//! those cards supported. Some carry a second, independent gap in the same
+//! clause: Cycle of Life's "you cast this turn" is dropped, and Spatial
+//! Binding's "can't phase out" lowers to `Effect::unimplemented`. Only the
+//! duration axis is claimed here.
 //!
 //! The fix factors the production into its two real axes (possessor →
 //! `PlayerScope`, step → `Phase`) and maps every pair onto the existing
@@ -33,10 +32,12 @@
 //! (CR 502.3), the new `layers::prune_until_next_upkeep_effects` (CR 503.1), and
 //! `layers::prune_until_next_end_step_effects` (CR 513.1).
 //!
-//! Both tests drive the real activate/cast → target → resolve pipeline and then
-//! the real turn machinery (`turns::auto_advance`), and both fail on `main`:
-//! the first because the Swamp change never wears off, the second because the
-//! grant never happens at all.
+//! The tests drive the real activate/cast → target → resolve pipeline and then
+//! the real turn machinery (`turns::auto_advance`).
+//!
+//! CR 800.4m: a player who has left reaches no more upkeeps, so their "until your
+//! next upkeep" ends when that turn would have begun. The Xenic Poltergeist tests
+//! hold the engine to that.
 //!
 //! The one-step untap/upkeep boundary itself is pinned by the `layers.rs` unit
 //! tests (`until_next_upkeep_effect_survives_untap_and_expires_at_controllers_upkeep`)
@@ -45,14 +46,17 @@
 
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{CastingPermission, Duration};
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::ManaColor;
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 
 /// Drive the real turn machinery until `phase` is reached, answering the combat
 /// turn-based-action prompts with "no attackers / no blockers" so a creature on
@@ -325,4 +329,125 @@ fn until_your_next_upkeep_grant_survives_the_opponents_turn_and_expires_at_your_
          (CR 500.4 + CR 503.1); still flying means nothing prunes \
          UntilNextStepOf {{ step: Upkeep }}"
     );
+}
+
+const P2: PlayerId = PlayerId(2);
+
+const XENIC_POLTERGEIST: &str = "{T}: Until your next upkeep, target noncreature artifact becomes an artifact creature with power and toughness each equal to its mana value.";
+const ACT_OF_TREASON: &str = "Gain control of target creature until end of turn. Untap that creature. It gains haste until end of turn. (It can attack and {T} this turn.)";
+
+/// A three-player game in P0's main phase, with `owner`'s Xenic Poltergeist and P2's Sol Ring.
+fn poltergeist_and_ring(owner: PlayerId) -> (GameScenario, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, P2] {
+        scenario.with_library_top(player, &["Forest"; 4]);
+    }
+    let poltergeist = scenario
+        .add_creature_from_oracle(owner, "Xenic Poltergeist", 1, 1, XENIC_POLTERGEIST)
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}{B}"))
+        .id();
+    let ring = scenario
+        .add_artifact_from_oracle(P2, "Sol Ring", "{T}: Add {C}{C}.")
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}"))
+        .id();
+    (scenario, poltergeist, ring)
+}
+
+/// Sol Ring's power and toughness while it is a creature. Reads the state as the engine left it: an
+/// effect that ended without the layers being reapplied would still show here.
+fn animation(runner: &GameRunner, ring: ObjectId) -> Option<(Option<i32>, Option<i32>)> {
+    let ring = &runner.state().objects[&ring];
+    assert!(ring.card_types.core_types.contains(&CoreType::Artifact));
+    ring.card_types
+        .core_types
+        .contains(&CoreType::Creature)
+        .then_some((ring.power(Reader::Outside), ring.toughness(Reader::Outside)))
+}
+
+/// Mana value 1, where Xenic Poltergeist's is 3.
+const ANIMATED: Option<(Option<i32>, Option<i32>)> = Some((Some(1), Some(1)));
+
+/// CR 800.4m: P1 activates in P0's turn and concedes. The Ring stays a creature until P1's turn
+/// would have begun, which is as P2's begins.
+#[test]
+fn xenic_poltergeists_animation_ends_where_its_departed_activators_turn_would_begin() {
+    let (scenario, poltergeist, ring) = poltergeist_and_ring(P1);
+    let mut runner = scenario.build();
+    let turn = runner.state().turn_number;
+    runner.act(GameAction::PassPriority).unwrap();
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    assert_eq!(animation(&runner, ring), None);
+    runner
+        .activate(poltergeist, 0)
+        .target_object(ring)
+        .resolve();
+    assert_eq!(animation(&runner, ring), ANIMATED);
+
+    runner.act(GameAction::Concede { player_id: P1 }).unwrap();
+    assert_eq!(animation(&runner, ring), ANIMATED);
+    drive_to(&mut runner, Phase::End, turn);
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(animation(&runner, ring), ANIMATED);
+
+    drive_to(&mut runner, Phase::Upkeep, turn + 1);
+    assert_eq!(runner.state().active_player, P2);
+    assert_eq!(animation(&runner, ring), None);
+}
+
+/// P0 takes P1's Poltergeist with Act of Treason and animates P2's Ring, so the effect's controller,
+/// its source's owner and the Ring's controller are three players. Then `leaver` concedes.
+fn animate_with_a_stolen_poltergeist(leaver: PlayerId) -> (GameRunner, ObjectId, u32) {
+    let (mut scenario, poltergeist, ring) = poltergeist_and_ring(P1);
+    let red = ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P0, vec![red; 3]);
+    let treason = scenario
+        .add_spell_to_hand_from_oracle(P0, "Act of Treason", false, ACT_OF_TREASON)
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{R}"))
+        .id();
+    let mut runner = scenario.build();
+    let turn = runner.state().turn_number;
+    runner.cast(treason).target_object(poltergeist).resolve();
+    assert_eq!(runner.state().objects[&poltergeist].controller, P0);
+    runner
+        .activate(poltergeist, 0)
+        .target_object(ring)
+        .resolve();
+    assert_eq!(animation(&runner, ring), ANIMATED);
+    runner
+        .act(GameAction::Concede { player_id: leaver })
+        .unwrap();
+    assert_eq!(animation(&runner, ring), ANIMATED);
+    (runner, ring, turn)
+}
+
+/// CR 800.4m: the active player who leaves has begun this turn already, so the effect waits for the
+/// next one: it outlasts both other players' turns, though its source is back with P1.
+#[test]
+fn xenic_poltergeists_animation_lasts_a_full_round_when_its_activator_leaves_in_their_own_turn() {
+    let (mut runner, ring, turn) = animate_with_a_stolen_poltergeist(P0);
+    for (later, player) in [(1, P1), (2, P2)] {
+        drive_to(&mut runner, Phase::Upkeep, turn + later);
+        assert_eq!(runner.state().active_player, player);
+        assert_eq!(animation(&runner, ring), ANIMATED);
+    }
+    drive_to(&mut runner, Phase::Upkeep, turn + 3);
+    assert_eq!(runner.state().active_player, P1);
+    assert_eq!(animation(&runner, ring), None);
+}
+
+/// CR 109.5: "your" is the activator. The turn of the Poltergeist's departed owner passes without
+/// ending the effect, which still ends at P0's upkeep.
+#[test]
+fn xenic_poltergeists_animation_outlasts_its_departed_owner() {
+    let (mut runner, ring, turn) = animate_with_a_stolen_poltergeist(P1);
+    drive_to(&mut runner, Phase::Upkeep, turn + 1);
+    assert_eq!(runner.state().active_player, P2);
+    assert_eq!(animation(&runner, ring), ANIMATED);
+    drive_to(&mut runner, Phase::Upkeep, turn + 2);
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(animation(&runner, ring), None);
 }

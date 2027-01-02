@@ -151,7 +151,6 @@ face = [
   { key = "blaster, morale booster", class = "wrong_object", clauses = ["If Blaster has no +1/+1 counters on it, convert it."] },
   { key = "blaze of glory", class = "missing_effect", clauses = ["Target creature defending player controls can block any number of creatures this turn."] },
   { key = "blight herder", class = "dropped_qualifier", clauses = ["When you cast this spell, you may put two cards your opponents own from exile into their owners' graveyards."] },
-  { key = "blinding beam", class = "wrong_player", clauses = ["Creatures don't untap during target player's next untap step."] },
   { key = "blink", class = "wrong_object", clauses = ["Its owner shuffles it into their library, then investigates.", "II, IV — Create a 2/2 black Alien Angel artifact creature token with first strike, vigilance, and \"Whenever an opponent casts a creature spell, this token isn't a creature until end of turn.\""] },
   { key = "blitzwing, cruel tormentor", class = "condition_wrong", clauses = ["If no life is lost this way, convert Blitzwing."] },
   { key = "blood clock", class = "wrong_player", clauses = ["At the beginning of each player's upkeep, that player returns a permanent they control to its owner's hand unless they pay 2 life."] },
