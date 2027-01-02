@@ -722,19 +722,23 @@ fn effects_after_the_removal_keep_timestamp_order() {
         chieftain(&mut scenario);
         let goblin = piker(&mut scenario);
         scenario.add_enchantment_from_oracle(P0, "Humility", HUMILITY);
-        let gain = ("Fervor", "Creatures you control have haste.");
-        let lose = ("Synthetic enchantment", "Creatures you control lose haste.");
-        let texts = if gain_is_newer {
+        let gain = ("Levitation", LEVITATION);
+        let lose = ("Gravity Sphere", "All creatures lose flying.");
+        let cards = if gain_is_newer {
             [lose, gain]
         } else {
             [gain, lose]
         };
-        for (name, text) in texts {
+        for (name, text) in cards {
             scenario.add_enchantment_from_oracle(P0, name, text);
         }
         let mut runner = scenario.build();
 
-        assert_eq!(read(&mut runner, goblin), (1, 1, gain_is_newer));
+        assert_eq!(read(&mut runner, goblin), (1, 1, false));
+        assert_eq!(
+            runner.state().objects[&goblin].has_keyword(&Keyword::Flying),
+            gain_is_newer
+        );
     }
 }
 
