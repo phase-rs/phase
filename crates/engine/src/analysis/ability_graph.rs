@@ -2128,7 +2128,7 @@ fn trigger_axis(trig: &TriggerDefinition) -> Option<AxisKey> {
         // copy trigger consumes the copy axis.
         TriggerMode::SpellCopy | TriggerMode::SpellAbilityCopy => Some(AxisKey::SpellCopies),
         // CR 601.1a + CR 701.18b: "playing a card" is playing it as a land or casting it as a
-        // spell, so a play-card trigger requires a played card: a card cast, never a copy of one
+        // spell, so a "play a card" trigger requires a card cast, never a copy of one
         // (CR 707.12 + CR 108.2). Its land-play half has no modeled producer axis.
         // CR 601.2a: a trigger limited to a cast origin ("from exile": Klaw, Master of Sound,
         // Prosper, Tome-Bound, Scalesoul Gnome; "from anywhere other than your hand": Shadow of
