@@ -223,6 +223,7 @@ mod sojourners_companion_artifact_landcycling;
 mod solar_tide_entwine_non_mana;
 mod solid_ground_earthbend_counter_replacement;
 mod solitude_up_to_one_exile_lifegain_rider;
+mod sonar_strike;
 mod song_of_inspiration_target_set_aggregate;
 mod sorcery_timing_queries;
 mod sothera_supervoid_edict_reanimate;

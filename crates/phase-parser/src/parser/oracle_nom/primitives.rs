@@ -22,6 +22,8 @@ use crate::types::player::PlayerCounterKind;
 pub use crate::types::text_grammar::parse_color;
 use crate::types::text_grammar::parse_digit_number;
 pub use crate::types::text_grammar::parse_number;
+pub use crate::types::text_grammar::parse_or_closed_list;
+pub use crate::types::text_grammar::parse_or_list_closer;
 pub(crate) use crate::types::text_grammar::parse_your_commanders_color_identity;
 
 /// CR 106.1b: a mana type word names one of the five colors or colorless.
@@ -1511,50 +1513,6 @@ pub fn split_once_on<'a>(
     let (rest, before) = take_until(separator).parse(input)?;
     let (after, _) = tag(separator).parse(rest)?;
     Ok(("", (before, after)))
-}
-
-/// The closing conjunction of a templated Oracle list: "or" or "and/or", with or
-/// without the Oxford comma. Not a CR construct.
-pub fn parse_or_list_closer(input: &str) -> OracleResult<'_, ()> {
-    value(
-        (),
-        alt((tag(", and/or "), tag(" and/or "), tag(", or "), tag(" or "))),
-    )
-    .parse(input)
-}
-
-/// Templated Oracle list grammar, not a CR construct: a single leg, a two-leg
-/// "X or Y", or an Oxford-comma list "X, Y, ..., or Z" (the comma before the
-/// closing "or" is optional). Each leg is parsed by `leg`.
-///
-/// A list is closed only by an "or" or "and/or" leg, so an unclosed comma run ("a Demon,
-/// Zombies you control ...") is not read as a list: the result rolls back to
-/// the legs up to the last closing leg, or to the first leg, and the remainder
-/// starts at that point (the following ", " is left for the caller).
-pub fn parse_or_closed_list<'a, T, F>(mut leg: F) -> impl FnMut(&'a str) -> OracleResult<'a, Vec<T>>
-where
-    F: FnMut(&'a str) -> OracleResult<'a, T>,
-{
-    move |input: &'a str| {
-        let (mut rest, first) = leg(input)?;
-        let mut legs = vec![first];
-        let mut closed = (1usize, rest);
-        while let Ok((after_separator, closes)) =
-            alt((value(true, parse_or_list_closer), value(false, tag(", ")))).parse(rest)
-        {
-            let Ok((after_leg, next)) = leg(after_separator) else {
-                break;
-            };
-            legs.push(next);
-            rest = after_leg;
-            if closes {
-                closed = (legs.len(), rest);
-            }
-        }
-        let (count, end) = closed;
-        legs.truncate(count);
-        Ok((end, legs))
-    }
 }
 
 /// Parse a superlative adjective into its corresponding `AggregateFunction`.
