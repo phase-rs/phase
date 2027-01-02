@@ -582,6 +582,7 @@ mod issue_1299_ugin_labyrinth_imprint_mana;
 mod issue_1301_cauldron_of_essence_sacrifice_target;
 mod issue_1302_final_parting;
 mod issue_1305_thalisse_tokens_created_this_turn;
+mod issue_13088_target_opponent_after_another_mode;
 mod issue_1312_prepared_spell_cast_triggers;
 mod issue_1318_throne_god_pharaoh;
 mod issue_1319_ninjutsu_dead_attacker;

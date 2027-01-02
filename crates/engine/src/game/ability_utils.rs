@@ -10971,15 +10971,21 @@ fn legal_targets_for_selected_slot(
     // controls" slot would have no satisfiable combination, hanging the
     // controller in multiplayer. The constraint itself is gated inside the
     // helper, so non-damage-trigger Player slots still offer every player.
-    if matches!(spec.filter, TargetFilter::Player)
-        && ability_needs_companion_target_player_slot(declaring_node)
-    {
-        return companion_target_player_legal_targets(
-            state,
-            declaring_node,
-            &state.pending_trigger_event_batch,
-            declaring_node.controller,
-        );
+    // CR 115.1 + CR 601.2c: a "target opponent" restriction belongs to the
+    // instruction that declared the slot, which behind another mode or sentence
+    // is not the root. Without one, the root's dispatch decides.
+    if matches!(spec.filter, TargetFilter::Player) {
+        let companion = node_at(ability, &spec.path)
+            .filter(|node| effect_references_target_opponent(&node.effect))
+            .unwrap_or(declaring_node);
+        if ability_needs_companion_target_player_slot(companion) {
+            return companion_target_player_legal_targets(
+                state,
+                companion,
+                &state.pending_trigger_event_batch,
+                companion.controller,
+            );
+        }
     }
     // Each branch computes the raw legal set into `legal`; the per-instance
     // distinctness filter (CR 601.2c + CR 115.3) is then applied ONCE at the
