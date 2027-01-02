@@ -25,6 +25,7 @@ use crate::eval::{strategic_intent, StrategicIntent};
 #[cfg(test)]
 use engine::types::game_state::CastPaymentMode;
 
+use super::anti_self_harm::TargetScores;
 use super::self_cost::BenefitAppraisal;
 
 pub(crate) const LAND_LIMITS: LandAnalysisLimits = LandAnalysisLimits {
@@ -103,6 +104,9 @@ pub struct PolicySweep<'a> {
     /// Whether the spell being announced can be paid for at each total cost its
     /// remaining targets would give it. One entry usually serves every target.
     announced_costs: std::collections::BTreeMap<ManaCost, bool>,
+    /// AntiSelfHarm's raw scores for the targets offered at this step, filled
+    /// on the first target scored so every candidate is mapped on one scale.
+    pub(super) target_scores: Option<TargetScores>,
 }
 
 impl<'a> PolicySweep<'a> {
@@ -115,6 +119,7 @@ impl<'a> PolicySweep<'a> {
             sacrifice_payment: None,
             dealers: Default::default(),
             announced_costs: Default::default(),
+            target_scores: None,
         }
     }
 

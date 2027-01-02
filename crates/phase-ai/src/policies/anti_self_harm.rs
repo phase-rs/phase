@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 #[cfg(test)]
 use engine::ai_support::is_pact_payment_ability;
 use engine::ai_support::{
@@ -41,7 +43,7 @@ use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
 
 use crate::card_value::intrinsic_value;
-use crate::cast_facts::collect_definition_effects;
+use crate::cast_facts::{cast_facts_for_action, collect_definition_effects};
 use crate::damage_reflection::opponent_creature_reflection_penalty;
 use crate::eval::{evaluate_creature, threat_level};
 use engine::game::players;
@@ -79,6 +81,77 @@ pub struct AntiSelfHarmPolicy;
 // `turn_only` can scale early-game verdicts by 1.3; cap the raw verdict so
 // registry-scaled anti-self-harm penalties stay within the critical band.
 const ANTI_SELF_HARM_RAW_CRITICAL_CEILING: f64 = CRITICAL_MAX / 1.3;
+
+/// Softmax needs the gaps among the best targets intact. Farther down,
+/// preserving sign and order is enough, so reserve half the band for them.
+const TARGET_KEPT_BAND: f64 = ANTI_SELF_HARM_RAW_CRITICAL_CEILING / 2.0;
+
+/// Only the fixed burn scoring arm earns priority over ordinary targets.
+enum TargetScore {
+    Ordinary(f64),
+    EliminatesPlayer { player: PlayerId, bonus: f64 },
+}
+
+/// Raw scores for the targets offered at one step, including lethal priority.
+pub(super) struct TargetScores {
+    raw: HashMap<TargetRef, f64>,
+    best: f64,
+}
+
+impl TargetScores {
+    /// Score each action in its own context because slot binding and rejection
+    /// inspect the candidate. Other policies and the tactical gate can still
+    /// reject the highest score without changing this policy's scale.
+    fn new(ctx: &PolicyContext<'_>) -> Self {
+        let mut raw = HashMap::new();
+        let mut lethal = Vec::new();
+        let mut best_ordinary = 0.0_f64;
+        for candidate in &ctx.decision.candidates {
+            let GameAction::ChooseTarget {
+                target: Some(target),
+            } = &candidate.action
+            else {
+                continue;
+            };
+            let own = PolicyContext {
+                candidate,
+                cast_facts: cast_facts_for_action(ctx.state, &candidate.action, ctx.ai_player),
+                ..*ctx
+            };
+            match classify_target_ref(&own, 0, target) {
+                TargetScore::Ordinary(value) => {
+                    best_ordinary = best_ordinary.max(value);
+                    raw.insert(target.clone(), value);
+                }
+                TargetScore::EliminatesPlayer { player, bonus } => lethal.push((player, bonus)),
+            }
+        }
+        // Lethal hits share one ordinary anchor, even when several players
+        // can be eliminated. Duel threat can be negative on a weakened board.
+        let mut best = best_ordinary;
+        for (player, bonus) in lethal {
+            let threat = threat_level(ctx.state, ctx.ai_player, player).clamp(0.0, 1.0);
+            let value = bonus + best_ordinary + threat;
+            raw.insert(TargetRef::Player(player), value);
+            best = best.max(value);
+        }
+        Self { raw, best }
+    }
+
+    /// Keep the top gaps and compress the positive tail continuously to zero.
+    fn mapped(&self, target: &TargetRef) -> Option<f64> {
+        let raw = *self.raw.get(target)?;
+        let ceiling = ANTI_SELF_HARM_RAW_CRITICAL_CEILING;
+        let gap = self.best - raw;
+        Some(if self.best <= ceiling || raw <= 0.0 {
+            raw
+        } else if gap <= TARGET_KEPT_BAND {
+            ceiling - gap
+        } else {
+            (ceiling - TARGET_KEPT_BAND) * raw / (self.best - TARGET_KEPT_BAND)
+        })
+    }
+}
 
 impl AntiSelfHarmPolicy {
     #[cfg(test)]
@@ -161,11 +234,27 @@ impl TacticalPolicy for AntiSelfHarmPolicy {
             return PolicyVerdict::reject(PolicyReason::new("burn_kills_nothing"));
         }
 
+        // Queued answers can be absent from the decision. Only listed
+        // single-target choices have a comparison set for the map.
+        let mapped = match (&ctx.decision.waiting_for, &ctx.candidate.action) {
+            (
+                WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. },
+                GameAction::ChooseTarget {
+                    target: Some(target),
+                },
+            ) => sweep
+                .target_scores
+                .get_or_insert_with(|| TargetScores::new(ctx))
+                .mapped(target),
+            _ => None,
+        };
         PolicyVerdict::score(
-            self.score_given(ctx, whiff).clamp(
-                -ANTI_SELF_HARM_RAW_CRITICAL_CEILING,
-                ANTI_SELF_HARM_RAW_CRITICAL_CEILING,
-            ),
+            mapped
+                .unwrap_or_else(|| self.score_given(ctx, whiff))
+                .clamp(
+                    -ANTI_SELF_HARM_RAW_CRITICAL_CEILING,
+                    ANTI_SELF_HARM_RAW_CRITICAL_CEILING,
+                ),
             PolicyReason::new("anti_self_harm_score"),
         )
     }
@@ -1541,18 +1630,15 @@ fn target_reject_reason(
                 }
             }
 
-            let beneficial = is_spell_beneficial(ctx);
-            if !is_friendly && !beneficial {
-                if let Some(damage) = extract_damage_amount(&ctx.effects()) {
-                    let opponent_life = ctx.state.players[player_id.0 as usize].life;
-                    if damage >= opponent_life {
-                        return None;
-                    }
-                }
+            if burn_eliminates_player(ctx, *player_id) {
+                return None;
             }
 
-            let prefers_self =
-                slot_is_beneficial(ctx, targeted_player_impact(ctx, *player_id), beneficial);
+            let prefers_self = slot_is_beneficial(
+                ctx,
+                targeted_player_impact(ctx, *player_id),
+                is_spell_beneficial(ctx),
+            );
 
             (prefers_self != is_friendly)
                 .then(|| PolicyReason::new("anti_self_harm_wrong_player_target"))
@@ -1581,21 +1667,42 @@ fn target_reject_reason(
     }
 }
 
+/// The fixed-damage estimate shared by target rejection and scoring.
+/// CR 704.5a: If a player has 0 or less life, that player loses the game.
+/// CR 120.3a: Damage dealt to a player by a source without infect causes that
+/// player to lose that much life.
+fn burn_eliminates_player(ctx: &PolicyContext<'_>, player: PlayerId) -> bool {
+    players::is_opponent(ctx.state, ctx.ai_player, player)
+        && !is_spell_beneficial(ctx)
+        && extract_damage_amount(&ctx.effects())
+            .is_some_and(|damage| damage >= ctx.state.players[player.0 as usize].life)
+}
+
 fn score_target_ref(ctx: &PolicyContext<'_>, position: usize, target: &TargetRef) -> f64 {
+    match classify_target_ref(ctx, position, target) {
+        TargetScore::Ordinary(value) | TargetScore::EliminatesPlayer { bonus: value, .. } => value,
+    }
+}
+
+/// Preserve the scoring arm so earlier exits cannot acquire lethal priority.
+fn classify_target_ref(
+    ctx: &PolicyContext<'_>,
+    position: usize,
+    target: &TargetRef,
+) -> TargetScore {
     if matches!(target, TargetRef::Player(_))
         && exact_pending_player_impact(ctx, target) == Some(0.0)
     {
-        return 0.0;
+        return TargetScore::Ordinary(0.0);
     }
     let reading = slot_reading(ctx, position, target);
     if target_reject_reason(ctx, position, target, reading).is_some() {
-        return 0.0;
+        return TargetScore::Ordinary(0.0);
     }
 
-    let beneficial = is_spell_beneficial(ctx);
-    match target {
+    let value = match target {
         TargetRef::Player(_) if reading == SlotReading::NoOp => 0.0,
-        // Past the clamp, so it outranks an opponent's graveyard.
+        // Protect a threatened graveyard ahead of ordinary player targets.
         TargetRef::Player(player_id)
             if reading == SlotReading::Helps
                 && ctx.effects().into_iter().any(is_player_graveyard_exile)
@@ -1604,16 +1711,11 @@ fn score_target_ref(ctx: &PolicyContext<'_>, position: usize, target: &TargetRef
             16.0
         }
         TargetRef::Player(player_id) => {
-            let is_friendly = !players::is_opponent(ctx.state, ctx.ai_player, *player_id);
-
-            // Lethal burn check: if damage would kill opponent, overwhelm all other targeting
-            if !is_friendly && !beneficial {
-                if let Some(damage) = extract_damage_amount(&ctx.effects()) {
-                    let opponent_life = ctx.state.players[player_id.0 as usize].life;
-                    if damage >= opponent_life {
-                        return ctx.penalties().lethal_burn_bonus;
-                    }
-                }
+            if burn_eliminates_player(ctx, *player_id) {
+                return TargetScore::EliminatesPlayer {
+                    player: *player_id,
+                    bonus: ctx.penalties().lethal_burn_bonus,
+                };
             }
 
             4.0 + threat_level(ctx.state, ctx.ai_player, *player_id) * 8.0
@@ -1641,13 +1743,14 @@ fn score_target_ref(ctx: &PolicyContext<'_>, position: usize, target: &TargetRef
                     let object_beneficial = slot_is_beneficial(
                         ctx,
                         targeted_object_impact(ctx, *object_id),
-                        beneficial,
+                        is_spell_beneficial(ctx),
                     );
                     score_target_object(ctx, *object_id, object_beneficial)
                 }
             },
         },
-    }
+    };
+    TargetScore::Ordinary(value)
 }
 
 /// CR 601.2c: the AI's own permanent that becomes a copy of whatever fills this
@@ -2186,6 +2289,818 @@ mod tests {
     use engine::types::zones::Zone;
     use rand::rngs::SmallRng;
     use rand::SeedableRng;
+
+    mod target_cap {
+        use super::*;
+        use crate::config::create_config_for_players;
+        use crate::policies::context::SearchDepth;
+        use engine::ai_support::build_decision_context_for_semantic_owner as decision_for;
+        use engine::game::scenario::{GameRunner, P0, P1};
+        use engine::types::mana::parse_mtgjson_mana_cost as cost;
+        use TargetRef::{Object, Player};
+
+        const JUNK_WINDER: &str = "Affinity for tokens (This spell costs {1} less to cast for each token you control.)\nWhenever a token you control enters, tap target nonland permanent an opponent controls. It doesn't untap during its controller's next untap step.";
+        const THRABEN_INSPECTOR: &str = "When this creature enters, investigate. (Create a Clue token. It's an artifact with \"{2}, Sacrifice this token: Draw a card.\")";
+        const KILLIAN: &str = "Whenever an enchantment you control enters, tap up to one target creature and goad it. (Until your next turn, that creature attacks each combat if able and attacks a player other than you if able.)\nWhenever one or more creatures that are enchanted by an Aura you control attack, draw a card.";
+        const PASHALIK_MONS: &str = "Whenever Pashalik Mons or another Goblin you control dies, Pashalik Mons deals 1 damage to any target.\n{3}{R}, Sacrifice a Goblin: Create two 1/1 red Goblin creature tokens.";
+        const BASILISK_COLLAR: &str = "Equipped creature has deathtouch and lifelink. (Any amount of damage it deals to a creature is enough to destroy it. Damage dealt by this creature also causes you to gain that much life.)\nEquip {2} ({2}: Attach to target creature you control. Equip only as a sorcery.)";
+        const REANIMATE: &str = "Put target creature card from a graveyard onto the battlefield under your control. You lose life equal to that card's mana value.";
+
+        const C: f64 = CRITICAL_MAX / 1.3;
+        // Untapped vanilla bodies: side value + 1.5 times power + toughness.
+        const RAW: [f64; 4] = [27.0, 24.5, 19.5, 7.0];
+
+        fn board(players: u8) -> GameScenario {
+            let mut sc = GameScenario::new_with_format(FormatConfig::standard(), players, 42);
+            sc.at_phase(Phase::PreCombatMain);
+            sc.with_mana_pool(
+                P0,
+                [
+                    ManaType::White,
+                    ManaType::Blue,
+                    ManaType::Black,
+                    ManaType::Red,
+                    ManaType::Red,
+                    ManaType::Green,
+                ]
+                .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .to_vec(),
+            );
+            sc
+        }
+
+        fn gigantosaurus(sc: &mut GameScenario, owner: PlayerId) -> ObjectId {
+            sc.add_creature(owner, "Gigantosaurus", 10, 10)
+                .with_subtypes(vec!["Dinosaur"])
+                .with_mana_cost(cost("{G}{G}{G}{G}{G}"))
+                .id()
+        }
+
+        fn brontodon(sc: &mut GameScenario, owner: PlayerId) -> ObjectId {
+            sc.add_creature(owner, "Ancient Brontodon", 9, 9)
+                .with_subtypes(vec!["Dinosaur"])
+                .with_mana_cost(cost("{6}{G}{G}"))
+                .id()
+        }
+
+        fn giants(sc: &mut GameScenario, owner: PlayerId) -> [ObjectId; 2] {
+            [gigantosaurus(sc, owner), brontodon(sc, owner)]
+        }
+
+        fn bears(sc: &mut GameScenario, owner: PlayerId) -> ObjectId {
+            sc.add_creature(owner, "Grizzly Bears", 2, 2)
+                .with_subtypes(vec!["Bear"])
+                .with_mana_cost(cost("{1}{G}"))
+                .id()
+        }
+
+        fn remaining_bodies(sc: &mut GameScenario) -> [ObjectId; 3] {
+            [
+                brontodon(sc, P1),
+                sc.add_creature(P1, "Enormous Baloth", 7, 7)
+                    .with_subtypes(vec!["Beast"])
+                    .with_mana_cost(cost("{6}{G}"))
+                    .id(),
+                bears(sc, P1),
+            ]
+        }
+
+        fn bodies(sc: &mut GameScenario) -> [ObjectId; 4] {
+            let first = gigantosaurus(sc, P1);
+            let [second, third, last] = remaining_bodies(sc);
+            [first, second, third, last]
+        }
+
+        fn terminate(sc: &mut GameScenario) -> ObjectId {
+            sc.add_spell_to_hand_from_oracle(
+                P0,
+                "Terminate",
+                true,
+                "Destroy target creature. It can't be regenerated.",
+            )
+            .with_mana_cost(cost("{B}{R}"))
+            .id()
+        }
+
+        fn hydrosurge(sc: &mut GameScenario) -> ObjectId {
+            sc.add_spell_to_hand_from_oracle(
+                P0,
+                "Hydrosurge",
+                true,
+                "Target creature gets -5/-0 until end of turn.",
+            )
+            .with_mana_cost(cost("{U}"))
+            .id()
+        }
+
+        fn announce(r: &mut GameRunner, object_id: ObjectId) {
+            r.act(GameAction::CastSpell {
+                object_id,
+                card_id: r.state().objects[&object_id].card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap();
+        }
+
+        fn choose(target: TargetRef) -> GameAction {
+            GameAction::ChooseTarget {
+                target: Some(target),
+            }
+        }
+
+        fn offered(state: &GameState, expected: &[GameAction]) -> AiDecisionContext {
+            let decision = decision_for(state, P0);
+            let actual: Vec<_> = decision
+                .candidates
+                .iter()
+                .map(|c| &c.action)
+                .filter(|action| !matches!(action, GameAction::CancelCast))
+                .collect();
+            assert_eq!(actual.len(), expected.len(), "{actual:?}");
+            for action in expected {
+                assert!(actual.contains(&action), "missing {action:?} in {actual:?}");
+            }
+            decision
+        }
+
+        fn required(
+            state: &GameState,
+            source: ObjectId,
+            targets: &[TargetRef],
+        ) -> AiDecisionContext {
+            assert!(
+                matches!(&state.waiting_for, WaitingFor::TargetSelection { player: P0, pending_cast, .. } if pending_cast.object_id == source),
+                "{:?}",
+                state.waiting_for
+            );
+            offered(
+                state,
+                &targets.iter().cloned().map(choose).collect::<Vec<_>>(),
+            )
+        }
+
+        fn removal_prompt() -> (GameRunner, AiDecisionContext, [ObjectId; 4]) {
+            let mut sc = board(2);
+            let ids = bodies(&mut sc);
+            let spell = terminate(&mut sc);
+            let mut r = sc.build();
+            announce(&mut r, spell);
+            let decision = required(r.state(), spell, &ids.map(Object));
+            (r, decision, ids)
+        }
+
+        fn candidate<'a>(
+            decision: &'a AiDecisionContext,
+            action: &GameAction,
+        ) -> &'a CandidateAction {
+            decision
+                .candidates
+                .iter()
+                .find(|c| c.action == *action)
+                .unwrap()
+        }
+
+        fn with_candidate<T>(
+            state: &GameState,
+            decision: &AiDecisionContext,
+            candidate: &CandidateAction,
+            read: impl FnOnce(&PolicyContext<'_>) -> T,
+        ) -> T {
+            let config = AiConfig::default();
+            read(&PolicyContext {
+                state,
+                decision,
+                candidate,
+                ai_player: P0,
+                config: &config,
+                context: &crate::context::AiContext::empty(&config.weights),
+                cast_facts: cast_facts_for_action(state, &candidate.action, P0),
+                search_depth: SearchDepth::Root,
+            })
+        }
+
+        fn score(state: &GameState, decision: &AiDecisionContext, target: TargetRef) -> f64 {
+            with_candidate(
+                state,
+                decision,
+                candidate(decision, &choose(target)),
+                |ctx| score_delta(&AntiSelfHarmPolicy.verdict(ctx)),
+            )
+        }
+
+        fn mapped(raw: f64, best: f64) -> f64 {
+            if best - raw <= C / 2.0 {
+                C - (best - raw)
+            } else {
+                (C / 2.0) * raw / (best - C / 2.0)
+            }
+        }
+
+        fn close(actual: f64, expected: f64) {
+            assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
+        }
+
+        fn check_order(state: &GameState, decision: &AiDecisionContext, ids: [ObjectId; 4]) {
+            let scores = ids.map(|id| score(state, decision, Object(id)));
+            assert!(scores.windows(2).all(|w| w[0] > w[1]), "{scores:?}");
+            for (value, raw) in scores.into_iter().zip(RAW) {
+                close(value, mapped(raw, 27.0));
+            }
+        }
+
+        #[test]
+        fn terminate_keeps_the_top_gaps_and_compresses_the_tail() {
+            let (r, decision, ids) = removal_prompt();
+            check_order(r.state(), &decision, ids);
+            let raw = table(r.state(), &decision, Object(ids[0])).raw;
+            for (id, value) in ids.into_iter().zip(RAW) {
+                close(raw[&Object(id)], value);
+            }
+        }
+
+        #[test]
+        fn small_negative_and_bulk_scores_keep_the_plain_clamp() {
+            let mut sc = board(2);
+            let small = bears(&mut sc, P1);
+            let hill = sc
+                .add_creature(P1, "Hill Giant", 3, 3)
+                .with_subtypes(vec!["Giant"])
+                .with_mana_cost(cost("{3}{R}"))
+                .id();
+            let spell = terminate(&mut sc);
+            let mut r = sc.build();
+            announce(&mut r, spell);
+            let decision = required(r.state(), spell, &[Object(small), Object(hill)]);
+            close(score(r.state(), &decision, Object(small)), 7.0);
+            close(score(r.state(), &decision, Object(hill)), 9.5);
+
+            let mut sc = board(2);
+            let ids = bodies(&mut sc);
+            let debuff = hydrosurge(&mut sc);
+            let spell = terminate(&mut sc);
+            let mut r = sc.build();
+            announce(&mut r, debuff);
+            required(r.state(), debuff, &ids.map(Object));
+            r.act(choose(Object(ids[3]))).unwrap();
+            r.resolve_top();
+            announce(&mut r, spell);
+            let decision = required(r.state(), spell, &ids.map(Object));
+            assert_eq!(r.state().objects[&ids[3]].power(Reader::Outside), Some(-3));
+            close(score(r.state(), &decision, Object(ids[3])), -0.5);
+            close(score(r.state(), &decision, Object(ids[0])), C);
+
+            let (r, decision, ids) = removal_prompt();
+            let mut bulk = candidate(&decision, &choose(Object(ids[1]))).clone();
+            bulk.action = GameAction::SelectTargets {
+                targets: vec![Object(ids[1])],
+            };
+            with_candidate(r.state(), &decision, &bulk, |ctx| {
+                close(score_delta(&AntiSelfHarmPolicy.verdict(ctx)), C)
+            });
+        }
+
+        const BOMBARDMENT: &str =
+            "Sacrifice a creature: This enchantment deals 1 damage to any target.";
+        const P2: PlayerId = PlayerId(2);
+
+        fn trigger(
+            r: &mut GameRunner,
+            source: ObjectId,
+            expected: &[GameAction],
+        ) -> AiDecisionContext {
+            for _ in 0..12 {
+                if !matches!(r.state().waiting_for, WaitingFor::Priority { .. }) {
+                    break;
+                }
+                r.act(GameAction::PassPriority).unwrap();
+            }
+            let state = r.state();
+            assert!(
+                matches!(
+                    state.waiting_for,
+                    WaitingFor::TriggerTargetSelection { player: P0, .. }
+                ),
+                "{:?}",
+                state.waiting_for
+            );
+            assert_eq!(state.pending_trigger.as_ref().unwrap().source_id, source);
+            offered(state, expected)
+        }
+
+        #[test]
+        fn investigate_opens_the_same_order_for_junk_winder() {
+            let mut sc = board(2);
+            let ids = bodies(&mut sc);
+            let winder = sc
+                .add_creature_from_oracle(P0, "Junk Winder", 5, 6, JUNK_WINDER)
+                .with_mana_cost(cost("{5}{U}{U}"))
+                .with_subtypes(vec!["Serpent"])
+                .id();
+            let inspector = sc
+                .add_creature_to_hand_from_oracle(P0, "Thraben Inspector", 1, 2, THRABEN_INSPECTOR)
+                .with_mana_cost(cost("{W}"))
+                .with_subtypes(vec!["Human", "Soldier"])
+                .id();
+            let mut r = sc.build();
+            announce(&mut r, inspector);
+            let decision = trigger(&mut r, winder, &ids.map(Object).map(choose));
+            check_order(r.state(), &decision, ids);
+        }
+
+        #[test]
+        fn decline_stays_below_every_worthwhile_target() {
+            let mut sc = board(2);
+            let ids = bodies(&mut sc);
+            let killian = sc
+                .add_creature_from_oracle(P0, "Killian, Decisive Mentor", 2, 3, KILLIAN)
+                .as_legendary()
+                .with_subtypes(vec!["Human", "Warlock"])
+                .with_mana_cost(cost("{1}{W}{B}"))
+                .id();
+            let spell = sc
+                .add_enchantment_to_hand_from_oracle(P0, "Goblin Bombardment", BOMBARDMENT)
+                .with_mana_cost(cost("{1}{R}"))
+                .id();
+            let mut r = sc.build();
+            announce(&mut r, spell);
+            let decline = GameAction::ChooseTarget { target: None };
+            let mut expected = ids.map(Object).map(choose).to_vec();
+            expected.extend([choose(Object(killian)), decline.clone()]);
+            let decision = trigger(&mut r, killian, &expected);
+            let state = r.state();
+            let pass = candidate(&decision, &decline);
+            with_candidate(state, &decision, pass, |ctx| {
+                assert_eq!(score_delta(&AntiSelfHarmPolicy.verdict(ctx)), -0.25)
+            });
+            close(score(state, &decision, Object(ids[0])), C);
+            close(score(state, &decision, Object(ids[3])), mapped(7.0, 27.0));
+            let registry = PolicyRegistry::default();
+            let rank = |action: &GameAction| {
+                with_candidate(state, &decision, candidate(&decision, action), |ctx| {
+                    registry.score(ctx)
+                })
+            };
+            let best = rank(&choose(Object(ids[0])));
+            let last = rank(&decline);
+            for id in &ids[1..] {
+                let value = rank(&choose(Object(*id)));
+                assert!(best > value && value > last, "{best} {value} {last}");
+            }
+            // Decline ranks last among scored choices. Killian itself is rejected.
+            assert_eq!(rank(&choose(Object(killian))), f64::NEG_INFINITY);
+        }
+
+        #[test]
+        fn ward_rejection_leaves_the_offered_anchor_in_place() {
+            let mut sc = board(2);
+            sc.with_life(P0, 6);
+            let sire = sc
+                .add_creature(P1, "Sire of Seven Deaths", 7, 7)
+                .from_oracle_text_with_keywords(
+                    &[
+                        "Reach",
+                        "First strike",
+                        "Vigilance",
+                        "Menace",
+                        "Trample",
+                        "Lifelink",
+                        "Ward",
+                    ],
+                    "Reach, first strike\nVigilance, menace\nTrample, lifelink\nWard—Pay 7 life.",
+                )
+                .with_subtypes(vec!["Eldrazi"])
+                .with_mana_cost(cost("{7}"))
+                .id();
+            let ids = remaining_bodies(&mut sc);
+            let spell = terminate(&mut sc);
+            let mut r = sc.build();
+            announce(&mut r, spell);
+            let state = r.state();
+            let decision = required(state, spell, &[sire, ids[0], ids[1], ids[2]].map(Object));
+            with_candidate(
+                state,
+                &decision,
+                candidate(&decision, &choose(Object(sire))),
+                |ctx| {
+                    let object = &state.objects[&sire];
+                    let ward = ward_cost_against_ai(ctx, object).unwrap();
+                    assert_eq!(*ward, WardCost::PayLife(7));
+                    assert!(!can_pay_ward_cost(ctx, ward, object));
+                    let admitted = crate::tactical_gate::gate_candidates(
+                        state,
+                        &decision,
+                        decision.candidates.clone(),
+                        P0,
+                        ctx.config,
+                        ctx.context,
+                    );
+
+                    for id in ids {
+                        assert!(admitted
+                            .iter()
+                            .any(|c| c.candidate.action == choose(Object(id))));
+                    }
+                    assert!(!admitted
+                        .iter()
+                        .any(|c| c.candidate.action == ctx.candidate.action));
+                },
+            );
+            // Side, body, trample, vigilance, lifelink, first strike and menace.
+            let anchor = 2.0 + 17.5 + 5.6 + 1.0 + 3.5 + 3.5 + 3.5;
+            close(
+                table(state, &decision, Object(ids[0])).raw[&Object(sire)],
+                anchor,
+            );
+            let scores = ids.map(|id| score(state, &decision, Object(id)));
+            assert!(
+                C > scores[0] && scores[0] > scores[1] && scores[1] > scores[2] && scores[2] > 0.0,
+                "{scores:?}"
+            );
+            for (value, raw) in scores.into_iter().zip(&RAW[1..]) {
+                close(value, mapped(*raw, anchor));
+            }
+        }
+
+        fn activate(r: &mut GameRunner, source_id: ObjectId) {
+            r.act(GameAction::ActivateAbility {
+                source_id,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap();
+        }
+
+        fn bombardment(sc: &mut GameScenario) -> ObjectId {
+            sc.add_enchantment_from_oracle(P0, "Goblin Bombardment", BOMBARDMENT)
+                .with_mana_cost(cost("{1}{R}"))
+                .id()
+        }
+
+        fn bomb_prompt(
+            r: &mut GameRunner,
+            source: ObjectId,
+            fodder: ObjectId,
+            others: &[ObjectId],
+        ) -> AiDecisionContext {
+            activate(r, source);
+            let mut targets = vec![Player(P0), Player(P1), Object(fodder)];
+            if r.state().players.len() == 3 {
+                targets.push(Player(P2));
+            }
+            targets.extend(others.iter().copied().map(Object));
+            let decision = required(r.state(), source, &targets);
+            assert_eq!(r.state().objects[&fodder].zone, Zone::Battlefield);
+            let mut payment = GameRunner::from_state(r.state().clone());
+            payment.act(choose(Player(P1))).unwrap();
+            assert!(matches!(
+                payment.state().waiting_for,
+                WaitingFor::PayCost { .. }
+            ));
+            decision
+        }
+
+        fn table(
+            state: &GameState,
+            decision: &AiDecisionContext,
+            first: TargetRef,
+        ) -> TargetScores {
+            let mut sweep = PolicySweep::new(state, decision);
+            with_candidate(
+                state,
+                decision,
+                candidate(decision, &choose(first)),
+                |ctx| score_delta(&AntiSelfHarmPolicy.verdict_in_sweep(ctx, &mut sweep)),
+            );
+            sweep.target_scores.unwrap()
+        }
+
+        #[test]
+        fn bombardment_only_promotes_a_lethal_hit() {
+            for life in [1, 2] {
+                let mut sc = board(2);
+                sc.with_life(P1, life);
+                let source = bombardment(&mut sc);
+                let fodder = bears(&mut sc, P0);
+                let ids = giants(&mut sc, P1);
+                let mut r = sc.build();
+                let decision = bomb_prompt(&mut r, source, fodder, &ids);
+                let state = r.state();
+                let threat = threat_level(state, P0, P1);
+                let player = score(state, &decision, Player(P1));
+                let [first, second] = ids.map(|id| score(state, &decision, Object(id)));
+                let best = if life == 1 {
+                    close(player, C);
+                    assert!(player > first);
+                    15.0 + 19.4 + threat.clamp(0.0, 1.0)
+                } else {
+                    close(first, C);
+                    close(player, mapped(4.0 + 8.0 * threat, 19.4));
+                    19.4
+                };
+                assert!(first > second);
+                let raw = table(state, &decision, Player(P1)).raw;
+                close(
+                    raw[&Player(P1)],
+                    if life == 1 { best } else { 4.0 + 8.0 * threat },
+                );
+                for (id, value) in ids.into_iter().zip([19.4, 24.5 - (4.0 + 4.0 * 8.0 / 9.0)]) {
+                    close(raw[&Object(id)], value);
+                    close(score(state, &decision, Object(id)), mapped(value, best));
+                }
+            }
+        }
+
+        #[test]
+        fn lethal_players_share_an_anchor_and_break_ties_by_threat() {
+            for opposing_boards in [1, 2] {
+                let mut sc = board(3);
+                sc.with_life(P1, 1).with_life(P2, 1);
+                let source = bombardment(&mut sc);
+                let fodder = bears(&mut sc, P0);
+                let mut ids = giants(&mut sc, P1).to_vec();
+                if opposing_boards == 2 {
+                    ids.extend(giants(&mut sc, P2));
+                }
+                let mut r = sc.build();
+                let decision = bomb_prompt(&mut r, source, fodder, &ids);
+                let state = r.state();
+                let [a, b] = [P1, P2].map(|p| threat_level(state, P0, p));
+                if opposing_boards == 1 {
+                    assert!(a > b, "{a} vs {b}");
+                } else {
+                    close(a, b);
+                }
+                let [first, second] = [P1, P2].map(|p| score(state, &decision, Player(p)));
+                close(first, C);
+                close(first - second, a - b);
+                for id in ids {
+                    assert!(second > score(state, &decision, Object(id)));
+                }
+                let raw = table(state, &decision, Player(P1)).raw;
+                close(raw[&Player(P1)], 15.0 + 19.4 + a);
+                close(raw[&Player(P2)], 15.0 + 19.4 + b);
+            }
+        }
+
+        #[test]
+        fn negative_threat_cannot_reduce_the_lethal_bonus() {
+            let mut sc = board(2);
+            sc.with_life(P1, 1);
+            let source = bombardment(&mut sc);
+            let fodder = bears(&mut sc, P0);
+            let walker = sc
+                .add_creature(P1, "Phyrexian Walker", 0, 3)
+                .as_artifact_creature()
+                .with_subtypes(vec!["Phyrexian", "Construct"])
+                .with_mana_cost(cost("{0}"))
+                .id();
+            let spell = hydrosurge(&mut sc);
+            let mut r = sc.build();
+            announce(&mut r, spell);
+            required(r.state(), spell, &[Object(fodder), Object(walker)]);
+            r.act(choose(Object(walker))).unwrap();
+            r.resolve_top();
+            let decision = bomb_prompt(&mut r, source, fodder, &[walker]);
+            let state = r.state();
+            assert_eq!(state.objects[&walker].power(Reader::Outside), Some(-5));
+            assert!(threat_level(state, P0, P1) < 0.0);
+            close(table(state, &decision, Player(P1)).raw[&Player(P1)], 15.0);
+        }
+
+        #[test]
+        fn equipped_death_trigger_prefers_the_lethal_player() {
+            let mut sc = board(2);
+            sc.with_life(P1, 1);
+            let ids = giants(&mut sc, P1);
+            let mons = sc
+                .add_creature_from_oracle(P0, "Pashalik Mons", 2, 2, PASHALIK_MONS)
+                .as_legendary()
+                .with_subtypes(vec!["Goblin", "Warrior"])
+                .with_mana_cost(cost("{2}{R}"))
+                .id();
+            let piker = sc
+                .add_creature(P0, "Goblin Piker", 2, 1)
+                .with_subtypes(vec!["Goblin", "Warrior"])
+                .with_mana_cost(cost("{1}{R}"))
+                .id();
+            let collar = sc
+                .add_artifact_from_oracle(P0, "Basilisk Collar", BASILISK_COLLAR)
+                .with_subtypes(vec!["Equipment"])
+                .with_mana_cost(cost("{1}"))
+                .id();
+            let mut r = sc.build();
+            activate(&mut r, collar);
+            required(r.state(), collar, &[Object(mons), Object(piker)]);
+            r.act(choose(Object(mons))).unwrap();
+            r.resolve_top();
+            assert!(r.state().objects[&mons]
+                .keywords
+                .contains(&Keyword::Deathtouch));
+            activate(&mut r, mons);
+            assert!(matches!(r.state().waiting_for, WaitingFor::PayCost { .. }));
+            r.act(GameAction::SelectCards { cards: vec![piker] })
+                .unwrap();
+            let decision = trigger(
+                &mut r,
+                mons,
+                &[
+                    Player(P0),
+                    Player(P1),
+                    Object(mons),
+                    Object(ids[0]),
+                    Object(ids[1]),
+                ]
+                .map(choose),
+            );
+            let player = score(r.state(), &decision, Player(P1));
+            let [first, second] = ids.map(|id| score(r.state(), &decision, Object(id)));
+            close(player, C);
+            assert!(player > first && first > second);
+        }
+
+        #[test]
+        fn threatened_graveyard_is_an_ordinary_anchor() {
+            for caster in [Some(P1), None] {
+                let mut sc = board(3);
+                let crypt = sc
+                    .add_artifact_from_oracle(
+                        P0,
+                        "Tormod's Crypt",
+                        "{T}, Sacrifice this artifact: Exile target player's graveyard.",
+                    )
+                    .with_mana_cost(cost("{0}"))
+                    .id();
+                let [ours, _] = [P0, P2].map(|p| {
+                    sc.add_creature_to_graveyard(p, "Grizzly Bears", 2, 2)
+                        .with_subtypes(vec!["Bear"])
+                        .with_mana_cost(cost("{1}{G}"))
+                        .id()
+                });
+                let spell = caster.map(|p| {
+                    sc.with_mana_pool(
+                        p,
+                        vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![])],
+                    );
+                    sc.add_spell_to_hand_from_oracle(p, "Reanimate", false, REANIMATE)
+                        .with_mana_cost(cost("{B}"))
+                        .id()
+                });
+                let mut r = sc.build();
+                if let Some(spell) = spell {
+                    let state = r.state_mut();
+                    state.active_player = P1;
+                    state.priority_player = P1;
+                    state.waiting_for = WaitingFor::Priority { player: P1 };
+                    r.cast(spell).target_object(ours).commit();
+                    for _ in 0..2 {
+                        if matches!(r.state().waiting_for, WaitingFor::Priority { player: P0 }) {
+                            break;
+                        }
+                        r.act(GameAction::PassPriority).unwrap();
+                    }
+                    assert_eq!(r.state().stack.len(), 1);
+                }
+                activate(&mut r, crypt);
+                let state = r.state();
+                let decision = required(state, crypt, &[P0, P1, P2].map(Player));
+                let raw = table(state, &decision, Player(P2)).raw;
+                if spell.is_some() {
+                    close(score(state, &decision, Player(P0)), C);
+                    let ordinary = 4.0 + 8.0 * threat_level(state, P0, P2);
+                    let value = score(state, &decision, Player(P2));
+                    close(value, mapped(ordinary, 16.0));
+                    assert!(value < ordinary);
+                    close(raw[&Player(P0)], 16.0);
+                    with_candidate(
+                        state,
+                        &decision,
+                        candidate(&decision, &choose(Player(P0))),
+                        |ctx| {
+                            assert!(matches!(
+                                classify_target_ref(ctx, 0, &Player(P0)),
+                                TargetScore::Ordinary(16.0)
+                            ))
+                        },
+                    );
+                } else {
+                    assert_ne!(raw[&Player(P0)], 16.0);
+                }
+            }
+        }
+
+        #[test]
+        fn sweep_binds_each_candidate_and_reuses_its_scores() {
+            let mut sc = board(2);
+            sc.with_life(P1, 1);
+            let source = bombardment(&mut sc);
+            let fodder = bears(&mut sc, P0);
+            let own = bears(&mut sc, P0);
+            let [big, next] = giants(&mut sc, P1);
+            let mut r = sc.build();
+            let decision = bomb_prompt(&mut r, source, fodder, &[big, next, own]);
+            let state = r.state();
+            let player = candidate(&decision, &choose(Player(P1)));
+            let object = candidate(&decision, &choose(Object(big)));
+            let mut sweep = PolicySweep::new(state, &decision);
+            let verdict = |c: &CandidateAction, s: &mut PolicySweep<'_>| {
+                with_candidate(state, &decision, c, |ctx| {
+                    AntiSelfHarmPolicy.verdict_in_sweep(ctx, s)
+                })
+            };
+            close(score_delta(&verdict(player, &mut sweep)), C);
+            let scores = sweep.target_scores.as_ref().unwrap();
+            assert_eq!(scores.raw.len(), 6);
+            with_candidate(state, &decision, player, |ctx| {
+                assert_ne!(
+                    score_target_ref(ctx, 0, &Object(own)),
+                    scores.raw[&Object(own)]
+                );
+            });
+            let mut reverse = PolicySweep::new(state, &decision);
+            let first = score_delta(&verdict(object, &mut reverse));
+            close(
+                first,
+                mapped(19.4, 15.0 + 19.4 + threat_level(state, P0, P1)),
+            );
+            for c in &decision.candidates {
+                if matches!(c.action, GameAction::CancelCast) {
+                    continue;
+                }
+                let GameAction::ChooseTarget {
+                    target: Some(target),
+                } = &c.action
+                else {
+                    panic!("expected target")
+                };
+                let expected =
+                    with_candidate(state, &decision, c, |ctx| {
+                        match classify_target_ref(ctx, 0, target) {
+                            TargetScore::Ordinary(value) => value,
+                            TargetScore::EliminatesPlayer { player, bonus } => {
+                                assert_eq!(player, P1);
+                                bonus + 19.4 + threat_level(state, P0, P1).clamp(0.0, 1.0)
+                            }
+                        }
+                    });
+                close(sweep.target_scores.as_ref().unwrap().raw[target], expected);
+                let left = verdict(c, &mut sweep);
+                let right = verdict(c, &mut reverse);
+                assert_eq!(reject_kind(&left), reject_kind(&right));
+                if *target == Object(own) {
+                    assert_eq!(
+                        reject_kind(&left),
+                        Some("anti_self_harm_own_permanent_with_opponent_target")
+                    );
+                }
+                if reject_kind(&left).is_none() {
+                    close(score_delta(&left), score_delta(&right));
+                }
+            }
+            // A fresh fill would erase this sentinel before the next verdict.
+            let scores = sweep.target_scores.as_mut().unwrap();
+            scores.raw.insert(Object(big), scores.best - 1.0);
+            close(score_delta(&verdict(object, &mut sweep)), C - 1.0);
+        }
+
+        #[test]
+        fn unlisted_target_keeps_the_plain_clamp() {
+            let (r, mut decision, ids) = removal_prompt();
+            let omitted = choose(Object(ids[1]));
+            let index = decision
+                .candidates
+                .iter()
+                .position(|c| c.action == omitted)
+                .unwrap();
+            let removed = decision.candidates.remove(index);
+            with_candidate(r.state(), &decision, &removed, |ctx| {
+                close(score_delta(&AntiSelfHarmPolicy.verdict(ctx)), C)
+            });
+            for i in [0, 2, 3] {
+                close(
+                    score(r.state(), &decision, Object(ids[i])),
+                    mapped(RAW[i], 27.0),
+                );
+            }
+        }
+
+        #[test]
+        fn chooser_submits_the_best_legal_target() {
+            let (mut r, decision, ids) = removal_prompt();
+            let seed = 0;
+            let config = create_config_for_players(AiDifficulty::Medium, Platform::Native, 2)
+                .into_measurement(seed);
+            let action =
+                crate::choose_action(r.state(), P0, &config, &mut SmallRng::seed_from_u64(seed))
+                    .unwrap();
+            candidate(&decision, &action);
+            assert!(engine::ai_support::legal_actions(r.state()).contains(&action));
+            assert_eq!(action, choose(Object(ids[0])));
+            r.act(action).unwrap();
+            assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+            assert_eq!(r.state().stack.len(), 1);
+        }
+    }
 
     fn make_state() -> GameState {
         let mut state = GameState::new_two_player(42);
