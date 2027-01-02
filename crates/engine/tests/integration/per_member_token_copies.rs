@@ -21,6 +21,7 @@ const RAISE_THE_ALARM: &str = "Create two 1/1 white Soldier creature tokens.";
 const ANOINTED_PROCESSION: &str = "If an effect would create one or more tokens under your control, it creates twice that many of those tokens instead.";
 const LIQUIMETAL_COATING: &str =
     "{T}: Target permanent becomes an artifact in addition to its other types until end of turn.";
+const CREMATE: &str = "Exile target card from a graveyard.\nDraw a card.";
 const ADAPTIVE_AUTOMATON: &str = "As this creature enters, choose a creature type.\nThis creature is the chosen type in addition to its other types.\nOther creatures you control of the chosen type get +1/+1.";
 
 /// Enough mana of every color for any spell below.
@@ -370,4 +371,43 @@ fn red_suns_twilight_copies_a_creature_destroyed_while_it_was_an_artifact() {
 
     assert_eq!(runner.state().objects[&giant].zone, Zone::Graveyard);
     assert_eq!(token_names(&runner), ["Hill Giant"]);
+}
+
+/// CR 608.2b + CR 608.2c: a card that leaves before the spell resolves was not
+/// exiled "this way" and gets no copy.
+#[test]
+fn hour_of_eternity_makes_no_copy_of_a_card_removed_in_response() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let giant = scenario
+        .add_creature_to_graveyard(P0, "Hill Giant", 3, 3)
+        .id();
+    let bears = scenario
+        .add_creature_to_graveyard(P0, "Grizzly Bears", 2, 2)
+        .id();
+    let blue = ManaCostShard::Blue;
+    let hour = scenario
+        .add_spell_to_hand_from_oracle(P0, "Hour of Eternity", false, HOUR_OF_ETERNITY)
+        .with_mana_cost(x_cost(&[blue, blue, blue], 2, 0))
+        .id();
+    let cremate = scenario
+        .add_spell_to_hand_from_oracle(P1, "Cremate", true, CREMATE)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    scenario.add_card_to_library_top(P1, "Island");
+    fill_mana_pool(&mut scenario);
+    let mut runner = scenario.build();
+
+    runner
+        .cast(hour)
+        .x(2)
+        .target_objects(&[giant, bears])
+        .commit();
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.cast(cremate).target_object(giant).resolve();
+    runner.advance_until_stack_empty();
+
+    assert_eq!(runner.state().objects[&hour].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
+    assert_eq!(token_names(&runner), ["Grizzly Bears"]);
 }
