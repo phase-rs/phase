@@ -22,7 +22,7 @@ import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { blockerAssignmentPairs, useUiStore } from "../../stores/uiStore.ts";
+import { blockerAssignmentPairs, blockOfferIsSubmitting, useUiStore } from "../../stores/uiStore.ts";
 import { buildAttacks, hasMultipleAttackTargets, getValidAttackTargets, getValidAttackTargetsByAttacker } from "../../utils/combat.ts";
 import { useCornerLabelFit } from "./useCornerLabelFit.ts";
 import { useCornerMotion } from "./useCornerMotion.ts";
@@ -34,6 +34,28 @@ import { ManaCostSymbols } from "../mana/ManaCostSymbols.tsx";
 const PASS_BUTTON_SELECTOR = "[data-corner-pass-button]";
 const canPressMain = (button: HTMLElement) =>
   !button.matches(':disabled, [aria-disabled="true"]') && !wordsHidden(button);
+
+/**
+ * The one way either blocker declaration (Confirm Blockers, or the second tap
+ * of Block with None) leaves this component. The offer is marked as being sent
+ * before the dispatch, on every transport, so a held drag ends, a new one and a
+ * second send are refused, and a failed send can be retried.
+ */
+async function dispatchBlockers(assignments: [ObjectId, ObjectId][]): Promise<void> {
+  // The offer as bound, not as shown: an Undo hides it while its declaration may still be out.
+  const offer = useUiStore.getState().blockOffer;
+  if (blockOfferIsSubmitting(offer)) return;
+  if (offer) useUiStore.setState({ blockSubmissionOffer: offer });
+  try {
+    await dispatchAction({ type: "DeclareBlockers", data: { assignments } });
+  } catch {
+    // Dispatch reports the failure; the draft stays available to retry.
+  } finally {
+    if (useUiStore.getState().blockSubmissionOffer === offer) {
+      useUiStore.setState({ blockSubmissionOffer: null });
+    }
+  }
+}
 
 type ActionButtonMode =
   | "combat-attackers"
@@ -514,7 +536,7 @@ export function ActionButton() {
       if (skipType === "attackers") {
         dispatchAction({ type: "DeclareAttackers", data: { attacks: [] } });
       } else {
-        dispatchAction({ type: "DeclareBlockers", data: { assignments: [] } });
+        void dispatchBlockers([]);
       }
     } else {
       // First tap: arm
@@ -557,10 +579,7 @@ export function ActionButton() {
 
   function handleConfirmBlockers() {
     if (!canSubmitBlockDraft(offer, blockerAssignments)) return;
-    dispatchAction({
-      type: "DeclareBlockers",
-      data: { assignments: blockerPairs },
-    });
+    void dispatchBlockers(blockerPairs);
   }
 
   function handleClearAttackers() {

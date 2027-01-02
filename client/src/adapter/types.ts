@@ -4073,6 +4073,15 @@ export interface LogPresentation {
   tone: LogTone;
   boundary: LogBoundary;
   visibility: LogVisibility;
+  /**
+   * Action reported on this row by the engine, not a legality or outcome
+   * judgment. Absence does not imply the action did not happen.
+   * Cast and LandPlay: segment 0 is the acting PlayerName; segment 2 is the
+   * CardName for the spell or land, even if unnamed.
+   * Attack: the final segment is the sole reported recipient, preceded by the
+   * attackers' CardName segments. Only a final PlayerName is an attacked seat.
+   */
+  kind?: { type: "Cast" } | { type: "LandPlay" } | { type: "Attack" };
 }
 
 export type LogSegment =
