@@ -218,17 +218,13 @@ pub(crate) fn permanents_entering_with(state: &GameState, entrant: ObjectId) -> 
 pub(crate) fn bar_co_entrants_from_restored_devour_choice(
     state: &mut GameState,
 ) -> Result<(), String> {
-    let mut prompt = state.waiting_for.clone();
     let WaitingFor::EffectZoneChoice {
-        cards,
-        count,
-        min_count,
         source_id,
         effect_kind: EffectKind::Sacrifice,
         zone: Zone::Battlefield,
         is_cost_payment: false,
         ..
-    } = &mut prompt
+    } = &state.waiting_for
     else {
         return Ok(());
     };
@@ -238,9 +234,18 @@ pub(crate) fn bar_co_entrants_from_restored_devour_choice(
         return Ok(());
     }
     let entering = permanents_entering_with(state, *source_id);
-    cards.retain(|id| !entering.contains(id));
-    *count = (*count).min(cards.len());
-    *min_count = (*min_count).min(*count);
+    let mut prompt = state.waiting_for.clone();
+    if let WaitingFor::EffectZoneChoice {
+        cards,
+        count,
+        min_count,
+        ..
+    } = &mut prompt
+    {
+        cards.retain(|id| !entering.contains(id));
+        *count = (*count).min(cards.len());
+        *min_count = (*min_count).min(*count);
+    }
     state.set_decoded_journaled_prompt(prompt)
 }
 

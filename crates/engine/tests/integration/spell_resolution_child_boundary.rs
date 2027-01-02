@@ -22,6 +22,7 @@ use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::replacements::ReplacementEvent;
+use engine::types::resolution::FrameKind;
 use engine::types::zones::Zone;
 
 // Verbatim Oracle text (Scryfall `cards/named?exact=`). Paraphrases can take a
@@ -309,24 +310,18 @@ fn devour_entrant_parks_its_resolution_frame_beneath_its_whole_child_stack() {
         outcome.final_waiting_for()
     );
 
-    // The discriminating claim at depth 3: the boundary insert is
-    // depth-agnostic — the parent parks beneath its WHOLE child stack, not just
-    // beneath a single child.
     assert!(
-        state.resolution_stack.len() >= 3,
-        "the Devour sacrifice's PostReplacement frame and the counter child must BOTH be \
-         resident above the parent; frames={:?}",
-        frame_kinds(state)
-    );
-    assert!(
-        state.active_counter_additions().is_some(),
-        "the counter child must own the top at depth 3, exactly as at depth 1 — the \
-         boundary insert is depth-agnostic; frames={:?}",
-        frame_kinds(state)
-    );
-    assert!(
-        state.active_spell_resolution().is_none(),
-        "the parked parent must NOT own the top; frames={:?}",
+        state
+            .resolution_stack
+            .iter()
+            .skip(state.resolution_stack.len().saturating_sub(3))
+            .map(|frame| frame.kind())
+            .eq([
+                FrameKind::SpellResolution,
+                FrameKind::PostReplacement,
+                FrameKind::CounterAdditions,
+            ]),
+        "the parked spell must sit beneath both of its children; frames={:?}",
         frame_kinds(state)
     );
 
