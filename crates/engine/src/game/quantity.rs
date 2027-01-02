@@ -12427,9 +12427,9 @@ mod tests {
         card_type_set_source_recipient_read, quantity_expr_contains_scope,
         quantity_expr_recipient_read, quantity_expr_uses_recipient, quantity_ref_recipient_read,
         AbilityCondition, AbilityDefinition, AbilityKind, ActivationRestriction, AggregateFunction,
-        ChoiceValue, ChooseOneOfKind, Comparator, ControllerRef, CountScope, DamageChannel,
-        DamageKindFilter, DelayedTriggerCondition, DevotionColors, DieResultBranch, Duration,
-        Effect, FilterProp, KickerVariant, LetterQuery, ModalSelectionCondition,
+        ChoiceValue, ChooseOneOfKind, ChosenAttribute, Comparator, ControllerRef, CountScope,
+        DamageChannel, DamageKindFilter, DelayedTriggerCondition, DevotionColors, DieResultBranch,
+        Duration, Effect, FilterProp, KickerVariant, LetterQuery, ModalSelectionCondition,
         ModalSelectionConstraint, ObjectProperty, ObjectScope, PlayerRelation, RepeatContinuation,
         SharedQuality, StaticCondition, TargetChoiceTiming, TargetFilter, TargetRef, ThisWayCause,
         TypeFilter, TypedFilter,
@@ -16328,8 +16328,6 @@ mod tests {
     /// player's.
     #[test]
     fn player_chosen_number_of_opponents_ignores_a_teammate() {
-        use crate::types::ability::ChosenAttribute;
-
         let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 0);
         for (player, number) in state.players.iter_mut().zip([5, 2, 7, 9]) {
             player.chosen_attributes = vec![ChosenAttribute::Number(number)];

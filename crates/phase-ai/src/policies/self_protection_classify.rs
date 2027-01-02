@@ -1589,9 +1589,13 @@ fn ability_grants_combat_step_protection(ability: &AbilityDefinition) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
     use engine::types::ability::{AbilityKind, ControllerRef, TypedFilter};
+    use engine::types::actions::GameAction;
     use engine::types::card_type::CoreType;
+    use engine::types::game_state::WaitingFor;
     use engine::types::keywords::ProtectionTarget;
+    use engine::types::mana::ManaCost;
 
     #[test]
     fn surge_engine_reaches_both_defensive_classifiers() {
@@ -2625,10 +2629,6 @@ mod tests {
     /// Aethersnatch.
     #[test]
     fn the_ais_own_spell_is_a_threat_once_an_opponent_takes_it() {
-        use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-        use engine::types::actions::GameAction;
-        use engine::types::game_state::WaitingFor;
-        use engine::types::mana::ManaCost;
         const AETHERSNATCH: &str = "Gain control of target spell. You may choose new targets for it. (If that spell becomes a permanent, it enters under your control.)";
         let pass_until = |runner: &mut GameRunner, player, height| loop {
             let action = match runner.state().waiting_for {

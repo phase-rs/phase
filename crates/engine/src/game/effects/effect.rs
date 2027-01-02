@@ -13,6 +13,7 @@ use crate::types::ability::{
 use crate::types::events::GameEvent;
 use crate::types::game_state::{EndEffectPermission, GameState, TransientContinuousEffectBindings};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use crate::types::keywords::{Keyword, ProtectionTarget};
 use crate::types::player::PlayerId;
 use crate::types::statics::StaticMode;
 
@@ -2180,9 +2181,6 @@ pub(crate) fn latch_protection_from_opponents(
     controller: PlayerId,
     modification: ContinuousModification,
 ) -> Vec<ContinuousModification> {
-    use crate::types::ability::ControllerRef;
-    use crate::types::keywords::{Keyword, ProtectionTarget};
-
     if !matches!(
         modification,
         ContinuousModification::AddKeyword {
