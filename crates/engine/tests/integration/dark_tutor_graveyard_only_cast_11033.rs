@@ -313,7 +313,7 @@ fn dark_tutor_casts_from_graveyard_and_hela_stays_in_exile() {
     assert_eq!(exiled.name, HELA);
     assert!(!exiled
         .casting_permissions
-        .contains(&CastingPermission::AdventureCreature));
+        .contains(&CastingPermission::AdventureCreature { granted_to: None }));
     add_mana(&mut r, HELA_MANA);
     assert!(!offered(&r, hela), "Hela is not castable from exile");
     assert!(

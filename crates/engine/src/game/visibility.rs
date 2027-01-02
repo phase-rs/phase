@@ -343,7 +343,7 @@ fn redact_casting_permission_cleanup_authority(
 ) {
     for permission in permissions {
         match permission {
-            crate::types::ability::CastingPermission::AdventureCreature
+            crate::types::ability::CastingPermission::AdventureCreature { .. }
             | crate::types::ability::CastingPermission::PlayFromExile { .. }
             | crate::types::ability::CastingPermission::ExileWithAltAbilityCost { .. }
             | crate::types::ability::CastingPermission::WarpExile { .. }
@@ -21268,7 +21268,7 @@ mod tests {
             .objects
             .get_mut(&adventurer)
             .unwrap()
-            .casting_permissions = vec![CastingPermission::AdventureCreature];
+            .casting_permissions = vec![CastingPermission::AdventureCreature { granted_to: None }];
         let departed = departed_record(state.objects[&redacted].clone());
         state
             .departed_stack_spells
@@ -21330,7 +21330,7 @@ mod tests {
             .objects
             .get_mut(&adventurer)
             .unwrap()
-            .casting_permissions = vec![CastingPermission::AdventureCreature];
+            .casting_permissions = vec![CastingPermission::AdventureCreature { granted_to: None }];
         let departed_id = ObjectId(ids.last().unwrap().0 + 1);
         let departed = departed_record(state.objects[&dirty].clone());
         state

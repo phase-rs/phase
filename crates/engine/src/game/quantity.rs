@@ -1726,7 +1726,7 @@ pub fn casting_permission_is_cast_stable_for_pre_cast(permission: &CastingPermis
         .duration
         .is_none_or(duration_is_cast_stable_for_pre_cast);
     let payload_is_stable = match permission {
-        CastingPermission::AdventureCreature
+        CastingPermission::AdventureCreature { .. }
         | CastingPermission::WarpExile { .. }
         | CastingPermission::Plotted { .. }
         | CastingPermission::Foretold { .. } => true,

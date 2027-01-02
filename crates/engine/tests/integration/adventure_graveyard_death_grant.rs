@@ -322,7 +322,7 @@ fn cast_adventure_and_resolve(
     assert_eq!(exiled.zone, Zone::Exile);
     assert!(exiled
         .casting_permissions
-        .contains(&CastingPermission::AdventureCreature));
+        .contains(&CastingPermission::AdventureCreature { granted_to: None }));
 }
 
 fn death_trigger_grants_adventure(creature: &str, adventure: &str, instant: bool, generic: u32) {

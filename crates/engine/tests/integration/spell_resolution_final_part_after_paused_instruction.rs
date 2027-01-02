@@ -515,7 +515,10 @@ fn an_adventure_paused_on_its_search_is_exiled_with_its_creature_castable() {
         state.objects[&giant]
             .casting_permissions
             .iter()
-            .any(|permission| matches!(permission, CastingPermission::AdventureCreature)),
+            .any(|permission| matches!(
+                permission,
+                CastingPermission::AdventureCreature { granted_to: None }
+            )),
         "CR 716.3d: its controller may cast the creature from exile"
     );
     assert_eq!(stack_resolved_count(&events, giant), 1);
@@ -1583,7 +1586,12 @@ fn an_adventure_cast_again_after_exiling_itself_gains_no_adventure_permission_fr
         state.objects[&card]
             .casting_permissions
             .iter()
-            .any(|permission| matches!(permission, CastingPermission::AdventureCreature))
+            .any(|permission| {
+                matches!(
+                    permission,
+                    CastingPermission::AdventureCreature { granted_to: None }
+                )
+            })
     };
 
     let mut events = cast_from_hand(&mut runner, card);

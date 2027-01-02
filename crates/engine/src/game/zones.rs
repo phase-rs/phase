@@ -802,7 +802,7 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
             obj_mut.casting_permissions.retain(|p| {
                 !matches!(
                     p,
-                    crate::types::ability::CastingPermission::AdventureCreature
+                    crate::types::ability::CastingPermission::AdventureCreature { .. }
                         | crate::types::ability::CastingPermission::ExileWithAltCost { .. }
                         | crate::types::ability::CastingPermission::ExileWithAltAbilityCost { .. }
                         | crate::types::ability::CastingPermission::PlayFromExile { .. }

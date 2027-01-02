@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "CastingPermission::AdventureCreature records the caster when that player is not the card owner (CR 716.3d); an older peer would ignore the field and offer the card to its owner"
+}

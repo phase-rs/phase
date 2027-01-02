@@ -21,6 +21,7 @@ use engine::types::game_state::{
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::statics::CastFrequency;
 use engine::types::zones::Zone;
 
@@ -93,6 +94,19 @@ fn stack_variant(runner: &GameRunner, object_id: ObjectId) -> Option<CastingVari
 
 fn zone_of(runner: &GameRunner, object_id: ObjectId) -> Zone {
     runner.state().objects[&object_id].zone
+}
+
+fn add_red(runner: &mut GameRunner, player: PlayerId, count: usize) {
+    let pool = &mut runner
+        .state_mut()
+        .players
+        .iter_mut()
+        .find(|p| p.id == player)
+        .unwrap()
+        .mana_pool;
+    for _ in 0..count {
+        pool.add(ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]));
+    }
 }
 
 /// Cast Stomp from exile after `object_id` was exiled by another card's effect.
@@ -416,7 +430,7 @@ fn grant_admitting_only_the_adventure_lists_the_cast() {
 fn own_adventure_permission_does_not_admit_the_adventure_beside_a_creature_grant() {
     let Some((mut runner, giant)) = exiled_giant_with(|_| {
         vec![
-            CastingPermission::AdventureCreature,
+            CastingPermission::AdventureCreature { granted_to: None },
             impulse_grant(TargetFilter::Typed(TypedFilter::creature())),
         ]
     }) else {
@@ -428,5 +442,169 @@ fn own_adventure_permission_does_not_admit_the_adventure_beside_a_creature_grant
     assert!(
         cast_listed(&runner, giant),
         "reach: the creature is castable"
+    );
+}
+
+/// A grant made to another player lets them cast the owner's card as Stomp, and
+/// gives the owner nothing.
+#[test]
+fn a_grant_to_another_player_gives_the_owner_no_cast() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let giant = scenario.add_real_card(P1, "Bonecrusher Giant", Zone::Exile, db);
+    let mut runner = build(scenario, db);
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&giant)
+        .expect("giant exists")
+        .casting_permissions = vec![impulse_grant(TargetFilter::Any)];
+    set_mana(&mut runner, &[ManaType::Red, ManaType::Red]);
+    assert!(
+        cast_listed(&runner, giant),
+        "reach: the grantee may cast it"
+    );
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("pass to the owner");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player == P1
+    ));
+    add_red(&mut runner, P1, 3);
+    assert!(!cast_listed(&runner, giant));
+}
+
+/// Asking which faces the grant admits changes nothing: backing out leaves the
+/// card and its permission as they were.
+#[test]
+fn cancelling_at_the_face_prompt_leaves_the_exiled_card_unchanged() {
+    let Some((mut runner, giant)) = exiled_giant_with(|_| vec![impulse_grant(TargetFilter::Any)])
+    else {
+        return;
+    };
+    set_mana(&mut runner, &[ManaType::Red; 3]);
+    let permissions = runner.state().objects[&giant].casting_permissions.clone();
+    begin_cast(&mut runner, giant);
+    assert!(face_prompt_open(&runner));
+    runner.act(GameAction::CancelCast).expect("cancel");
+    let card = &runner.state().objects[&giant];
+    assert_eq!(card.zone, Zone::Exile);
+    assert_eq!(card.name, "Bonecrusher Giant");
+    assert_eq!(card.casting_permissions, permissions);
+    assert!(cast_listed(&runner, giant));
+}
+
+#[test]
+fn conceding_at_the_face_prompt_does_not_stall_the_game() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let giant = scenario.add_real_card(P0, "Bonecrusher Giant", Zone::Exile, db);
+    let mut runner = build(scenario, db);
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&giant)
+        .expect("giant exists")
+        .casting_permissions = vec![impulse_grant(TargetFilter::Any)];
+    set_mana(&mut runner, &[ManaType::Red; 3]);
+    begin_cast(&mut runner, giant);
+    assert!(face_prompt_open(&runner));
+    runner
+        .act(GameAction::Concede { player_id: P0 })
+        .expect("concede");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player != P0),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::PassPriority)
+        .expect("play continues");
+}
+
+/// CR 716.3d: "that player" is the Adventure spell's controller, so casting an
+/// opponent's card as Stomp leaves the creature to the caster, not the owner.
+#[test]
+fn stomp_cast_from_an_opponents_card_leaves_the_creature_to_the_caster() {
+    let Some((mut scenario, author, db)) = scenario_with_hand_card("Author of Shadows") else {
+        return;
+    };
+    let giant = scenario.add_real_card(P1, "Bonecrusher Giant", Zone::Graveyard, db);
+    let mut runner = build(scenario, db);
+    set_mana(&mut runner, &[ManaType::Black; 5]);
+    runner.cast(author).resolve();
+    runner
+        .act(GameAction::SelectCards { cards: vec![giant] })
+        .expect("choose the exiled giant");
+    set_mana(&mut runner, &[ManaType::Black; 2]);
+    assert_stomp_castable_from_exile(&mut runner, giant);
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        zone_of(&runner, giant),
+        Zone::Exile,
+        "reach: Stomp resolved"
+    );
+
+    set_mana(&mut runner, &[ManaType::Red; 3]);
+    assert!(
+        cast_listed(&runner, giant),
+        "the caster may cast the creature"
+    );
+    runner
+        .act(GameAction::PassPriority)
+        .expect("pass to the owner");
+    add_red(&mut runner, P1, 3);
+    assert!(!cast_listed(&runner, giant), "not on the owner's priority");
+
+    // The owner still may not on their own turn, when a creature could be cast.
+    let state = runner.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+    add_red(&mut runner, P1, 3);
+    assert!(!cast_listed(&runner, giant), "the owner has no permission");
+}
+
+/// The same for a land-front Adventure: the caster may play the land.
+#[test]
+fn adventure_cast_from_an_opponents_land_leaves_the_land_to_the_caster() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let land = scenario.add_real_card(P1, "Lindblum, Industrial Regency", Zone::Exile, db);
+    let mut runner = build(scenario, db);
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&land)
+        .expect("land exists")
+        .casting_permissions = vec![impulse_grant(TargetFilter::Any)];
+    set_mana(&mut runner, &[ManaType::Red; 3]);
+    assert!(cast_listed(&runner, land), "Mage Siege");
+    begin_cast(&mut runner, land);
+    if face_prompt_open(&runner) {
+        runner
+            .act(GameAction::ChooseAdventureFace { creature: false })
+            .expect("choose Mage Siege");
+    }
+    runner.advance_until_stack_empty();
+    assert_eq!(zone_of(&runner, land), Zone::Exile, "reach: resolved");
+    assert!(
+        legal_actions(runner.state()).iter().any(|action| matches!(
+            action,
+            GameAction::PlayLand { object_id, .. } if *object_id == land
+        )),
+        "the caster may play the land: {:?}",
+        runner.state().objects[&land].casting_permissions
     );
 }

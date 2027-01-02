@@ -30328,8 +30328,9 @@ fn adventure_exile_on_resolve() {
     );
     let obj = state.objects.get(&obj_id).unwrap();
     assert!(
-        obj.casting_permissions
-            .contains(&crate::types::ability::CastingPermission::AdventureCreature),
+        obj.casting_permissions.contains(
+            &crate::types::ability::CastingPermission::AdventureCreature { granted_to: None }
+        ),
         "Should have AdventureCreature permission"
     );
     // Name should be restored to creature face
@@ -30381,8 +30382,9 @@ fn adventure_countered_to_graveyard() {
     // Should NOT have AdventureCreature permission
     let obj = state.objects.get(&obj_id).unwrap();
     assert!(
-        !obj.casting_permissions
-            .contains(&crate::types::ability::CastingPermission::AdventureCreature),
+        !obj.casting_permissions.contains(
+            &crate::types::ability::CastingPermission::AdventureCreature { granted_to: None }
+        ),
         "Countered spell should not get casting permission"
     );
 }
@@ -30397,7 +30399,7 @@ fn adventure_cast_creature_from_exile() {
     zones::move_to_zone(&mut state, obj_id, Zone::Exile, &mut Vec::new());
     let obj = state.objects.get_mut(&obj_id).unwrap();
     obj.casting_permissions
-        .push(crate::types::ability::CastingPermission::AdventureCreature);
+        .push(crate::types::ability::CastingPermission::AdventureCreature { granted_to: None });
 
     // Should appear in available to cast
     let available = spell_objects_available_to_cast(&state, PlayerId(0));
@@ -51786,7 +51788,7 @@ fn adventure_authority_is_elected_before_a_coexisting_once_per_turn_exile_grant(
         .get_mut(&first)
         .unwrap()
         .casting_permissions
-        .push(CastingPermission::AdventureCreature);
+        .push(CastingPermission::AdventureCreature { granted_to: None });
 
     let first_card_id = state.objects[&first].card_id;
     apply_as_current(
@@ -68136,7 +68138,7 @@ fn resolution_cast_adventure_and_omen_faces_preserve_single_restore_on_exit() {
         assert!(
             obj.casting_permissions
                 .iter()
-                .any(|p| matches!(p, CastingPermission::AdventureCreature)),
+                .any(|p| matches!(p, CastingPermission::AdventureCreature { granted_to: None })),
             "CR 716.3d: resolved Adventure grants AdventureCreature permission"
         );
     }
