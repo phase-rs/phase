@@ -26233,6 +26233,11 @@ fn handle_resolution_cast_success(
             // `None` across every re-offer rather than decrementing toward an
             // artificial floor the instruction never stated.
             let casts_left = remaining_casts.map(|left| left.saturating_sub(1));
+            // CR 608.2c: exhaustion closes before projecting any candidate —
+            // the shared offer decision's first arm, even over a hidden batch.
+            if casts_left == Some(0) {
+                return None;
+            }
             // CR 202.3: shrink the shared budget by what was actually spent on
             // mana value (resulting MV after X, copies, etc.).
             let budget_left = remaining_mv_budget.map(|b| b.saturating_sub(resulting_mv));

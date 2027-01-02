@@ -277,6 +277,18 @@ pub(crate) fn resolve_with_face_policy(
         .with_play_mode(face_policy.play_mode)
     };
 
+    // CR 608.2c: exhaustion is the shared offer decision's first arm —
+    // `Some(0)` closes even over a hidden batch, before projecting any
+    // candidate. The entry, success re-offer, and resume re-offer all agree.
+    if count == Some(0) {
+        events.push(GameEvent::EffectResolved {
+            kind: EffectKind::FreeCastFromZones,
+            source_id: ability.source_id,
+            subject: None,
+        });
+        return Ok(());
+    }
+
     let cast_request = free_cast_window_resolution_request(
         controller,
         count,

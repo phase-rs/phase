@@ -14411,6 +14411,11 @@ impl FreeCastWindowResume {
     /// Consumes the window's single offer decision, shared with the entry
     /// open and the success re-offer; exhaustion closes here too.
     fn reoffer(self, state: &GameState) -> Option<WaitingFor> {
+        // CR 608.2c: exhaustion closes before projecting any candidate —
+        // the shared offer decision's first arm, even over a hidden batch.
+        if self.remaining_casts == Some(0) {
+            return None;
+        }
         let candidates = effects::free_cast_from_zones::eligible_candidates(
             state,
             &self.zones,

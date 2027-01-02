@@ -4530,33 +4530,26 @@ fn smugglers_buggy_hidden_batch_full_lifecycle_projects_identically() {
     );
 }
 
-/// F1 (round 9): CR 406.3 + CR 601.2 — one offer decision governs the entry
-/// open, the resume re-offer, AND the success re-offer over the same hidden
-/// batch. The {Bolt, Shock, Island} pile opens at entry; choosing Bolt then
-/// cancelling at target selection resumes the SAME window (the resume
-/// re-offer re-opens with Bolt still offered — the one path with no
-/// hidden-batch pin before this round); casting Bolt then Shock re-opens the
-/// success re-offer with zero candidates over the hidden Island; declining
-/// closes with the Island still exiled, face down, and linked.
+/// F2 (round 10): CR 406.3 + CR 601.2 — the PRINTED Hideaway path governs
+/// the cancel-and-resume lifecycle through one offer decision. The
+/// Panharmonicon-doubled Hideaway hides {Bolt, Island} through the real ETB
+/// triggers and DigChoice picks with real crew; cancelling Bolt at target
+/// selection resumes the SAME window with Bolt still offered; casting Bolt
+/// re-opens the success re-offer with zero candidates over the hidden
+/// Island; declining closes with the Island still exiled, face down, and
+/// linked.
 #[test]
 fn smugglers_buggy_hidden_batch_cancel_resume_reopens_one_decision() {
     let Some(db) = shared_card_db() else {
         return;
     };
 
-    let (mut runner, buggy, [bolt, shock, island]) = hidden_buggy_board(db, "Island");
-    run_combat(&mut runner, vec![buggy], vec![]);
-    drive_to_buggy_offer(&mut runner, P0, buggy);
-    runner
-        .act(GameAction::DecideOptionalEffect { accept: true })
-        .expect("accept the cast");
+    let (mut runner, buggy, crewer, bolt, island, _lands) = printed_hideaway_board(db, "Island");
+    drive_printed_hideaway_to_window(&mut runner, buggy, crewer, [bolt, island]);
 
-    // Entry: the window opens over {Bolt, Shock}; the Island hides in the batch.
+    // Entry: the printed window opens over {Bolt}; the Island hides in the batch.
     let got = window_candidates_for_viewer(runner.state(), P0);
-    assert_eq!(got.len(), 2, "entry offers Bolt + Shock");
-    for id in [bolt, shock] {
-        assert!(got.contains(&id), "entry offers {id:?}");
-    }
+    assert_eq!(got, vec![bolt], "entry offers exactly Bolt");
 
     // Resume: choose Bolt, cancel at target selection — the resume re-offer
     // re-opens the same window instead of closing it.
@@ -4577,20 +4570,16 @@ fn smugglers_buggy_hidden_batch_cancel_resume_reopens_one_decision() {
         .act(GameAction::CancelCast)
         .expect("cancel the Bolt cast");
     let got = window_candidates_for_viewer(runner.state(), P0);
-    assert_eq!(got.len(), 2, "the resume re-offer keeps Bolt + Shock");
-    for id in [bolt, shock] {
-        assert!(got.contains(&id), "the resume re-offer keeps {id:?}");
-    }
+    assert_eq!(got, vec![bolt], "the resume re-offer keeps Bolt");
     assert_eq!(
         runner.state().objects[&bolt].zone,
         Zone::Exile,
         "the cancelled Bolt returns to exile"
     );
 
-    // Success: cast Bolt, cast Shock — the success re-offer opens with zero
-    // candidates over the hidden Island.
+    // Success: cast Bolt — the success re-offer opens with zero candidates
+    // over the hidden Island.
     cast_window_spell_at_p1(&mut runner, bolt, "re-offer 1");
-    cast_window_spell_at_p1(&mut runner, shock, "re-offer 2");
     assert!(
         window_candidates_for_viewer(runner.state(), P0).is_empty(),
         "the success re-offer holds zero candidates over the hidden batch"
@@ -4620,7 +4609,7 @@ fn smugglers_buggy_hidden_batch_cancel_resume_reopens_one_decision() {
         runner.state().stack.is_empty(),
         "resolution reaches an empty stack"
     );
-    assert_eq!(runner.life(P1), 10, "5 combat + Bolt + Shock resolved");
+    assert_eq!(runner.life(P1), 12, "5 combat + Bolt resolved");
     assert_eq!(
         runner.state().objects[&buggy].zone,
         Zone::Hand,
