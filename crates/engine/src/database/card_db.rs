@@ -1061,35 +1061,25 @@ impl CardDatabase {
     /// guard, and the same ordering, that `lookup_key` documents. "Whole name"
     /// here spans every source this function reads, `bracket_lists` included,
     /// since a curated list entry may name a card the export map does not
-    /// carry, and the unaccented-alias index, which `lookup_key` folds through
-    /// before it splits.
+    /// carry, and the folded and alias matches `lookup_key` tries before it
+    /// splits.
     pub fn bracket_signals_for(&self, name: &str) -> BracketSignals {
         // Exact-match guard only: a name that is ITSELF an indexed card must
         // not be split. Deliberately not `lookup_key`, which collapses a
         // composite name to its front face and would therefore report every
         // composite name whose front face is indexed as a "whole name",
         // suppressing the very aggregation this function exists to perform.
-        let lower = name.to_lowercase();
-        // `bracket_lists` is a third source of whole printed names: it keys on
+        // `bracket_lists` is another source of whole printed names: it keys on
         // the raw lowercased name with no index membership, so a curated-list
         // card that is absent from the export map is known ONLY here. Omitting
         // it would split such a name on its literal `//` into two nonexistent
-        // faces and report all-false, dropping its real signal. It takes the
-        // ORIGINAL `name`, not `lower`: `contains` owns its own case folding,
-        // so passing the pre-folded copy would fold twice and imply the lookup
-        // is case-sensitive to a future caller.
-        // The unaccented-alias index is a fourth whole-name source, and
-        // `lookup_key` folds through it BEFORE its composite split. Omitting
-        // it here would make the two functions disagree about what is a
-        // composite name — the exact failure `lookup_key`'s doc warns is
-        // wrong by construction — for a single-faced card whose printed name
-        // carries a separator and a diacritic, typed unaccented.
-        let is_indexed_whole_name = self.face_index.contains_key(&lower)
-            || self.cards.contains_key(&lower)
-            || self.bracket_lists.contains(name)
-            || self
-                .name_alias_index
-                .contains_key(&fold_card_name_key(name));
+        // faces and report all-false, dropping its real signal.
+        // `whole_name_key` is every step `lookup_key` tries BEFORE its
+        // composite split. Sharing it keeps the two functions from disagreeing
+        // about what is a composite name — the exact failure `lookup_key`'s
+        // doc warns is wrong by construction.
+        let is_indexed_whole_name =
+            self.whole_name_key(name).is_some() || self.bracket_lists.contains(name);
         if let Some((a, b)) = split_composite_name(name).filter(|_| !is_indexed_whole_name) {
             let mut axes: BTreeSet<BracketAxis> = self.signals_for_single_face(a.trim()).axes();
             axes.extend(self.signals_for_single_face(b.trim()).axes());
@@ -1195,9 +1185,11 @@ impl CardDatabase {
     ///    single-faced card whose printed name contains a separator
     ///    (`"SP//dr, Piloted by Peni"`, `"Summon: Choco/Mog"`) is not mistaken
     ///    for a composite name.
-    /// 2. Alias fold (`build_name_alias_index`).
-    /// 3. Composite split (`split_composite_name`), taking the **front** face,
-    ///    then retrying steps 1 and 2 against that front segment.
+    /// 2. Folded match (`fold_card_name_key`): a curly quote or an accent the
+    ///    printed name does not have (`"Ajani’s Pridemate"`).
+    /// 3. Alias of the folded name (`build_name_alias_index`).
+    /// 4. Composite split (`split_composite_name`), taking the **front** face,
+    ///    then retrying steps 1 to 3 against that front segment.
     ///
     /// Collapsing to the front face is correct for decklist *identity*
     /// resolution: a composite name denotes exactly one card. CR 709.2: although
@@ -1234,35 +1226,33 @@ impl CardDatabase {
     /// [`Self::lookup_key`]'s resolution, also reporting which step matched;
     /// `None` when no step did.
     fn resolve_name(&self, name: &str) -> Option<ResolvedName> {
-        let lower = name.to_lowercase();
-        if self.face_index.contains_key(&lower) || self.cards.contains_key(&lower) {
+        if let Some(key) = self.whole_name_key(name) {
             return Some(ResolvedName {
-                key: lower,
+                key,
                 matched: NameMatch::WholeName,
             });
         }
-        if let Some(alias) = self.name_alias_index.get(&fold_card_name_key(name)) {
-            return Some(ResolvedName {
-                key: alias.clone(),
-                matched: NameMatch::WholeName,
-            });
-        }
-        if let Some((front, _)) = split_composite_name(&lower) {
-            let front = front.trim();
-            if self.face_index.contains_key(front) || self.cards.contains_key(front) {
-                return Some(ResolvedName {
-                    key: front.to_string(),
-                    matched: NameMatch::CompositeFront,
-                });
-            }
-            if let Some(alias) = self.name_alias_index.get(&fold_card_name_key(front)) {
-                return Some(ResolvedName {
-                    key: alias.clone(),
-                    matched: NameMatch::CompositeFront,
-                });
-            }
-        }
-        None
+        let (front, _) = split_composite_name(name)?;
+        self.whole_name_key(front.trim()).map(|key| ResolvedName {
+            key,
+            matched: NameMatch::CompositeFront,
+        })
+    }
+
+    /// The key `name` resolves to without a composite split: steps 1 to 3 of
+    /// [`Self::lookup_key`].
+    fn whole_name_key(&self, name: &str) -> Option<String> {
+        let is_key = |key: &str| self.face_index.contains_key(key) || self.cards.contains_key(key);
+        Some(name.to_lowercase())
+            .filter(|key| is_key(key))
+            .or_else(|| {
+                let folded = fold_card_name_key(name);
+                if is_key(&folded) {
+                    Some(folded)
+                } else {
+                    self.name_alias_index.get(&folded).cloned()
+                }
+            })
     }
 
     /// The printed spelling of the card `name` resolves to, in the shape
@@ -1486,7 +1476,7 @@ fn composite_name_segments(name: &str) -> Vec<&str> {
 /// Which step of [`CardDatabase::resolve_name`] matched a name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NameMatch {
-    /// The whole name, exactly or through `name_alias_index`.
+    /// The whole name, exactly, folded or through `name_alias_index`.
     WholeName,
     /// Only the front segment of a composite name.
     CompositeFront,
@@ -1529,6 +1519,7 @@ fn fold_card_name_key(name: &str) -> String {
                 'ð' => folded.push('d'),
                 'ß' => folded.push_str("ss"),
                 '’' | '‘' | '＇' => folded.push('\''),
+                '“' | '”' => folded.push('"'),
                 _ => folded.push(lower),
             }
         }
@@ -2586,6 +2577,97 @@ mod tests {
                 .map(|face| face.name.as_str()),
             Some("Séance Board")
         );
+    }
+
+    /// Deck sites and documents print curly quotes where card data has straight ones.
+    #[test]
+    fn name_lookup_accepts_curly_quotes() {
+        let faces = ["Ajani's Pridemate", "Kongming, \"Sleeping Dragon\""];
+        let map: HashMap<_, _> = faces
+            .iter()
+            .map(|name| (name.to_lowercase(), test_face(name)))
+            .collect();
+        let db = CardDatabase::from_json_str(&serde_json::to_string(&map).unwrap()).unwrap();
+
+        for (typed, printed) in [
+            ("Ajani\u{2019}s Pridemate", faces[0]),
+            ("AJANI\u{2018}S PRIDEMATE", faces[0]),
+            ("Kongming, \u{201c}Sleeping Dragon\u{201d}", faces[1]),
+        ] {
+            assert_eq!(
+                db.canonical_name(typed).as_deref(),
+                Some(printed),
+                "{typed}"
+            );
+        }
+        assert_eq!(db.canonical_name("Ajani\u{2019}s Pride"), None);
+    }
+
+    #[test]
+    fn composite_name_lookup_accepts_curly_quotes() {
+        let mut front = test_face("Brigid, Clachan's Heart");
+        let mut back = test_face("Brigid, Doun's Mind");
+        front.scryfall_oracle_id = Some("o-brigid".to_string());
+        back.scryfall_oracle_id = Some("o-brigid".to_string());
+        let mut export = serde_json::json!({
+            "brigid, clachan's heart": front,
+            "brigid, doun's mind": back,
+        });
+        export["brigid, clachan's heart"]["face_index"] = 0.into();
+        export["brigid, doun's mind"]["face_index"] = 1.into();
+        let db = CardDatabase::from_json_str(&export.to_string()).unwrap();
+
+        assert_eq!(
+            db.canonical_name("Brigid, Clachan\u{2019}s Heart // Brigid, Doun\u{2019}s Mind")
+                .as_deref(),
+            Some("Brigid, Clachan's Heart // Brigid, Doun's Mind")
+        );
+    }
+
+    /// "Archenemy's Charm" is also "The Archenemy's Charm" without its article. No printed name
+    /// folds to another card's printed name today, so "Café" and "Cafe" are synthetic.
+    #[test]
+    fn a_printed_name_ranks_before_another_cards_alias() {
+        let charms = ["Archenemy's Charm", "The Archenemy's Charm"];
+        let map: HashMap<_, _> = charms
+            .into_iter()
+            .chain(["Café", "Cafe"])
+            .map(|name| (name.to_lowercase(), test_face(name)))
+            .collect();
+        let db = CardDatabase::from_json_str(&serde_json::to_string(&map).unwrap()).unwrap();
+
+        for (typed, printed) in [
+            ("Archenemy\u{2019}s Charm", charms[0]),
+            ("The Archenemy\u{2019}s Charm", charms[1]),
+            ("Café", "Café"),
+            ("Cafe", "Cafe"),
+            ("Cafè", "Cafe"),
+        ] {
+            assert_eq!(
+                db.canonical_name(typed).as_deref(),
+                Some(printed),
+                "{typed}"
+            );
+        }
+    }
+
+    /// Synthetic: no printed name holds both a separator and an apostrophe today; the nearest is
+    /// "Summon: Choco/Mog".
+    #[test]
+    fn bracket_signals_keep_a_curly_spelled_separator_name_whole() {
+        let mut map = HashMap::new();
+        for name in ["Choco/Mog's Summon", "Choco", "Mog's Summon"] {
+            let mut record = serde_json::to_value(test_face(name)).unwrap();
+            record["bracket_signals"] = serde_json::json!({ "game_changer": name.contains('/'), "extra_turn": !name.contains('/') });
+            map.insert(name.to_lowercase(), record);
+        }
+        let db = CardDatabase::from_json_str(&serde_json::to_string(&map).unwrap())
+            .unwrap()
+            .with_bracket_lists(crate::database::bracket_lists::BracketLists::default());
+
+        let typed = db.bracket_signals_for("Choco/Mog\u{2019}s Summon");
+        assert!(typed.game_changer);
+        assert_eq!(typed, db.bracket_signals_for("Choco/Mog's Summon"));
     }
 
     #[test]

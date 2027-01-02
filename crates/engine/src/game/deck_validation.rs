@@ -7107,6 +7107,29 @@ mod tests {
     }
 
     #[test]
+    fn curly_and_straight_apostrophes_are_known_and_share_one_copy_count() {
+        let mut export: Value = serde_json::from_str(&basic_supertype_test_db()).unwrap();
+        let mut pridemate = export["llanowar elves"].clone();
+        pridemate["name"] = "Ajani's Pridemate".into();
+        export["ajani's pridemate"] = pridemate;
+        let db = CardDatabase::from_json_str(&export.to_string()).unwrap();
+
+        let mut main = expand("Ajani\u{2019}s Pridemate", 3);
+        main.extend(expand("Ajani's Pridemate", 2));
+        let request = DeckCompatibilityRequest {
+            main_deck: main,
+            player_count: default_player_count(),
+            ..Default::default()
+        };
+
+        assert!(collect_unknown_cards(&db, &request).is_empty());
+        let counts = combined_copy_counts(&db, &request, CommandZoneNetting::NetAgainstMainDeck);
+        assert_eq!(counts.get("ajani's pridemate"), Some(&5));
+        assert!(copy_limit_violations(&db, &counts, DeckCopyLimit::UpTo(4))
+            .contains("Ajani's Pridemate (5 copies)"));
+    }
+
+    #[test]
     fn commander_accepts_nine_nazgul_copies() {
         let db = CardDatabase::from_json_str(&test_db_json()).unwrap();
         let mut main = expand("Nazgul", 9);
