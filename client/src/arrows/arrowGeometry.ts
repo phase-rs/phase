@@ -1,3 +1,4 @@
+import { polygonOf, type Polygon } from "../animation/tileShape.ts";
 import type { LiveRect } from "../hooks/useLiveElementRects.ts";
 
 export interface Point {
@@ -42,14 +43,23 @@ const STUB_LENGTH = 56;
 /** How far an arrow bends, as a share of its length, and in pixels for a long one. */
 const BOW = 0.15;
 const LONGEST_BOW = 80;
-/** The shares of that bend an arrow may take to keep clear of things; below 0 on the other side. */
-const BOW_CHOICES = [1, -1, 0.8, -0.8, 0.6, -0.6, 1.2, -1.2, 0.3, -0.3, 0];
+/** Candidate shares of the full bend, in shared-source tie order. Negative shares
+ *  bend to the other side. Independent arrows prefer smaller bends on a tie. */
+const FANNED_BOW_CHOICES = [1, -1, 0.8, -0.8, 0.6, -0.6, 1.2, -1.2, 0.3, -0.3, 0];
+const INDEPENDENT_BOW_CHOICES = [...FANNED_BOW_CHOICES].sort((a, b) => Math.abs(a) - Math.abs(b));
 const BOW_SAMPLES = 60;
 const CROSSING_SAMPLES = 10;
-/** What a bow costs, next to crossing one name: leaving the screen, crossing another arrow,
- *  bending to the other side, and each unit of depth more or less than it should have. */
+/** What a bow costs, next to crossing one name: leaving the screen and crossing another arrow;
+ *  for arrows fanned out from one source, the side and depth of the bend too. */
 const COST = { edge: 100, arrow: 1.5, side: 0.5, depth: 6 };
 const SCREEN_MARGIN = 4;
+/** The radius of the stack panel's round corners, StackDisplay's `rounded-[10px]`. */
+const PANEL_CORNER = 10;
+/** An arrow that reaches this far into a name, or less, doesn't cross it: less than a player
+ *  sees, and a hair's touch would otherwise send the arrow right through another name instead. */
+const GRAZE = 0.5;
+/** What rounding may move a point by: an arrow lying along a box's side still meets the box. */
+const ROUNDING = 1e-9;
 
 export function boxOf(rect: LiveRect): Box {
   return {
@@ -124,12 +134,18 @@ function cornersOf({ x, y, width, height, turn }: Box): Point[] {
 
 /** The part of a convex `shape` on one side of a straight line along the screen. */
 function cut(shape: readonly Point[], axis: "x" | "y", limit: number, keep: "below" | "above"): Point[] {
-  const inside = (point: Point) => (keep === "below" ? point[axis] <= limit : point[axis] >= limit);
+  return clip(shape, (point) => (keep === "below" ? limit - point[axis] : point[axis] - limit));
+}
+
+/** The part of a convex `shape` on the side of a straight line where `beyond` isn't below 0. */
+function clip(shape: readonly Point[], beyond: (point: Point) => number): Point[] {
   return shape.flatMap((from, i) => {
     const to = shape[(i + 1) % shape.length];
-    const kept = inside(from) ? [from] : [];
-    if (inside(from) === inside(to)) return kept;
-    const share = (limit - from[axis]) / (to[axis] - from[axis]);
+    const [here, there] = [beyond(from), beyond(to)];
+    const kept = here >= 0 ? [from] : [];
+    // A corner right on the line is kept as it is, not a second time as a crossing.
+    if (here * there >= 0) return kept;
+    const share = here / (here - there);
     return [...kept, { x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share }];
   });
 }
@@ -325,12 +341,20 @@ export function curveOf(from: Point, tip: Point, bow: number): Curve {
   };
 }
 
-export function pointOn({ from, bend, tip }: Curve, share: number): Point {
+/** One coordinate of a curve's point at `share`, from its three points' coordinates. */
+export function quadratic(from: number, bend: number, tip: number, share: number): number {
   const rest = 1 - share;
-  return {
-    x: rest * rest * from.x + 2 * rest * share * bend.x + share * share * tip.x,
-    y: rest * rest * from.y + 2 * rest * share * bend.y + share * share * tip.y,
-  };
+  return rest * rest * from + 2 * rest * share * bend + share * share * tip;
+}
+
+/** One coordinate of the middle point of a curve's first `share`, which ends at
+ *  `quadratic` of the same share. */
+export function partBend(from: number, bend: number, share: number): number {
+  return from + (bend - from) * share;
+}
+
+export function pointOn({ from, bend, tip }: Curve, share: number): Point {
+  return { x: quadratic(from.x, bend.x, tip.x, share), y: quadratic(from.y, bend.y, tip.y, share) };
 }
 
 /** The first `share` of a curve, itself a curve. */
@@ -338,12 +362,12 @@ export function drawnPart(curve: Curve, share: number): Curve {
   const { from, bend } = curve;
   return {
     from,
-    bend: { x: from.x + (bend.x - from.x) * share, y: from.y + (bend.y - from.y) * share },
+    bend: { x: partBend(from.x, bend.x, share), y: partBend(from.y, bend.y, share) },
     tip: pointOn(curve, share),
   };
 }
 
-/** The bend a new arrow should have, before it makes way for anything. */
+/** The full bend an arrow's choices are shares of, before it makes way for anything. */
 export function fullBow(length: number): number {
   return Math.min(BOW, LONGEST_BOW / Math.max(1, length));
 }
@@ -369,36 +393,111 @@ function cross(one: readonly Point[], other: readonly Point[]): boolean {
   return false;
 }
 
-/** How a new arrow bends: as far as it should, or a bit more, less or to the other side if
- *  that keeps it clear of `drawn` arrows and other cards' names, power boxes and counts. */
+/** Whether a quadratic curve meets the edge from `p` to `q`. */
+function reachesEdge(p: Point, q: Point, { from, bend, tip }: Curve): boolean {
+  const [dx, dy] = [q.x - p.x, q.y - p.y];
+  // Each of the curve's points, across the edge's line and along it from `p`.
+  const across = (r: Point) => dx * (r.y - p.y) - dy * (r.x - p.x);
+  const along = (r: Point) => dx * (r.x - p.x) + dy * (r.y - p.y);
+  const [a0, a1, a2] = [across(from), across(bend), across(tip)];
+  // A curve stays between its three points: all on one side, it never reaches the line.
+  if ((a0 > 0 && a1 > 0 && a2 > 0) || (a0 < 0 && a1 < 0 && a2 < 0)) return false;
+  const square = a0 - 2 * a1 + a2;
+  const linear = 2 * (a1 - a0);
+  const discriminant = linear * linear - 4 * square * a0;
+  if (discriminant < 0) return false;
+  // The form of the roots that stays exact when `square` is nearly zero; a root that does
+  // not exist comes out infinite or NaN, and neither is within 0 to 1.
+  const root = -(linear + (linear < 0 ? -1 : 1) * Math.sqrt(discriminant)) / 2;
+  const length = Math.hypot(dx, dy);
+  return [root / square, a0 / root].some((t) => {
+    if (!(t >= 0 && t <= 1)) return false;
+    const at = (1 - t) * (1 - t) * along(from) + 2 * (1 - t) * t * along(bend) + t * t * along(tip);
+    return at >= -ROUNDING * length && at <= (length + ROUNDING) * length;
+  });
+}
+
+/** Whether a curve meets a convex `shape`, its corners clockwise: it starts inside or on an
+ *  edge, or reaches one of the edges. */
+function meets(shape: readonly Point[], curve: Curve): boolean {
+  const next = (i: number) => shape[(i + 1) % shape.length];
+  const inside = shape.every((p, i) =>
+    (next(i).x - p.x) * (curve.from.y - p.y) - (next(i).y - p.y) * (curve.from.x - p.x) >= 0);
+  return inside || shape.some((p, i) => reachesEdge(p, next(i), curve));
+}
+
+/** The outline of each covering panel, made for the first label that needs it and reused by
+ *  every label and arrow of the same measurement of the panel. */
+const outlines = new WeakMap<LiveRect, Polygon>();
+
+function outlineOf(cover: LiveRect): Polygon {
+  let outline = outlines.get(cover);
+  if (!outline) {
+    const { left, top, width, height } = cover;
+    outline = polygonOf({ x: left + width / 2, y: top + height / 2, w: width, h: height, angleDeg: 0, radius: PANEL_CORNER - 1 });
+    outlines.set(cover, outline);
+  }
+  return outline;
+}
+
+/** The parts of a label the player sees, less a graze at its edges: all of it, or what
+ *  reaches past each side of the stack panel's outline. */
+function shownParts(label: Box, cover: LiveRect | null): Point[][] {
+  // A hair more than the graze at each edge, or a curve exactly that far in would count.
+  const inset = 2 * (GRAZE + 2 * ROUNDING);
+  if (Math.min(label.width, label.height) <= inset) return [];
+  const shape = cornersOf({ ...label, width: label.width - inset, height: label.height - inset });
+  const [xs, ys] = [shape.map(({ x }) => x), shape.map(({ y }) => y)];
+  if (!cover || Math.max(...xs) <= cover.left || Math.min(...xs) >= cover.left + cover.width
+    || Math.max(...ys) <= cover.top || Math.min(...ys) >= cover.top + cover.height) return [shape];
+  // A rounded box is its inner box grown by the corner radius, and convex: a name is wholly
+  // under the panel when each of its corners is, and then there is nothing to cut.
+  const radius = Math.min(PANEL_CORNER, cover.width / 2, cover.height / 2);
+  const beside = (at: number, start: number, length: number) =>
+    at - Math.min(Math.max(at, start + radius), start + length - radius);
+  if (shape.every(({ x, y }) =>
+    beside(x, cover.left, cover.width) ** 2 + beside(y, cover.top, cover.height) ** 2 <= radius ** 2)) return [];
+  // With round corners a pixel tighter than the panel's, the outline holds the whole panel, so
+  // nothing under it counts, though touching exactly on its edge does. A sliver under GRAZE
+  // showing at a corner may count as covered.
+  const outline = outlineOf(cover);
+  return outline.flatMap(([x, y], i) => {
+    const [nextX, nextY] = outline[(i + 1) % outline.length];
+    const beyond = (point: Point) => (nextY - y) * (point.x - x) - (nextX - x) * (point.y - y);
+    const part = clip(shape, beyond);
+    // A part that lies all along this side has nothing showing.
+    return part.some((point) => beyond(point) > 0) ? [part] : [];
+  });
+}
+
+/** How a new arrow bends: the choice with the least cost for the names, the
+ *  screen edge and `drawn` arrows it meets, straight unless something is in the way. On a tie
+ *  the earlier choice stays, so an arrow that can go straight does. */
 export function chooseBow(
   from: Point,
   tip: Point,
   labels: readonly Label[],
   ownIds: readonly string[],
   drawn: readonly Curve[],
+  cover: LiveRect | null = null,
+  fanned = false,
 ): number {
   const length = Math.hypot(tip.x - from.x, tip.y - from.y);
   const full = fullBow(length);
-  // The deepest bow leaves the straight line by half its depth.
+  // The deepest bow, 1.2 of the full one, leaves the straight line by half its depth.
   const reach = length * full * 0.6;
   const drawnMiddles = drawn.map(middleOf);
-  const others = labels
-    .filter(({ ids, x, y, width, height }) => {
-      const near = reach + (width + height) / 2;
-      return x > Math.min(from.x, tip.x) - near && x < Math.max(from.x, tip.x) + near
-        && y > Math.min(from.y, tip.y) - near && y < Math.max(from.y, tip.y) + near
-        && !ids.some((id) => ownIds.includes(id));
-    })
-    .map(({ x, y, width, height, turn }) => ({
-      x, y, halfWidth: width / 2, halfHeight: height / 2, cos: Math.cos(turn), sin: Math.sin(turn),
-    }));
+  const others = labels.filter(({ ids, x, y, width, height }) => {
+    const near = reach + (width + height) / 2;
+    return x > Math.min(from.x, tip.x) - near && x < Math.max(from.x, tip.x) + near
+      && y > Math.min(from.y, tip.y) - near && y < Math.max(from.y, tip.y) + near
+      && !ids.some((id) => ownIds.includes(id));
+  }).map((label) => ({ x: label.x, y: label.y, reach: Math.hypot(label.width, label.height) / 2 + 1, parts: shownParts(label, cover) }));
   const side = tip.x >= from.x ? 1 : -1;
   let best = { bow: 0, cost: Infinity };
-  for (const choice of BOW_CHOICES) {
+  for (const choice of fanned ? FANNED_BOW_CHOICES : INDEPENDENT_BOW_CHOICES) {
     const bow = choice * full * side;
     const curve = curveOf(from, tip, bow);
-    const crossed = new Set<unknown>();
     let leaves = false;
     for (let i = 1; i < BOW_SAMPLES; i++) {
       const point = pointOn(curve, i / BOW_SAMPLES);
@@ -406,19 +505,18 @@ export function chooseBow(
         || point.x > window.innerWidth - SCREEN_MARGIN || point.y > window.innerHeight - SCREEN_MARGIN) {
         leaves = true;
       }
-      for (const label of others) {
-        const dx = point.x - label.x;
-        const dy = point.y - label.y;
-        if (Math.abs(dx * label.cos + dy * label.sin) <= label.halfWidth
-          && Math.abs(dy * label.cos - dx * label.sin) <= label.halfHeight) crossed.add(label);
-      }
     }
+    // A curve stays within the bounds of its three points, so a name well outside them is clear.
+    const [xs, ys] = [[from.x, curve.bend.x, tip.x], [from.y, curve.bend.y, tip.y]];
+    const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    const crossed = others.filter(({ x, y, reach, parts }) => x + reach >= left && x - reach <= right
+      && y + reach >= top && y - reach <= bottom && parts.some((part) => meets(part, curve))).length;
     const middle = middleOf(curve);
-    const cost = crossed.size
+    const cost = crossed
       + (leaves ? COST.edge : 0)
       + drawnMiddles.filter((other) => cross(middle, other)).length * COST.arrow
-      + (choice < 0 ? COST.side : 0)
-      + Math.abs(Math.abs(choice) - 1) * full * COST.depth;
+      // Arrows from one source run side by side when straight: they fan out as full bends.
+      + (fanned ? (choice < 0 ? COST.side : 0) + Math.abs(Math.abs(choice) - 1) * full * COST.depth : 0);
     if (cost < best.cost) best = { bow, cost };
   }
   return best.bow;

@@ -1,10 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
-  boxOf, cardTipPoint, chooseBow, contains, curveOf, drawnPart, leanToward, cornersBetween, plateTipPoint, pointAlong, pointOn, reachToward,
-  covers, tailPoint, uncovered, type Box, type Label,
+  boxOf, cardTipPoint, chooseBow, contains, curveOf, drawnPart, fullBow, leanToward, cornersBetween, plateTipPoint, pointAlong, pointOn, reachToward,
+  covers, tailPoint, uncovered, type Box, type Curve, type Label, type Point,
 } from "../arrowGeometry.ts";
+import { polygonOf } from "../../animation/tileShape.ts";
 import type { LiveRect } from "../../hooks/useLiveElementRects.ts";
+
+// The real outline, counted.
+vi.mock("../../animation/tileShape.ts", async (original) => {
+  const real = await original<typeof import("../../animation/tileShape.ts")>();
+  return { ...real, polygonOf: vi.fn(real.polygonOf) };
+});
 
 const card = (x: number, y: number, turnDeg = 0): Box => ({ x, y, width: 160, height: 120, turn: turnDeg * Math.PI / 180 });
 const ALONE = { slot: 0, count: 1 };
@@ -206,38 +213,283 @@ describe("the way round a plate", () => {
 describe("chooseBow", () => {
   const from = { x: 200, y: 700 };
   const tip = { x: 200, y: 100 };
-  const crossed = (bow: number, labels: readonly Label[]) => labels.filter((label) =>
-    Array.from({ length: 100 }, (_, i) => pointOn(curveOf(from, tip, bow), i / 99)).some((point) => contains(label, point)));
+  /** Whether the straight stretch from `a` to `b` meets `label`'s box, in the box's frame. */
+  const meets = (label: Label, a: Point, b: Point): boolean => {
+    const cos = Math.cos(label.turn);
+    const sin = Math.sin(label.turn);
+    const at = (p: Point): [number, number] => {
+      const dx = p.x - label.x;
+      const dy = p.y - label.y;
+      return [dx * cos + dy * sin, dy * cos - dx * sin];
+    };
+    const [ax, ay] = at(a);
+    const [bx, by] = at(b);
+    const [hw, hh] = [label.width / 2, label.height / 2];
+    if (Math.max(ax, bx) < -hw || Math.min(ax, bx) > hw) return false;
+    if (Math.max(ay, by) < -hh || Math.min(ay, by) > hh) return false;
+    return Math.abs((bx - ax) * ay - (by - ay) * ax) <= hw * Math.abs(by - ay) + hh * Math.abs(bx - ax);
+  };
+  /** Whether the curve crosses any of `labels`: 256 stretches of it stay within 0.001 px,
+   *  so a thin box between two points is still met. */
+  const crossed = (bow: number, labels: readonly Label[], start = from, end = tip) => {
+    const points = Array.from({ length: 257 }, (_, i) => pointOn(curveOf(start, end, bow), i / 256));
+    return labels.filter((label) => points.slice(1).some((b, i) => meets(label, points[i], b)));
+  };
 
-  it("bends gently with nothing in the way, a long arrow for its length a little less", () => {
-    expect(chooseBow(from, { x: 200, y: 400 }, [], [], [])).toBeCloseTo(0.15);
-    expect(chooseBow(from, tip, [], [], [])).toBeCloseTo(80 / 600);
+  it("goes exactly straight with nothing in the way, short and long arrows", () => {
+    expect(chooseBow(from, { x: 200, y: 400 }, [], [], [])).toBe(0);
+    expect(chooseBow(from, tip, [], [], [])).toBe(0);
   });
 
-  it("bends two arrows from one place to two targets apart when they would cross", () => {
-    const [start, left, right] = [{ x: 215, y: 700 }, { x: 150, y: 100 }, { x: 260, y: 100 }];
-    const first = curveOf(from, left, chooseBow(from, left, [], [], []));
-    const at = (curve: typeof first, y: number) => Array.from({ length: 200 }, (_, i) => pointOn(curve, i / 199))
+  it("gives an arrow that fans out from a shared source the full bend", () => {
+    expect(chooseBow(from, tip, [], [], [], null, true)).toBeCloseTo(fullBow(600));
+  });
+
+  it("keeps the full bend on a tie when arrows share a source", () => {
+    const start = { x: 200, y: 100 };
+    const end = { x: 200, y: 1060 };
+    const label: Label = { x: 230, y: 580, width: 44, height: 16, turn: 0, ids: ["7"] };
+    vi.stubGlobal("innerHeight", 1200);
+    try {
+      expect(chooseBow(start, end, [label], [], [])).toBe(0);
+      expect(chooseBow(start, end, [label], [], [], null, true)).toBeCloseTo(-fullBow(960));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("counts nothing for a box without an area", () => {
+    const labels: Label[] = [[200, 250, 10, 10], [218, 250, 24, 10], [193.25, 250, 0, 0]]
+      .map(([x, y, width, height], index) => ({ x, y, width, height, turn: 0, ids: [String(index)] }));
+    expect(chooseBow({ x: 200, y: 400 }, { x: 200, y: 100 }, labels, [], [])).toBeCloseTo(0.3 * fullBow(300));
+  });
+
+  it("takes the smallest step round a narrow name on its straight line", () => {
+    const label: Label = { x: 200, y: 400, width: 10, height: 10, turn: 0, ids: ["7"] };
+    const chosen = chooseBow(from, tip, [label], [], []);
+    expect(chosen).toBeCloseTo(0.3 * fullBow(600));
+    expect(crossed(0, [label])).not.toHaveLength(0);
+    expect(crossed(chosen, [label])).toHaveLength(0);
+  });
+
+  it("finds a thin name between the points of a long arrow", () => {
+    const [longFrom, longTip] = [{ x: 200, y: 30 }, { x: 200, y: 730 }];
+    // Six pixels tall, between points of the curve taken every 8 px (y = 380 and 387.95):
+    // a check of points alone would let the straight arrow by.
+    const label: Label = { x: 200, y: 384, width: 50, height: 6, turn: 0, ids: ["7"] };
+    expect(crossed(0, [label], longFrom, longTip)).not.toHaveLength(0);
+    const chosen = chooseBow(longFrom, longTip, [label], [], []);
+    expect(chosen).toBeCloseTo(0.8 * fullBow(700));
+    expect(crossed(chosen, [label], longFrom, longTip)).toHaveLength(0);
+  });
+
+  it("goes round a name as it lies on a turned card", () => {
+    // A quarter turn lays this tall box across the straight line; upright it would miss it.
+    const label: Label = { x: 230, y: 400, width: 10, height: 100, turn: Math.PI / 2, ids: ["7"] };
+    const chosen = chooseBow(from, tip, [label], [], []);
+    expect(chosen).toBeCloseTo(0.6 * fullBow(600));
+    expect(crossed(0, [label])).toHaveLength(1);
+    expect(crossed(chosen, [label])).toHaveLength(0);
+  });
+
+  it("takes an 80% bend where the smaller ones are not clear", () => {
+    const labels: Label[] = [[200, 400, 56], [166, 250, 12], [234, 550, 12]]
+      .map(([x, y, width], index) => ({ x, y, width, height: 10, turn: 0, ids: [String(index)] }));
+    const chosen = chooseBow(from, tip, labels, [], []);
+    expect(chosen).toBeCloseTo(0.8 * fullBow(600));
+    expect(crossed(0, labels)).toHaveLength(1);
+    expect(crossed(chosen, labels)).toHaveLength(0);
+  });
+
+  it.each([
+    ["0.6 px into an upright name", { x: 207.4, y: 355, width: 16, height: 70, turn: 0 }, -0.3],
+    ["0.6 px into a turned name", { x: 207.4, y: 355, width: 70, height: 16, turn: Math.PI / 2 }, -0.3],
+    ["0.5 px into an upright name", { x: 207.5, y: 355, width: 16, height: 70, turn: 0 }, 0],
+    ["0.5 px into a turned name", { x: 207.5, y: 355, width: 70, height: 16, turn: Math.PI / 2 }, 0],
+    ["0.4 px into an upright name", { x: 207.6, y: 355, width: 16, height: 70, turn: 0 }, 0],
+    ["0.4 px into a turned name", { x: 207.6, y: 355, width: 70, height: 16, turn: Math.PI / 2 }, 0],
+  ])("takes a straight arrow running %s for crossing it only past half a pixel", (_, box, choice) => {
+    const label: Label = { ...box, ids: ["7"] };
+    expect(chooseBow({ x: 200, y: 300 }, { x: 200, y: 400 }, [label], [], [])).toBeCloseTo(choice * fullBow(100));
+  });
+
+  it("counts a name with a corner right on the stack panel's edge", () => {
+    const panel = { left: 200, top: 300, width: 100, height: 200 };
+    const halfCovered: Label = { x: 200, y: 400, width: 80, height: 80, turn: Math.PI / 4, ids: ["7"] };
+    const start = { x: 198, y: 330 };
+    const end = { x: 198, y: 470 };
+    expect(chooseBow(start, end, [], [], [], panel)).toBe(0);
+    expect(chooseBow(start, end, [halfCovered], [], [], panel)).toBeCloseTo(0.6 * fullBow(140));
+  });
+
+  it("counts a name the straight line runs along from inside, just past the graze", () => {
+    // The line straddles the label vertically and runs just inside the graze.
+    const along: Label = { x: 207.499999998, y: 350, width: 16, height: 160, turn: 0, ids: ["7"] };
+    const start = { x: 200, y: 260 };
+    const end = { x: 200, y: 440 };
+    expect(chooseBow(start, end, [], [], [])).toBe(0);
+    expect(chooseBow(start, end, [along], [], [])).toBeCloseTo(-0.3 * fullBow(180));
+  });
+
+  it("looks for the screen's edge at the same points of a curve as before", () => {
+    // The 60% bend dips 0.004 px into the edge's margin halfway between the points looked at.
+    const [start, end] = [{ x: 24.937645, y: 700 }, { x: 26.35698926229508, y: 219 }];
+    const label: Label = { x: 105, y: 400, width: 190, height: 10, turn: 0, ids: ["7"] };
+    const chosen = chooseBow(start, end, [label], [], []);
+    expect(chosen).toBeCloseTo(0.6 * fullBow(481));
+    expect(crossed(chosen, [label], start, end)).toHaveLength(0);
+  });
+
+  it("counts what shows of a name that lies partly under the stack panel, also on a turned card", () => {
+    // A quarter turn lays it from x = 185 to 245; the panel covers it right of x = 210.
+    const label: Label = { x: 215, y: 400, width: 10, height: 60, turn: Math.PI / 2, ids: ["7"] };
+    const panel = { left: 210, top: 300, width: 100, height: 200 };
+    expect(chooseBow(from, tip, [label], [], [], panel)).toBeCloseTo(-0.3 * fullBow(600));
+  });
+
+  // The panel's bottom left corner is at (500, 300), and only there does each straight line
+  // pass through its name.
+  it.each<[state: string, x: number, y: number, width: number, height: number, turn: number, start: Point, end: Point, counts: boolean]>([
+    ["under the round of the corner", 517.5, 287.6, 65, 14, 0, { x: 570, y: 180 }, { x: 354, y: 540 }, false],
+    ["past the round of the corner", 517.5, 291, 65, 14, 0, { x: 571.5, y: 180 }, { x: 355.5, y: 540 }, true],
+    ["under the arc, the name showing below the panel", 513.5, 299.73, 8, 8, Math.PI / 4,
+      { x: 450, y: 299.73 }, { x: 570, y: 299.73 }, false],
+    ["under the arc, the name showing at the corner", 507.5, 266, 60, 14, Math.PI / 2,
+      { x: 581, y: 197.5 }, { x: 383, y: 442.5 }, false],
+  ])("counts a name only where the line passes it in sight: %s", (_, x, y, width, height, turn, start, end, counts) => {
+    const label: Label = { x, y, width, height, turn, ids: ["7"] };
+    const panel = { left: 500, top: 80, width: 160, height: 220 };
+    expect(chooseBow(start, end, [label], [], []) !== 0, "without the panel the name is in the way").toBe(true);
+    expect(chooseBow(start, end, [label], [], [], panel) !== 0).toBe(counts);
+  });
+
+  it("makes the stack panel's outline once for several names and arrows", () => {
+    const panel = { left: 500, top: 80, width: 160, height: 520 };
+    const upper: Label = { x: 500, y: 190, width: 60, height: 20, turn: 0, ids: ["7"] };
+    const lower: Label = { ...upper, y: 450, ids: ["8"] };
+    vi.mocked(polygonOf).mockClear();
+    expect(chooseBow({ x: 480, y: 100 }, { x: 480, y: 300 }, [upper], [], [], panel)).not.toBe(0);
+    expect(chooseBow({ x: 480, y: 350 }, { x: 480, y: 550 }, [lower], [], [], panel)).not.toBe(0);
+    expect(polygonOf).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["well inside", 580, 190, 20, 100, 300],
+    ["a pixel inside a side", 506, 190, 20, 100, 300],
+    ["in a round corner", 509, 290, 10, 200, 340],
+  ])("counts nothing for a name under the stack panel, %s, without making an outline", (_, x, y, height, above, below) => {
+    const panel = { left: 500, top: 80, width: 160, height: 220 };
+    const label: Label = { x, y, width: 10, height, turn: 0, ids: ["7"] };
+    const [start, end] = [{ x, y: above }, { x, y: below }];
+    expect(chooseBow(start, end, [label], [], [])).not.toBe(0);
+    vi.mocked(polygonOf).mockClear();
+    expect(chooseBow(start, end, [label], [], [], panel)).toBe(0);
+    expect(polygonOf).not.toHaveBeenCalled();
+  });
+
+  it("still cuts a name that lies in a corner of the stack panel by its outline", () => {
+    const panel = { left: 500, top: 80, width: 160, height: 220 };
+    const label: Label = { x: 506, y: 90, width: 10, height: 20, turn: 0, ids: ["7"] };
+    vi.mocked(polygonOf).mockClear();
+    chooseBow({ x: 506, y: 60 }, { x: 506, y: 300 }, [label], [], [], panel);
+    expect(polygonOf).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps clear of a name that shows in a round corner of the stack panel", () => {
+    // The panel's bottom left corner is at (500, 250); the straight arrow crosses the name above it.
+    const label: Label = { x: 526, y: 252, width: 50, height: 18, turn: 0, ids: ["7"] };
+    const panel = { left: 500, top: 80, width: 160, height: 170 };
+    const [start, end] = [{ x: 580, y: 210 }, { x: 220, y: 390 }];
+    const curve = curveOf(start, end, chooseBow(start, end, [label], [], [], panel));
+    // What the round outline leaves to see: outside the box, or past the 10 px arc of a corner.
+    const shows = ({ x, y }: Point) => Math.hypot(Math.max(510 - x, 0, x - 650), Math.max(90 - y, 0, y - 240)) >= 10;
+    const seen = (bow: Curve) => Array.from({ length: 2001 }, (_, i) => pointOn(bow, i / 2000))
+      .some((point) => contains(label, point) && shows(point));
+    expect(seen(curveOf(start, end, 0))).toBe(true);
+    expect(seen(curve)).toBe(false);
+  });
+
+  it("takes a bend that only just clears a name", () => {
+    const narrow: Label = { x: 200, y: 400, width: 10, height: 10, turn: 0, ids: ["7"] };
+    // The 30% bend passes 0.02 px left of this one, on the side the straight line is on:
+    // straight stretches between points of that curve would cut into it.
+    const beside: Label = { x: 190.067, y: 418.75, width: 5, height: 2, turn: 0, ids: ["8"] };
+    const chosen = chooseBow(from, tip, [narrow, beside], [], []);
+    expect(chosen).toBeCloseTo(0.3 * fullBow(600));
+    expect(crossed(0, [narrow, beside])).toEqual([narrow]);
+    // The second is passed by less than the graze: what counts of it is half a pixel in from each side.
+    expect(crossed(chosen, [narrow, { ...beside, width: beside.width - 1, height: beside.height - 1 }])).toHaveLength(0);
+  });
+
+  it("needs the deeper step when the first one still crosses the name", () => {
+    const label: Label = { x: 200, y: 400, width: 30, height: 10, turn: 0, ids: ["7"] };
+    const chosen = chooseBow(from, tip, [label], [], []);
+    expect(chosen).toBeCloseTo(0.6 * fullBow(600));
+    expect(crossed(0.3 * fullBow(600), [label])).not.toHaveLength(0);
+    expect(crossed(chosen, [label])).toHaveLength(0);
+  });
+
+  it("goes past the full bend only where the full one still crosses a name", () => {
+    const wide: Label = { x: 200, y: 400, width: 91, height: 15, turn: 0, ids: ["7"] };
+    expect(crossed(fullBow(600), [wide])).not.toHaveLength(0);
+    expect(chooseBow(from, tip, [wide], [], [])).toBeCloseTo(1.2 * fullBow(600));
+    const narrower: Label = { ...wide, width: 70 };
+    expect(crossed(1.2 * fullBow(600), [narrower])).toHaveLength(0);
+    expect(chooseBow(from, tip, [narrower], [], [])).toBeCloseTo(fullBow(600));
+  });
+
+  it("stays straight when no bend crosses fewer names", () => {
+    const start: Label = { x: 200, y: 700, width: 40, height: 40, turn: 0, ids: ["7"] };
+    expect(crossed(0, [start])).not.toHaveLength(0);
+    expect(crossed(fullBow(600), [start])).not.toHaveLength(0);
+    expect(chooseBow(from, tip, [start], ["9"], [])).toBe(0);
+  });
+
+  it("prefers a bend that crosses fewer names, even if some remain", () => {
+    const start: Label = { x: 200, y: 700, width: 40, height: 40, turn: 0, ids: ["7"] };
+    const narrow: Label = { x: 200, y: 400, width: 10, height: 10, turn: 0, ids: ["7"] };
+    const chosen = chooseBow(from, tip, [start, narrow], [], []);
+    expect(chosen).toBeCloseTo(0.3 * fullBow(600));
+    expect(crossed(0, [start, narrow])).toHaveLength(2);
+    expect(crossed(chosen, [start, narrow])).toHaveLength(1);
+  });
+
+  it("bends two arrows apart when their straight routes would cross", () => {
+    const [aFrom, aTip] = [{ x: 200, y: 300 }, { x: 330, y: 300 }];
+    const [bFrom, bTip] = [{ x: 100, y: 500 }, { x: 500, y: 100 }];
+    expect(chooseBow(aFrom, aTip, [], [], [])).toBe(0);
+    expect(chooseBow(bFrom, bTip, [], [], [])).toBe(0);
+    const first = curveOf(aFrom, aTip, 0);
+    const at = (curve: typeof first, y: number) => Array.from({ length: 400 }, (_, i) => pointOn(curve, i / 399))
       .reduce((best, point) => (Math.abs(point.y - y) < Math.abs(best.y - y) ? point : best)).x;
-    const unaware = curveOf(start, right, chooseBow(start, right, [], [], []));
-    expect(at(unaware, 400), "on its own the second one crosses the first").toBeLessThan(at(first, 400));
-    const second = curveOf(start, right, chooseBow(start, right, [], [], [first]));
-    for (const y of [650, 550, 450, 400, 300, 200, 130]) expect(at(second, y), `at ${y}`).toBeGreaterThan(at(first, y));
+    const straight = curveOf(bFrom, bTip, 0);
+    expect(at(straight, 300), "the straight route crosses the first").toBeGreaterThan(aFrom.x);
+    expect(at(straight, 300), "the straight route crosses the first").toBeLessThan(aTip.x);
+    const bow = chooseBow(bFrom, bTip, [], [], [first]);
+    expect(bow).toBeCloseTo(-0.6 * fullBow(Math.hypot(400, 400)));
+    const second = curveOf(bFrom, bTip, bow);
+    expect(at(second, 300), "the second bends past the end of the first").toBeGreaterThan(aTip.x);
   });
 
-  it("bends the other way rather than off the screen", () => {
-    const edge = [{ x: 20, y: 700 }, { x: 24, y: 100 }] as const;
-    const curve = curveOf(...edge, chooseBow(...edge, [], [], []));
+  it("takes the side that stays on screen when a name would pull it off", () => {
+    const [nearFrom, nearTip] = [{ x: 20, y: 700 }, { x: 24, y: 100 }];
+    const length = Math.hypot(nearTip.x - nearFrom.x, nearTip.y - nearFrom.y);
+    const label: Label = { x: 22, y: 400, width: 30, height: 10, turn: 0, ids: ["7"] };
+    expect(pointOn(curveOf(nearFrom, nearTip, 0.6 * fullBow(length)), 0.5).x, "the nearer side leaves the screen").toBeLessThan(4);
+    const chosen = chooseBow(nearFrom, nearTip, [label], [], []);
+    expect(chosen).toBeCloseTo(-0.6 * fullBow(length));
+    const curve = curveOf(nearFrom, nearTip, chosen);
     for (let i = 0; i <= 20; i++) expect(pointOn(curve, i / 20).x).toBeGreaterThanOrEqual(4);
   });
 
   it("goes round another card's name, but not round its own", () => {
-    const free = chooseBow(from, tip, [], [], []);
-    const middle = pointOn(curveOf(from, tip, free), 0.5);
-    const labels = [{ x: middle.x, y: middle.y, width: 110, height: 14, turn: 0, ids: ["7"] }];
-    expect(crossed(free, labels)).not.toHaveLength(0);
-    expect(crossed(chooseBow(from, tip, labels, ["9"], []), labels)).toHaveLength(0);
-    expect(chooseBow(from, tip, labels, ["7"], [])).toBe(free);
+    const middle = pointOn(curveOf(from, tip, 0), 0.5);
+    const labels: Label[] = [{ x: middle.x, y: middle.y, width: 40, height: 14, turn: 0, ids: ["7"] }];
+    const bends = chooseBow(from, tip, labels, ["9"], []);
+    expect(crossed(0, labels)).not.toHaveLength(0);
+    expect(crossed(bends, labels)).toHaveLength(0);
+    expect(bends).not.toBe(0);
+    expect(chooseBow(from, tip, labels, ["7"], [])).toBe(0);
   });
 });
 

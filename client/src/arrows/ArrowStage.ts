@@ -386,13 +386,14 @@ export class ArrowStage {
 
   /** Draws every arrow. True while one has further to go. */
   private draw(input: StageInput, seen: Seen, now: number, elapsed: number): boolean {
-    const labels = (this.arrows.size > 0 ? readLabels(seen) : []).filter((label) => !this.cover || !covers(this.cover.rect, label));
+    const all = this.arrows.size > 0 ? readLabels(seen) : [];
+    const labels = all.filter((label) => !this.cover || !covers(this.cover.rect, label));
     const share = input.motionScale === 0 ? 1 : 1 - Math.exp(-elapsed / CLOSE_UP_MS);
     const closingUp = this.shareEnds(share);
 
     let busy = this.fitSize(share) || closingUp;
     for (const [key, arrow] of this.arrows) {
-      if (this.drawArrow(arrow, labels, input, now, elapsed)) busy = true;
+      if (this.drawArrow(arrow, all, input, now, elapsed)) busy = true;
       if (arrow.leaving && arrow.strength === 0) {
         arrow.drawing.group.remove();
         this.arrows.delete(key);
@@ -503,13 +504,14 @@ export class ArrowStage {
 
   /** Draws one arrow for this frame. True while it has further to go. */
   private drawArrow(arrow: Arrow, labels: readonly Label[], input: StageInput, now: number, elapsed: number): boolean {
-    const { relation, from, to } = arrow;
-    if (!from.found || !to.found) {
+    const { relation } = arrow;
+    if (!drawable(arrow)) {
       // What is still drawn is from before an undo, or never came.
       arrow.strength = 0;
       arrow.drawing.group.setAttribute("opacity", "0");
       return false;
     }
+    const { from, to } = arrow;
     const scale = this.size ?? 1;
     const target = to.found.rect;
     const stub = from.found.element === to.found.element;
@@ -519,7 +521,7 @@ export class ArrowStage {
       ? this.plateTip(to.found, start, arrow.head, scale)
       : cardTipPoint(this.inView(to.found), arrow.head, arrow.sideways, arrow.lean, scale);
     if (arrow.born === null) {
-      arrow.bow = stub ? 0 : this.bowFor(relation, start, end, labels);
+      arrow.bow = stub ? 0 : this.bowFor(arrow, start, end, labels, now);
       arrow.born = now;
     }
 
@@ -582,15 +584,19 @@ export class ArrowStage {
   }
 
   /** Chosen once, when the arrow appears. Arrows that come or go later don't change it. */
-  private bowFor(relation: ArrowRelation, start: Point, end: Point, labels: readonly Label[]): number {
-    const drawn = [...this.arrows.values()].flatMap(({ leaving, born, bow, from, to }) =>
-      (!leaving && born !== null && from.point && to.point ? [curveOf(from.point, to.point, bow)] : []));
-    return chooseBow(start, end, labels, (relation.objectIds ?? []).map(String), drawn);
+  private bowFor(arrow: Arrow, start: Point, end: Point, labels: readonly Label[], now: number): number {
+    const { relation } = arrow;
+    // The only arrows that count. One that is hidden along with all the others is among them:
+    // they show again together.
+    const others = [...this.arrows.values()].filter((other) => other !== arrow && !gone(other, now));
+    const drawn = others.flatMap(({ born, bow, from, to }) =>
+      (born !== null && from.point && to.point ? [curveOf(from.point, to.point, bow)] : []));
+    const fanned = others.some((other) => drawable(other) && other.relation.from[0] === relation.from[0]);
+    return chooseBow(start, end, labels, (relation.objectIds ?? []).map(String), drawn, this.cover?.rect, fanned);
   }
 
   private strengthOf(arrow: Arrow, { focus, damageDone }: StageInput, now: number): number {
-    if (arrow.leaving || this.struck || damageDone) return 0;
-    if (arrow.lostAt !== null && now - arrow.lostAt > LOST_MS) return 0;
+    if (gone(arrow, now) || this.struck || damageDone) return 0;
     if (focus && !arrowAttachedToFocus(focus, arrow.relation)) return ARROW_DIMMED_OPACITY;
     return arrow.relation.waiting ? ARROW_WAITING_OPACITY : 1;
   }
@@ -746,6 +752,13 @@ function glide(end: End, point: Point, surface: Box, scale: number, now: number,
   end.point = pointAlong([from, ...round, point], 1 - left);
   return true;
 }
+
+/** Whether this arrow itself is no longer shown, whatever hides the others. */
+const gone = ({ leaving, lostAt }: Arrow, now: number) => leaving || (lostAt !== null && now - lostAt > LOST_MS);
+
+/** Whether both of an arrow's ends are on the page, so that it is drawn. */
+const drawable = (arrow: Arrow): arrow is Arrow & { from: { found: object }; to: { found: object } } =>
+  Boolean(arrow.from.found && arrow.to.found);
 
 const PERMANENT = "data-permanent-card";
 

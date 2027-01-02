@@ -1,5 +1,5 @@
 import type { Box, Curve } from "./arrowGeometry.ts";
-import { reachToward } from "./arrowGeometry.ts";
+import { partBend, quadratic, reachToward } from "./arrowGeometry.ts";
 import type { ArrowTone } from "./arrowRelations.ts";
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -100,7 +100,12 @@ export class ArrowDrawing {
     const angle = Math.atan2(tip.y - bend.y, tip.x - bend.x);
     const length = Math.hypot(tip.x - from.x, tip.y - from.y);
     const back = Math.min((headLength - notch - 0.5) * width, length * 0.6);
-    const path = `M ${from.x} ${from.y} Q ${bend.x} ${bend.y} ${tip.x - Math.cos(angle) * back} ${tip.y - Math.sin(angle) * back}`;
+    // The shaft is the first part of the same curve, so it lies where the bend was chosen.
+    const reach = 2 * Math.hypot(tip.x - bend.x, tip.y - bend.y);
+    const share = reach ? 1 - back / reach : 1;
+    // `drawnPart` as numbers only: this runs on every frame.
+    const path = `M ${from.x} ${from.y} Q ${partBend(from.x, bend.x, share)} ${partBend(from.y, bend.y, share)} `
+      + `${quadratic(from.x, bend.x, tip.x, share)} ${quadratic(from.y, bend.y, tip.y, share)}`;
     for (const [line, stroke] of [[this.shade, width + EDGE_WIDTH * look.size], [this.core, width]] as const) {
       write(line, "d", path);
       write(line, "stroke-width", String(stroke));

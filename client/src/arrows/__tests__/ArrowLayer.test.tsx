@@ -7,12 +7,14 @@ import { useAnimationStore, type QueuedStep } from "../../stores/animationStore.
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
+import { objectAnchorSelectors } from "../../utils/objectAnchorSelector.ts";
 import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers, buildStackEntry } from "../../test/factories/gameStateFactory.ts";
 import { markPictured } from "../../components/board/seatActivation.ts";
 import { ArrowLayer } from "../ArrowLayer.tsx";
 import { ArrowPlane } from "../ArrowPlane.tsx";
-import { targetRelations } from "../arrowRelations.ts";
+import { fullBow } from "../arrowGeometry.ts";
+import { targetRelations, type ArrowRelation } from "../arrowRelations.ts";
 
 const HILL_GIANT = 100;
 const SERRA_ANGEL = 101;
@@ -173,6 +175,10 @@ describe("ArrowLayer", () => {
     const [x, y] = arrow(key)!.querySelector("[data-arrow-head]")!.getAttribute("transform")!.match(/-?[\d.]+/g)!.map(Number);
     return { x, y };
   };
+  const bend = (key: string) => {
+    const [x0, y0, x1, y1, x2, y2] = arrow(key)!.querySelectorAll("path")[1].getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number);
+    return ((x2 - x0) * (y1 - y0) - (y2 - y0) * (x1 - x0)) / Math.hypot(x2 - x0, y2 - y0) ** 2;
+  };
   const inside = ({ x, y }: { x: number; y: number }, box: DOMRect) =>
     x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
 
@@ -258,24 +264,32 @@ describe("ArrowLayer", () => {
 
   it("keeps an arrow's curve while others come and go, and through a new target", () => {
     twoAttackers();
-    const bend = (key: string) => {
-      const [x0, y0, x1, y1, x2, y2] = arrow(key)!.querySelectorAll("path")[1].getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number);
-      return ((x2 - x0) * (y1 - y0) - (y2 - y0) * (x1 - x0)) / Math.hypot(x2 - x0, y2 - y0) ** 2;
-    };
+    const host = place("objectId", 20, 150, 260);
+    const name = host.appendChild(document.createElement("span"));
+    name.dataset.cardLabel = "";
+    boxes.set(name, new DOMRect(205, 305, 50, 14));
     show(game({ [HILL_GIANT]: ON_SEAT_1 }));
     settle();
     const alone = bend("100->p1");
     expect(Math.abs(alone)).toBeGreaterThan(0.1);
+    // Another name on the curved line would change the bow if it were chosen again.
+    const other = place("objectId", 21, 187, 244);
+    const otherName = other.appendChild(document.createElement("span"));
+    otherName.dataset.cardLabel = "";
+    boxes.set(otherName, new DOMRect(242, 297, 50, 14));
     const blockers = Array.from({ length: 8 }, (_, index) => {
       place("objectId", 40 + index, 40 + index * 100, 250);
       return 40 + index;
     });
     show(game({ [HILL_GIANT]: ON_SEAT_1 }, { blocks: blockers.map((id) => [id, HILL_GIANT]) }));
+    moved();
     for (let count = 0; count < 20; count++) {
       frame();
       expect(bend("100->p1"), `frame ${count}`).toBeCloseTo(alone, 2);
     }
+    other.remove();
     show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    moved();
     settle();
     expect(bend("100->p1")).toBeCloseTo(alone, 2);
     show(game({ [HILL_GIANT]: ON_JACE }));
@@ -398,6 +412,8 @@ describe("ArrowLayer", () => {
     settle();
     expect(tip("101->p1").x - tip("100->p1").x).toBeGreaterThanOrEqual(12);
     expect(Math.hypot(tip("21:31").x - tip("20:30").x, tip("21:31").y - tip("20:30").y)).toBeGreaterThanOrEqual(12);
+    // Each comes from a card of its own, so none is made to fan out.
+    for (const key of ["100->p1", "101->p1"]) expect(bend(key), key).toBeCloseTo(0, 5);
   });
 
   it("lines up blocks from below and from beside in one row, so they don't cross at the tip", () => {
@@ -863,6 +879,338 @@ describe("ArrowLayer", () => {
       settle();
       expect(inside(tip("7-0"), new DOMRect(500, 500, 60, 120))).toBe(true);
       uncover();
+    });
+  });
+
+  describe("a spell's arrow", () => {
+    const SPELL = 7;
+    const TARGET = 101;
+    const OTHER = 8;
+    const OTHER_TARGET = 200;
+
+    function spell(targetX = 500, ...others: (number | null)[]) {
+      const panel = document.body.appendChild(document.createElement("div"));
+      panel.dataset.stackPanel = "";
+      boxes.set(panel, new DOMRect(500, 80, 160, 220));
+      const row = panel.appendChild(document.createElement("div"));
+      row.dataset.stackEntry = String(SPELL);
+      boxes.set(row, new DOMRect(500, 100, 160, 40));
+      const targets = [targetX, ...others].map((x, index) => {
+        // A target without a place has nothing on the page, like a card in a graveyard that isn't shown.
+        if (x !== null) place("objectId", TARGET + index, x, 500);
+        return { target: { Object: TARGET + index }, label: "Test Target" };
+      });
+      const relations = targetRelations([buildStackEntry({ id: SPELL, source_id: SPELL })], {
+        details: { [SPELL]: { source_name: "Test Spell", kind_label: "Spell", targets } },
+        objects: buildObjectMap(buildGameObject({ name: "Test Target", id: TARGET, controller: 0, zone: "Battlefield" })),
+        activeEntryId: SPELL, held: new Set(), representatives: new Map(),
+      });
+      render(<ArrowPlane level="z-10" cover="[data-stack-panel]" relations={relations} focus={null} striking={false} run={null} damageDone={false} />);
+    }
+
+    it("fans out when one spell has two targets in a row", () => {
+      spell(300, 100);
+      settle();
+      const halfway = (key: string) => {
+        const line = arrow(key)!.querySelector("[data-arrow-line]")!.getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number);
+        return { x: 0.25 * line[0] + 0.5 * line[2] + 0.25 * line[4], y: 0.25 * line[1] + 0.5 * line[3] + 0.25 * line[5] };
+      };
+      for (const key of ["7-0", "7-1"]) expect(Math.abs(bend(key))).toBeGreaterThan(0.02);
+      const [near, far] = [halfway("7-0"), halfway("7-1")];
+      expect(Math.hypot(near.x - far.x, near.y - far.y)).toBeGreaterThan(30);
+    });
+
+    it.each([[[100, 700]], [[100, 700, 900]]])("fans every arrow of a spell with more targets (%j more)", (others) => {
+      spell(300, ...others);
+      settle();
+      for (let i = 0; i <= others.length; i++) expect(Math.abs(bend(`7-${i}`)), `arrow ${i}`).toBeGreaterThan(0.02);
+    });
+
+    it("is straight when the spell's other target has nothing on the page", () => {
+      spell(500, null);
+      settle();
+      expect(bend("7-0")).toBeCloseTo(0, 5);
+    });
+
+    // Every state the other arrow of a spell can be in when a new one appears: only an arrow
+    // that is gone itself doesn't count. Hidden with all the others, it shows again with them.
+    describe("fans a new arrow out for the spell's other arrow", () => {
+      type Shown = { striking?: boolean; damageDone?: boolean; focus?: boolean; dropped?: boolean; waiting?: boolean };
+
+      /** One spell with two targets, far apart, and between them the arrow of a second spell,
+       *  so that straight arrows never cross. */
+      function twoTargets() {
+        const panel = document.body.appendChild(document.createElement("div"));
+        panel.dataset.stackPanel = "";
+        boxes.set(panel, new DOMRect(500, 80, 160, 220));
+        const row = panel.appendChild(document.createElement("div"));
+        row.dataset.stackEntry = String(SPELL);
+        boxes.set(row, new DOMRect(500, 100, 160, 40));
+        const other = panel.appendChild(document.createElement("div"));
+        other.dataset.stackEntry = String(OTHER);
+        boxes.set(other, new DOMRect(500, 150, 160, 40));
+        place("objectId", OTHER_TARGET, 500, 500);
+        const relations = [[SPELL, TARGET, TARGET + 1], [OTHER, OTHER_TARGET]].flatMap(([spell, ...ids]) =>
+          targetRelations([buildStackEntry({ id: spell, source_id: spell })], {
+            details: { [spell]: { source_name: "Test Spell", kind_label: "Spell", targets: ids.map((id) => ({ target: { Object: id }, label: "Test Target" })) } },
+            objects: buildObjectMap(buildGameObject({ name: "Test Target", id: TARGET, controller: 0, zone: "Battlefield" })),
+            activeEntryId: spell, held: new Set(), representatives: new Map(),
+          }));
+        const plane = ({ striking = false, damageDone = false, focus, dropped, waiting = false }: Shown) => (
+          <ArrowPlane level="z-10" cover="[data-stack-panel]" striking={striking} run={null} damageDone={damageDone}
+            focus={focus ? { kind: "object", id: String(OTHER_TARGET) } : null}
+            relations={relations.filter(({ key }) => !dropped || key !== "7-0").map((relation) => ({ ...relation, waiting }))} />
+        );
+        const view = render(plane({}));
+        const cards: HTMLElement[] = [];
+        return {
+          show: (shown: Shown) => view.rerender(plane(shown)),
+          place: (i: number) => { cards[i] = place("objectId", TARGET + i, i === 0 ? 100 : 900, 500); moved(); },
+          remove: (i: number) => { cards[i].remove(); moved(); },
+          back: (i: number) => { document.body.append(cards[i]); moved(); },
+        };
+      }
+      const frames5 = () => { for (let i = 0; i < 5; i++) frame(); };
+      const frames30 = () => { for (let i = 0; i < 30; i++) frame(); };
+      /** Dimmed first, the spell's arrow has faded away while the other spell's still fades. */
+      const hidden = (stage: ReturnType<typeof twoTargets>, shown: { striking?: boolean; damageDone?: boolean }) => {
+        stage.place(0);
+        stage.show({ focus: true });
+        settle();
+        stage.show({ focus: true, ...shown });
+        frames5();
+        expect(strength("7-0"), "the spell's arrow is not to be seen").toBe(0);
+        expect(strength("8-0"), "the arrows are still being drawn").toBeGreaterThan(0);
+      };
+
+      it.each<[state: string, fanned: boolean, arrange: (stage: ReturnType<typeof twoTargets>) => void]>([
+        ["born with it", true, (stage) => { stage.place(0); }],
+        ["shown", true, (stage) => { stage.place(0); settle(); }],
+        ["never on the page", false, () => { settle(); }],
+        ["lost for less than a quarter second", true, (stage) => { stage.place(0); settle(); stage.remove(0); frames5(); }],
+        ["lost for longer", false, (stage) => {
+          stage.place(0);
+          settle();
+          expect(strength("7-0"), "the sibling shows first").toBeGreaterThan(0);
+          stage.remove(0);
+          frames30();
+          expect(strength("7-0"), "it is still there, not to be seen").toBe(0);
+        }],
+        ["back after being lost", true, (stage) => { stage.place(0); settle(); stage.remove(0); frames30(); stage.back(0); frame(); }],
+        ["leaving", false, (stage) => {
+          stage.place(0);
+          settle();
+          stage.show({ dropped: true });
+          expect(strength("7-0"), "the sibling is still on its way out").toBeGreaterThan(0);
+        }],
+        ["wanted again before it has left", true, (stage) => {
+          stage.place(0);
+          settle();
+          const sibling = arrow("7-0");
+          stage.show({ dropped: true });
+          frame();
+          expect(strength("7-0"), "the sibling is still on its way out").toBeGreaterThan(0);
+          stage.show({});
+          expect(arrow("7-0"), "the same arrow, not a new one").toBe(sibling);
+        }],
+        ["faded away for a strike", true, (stage) => { hidden(stage, { striking: true }); }],
+        ["faded away once damage is dealt", true, (stage) => { hidden(stage, { damageDone: true }); }],
+        ["dimmed by focus elsewhere", true, (stage) => { stage.place(0); settle(); stage.show({ focus: true }); settle(); }],
+        ["waiting on the stack", true, (stage) => {
+          stage.place(0);
+          settle();
+          stage.show({ waiting: true });
+          settle();
+          expect(strength("7-0"), "the sibling shows, dimmed").toBeGreaterThan(0);
+          expect(strength("7-0")).toBeLessThan(1);
+        }],
+      ])("%s: %s", (_, fanned, arrange) => {
+        const stage = twoTargets();
+        arrange(stage);
+        stage.place(1);
+        frame();
+        const [from, to] = [start("7-1"), tip("7-1")];
+        const share = Math.abs(bend("7-1")) / fullBow(Math.hypot(to.x - from.x, to.y - from.y));
+        expect(share).toBeCloseTo(fanned ? 1 : 0, 2);
+      });
+
+      it("born while damage is dealt, both are fanned when they show", () => {
+        const stage = twoTargets();
+        settle();
+        // The other spell's arrow is still fading, so new ones are born into the hidden stage.
+        stage.show({ damageDone: true });
+        stage.place(0);
+        stage.place(1);
+        frame();
+        for (const key of ["7-0", "7-1"]) {
+          expect(arrow(key)!.querySelector("[data-arrow-line]")!.getAttribute("d"), key).toBeTruthy();
+          expect(strength(key), key).toBe(0);
+        }
+        settle();
+        stage.show({});
+        settle();
+        for (const key of ["7-0", "7-1"]) {
+          expect(strength(key), key).toBe(1);
+          expect(Math.abs(bend(key)), key).toBeGreaterThan(0.02);
+        }
+      });
+    });
+
+    it("is straight when nothing is in its way", () => {
+      spell();
+      settle();
+      expect(bend("7-0")).toBeCloseTo(0, 5);
+    });
+
+    /** An arrow between two cards, by their ids. */
+    const between = (from: number, to: number): ArrowRelation => ({
+      key: `${from}-${to}`, tone: "target", source: from,
+      from: objectAnchorSelectors(from), to: objectAnchorSelectors(to),
+      objectIds: [from, to], blocked: false, concerning: false,
+    });
+
+    it.each<[state: string, bends: boolean, arrange: (scene: {
+      show: (shown: { damageDone?: boolean; focus?: boolean }) => void;
+      lose: () => void;
+    }) => void]>([
+      ["to be seen", true, () => {}],
+      ["faded away", false, ({ lose }) => {
+        expect(strength("1-2"), "the arrow across the way shows first").toBeGreaterThan(0);
+        lose();
+        for (let i = 0; i < 30; i++) frame();
+        expect(strength("1-2"), "it is still there, not to be seen").toBe(0);
+      }],
+      ["hidden along with all the others", true, ({ show }) => {
+        show({ focus: true });
+        settle();
+        show({ focus: true, damageDone: true });
+        for (let i = 0; i < 5; i++) frame();
+        expect(strength("1-2")).toBe(0);
+        expect(strength("5-6"), "the arrows are still being drawn").toBeGreaterThan(0);
+      }],
+    ])("goes round an arrow across its way only while that one counts: %s", (_, bends, arrange) => {
+      // A short level arrow, and a steep one that would cross it near its end: a bend passes outside.
+      place("objectId", 1, 120, 240);
+      const first = place("objectId", 2, 340, 240);
+      place("objectId", 3, 60, 440);
+      // A third, out of the way, that the focus keeps to be seen longest.
+      place("objectId", 5, 100, 700);
+      place("objectId", 6, 400, 700);
+      const relations = [between(1, 2), between(3, 4), between(5, 6)];
+      const plane = ({ damageDone = false, focus }: { damageDone?: boolean; focus?: boolean }) => (
+        <ArrowPlane level="z-10" relations={relations} focus={focus ? { kind: "object", id: "5" } : null}
+          striking={false} run={null} damageDone={damageDone} />
+      );
+      const view = render(plane({}));
+      settle();
+      arrange({ show: (shown) => view.rerender(plane(shown)), lose: () => { first.remove(); moved(); } });
+      place("objectId", 4, 460, 40);
+      moved();
+      frame();
+      if (bends) expect(Math.abs(bend("3-4"))).toBeGreaterThan(0.02);
+      else expect(bend("3-4")).toBeCloseTo(0, 5);
+    });
+
+    function nameAt(box: DOMRect) {
+      const host = place("objectId", 20, 450, 230);
+      const name = host.appendChild(document.createElement("span"));
+      name.dataset.cardLabel = "";
+      boxes.set(name, box);
+    }
+
+    it("bends round the part of a name that shows beside the stack panel", () => {
+      // The name's middle lies under the panel; its left 15 px show.
+      nameAt(new DOMRect(485, 290, 40, 10));
+      spell(300);
+      settle();
+      const shown = new DOMRect(485, 290, 15, 10);
+      const line = arrow("7-0")!.querySelector("[data-arrow-line]")!.getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number);
+      const onDrawn = (t: number) => {
+        const rest = 1 - t;
+        return {
+          x: rest * rest * line[0] + 2 * rest * t * line[2] + t * t * line[4],
+          y: rest * rest * line[1] + 2 * rest * t * line[3] + t * t * line[5],
+        };
+      };
+      for (let i = 0; i <= 500; i++) expect(inside(onDrawn(i / 500), shown), `sample ${i}`).toBe(false);
+      const [from, to] = [start("7-0"), tip("7-0")];
+      const straight = (t: number) => ({ x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t });
+      expect(Array.from({ length: 501 }, (_, i) => straight(i / 500)).some((point) => inside(point, shown))).toBe(true);
+    });
+
+    it("stays straight past a name that lies wholly under the stack panel", () => {
+      nameAt(new DOMRect(560, 250, 40, 10));
+      spell();
+      settle();
+      expect(bend("7-0")).toBeCloseTo(0, 5);
+    });
+
+    it("sees nothing of a name under the stack panel that lies along its side", () => {
+      // The straight arrow leaves the panel here, through the name's left side.
+      nameAt(new DOMRect(500, 285, 40, 10));
+      spell(300);
+      settle();
+      const [from, to] = [start("7-0"), tip("7-0")];
+      expect(bend("7-0")).toBeCloseTo(0, 5);
+      expect(from.y + (to.y - from.y) * (from.x - 500) / (from.x - to.x)).toBeGreaterThan(285);
+      expect(from.y + (to.y - from.y) * (from.x - 500) / (from.x - to.x)).toBeLessThan(295);
+    });
+
+    it("bends round a name in its way", () => {
+      const host = place("objectId", 20, 500, 250);
+      const name = host.appendChild(document.createElement("span"));
+      name.dataset.cardLabel = "";
+      const nameBox = new DOMRect(575, 327, 10, 12);
+      boxes.set(name, nameBox);
+      spell();
+      settle();
+      // The arrow runs from the stack row's middle (580, 120) to the card's tip
+      // (580, 545.6): 425.6 px, so a full bend is 0.15 of its length, and 30% of that
+      // takes the curve 9.6 px sideways at its middle, past the name's right edge at 585.
+      const [from, to] = [start("7-0"), tip("7-0")];
+      const length = Math.hypot(to.x - from.x, to.y - from.y);
+      expect(length).toBeCloseTo(425.6, 1);
+      expect(Math.abs(bend("7-0"))).toBeCloseTo(0.3 * fullBow(length), 5);
+      // Sample the line as drawn: it keeps outside the name.
+      const line = arrow("7-0")!.querySelector("[data-arrow-line]")!.getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number);
+      const onDrawn = (t: number) => {
+        const rest = 1 - t;
+        return {
+          x: rest * rest * line[0] + 2 * rest * t * line[2] + t * t * line[4],
+          y: rest * rest * line[1] + 2 * rest * t * line[3] + t * t * line[5],
+        };
+      };
+      for (let i = 0; i <= 500; i++) expect(inside(onDrawn(i / 500), nameBox), `sample ${i}`).toBe(false);
+      // The straight route between those same ends would have gone through the name.
+      const straight = (t: number) => ({ x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t });
+      expect(Array.from({ length: 501 }, (_, i) => straight(i / 500)).some((point) => inside(point, nameBox))).toBe(true);
+    });
+
+    it("draws its line along the curve its bend was chosen by", () => {
+      const host = place("objectId", 20, 500, 250);
+      // The first name asks for a bend; the second begins where that bend just reaches it.
+      for (const box of [new DOMRect(575, 327, 10, 12), new DOMRect(589.15, 327, 10, 12)]) {
+        const name = host.appendChild(document.createElement("span"));
+        name.dataset.cardLabel = "";
+        boxes.set(name, box);
+      }
+      spell();
+      settle();
+      const [from, to] = [start("7-0"), tip("7-0")];
+      expect(Math.abs(bend("7-0"))).toBeCloseTo(0.3 * fullBow(Math.hypot(to.x - from.x, to.y - from.y)), 5);
+      const line = arrow("7-0")!.querySelector("[data-arrow-line]")!.getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number);
+      const drawn = Array.from({ length: 2001 }, (_, i) => {
+        const [t, rest] = [i / 2000, 1 - i / 2000];
+        return {
+          x: rest * rest * line[0] + 2 * rest * t * line[2] + t * t * line[4],
+          y: rest * rest * line[1] + 2 * rest * t * line[3] + t * t * line[5],
+        };
+      });
+      // Half a pixel into a name is free, and the line comes that near and no further.
+      const beside = drawn.filter(({ y }) => y >= 327.5 && y <= 338.5);
+      const furthest = Math.max(...beside.map(({ x }) => x));
+      expect(furthest).toBeGreaterThan(589.4);
+      expect(furthest).toBeLessThan(589.65);
     });
   });
 
