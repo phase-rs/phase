@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "DerivedViews gains choice_card_types (CR 709.4c effective card types for DistinctCardTypes ChooseFromZoneChoice candidates). The client removes its split-card derivation and reads effective card types from this projection (falling back to obj.card_types.core_types only when absent), so a peer missing or ignoring choice_card_types cannot submit a legal split-card distinct-type pair. Full-game and P2P move in lockstep; no lobby carrier names it."
+}

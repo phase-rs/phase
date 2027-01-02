@@ -2846,6 +2846,12 @@ pub struct DerivedViews {
     pub choice_presentation: Option<ChoicePresentation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choice_source: Option<ChoiceSourceView>,
+    /// CR 709.4c + CR 712.6a + CR 716.4: Effective card types for each visible
+    /// candidate in a `DistinctCardTypes` `ChooseFromZoneChoice` prompt,
+    /// projected only for the authorized chooser so the client never derives
+    /// split-card type rules itself.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub choice_card_types: BTreeMap<ObjectId, Vec<CoreType>>,
     /// Where the viewer's next pass leads. Serialized as an explicit `null` when
     /// the engine withholds it, so a display can tell "withheld" apart from an
     /// older writer that never carried the field.
@@ -5672,6 +5678,7 @@ pub fn derive_filtered_views(
     if let Some(seat) = viewer.filter(|seat| Some(*seat) == views.unique_authorized_submitter) {
         views.choice_presentation = choice_presentation(authoritative_state, filtered_state, seat);
         views.choice_source = choice_source(authoritative_state, filtered_state);
+        views.choice_card_types = choice_card_types(filtered_state);
     }
     views.departed_copy_order_details =
         departed_copy_order_details(authoritative_state, filtered_state, viewer);
@@ -6941,6 +6948,27 @@ fn choice_source(state: &GameState, filtered: &GameState) -> Option<ChoiceSource
         StackEntryKind::KeywordAction { .. } | StackEntryKind::CombatDamage { .. } => return None,
     }
     source.into_choice()
+}
+
+/// CR 709.4c + CR 712.6a + CR 716.4: Effective card types of each visible
+/// candidate offered by a `DistinctCardTypes` zone-choice prompt, read from
+/// the viewer-filtered state so hidden cards stay redacted.
+fn choice_card_types(filtered: &GameState) -> BTreeMap<ObjectId, Vec<CoreType>> {
+    let WaitingFor::ChooseFromZoneChoice {
+        cards,
+        constraint: Some(crate::types::ability::ChooseFromZoneConstraint::DistinctCardTypes { .. }),
+        ..
+    } = &filtered.waiting_for
+    else {
+        return BTreeMap::new();
+    };
+    cards
+        .iter()
+        .filter_map(|&id| {
+            let obj = filtered.objects.get(&id)?;
+            Some((id, obj.effective_core_types().into_owned()))
+        })
+        .collect()
 }
 
 impl StackRowSource<'_> {

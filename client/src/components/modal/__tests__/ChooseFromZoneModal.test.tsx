@@ -25,16 +25,21 @@ function artifactCreature(id: number, manaValue: number) {
 }
 
 function seed(cards: GameObject[], {
-  count = cards.length, upTo = true, constraint = budget, player = 0, sourceId = 1, priorChoices,
+  count = cards.length, upTo = true, constraint = budget, player = 0, sourceId = 1, priorChoices, choiceCardTypes,
 }: {
   count?: number; upTo?: boolean; constraint?: ChooseFromZoneConstraint | null;
   player?: number; sourceId?: number; priorChoices?: PublicZoneChoice[];
+  choiceCardTypes?: Record<number, string[]>;
 } = {}) {
-  const gameState = gameStateFactory.withPlayers(0, 1).withObjects(...cards)
+  let builder = gameStateFactory.withPlayers(0, 1).withObjects(...cards)
     .chooseFromZoneChoice({
       player, source_id: sourceId, cards: cards.map((card) => card.id),
       count, up_to: upTo, constraint, prior_choices: priorChoices,
-    }).build();
+    });
+  if (choiceCardTypes !== undefined) {
+    builder = builder.params({ derived: { choice_card_types: choiceCardTypes } });
+  }
+  const gameState = builder.build();
   setGameStoreForTest({ gameState, gameMode: "online" });
 }
 
@@ -161,7 +166,7 @@ describe("ChooseFromZone modal", () => {
     confirm([42, 44]);
   });
 
-  it("applies CR 709.4c split-card types off the stack while keeping Adventure and MDFC front-only", () => {
+  it("uses engine-authored derived.choice_card_types for split, Adventure, and MDFC candidates without client derivation", () => {
     const categories = ["Creature", "Instant", "Sorcery", "Land"];
     const commitMemory = gameObjectFactory.instant().inLibrary().withId(50).named("Commit").params({
       back_face: {
@@ -206,27 +211,61 @@ describe("ChooseFromZone modal", () => {
     }).build();
     const divination = gameObjectFactory.sorcery().inLibrary().withId(55).named("Divination").build();
 
-    seed([commitMemory, bolt, bonecrusher, bear, balaGed, divination], {
+    // Negative control 1: without engine-authored `derived.choice_card_types`, the client
+    // must NOT derive split-card types from `back_face.layout_kind === "Split"`.
+    seed([commitMemory, bolt], {
       count: categories.length,
       constraint: { type: "DistinctCardTypes", categories },
     });
+    const { unmount } = render(<CardChoiceModal />);
+    select(commitMemory);
+    select(bolt);
+    expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
+    unmount();
+
+    // Negative control 2: when `derived.choice_card_types` projects single-type Instant
+    // for both cards, the client honors the engine projection and keeps Confirm disabled.
+    seed([commitMemory, bolt], {
+      count: categories.length,
+      constraint: { type: "DistinctCardTypes", categories },
+      choiceCardTypes: { 50: ["Instant"], 51: ["Instant"] },
+    });
+    const { unmount: unmountSingleType } = render(<CardChoiceModal />);
+    select(commitMemory);
+    select(bolt);
+    expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
+    unmountSingleType();
+
+    // Positive + Adventure/MDFC single-type controls under engine-authored projection.
+    seed([commitMemory, bolt, bonecrusher, bear, balaGed, divination], {
+      count: categories.length,
+      constraint: { type: "DistinctCardTypes", categories },
+      choiceCardTypes: {
+        50: ["Instant", "Sorcery"],
+        51: ["Instant"],
+        52: ["Creature"],
+        53: ["Creature"],
+        54: ["Sorcery"],
+        55: ["Sorcery"],
+      },
+    });
     render(<CardChoiceModal />);
 
-    // CR 716.4 negative control: Adventure Instant face does not count in library.
+    // CR 716.4 negative control: Adventure projected as Creature-only.
     select(bonecrusher);
     select(bear);
     expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
     select(bonecrusher);
     select(bear);
 
-    // CR 712.6a negative control: MDFC back Land face does not count in library.
+    // CR 712.6a negative control: MDFC projected as Sorcery-only.
     select(balaGed);
     select(divination);
     expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
     select(balaGed);
     select(divination);
 
-    // CR 709.4c positive: Commit // Memory covers Sorcery while Lightning Bolt covers Instant.
+    // CR 709.4c positive: Commit // Memory projected as [Instant, Sorcery] pairs with Bolt.
     select(commitMemory);
     select(bolt);
     confirm([50, 51]);

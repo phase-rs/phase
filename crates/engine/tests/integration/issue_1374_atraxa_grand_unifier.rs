@@ -19,11 +19,13 @@
 use std::collections::HashSet;
 
 use engine::game::coverage::card_face_gaps;
+use engine::game::derived_views::derive_filtered_views;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::engine::EngineError;
 use engine::game::game_object::BackFaceData;
 use engine::game::printed_cards::{apply_card_face_to_back_face, apply_card_face_to_object};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::game::visibility::filter_state_for_viewer;
+use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
 use engine::game::zones::create_object;
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -1318,12 +1320,16 @@ fn atraxa_distinct_card_types_bipartite_multi_type_kindred_battle_and_supertype_
 //     MDFC (CR 712.6a) negative controls.
 // ---------------------------------------------------------------------------
 
-/// CR 709.4c + CR 712.6a + CR 716.4: In the library during Atraxa's choice,
-/// `Commit // Memory` (Instant // Sorcery) has BOTH Instant and Sorcery card
-/// types, while `Bonecrusher Giant // Stomp` (Adventure) has only Creature and
-/// `Bala Ged Recovery // Bala Ged Sanctuary` (MDFC) has only Sorcery.
-#[test]
-fn atraxa_split_card_exposes_both_halves_while_adventure_and_mdfc_use_front_only() {
+struct AtraxaMultifaceCards {
+    commit_memory: ObjectId,
+    bolt: ObjectId,
+    divination: ObjectId,
+    bonecrusher: ObjectId,
+    bear: ObjectId,
+    bala_ged: ObjectId,
+}
+
+fn setup_atraxa_multiface_choice() -> (GameRunner, AtraxaMultifaceCards) {
     const COMMIT: &str =
         "Put target spell or nonland permanent into its owner's library second from the top.";
     const MEMORY: &str = "Aftermath (Cast this spell only from your graveyard. Then exile it.)\nEach player shuffles their hand and graveyard into their library, then draws seven cards.";
@@ -1450,49 +1456,87 @@ fn atraxa_split_card_exposes_both_halves_while_adventure_and_mdfc_use_front_only
 
     cast_from_hand(&mut runner, atraxa);
     resolve_until_prompt_or_empty_stack(&mut runner);
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::ChooseFromZoneChoice { .. }
-    ));
+    let WaitingFor::ChooseFromZoneChoice { cards, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected ChooseFromZoneChoice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    for id in [commit_memory, bolt, divination, bonecrusher, bear, bala_ged] {
+        assert!(
+            cards.contains(&id),
+            "reach-guard: candidate {id:?} must be offered in ChooseFromZoneChoice"
+        );
+    }
+
+    (
+        runner,
+        AtraxaMultifaceCards {
+            commit_memory,
+            bolt,
+            divination,
+            bonecrusher,
+            bear,
+            bala_ged,
+        },
+    )
+}
+
+/// CR 709.4c + CR 712.6a + CR 716.4: In the library during Atraxa's choice,
+/// `Commit // Memory` (Instant // Sorcery) has BOTH Instant and Sorcery card
+/// types, while `Bonecrusher Giant // Stomp` (Adventure) has only Creature and
+/// `Bala Ged Recovery // Bala Ged Sanctuary` (MDFC) has only Sorcery.
+#[test]
+fn atraxa_split_card_exposes_both_halves_while_adventure_and_mdfc_use_front_only() {
+    let (mut runner, cards) = setup_atraxa_multiface_choice();
 
     // Negative 1 (CR 709.4c bound): [Commit // Memory, Lightning Bolt, Divination] is 3 cards
-    // sharing only {Instant, Sorcery} -> rejected.
+    // sharing only {Instant, Sorcery} -> rejected by DistinctCardTypes constraint.
+    let err = runner.act(GameAction::SelectCards {
+        cards: vec![cards.commit_memory, cards.bolt, cards.divination],
+    });
     assert!(
-        runner
-            .act(GameAction::SelectCards {
-                cards: vec![commit_memory, bolt, divination],
-            })
-            .is_err(),
-        "3 cards covering only Instant + Sorcery must be rejected"
+        matches!(
+            err,
+            Err(EngineError::InvalidAction(ref msg))
+                if msg == "Selected cards do not satisfy the tracked-set choice constraint"
+        ),
+        "3 cards covering only Instant + Sorcery must be rejected by DistinctCardTypes; got {err:?}"
     );
 
     // Negative 2 (CR 716.4): Adventure Stomp (Instant) does not count in library ->
     // [Bonecrusher Giant // Stomp, Grizzly Bears] both only have Creature -> rejected.
+    let err = runner.act(GameAction::SelectCards {
+        cards: vec![cards.bonecrusher, cards.bear],
+    });
     assert!(
-        runner
-            .act(GameAction::SelectCards {
-                cards: vec![bonecrusher, bear],
-            })
-            .is_err(),
-        "CR 716.4: Adventure card in library must NOT expose its Adventure Instant type"
+        matches!(
+            err,
+            Err(EngineError::InvalidAction(ref msg))
+                if msg == "Selected cards do not satisfy the tracked-set choice constraint"
+        ),
+        "CR 716.4: Adventure card in library must NOT expose its Adventure Instant type; got {err:?}"
     );
 
     // Negative 3 (CR 712.6a): MDFC back Bala Ged Sanctuary (Land) does not count in library ->
     // [Bala Ged Recovery // Bala Ged Sanctuary, Divination] both only have Sorcery -> rejected.
+    let err = runner.act(GameAction::SelectCards {
+        cards: vec![cards.bala_ged, cards.divination],
+    });
     assert!(
-        runner
-            .act(GameAction::SelectCards {
-                cards: vec![bala_ged, divination],
-            })
-            .is_err(),
-        "CR 712.6a: MDFC in library must NOT expose its back-face Land type"
+        matches!(
+            err,
+            Err(EngineError::InvalidAction(ref msg))
+                if msg == "Selected cards do not satisfy the tracked-set choice constraint"
+        ),
+        "CR 712.6a: MDFC in library must NOT expose its back-face Land type; got {err:?}"
     );
 
     // Revert-failing positive (CR 709.4c): [Commit // Memory, Lightning Bolt] IS accepted
     // (Commit // Memory covers Sorcery, Lightning Bolt covers Instant).
     runner
         .act(GameAction::SelectCards {
-            cards: vec![commit_memory, bolt],
+            cards: vec![cards.commit_memory, cards.bolt],
         })
         .expect("CR 709.4c: Commit // Memory + Lightning Bolt must satisfy DistinctCardTypes");
 
@@ -1501,10 +1545,330 @@ fn atraxa_split_card_exposes_both_halves_while_adventure_and_mdfc_use_front_only
         runner.state().waiting_for,
         WaitingFor::Priority { .. }
     ));
-    assert_eq!(runner.state().objects[&commit_memory].zone, Zone::Hand);
-    assert_eq!(runner.state().objects[&bolt].zone, Zone::Hand);
-    assert_eq!(runner.state().objects[&bonecrusher].zone, Zone::Library);
-    assert_eq!(runner.state().objects[&bala_ged].zone, Zone::Library);
+    assert_eq!(
+        runner.state().objects[&cards.commit_memory].zone,
+        Zone::Hand
+    );
+    assert_eq!(runner.state().objects[&cards.bolt].zone, Zone::Hand);
+    assert_eq!(
+        runner.state().objects[&cards.bonecrusher].zone,
+        Zone::Library
+    );
+    assert_eq!(runner.state().objects[&cards.bala_ged].zone, Zone::Library);
+
+    // Paired positive reach-guard for Bonecrusher Giant (CR 716.4): individually eligible as Creature.
+    {
+        let (mut runner, cards) = setup_atraxa_multiface_choice();
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![cards.bonecrusher, cards.bolt],
+            })
+            .expect(
+                "reach-guard: Bonecrusher Giant (Creature) + Lightning Bolt (Instant) must succeed",
+            );
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert_eq!(runner.state().objects[&cards.bonecrusher].zone, Zone::Hand);
+        assert_eq!(runner.state().objects[&cards.bolt].zone, Zone::Hand);
+    }
+
+    // Paired positive reach-guard for Bala Ged Recovery (CR 712.6a): individually eligible as Sorcery.
+    {
+        let (mut runner, cards) = setup_atraxa_multiface_choice();
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![cards.bala_ged, cards.bear],
+            })
+            .expect(
+                "reach-guard: Bala Ged Recovery (Sorcery) + Grizzly Bears (Creature) must succeed",
+            );
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert_eq!(runner.state().objects[&cards.bala_ged].zone, Zone::Hand);
+        assert_eq!(runner.state().objects[&cards.bear].zone, Zone::Hand);
+    }
+}
+
+/// CR 709.4c + CR 712.6a + CR 716.4 + CR 400.2: `derive_filtered_views`
+/// projects engine-authored `choice_card_types` for the authorized chooser
+/// during a `DistinctCardTypes` `ChooseFromZoneChoice`, excludes unrevealed
+/// library cards, withholds the map from opponents and unseated spectators,
+/// and clears it once the choice completes.
+#[test]
+fn atraxa_derived_views_projects_effective_choice_card_types_for_chooser_only() {
+    const COMMIT: &str =
+        "Put target spell or nonland permanent into its owner's library second from the top.";
+    const MEMORY: &str = "Aftermath (Cast this spell only from your graveyard. Then exile it.)\nEach player shuffles their hand and graveyard into their library, then draws seven cards.";
+    const BONECRUSHER_GIANT: &str = "Whenever this creature becomes the target of a spell, this creature deals 2 damage to that spell's controller.";
+    const STOMP: &str = "Damage can't be prevented this turn. Stomp deals 2 damage to any target.";
+    const BALA_GED_RECOVERY: &str = "Return target card from your graveyard to your hand.";
+    const BALA_GED_SANCTUARY: &str = "This land enters tapped.\n{T}: Add {G}.";
+
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    sc.with_mana_pool(P0, atraxa_mana_pool());
+    let atraxa = add_atraxa_to_hand(&mut sc, P0);
+    let mut runner = sc.build();
+
+    // Stage an exact 11-card library: `padding` at index 10 (bottom, unrevealed),
+    // topped by 4 Forest filler cards and the 6 named multiface/control cards in the top 10.
+    let padding = add_typed_library_top(
+        &mut runner,
+        P0,
+        "Forest",
+        vec![CoreType::Land],
+        vec![],
+        vec!["Forest"],
+    );
+    for _ in 0..4 {
+        add_typed_library_top(
+            &mut runner,
+            P0,
+            "Forest",
+            vec![CoreType::Land],
+            vec![],
+            vec!["Forest"],
+        );
+    }
+    let commit_memory = add_typed_library_top(
+        &mut runner,
+        P0,
+        "Commit",
+        vec![CoreType::Instant],
+        vec![],
+        vec![],
+    );
+    let bolt = add_typed_library_top(
+        &mut runner,
+        P0,
+        "Lightning Bolt",
+        vec![CoreType::Instant],
+        vec![],
+        vec![],
+    );
+    let bonecrusher = add_typed_library_top(
+        &mut runner,
+        P0,
+        "Bonecrusher Giant",
+        vec![CoreType::Creature],
+        vec![],
+        vec!["Giant"],
+    );
+    let bear = add_typed_library_top(
+        &mut runner,
+        P0,
+        "Grizzly Bears",
+        vec![CoreType::Creature],
+        vec![],
+        vec!["Bear"],
+    );
+    let bala_ged = add_typed_library_top(
+        &mut runner,
+        P0,
+        "Bala Ged Recovery",
+        vec![CoreType::Sorcery],
+        vec![],
+        vec![],
+    );
+    let divination = add_typed_library_top(
+        &mut runner,
+        P0,
+        "Divination",
+        vec![CoreType::Sorcery],
+        vec![],
+        vec![],
+    );
+
+    assert_eq!(
+        runner.state().players[0].library.len(),
+        11,
+        "reach-guard: library must have exactly 11 cards (10 revealed + 1 unrevealed padding)"
+    );
+    assert_eq!(
+        runner.state().players[0].library[10],
+        padding,
+        "reach-guard: unrevealed padding must sit at index 10 (bottom)"
+    );
+
+    let commit_face = build_face(
+        "Commit",
+        vec![CoreType::Instant],
+        vec![],
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 3,
+        },
+        COMMIT,
+    );
+    let memory_face = build_face(
+        "Memory",
+        vec![CoreType::Sorcery],
+        vec![],
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+            generic: 4,
+        },
+        MEMORY,
+    );
+    attach_back_face(
+        &mut runner,
+        commit_memory,
+        &commit_face,
+        &memory_face,
+        LayoutKind::Split,
+    );
+
+    let bonecrusher_face = build_face(
+        "Bonecrusher Giant",
+        vec![CoreType::Creature],
+        vec!["Giant"],
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 2,
+        },
+        BONECRUSHER_GIANT,
+    );
+    let stomp_face = build_face(
+        "Stomp",
+        vec![CoreType::Instant],
+        vec!["Adventure"],
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 1,
+        },
+        STOMP,
+    );
+    attach_back_face(
+        &mut runner,
+        bonecrusher,
+        &bonecrusher_face,
+        &stomp_face,
+        LayoutKind::Adventure,
+    );
+
+    let recovery_face = build_face(
+        "Bala Ged Recovery",
+        vec![CoreType::Sorcery],
+        vec![],
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 2,
+        },
+        BALA_GED_RECOVERY,
+    );
+    let sanctuary_face = build_face(
+        "Bala Ged Sanctuary",
+        vec![CoreType::Land],
+        vec![],
+        ManaCost::NoCost,
+        BALA_GED_SANCTUARY,
+    );
+    attach_back_face(
+        &mut runner,
+        bala_ged,
+        &recovery_face,
+        &sanctuary_face,
+        LayoutKind::Modal,
+    );
+
+    cast_from_hand(&mut runner, atraxa);
+    resolve_until_prompt_or_empty_stack(&mut runner);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseFromZoneChoice { .. }
+        ),
+        "expected ChooseFromZoneChoice, got {:?}",
+        runner.state().waiting_for
+    );
+
+    let filtered_p0 = filter_state_for_viewer(runner.state(), P0);
+    let views_p0 = derive_filtered_views(runner.state(), &filtered_p0, Some(P0));
+    let filtered_p1 = filter_state_for_viewer(runner.state(), P1);
+    let views_p1 = derive_filtered_views(runner.state(), &filtered_p1, Some(P1));
+    let filtered_spec = filter_state_for_unseated_viewer(runner.state());
+    let views_spec = derive_filtered_views(runner.state(), &filtered_spec, None);
+
+    assert_eq!(
+        views_p0.choice_card_types.len(),
+        10,
+        "chooser must receive effective card types for all 10 revealed candidates"
+    );
+    assert_eq!(
+        views_p0.choice_card_types.get(&commit_memory),
+        Some(&vec![CoreType::Instant, CoreType::Sorcery]),
+        "CR 709.4c: split card off stack must project both Instant and Sorcery"
+    );
+    assert_eq!(
+        views_p0.choice_card_types.get(&bonecrusher),
+        Some(&vec![CoreType::Creature]),
+        "CR 716.4: Adventure card in library must project Creature only"
+    );
+    assert_eq!(
+        views_p0.choice_card_types.get(&bala_ged),
+        Some(&vec![CoreType::Sorcery]),
+        "CR 712.6a: MDFC in library must project front-face Sorcery only"
+    );
+    assert_eq!(
+        views_p0.choice_card_types.get(&bolt),
+        Some(&vec![CoreType::Instant])
+    );
+    assert_eq!(
+        views_p0.choice_card_types.get(&bear),
+        Some(&vec![CoreType::Creature])
+    );
+    assert_eq!(
+        views_p0.choice_card_types.get(&divination),
+        Some(&vec![CoreType::Sorcery])
+    );
+    assert!(
+        !views_p0.choice_card_types.contains_key(&padding),
+        "unrevealed bottom card at index 10 must not appear in choice_card_types"
+    );
+
+    assert!(
+        views_p1.choice_card_types.is_empty(),
+        "opponent must not receive chooser-only choice_card_types"
+    );
+    assert!(
+        !serde_json::to_string(&views_p1)
+            .expect("serialize P1 derived views")
+            .contains("choice_card_types"),
+        "empty choice_card_types must be omitted from opponent wire JSON"
+    );
+    assert!(
+        views_spec.choice_card_types.is_empty(),
+        "unseated spectator must not receive chooser-only choice_card_types"
+    );
+    assert!(
+        !serde_json::to_string(&views_spec)
+            .expect("serialize spectator derived views")
+            .contains("choice_card_types"),
+        "empty choice_card_types must be omitted from spectator wire JSON"
+    );
+
+    // Completing the choice clears choice_card_types back to empty.
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![commit_memory, bolt],
+        })
+        .expect("complete Atraxa choice");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    let filtered_after = filter_state_for_viewer(runner.state(), P0);
+    let views_after = derive_filtered_views(runner.state(), &filtered_after, Some(P0));
+    assert!(
+        views_after.choice_card_types.is_empty(),
+        "choice_card_types must be empty after leaving ChooseFromZoneChoice"
+    );
 }
 
 // ---------------------------------------------------------------------------

@@ -4090,7 +4090,9 @@ impl GameObject {
         crate::types::game_state::ZoneChangeRecord {
             object_id,
             name: self.name.clone(),
-            core_types: self.card_types.core_types.clone(),
+            // CR 709.4c + CR 709.4d + CR 603.10: preserve combined split-card types
+            // off the stack (and fused on the stack) in zone-change snapshots.
+            core_types: self.effective_core_types().into_owned(),
             subtypes: self.card_types.subtypes.clone(),
             supertypes: self.card_types.supertypes.clone(),
             keywords: self.keywords.clone(),
@@ -4551,7 +4553,9 @@ impl GameObject {
             mana_value: self.effective_mana_value(),
             controller: self.controller,
             owner: self.owner,
-            card_types: self.card_types.core_types.clone(),
+            // CR 709.4c + CR 709.4d + CR 608.2h: preserve combined split-card types
+            // off the stack (and fused on the stack) in public-characteristics LKI.
+            card_types: self.effective_core_types().into_owned(),
             subtypes: self.card_types.subtypes.clone(),
             supertypes: self.card_types.supertypes.clone(),
             keywords: self.keywords.clone(),

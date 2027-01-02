@@ -28,6 +28,7 @@ export function canAssignDistinctCardTypes(
   objects: Record<ObjectId, GameObject | undefined>,
   selectedIds: ObjectId[],
   categories: string[],
+  cardTypes?: Record<ObjectId, string[]>,
 ): boolean {
   if (selectedIds.length === 0) return true;
   if (selectedIds.length > categories.length) return false;
@@ -35,22 +36,9 @@ export function canAssignDistinctCardTypes(
   const cardOptions = selectedIds.map((id) => {
     const obj = objects[id];
     if (!obj) return null;
-    // CR 709.4c + CR 712.6a + CR 716.4: mirror engine `effective_core_types` —
-    // off the stack, a face-up split card contributes both halves' card types,
-    // while Adventures and DFCs contribute only their front/normal face.
-    const splitBackTypes =
-      !obj.face_down &&
-      obj.zone !== "Stack" &&
-      obj.back_face?.layout_kind === "Split"
-        ? obj.back_face.card_types.core_types
-        : [];
+    const types = cardTypes?.[id] ?? obj.card_types.core_types;
     return categories
-      .map((category, index) =>
-        obj.card_types.core_types.includes(category) ||
-        splitBackTypes.includes(category)
-          ? index
-          : -1,
-      )
+      .map((category, index) => (types.includes(category) ? index : -1))
       .filter((index) => index >= 0);
   });
 
