@@ -84,7 +84,7 @@ use super::filter::object_has_no_abilities;
 use super::functioning_abilities::{active_static_definitions, static_kind_present};
 use super::game_object::{GameObject, ObjectIncarnationRefExt, PreparedState, PrototypeFormState};
 use super::layers::remove_core_type;
-use super::mana_payment;
+use super::mana_payment::{self, ShardRequirement};
 use super::mana_sources::{priority_mana_route, PriorityManaRoute};
 use super::priority;
 use super::quantity::resolve_quantity;
@@ -30235,13 +30235,19 @@ fn can_pay_with_tap_payment_mode(
         pending.object_id == spell_id && pending.casting_variant == CastingVariant::Fuse
     });
     let has_delve = spell_has_delve_payment_for(state, player, spell_id, fused);
+    // The pool already holds a marker for each card chosen for delve.
+    let delved = state
+        .pending_cast
+        .as_ref()
+        .filter(|pending| pending.object_id == spell_id)
+        .map_or(&[][..], |pending| &pending.delved_cards);
 
     // Every contributor pays for one mana, so a preview needs no more of them than that.
     // Their ids don't matter to it: equal units share one pool entry.
     let most = cost.mana_value() as usize;
     let delve_fuel = || {
         let ids = state.objects.keys();
-        ids.filter(|&&id| state.is_delve_fuel_for(player, spell_id, id))
+        ids.filter(|&&id| state.is_delve_fuel_for(player, spell_id, id) && !delved.contains(&id))
             .take(most)
             .map(|_| ManaUnit::convoke_payment(ManaType::Colorless, ObjectId(0)))
     };
@@ -30348,12 +30354,27 @@ fn visit_convoke_counts(
     Some(false)
 }
 
+const COLORED_SHARDS: [ManaCostShard; 5] = [
+    ManaCostShard::White,
+    ManaCostShard::Blue,
+    ManaCostShard::Black,
+    ManaCostShard::Red,
+    ManaCostShard::Green,
+];
+
 fn two_brid_color(shard: ManaCostShard) -> Option<usize> {
-    use mana_payment::ShardRequirement::*;
     match mana_payment::shard_to_mana_type(shard) {
-        TwoGenericHybrid(c) | TwoGenericHybridPhyrexian(c) => Some(mana_type_slot(c)),
-        Single(_) | Hybrid(..) | Phyrexian(_) | ColorlessHybrid(_) | HybridPhyrexian(..) | Snow
-        | TwoOrMoreColorSource | X => None,
+        ShardRequirement::TwoGenericHybrid(c) | ShardRequirement::TwoGenericHybridPhyrexian(c) => {
+            Some(mana_type_slot(c))
+        }
+        ShardRequirement::Single(_)
+        | ShardRequirement::Hybrid(..)
+        | ShardRequirement::Phyrexian(_)
+        | ShardRequirement::ColorlessHybrid(_)
+        | ShardRequirement::HybridPhyrexian(..)
+        | ShardRequirement::Snow
+        | ShardRequirement::TwoOrMoreColorSource
+        | ShardRequirement::X => None,
     }
 }
 
@@ -30371,8 +30392,8 @@ fn can_supply_convoke_colors(supply: &[usize; 32], counts: &[usize; 5]) -> bool 
 }
 
 // CR 702.51a: whether `creatures`, counted by their set of colors, can be tapped to
-// pay what `base_pool` lacks. A color matters only for a symbol it can pay or an X
-// restricted to it.
+// pay what `base_pool` lacks. A color matters only for a symbol it can pay: any creature
+// pays for X, also when X takes only mana of one color (Consume Spirit).
 // CR 702.66a: `base_pool` can hold delve cards that pay without any tap (Hogaak).
 fn can_pay_with_convoke_options(
     base_pool: &crate::types::mana::ManaPool,
@@ -30407,15 +30428,7 @@ fn can_pay_with_convoke_options(
     }
 
     let check = |cost: &ManaCost| {
-        let ManaCost::Cost { generic, .. } = *cost else {
-            return Some(false);
-        };
-        let mut demand = mana_payment::outer_cost_color_demand(cost);
-        // CR 601.2h: "Spend only black mana on X" (Consume Spirit).
-        let (colors, n) = mana_payment::restricted_x_generic(ctx, generic);
-        for color in colors {
-            demand[mana_type_slot(color)] += n as u32;
-        }
+        let demand = mana_payment::outer_cost_color_demand(cost);
         let limits: [usize; 5] = std::array::from_fn(|i| (demand[i] as usize).min(supply[1 << i]));
         let taps = total.min(cost.mana_value() as usize);
         // A creature tapped for a color can also pay {1}, so only the choices with the most
@@ -30466,7 +30479,6 @@ fn can_pay_with_convoke_options(
     // CR 107.4e: Choose the halves first so paying {2} cannot take a later color.
     // CR 107.4f: The payer applies life permissions to the chosen colored halves.
     visit_convoke_counts(&two_brid, 0, max_taps, [0; 5], &mut |mut colored, _| {
-        use ManaCostShard::{Black, Blue, Green, Red, White};
         let mut generic = *generic;
         let shards = shards
             .iter()
@@ -30480,7 +30492,7 @@ fn can_pay_with_convoke_options(
                     return None;
                 }
                 colored[i] -= 1;
-                Some([White, Blue, Black, Red, Green][i])
+                Some(COLORED_SHARDS[i])
             })
             .collect();
         check(&ManaCost::Cost { shards, generic })
@@ -51425,8 +51437,12 @@ mod library_payment_tests {
         InteractionPreviewStatus, InteractionResponse, InteractionRoleCode, InteractionSessionId,
         InteractionSubmission, PreviewRequestId,
     };
+    use crate::types::mana::{parse_mtgjson_mana_cost, CostPermissionContext, ManaPool};
     use crate::types::phase::Phase;
     use priority_payment::{PAYMENT_LIMIT, PAYMENT_WORK, TAP_CHECKS, WORK};
+    use ConvokeMode::{Convoke, Delve, Improvise, Waterbend};
+    use ManaColor::{Black as B, Blue as U, Green as G, Red as R, White as W};
+    use ManaType::{Black, Blue, Colorless, Green, White};
     use WaitingFor::{ManaPayment, Priority};
     use Zone::{Battlefield, Hand, Library};
 
@@ -51802,7 +51818,6 @@ mod library_payment_tests {
 
     #[test]
     fn tap_and_delve_checks_add_no_more_than_the_price() {
-        use ConvokeMode::{Convoke, Delve, Improvise, Waterbend};
         let walked = || crate::game::perf_counters::take_cost_snapshot().pool_entries_walked;
         let modes = [
             (Improvise, Battlefield),
@@ -51895,7 +51910,6 @@ mod library_payment_tests {
     // A check takes longer for each kind of floating mana and for a higher price.
     #[test]
     fn a_tap_check_in_a_search_counts_toward_the_limit() {
-        use ConvokeMode::{Convoke, Delve, Improvise, Waterbend};
         for mode in [Improvise, Waterbend, Delve, Convoke] {
             let cards = [("Memnite", Battlefield), ("Memnite", Zone::Graveyard)];
             let (r, spell) = setup_spell("Treasure Cruise", Hand, 5, None, &cards);
@@ -51941,10 +51955,11 @@ mod library_payment_tests {
     #[test]
     fn a_colored_price_that_grows_with_the_board_needs_one_check() {
         for n in [2, 40] {
-            use ManaCostShard::{Black, Blue, Green, Red, White};
-            let colors = [White, Blue, Black, Red, Green];
             let cost = ManaCost::Cost {
-                shards: colors.into_iter().flat_map(|c| vec![c; n]).collect(),
+                shards: COLORED_SHARDS
+                    .into_iter()
+                    .flat_map(|c| vec![c; n])
+                    .collect(),
                 generic: 0,
             };
             // Gaea's Cradle adds green mana, which can't pay for the other colors.
@@ -52005,6 +52020,78 @@ mod library_payment_tests {
             // The color of the mana is a question that the search leaves to the player.
             assert!(offer_copies(&r, spell).0);
             assert_eq!(PAYMENT_WORK.get().1 > 0, refused, "{name}, {grounds}");
+        }
+    }
+
+    #[test]
+    fn fixed_aura_bonuses_charge_for_each_accumulated_row() {
+        // Five land colors, one choice per Aura. The copied lengths sum to n².
+        for (growths, refused) in [(2, false), (205, true)] {
+            let mut cards = vec![
+                ("Platinum Angel", Battlefield),
+                ("Mana Confluence", Battlefield),
+            ];
+            cards.extend([TALISMAN; 3]);
+            cards.extend([("Sphere of Resistance", Battlefield); 5]);
+            cards.extend(vec![("Wild Growth", Battlefield); growths]);
+            let (mut r, spell) = setup_spell("Revitalize", Library, 0, None, &cards);
+            untap_only(&mut r, |name| {
+                matches!(name, "Pristine Talisman" | "Mana Confluence")
+            });
+            let state = r.state_mut();
+            let land = state
+                .battlefield
+                .iter()
+                .copied()
+                .find(|id| state.objects[id].name == "Mana Confluence")
+                .unwrap();
+            for id in state.battlefield.clone() {
+                if state.objects[&id].name == "Wild Growth" {
+                    crate::game::effects::attach::attach_to(state, id, land);
+                }
+            }
+            PAYMENT_WORK.set((0, 0));
+            assert!(offer_copies(&r, spell).0);
+            let (spent, refusals) = PAYMENT_WORK.get();
+            assert!(spent >= 25 * (growths - 1).pow(2));
+            assert_eq!(refusals > 0, refused);
+            if !refused {
+                continue;
+            }
+
+            let actions = legal_actions_full(r.state()).0;
+            assert!(!actions.contains(&cast(&r, spell, CastPaymentMode::Auto)));
+            let action = cast(&r, spell, CastPaymentMode::Manual);
+            assert!(actions.contains(&action));
+            r.act(action).unwrap();
+            assert!(matches!(
+                r.state().waiting_for,
+                ManaPayment { player: P0, .. }
+            ));
+            for _ in 0..3 {
+                activate_mana(&mut r, "Pristine Talisman");
+            }
+            assert_eq!(r.state().players[0].life, 3);
+            let selection =
+                crate::game::mana_sources::activatable_land_mana_options(r.state(), land, P0)
+                    .into_iter()
+                    .find(|row| row.mana_type == Blue)
+                    .unwrap()
+                    .semantic_selection(r.state())
+                    .unwrap();
+            r.act(GameAction::TapLandForMana {
+                selection,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap();
+            let player = &r.state().players[0];
+            assert_eq!(player.life, 2);
+            assert_eq!(player.mana_pool.count_color(Green), growths);
+            assert_eq!(player.mana_pool.total(), growths + 4);
+            r.act(GameAction::PassPriority).unwrap();
+            assert_eq!(r.state().stack.back().unwrap().id, spell);
+            assert_eq!(r.state().players[0].life, 0);
+            assert_eq!(r.state().players[0].mana_pool.total(), growths - 1);
         }
     }
 
@@ -52098,8 +52185,6 @@ mod library_payment_tests {
 
     #[test]
     fn convoke_keeps_delve_and_life_payment_options() {
-        use crate::types::mana::{parse_mtgjson_mana_cost, CostPermissionContext, ManaPool};
-
         let mut pool = ManaPool::default();
         pool.add(ManaUnit::convoke_payment(ManaType::Colorless, ObjectId(1)));
         let mut creatures = [0; 32];
@@ -52119,51 +52204,161 @@ mod library_payment_tests {
         assert_eq!(pool.total(), 1);
     }
 
-    // CR 601.2h: only black mana pays X, so both Corpses are tapped for black.
-    #[test]
-    fn convoke_pays_an_x_that_only_takes_black_mana() {
-        const CAETUS: &str = "Caetus, Sea Tyrant of Segovia";
-        for corpses in [2, 1] {
-            let mut cards = vec![(CAETUS, Battlefield), ("Memnite", Battlefield)];
-            cards.extend(vec![("Walking Corpse", Battlefield); corpses]);
-            let (mut r, spell) = setup_spell("Consume Spirit", Hand, 5, None, &cards);
-            untap_only(&mut r, |name| {
-                matches!(name, CAETUS | "Memnite" | "Walking Corpse")
-            });
-            r.act(cast(&r, spell, CastPaymentMode::Manual)).unwrap();
-            let target = Some(TargetRef::Player(P1));
-            r.act(GameAction::ChooseTarget { target }).unwrap();
-            r.act(GameAction::ChooseX { value: 1 }).unwrap();
-            let state = r.state();
-            assert!(matches!(state.waiting_for, ManaPayment { .. }));
-            let cost = &state.pending_cast.as_ref().unwrap().cost;
-            let payable = can_pay_cost_after_auto_tap(state, P0, spell, cost);
-            assert_eq!(payable, corpses == 2);
-            if !payable {
-                continue;
+    fn activate_mana(r: &mut GameRunner, name: &str) {
+        let state = r.state();
+        let selection = crate::game::mana_sources::activatable_mana_source_selections(state, P0)
+            .into_iter()
+            .find(|s| state.objects[&s.source.object_id].name == name)
+            .unwrap();
+        let action = exact_mana_action(state, &selection).unwrap();
+        r.act(action).unwrap();
+        assert!(r.state().objects[&selection.source.object_id].tapped);
+    }
+
+    const CAETUS: &str = "Caetus, Sea Tyrant of Segovia";
+
+    fn float_for_x(r: &mut GameRunner, islands: usize) {
+        let state = r.state_mut();
+        for (name, count) in [("Swamp", 1), ("Island", islands)] {
+            let lands = state
+                .battlefield
+                .iter()
+                .filter(|id| state.objects[*id].name == name);
+            let ids: Vec<_> = lands.take(count).copied().collect();
+            for id in ids {
+                state.objects.get_mut(&id).unwrap().tapped = false;
             }
-            for object_id in r.state().battlefield.clone() {
-                let mana_type = match r.state().objects[&object_id].name.as_str() {
-                    "Walking Corpse" => ManaType::Black,
-                    CAETUS => ManaType::Colorless,
-                    _ => continue,
-                };
-                let tap = GameAction::TapForConvoke {
+        }
+        activate_mana(r, "Swamp");
+        for _ in 0..islands {
+            activate_mana(r, "Island");
+        }
+        let pool = &r.state().players[0].mana_pool;
+        assert_eq!(pool.count_color(Blue), islands);
+        assert_eq!(pool.count_color(Black), 1);
+    }
+
+    fn announce_consume_spirit(r: &mut GameRunner, spell: ObjectId, x: u32) {
+        r.act(cast(r, spell, CastPaymentMode::Manual)).unwrap();
+        let target = Some(TargetRef::Player(P1));
+        r.act(GameAction::ChooseTarget { target }).unwrap();
+        r.act(GameAction::ChooseX { value: x }).unwrap();
+        assert!(matches!(
+            r.state().waiting_for,
+            ManaPayment { player: P0, .. }
+        ));
+    }
+
+    // CR 702.51a + CR 702.126a: a tapped creature or artifact pays for X "rather than" mana,
+    // so "Spend only black mana on X" doesn't restrict it.
+    #[test]
+    fn taps_pay_restricted_x_without_spending_mana() {
+        let cases: &[(&str, ManaType, bool)] = &[
+            (CAETUS, Colorless, false),
+            (CAETUS, Blue, false),
+            ("Inspiring Statuary", Colorless, false),
+            // The Swamp pays {B}. Both generic pips must be paid by taps.
+            (CAETUS, Colorless, true),
+        ];
+        for &(source, color, orrery) in cases {
+            let mut cards = vec![(source, Battlefield)];
+            if orrery {
+                cards.extend([("Chromatic Orrery", Battlefield), ("Memnite", Battlefield)]);
+            }
+            let (mut r, spell) = setup_spell("Consume Spirit", Hand, 5, None, &cards);
+            untap_only(&mut r, |name| name == source || name == "Memnite");
+            float_for_x(&mut r, usize::from(!orrery));
+            announce_consume_spirit(&mut r, spell, 1);
+            let state = r.state();
+            let cost = &state.pending_cast.as_ref().unwrap().cost;
+            assert_eq!(
+                cast_payment_mana_spend_permission(state, P0, spell).is_some(),
+                orrery
+            );
+            assert!(can_pay_cost_after_auto_tap(state, P0, spell, cost));
+            let taps =
+                std::iter::once((source, color)).chain(orrery.then_some(("Memnite", Colorless)));
+            for (name, mana_type) in taps {
+                let state = r.state();
+                let object_id = state
+                    .battlefield
+                    .iter()
+                    .copied()
+                    .find(|id| state.objects[id].name == name)
+                    .unwrap();
+                r.act(GameAction::TapForConvoke {
+                    object_id,
+                    mana_type,
+                })
+                .unwrap();
+                assert!(r.state().objects[&object_id].tapped);
+            }
+            assert_eq!(
+                pending_cast_remaining_mana_cost(r.state(), P0),
+                Some(ManaCost::NoCost)
+            );
+            r.act(GameAction::PassPriority).unwrap();
+            assert_eq!(r.state().stack.back().unwrap().id, spell);
+            assert_eq!(r.state().players[0].mana_pool.total(), 0);
+        }
+    }
+
+    #[test]
+    fn blue_mana_cannot_pay_black_only_x() {
+        let (mut r, spell) = setup_spell("Consume Spirit", Hand, 5, None, &[(CAETUS, Battlefield)]);
+        untap_only(&mut r, |_| false);
+        float_for_x(&mut r, 2);
+        announce_consume_spirit(&mut r, spell, 1);
+        let state = r.state();
+        let cost = &state.pending_cast.as_ref().unwrap().cost;
+        assert!(!can_pay_cost_after_auto_tap(state, P0, spell, cost));
+        assert!(r.act(GameAction::PassPriority).is_err());
+        assert!(matches!(
+            r.state().waiting_for,
+            ManaPayment { player: P0, .. }
+        ));
+        assert_eq!(r.state().players[0].mana_pool.total(), 3);
+    }
+
+    // CR 702.66a: with Teval each exiled card pays for one mana of X, and the blue mana
+    // can pay only {1}.
+    #[test]
+    fn a_card_chosen_for_delve_pays_for_x_once() {
+        for cards in [1, 2] {
+            let mut board = vec![("Teval, Arbiter of Virtue", Battlefield)];
+            board.extend(vec![("Island", Zone::Graveyard); cards]);
+            let (mut r, spell) = setup_spell("Consume Spirit", Hand, 5, None, &board);
+            untap_only(&mut r, |_| false);
+            float_for_x(&mut r, 2);
+            announce_consume_spirit(&mut r, spell, 2);
+            let payable = |r: &GameRunner| {
+                let state = r.state();
+                let cost = &state.pending_cast.as_ref().unwrap().cost;
+                can_pay_cost_after_auto_tap(state, P0, spell, cost)
+            };
+            assert_eq!(payable(&r), cards == 2);
+            for object_id in r.state().players[0].graveyard.clone() {
+                let mana_type = Colorless;
+                let choose = GameAction::TapForConvoke {
                     object_id,
                     mana_type,
                 };
-                r.act(tap).unwrap();
+                r.act(choose).unwrap();
+                assert_eq!(payable(&r), cards == 2);
             }
-            r.act(GameAction::PassPriority).unwrap();
-            assert_eq!(r.state().stack.back().unwrap().id, spell);
+            assert_eq!(r.act(GameAction::PassPriority).is_ok(), cards == 2);
+            let waiting = matches!(r.state().waiting_for, ManaPayment { .. });
+            assert_eq!(waiting, cards == 1);
+            let graveyard = r.state().players[0].graveyard.len();
+            assert_eq!(graveyard, if cards == 2 { 0 } else { 1 });
         }
     }
 
     // CR 702.51a + CR 609.4b: Chromatic Orrery lets floating mana pay for any color, but
-    // not creatures. Without the first creature the spell can't be cast.
+    // not creatures. Without the first creature the spell can't be cast. Picking the black
+    // mana first for Admiral Beckett Brass doesn't stop it from paying {R}.
     #[test]
     fn convoke_and_chromatic_orrery_pay_together() {
-        use ManaType::{Black, Blue, Colorless, Green, White};
         type Tap = (&'static str, ManaType);
         let casts: [(&str, &[ManaType], &[Tap]); 2] = [
             (
@@ -52181,9 +52376,10 @@ mod library_payment_tests {
                 ],
             ),
         ];
-        for ((name, floating, taps), complete) in
-            casts.into_iter().flat_map(|c| [(c, true), (c, false)])
-        {
+        let casts = casts
+            .into_iter()
+            .flat_map(|c| [(c, true, false), (c, true, true), (c, false, false)]);
+        for ((name, floating, taps), complete, pin) in casts {
             let taps = if complete { taps } else { &taps[1..] };
             let mut cards = vec![("Chromatic Orrery", Battlefield)];
             cards.extend(taps.iter().map(|&(creature, _)| (creature, Battlefield)));
@@ -52191,7 +52387,7 @@ mod library_payment_tests {
             untap_only(&mut r, |name| taps.iter().any(|tap| tap.0 == name));
             for (&color, land) in floating.iter().zip(901..) {
                 let unit = ManaUnit::new(color, ObjectId(land), false, vec![]);
-                r.state_mut().players[0].mana_pool.add(unit);
+                r.state_mut().add_mana_to_pool(P0, unit);
             }
             let actions = legal_actions_full(r.state()).0;
             let offered = |mode| actions.contains(&cast(&r, spell, mode));
@@ -52204,6 +52400,14 @@ mod library_payment_tests {
                 continue;
             }
             r.act(cast(&r, spell, CastPaymentMode::Manual)).unwrap();
+            let black = r.state().players[0]
+                .mana_pool
+                .units()
+                .find(|u| u.color == Black);
+            if let Some(unit) = black.filter(|_| pin) {
+                let pip_id = unit.pip_id;
+                r.act(GameAction::SpendPoolMana { pip_id }).unwrap();
+            }
             for &(creature, mana_type) in taps {
                 let state = r.state();
                 let mut field = state.battlefield.iter().copied();
@@ -52216,16 +52420,12 @@ mod library_payment_tests {
             }
             r.act(GameAction::PassPriority).unwrap();
             assert_eq!(r.state().stack.back().unwrap().id, spell, "{name}");
+            assert_eq!(r.state().players[0].mana_pool.total(), 0, "{name}");
         }
     }
 
     #[test]
     fn convoke_matches_individual_tap_assignments() {
-        use crate::types::mana::{
-            parse_mtgjson_mana_cost, CostPermissionContext, ManaPool, SpellMeta,
-        };
-        use ManaColor::{Black as B, Blue as U, Green as G, Red as R, White as W};
-
         // Taps the creatures in every order and for every color.
         fn brute(
             cost: &ManaCost,
@@ -52282,7 +52482,8 @@ mod library_payment_tests {
         let consume_spirit = PaymentContext::Spell(&consume_spirit);
         let restricted: &[(&str, &[&[ManaColor]], bool)] = &[
             ("{3}{B}", &[&[B], &[U], &[B], &[B]], true),
-            ("{3}{B}", &[&[B], &[U], &[B], &[R]], false),
+            ("{3}{B}", &[&[B], &[U], &[G], &[R]], true),
+            ("{3}{B}", &[&[W], &[U], &[G], &[R]], false),
         ];
         // Chromatic Orrery lets floating mana pay for any color, but not creatures.
         let floating = |units: [(ManaType, u64); 2]| {
