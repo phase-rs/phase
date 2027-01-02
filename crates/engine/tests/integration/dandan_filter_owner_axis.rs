@@ -405,15 +405,15 @@ fn v16_a_dies_observer_ignores_the_other_seats_creature_in_the_shared_graveyard(
 }
 
 // ---------------------------------------------------------------------------
-// V17: zone named by the effect's origin, not the filter (Release to Memory)
+// V17: zone named by the effect's origin, not the filter (Mnemonic Betrayal)
 // ---------------------------------------------------------------------------
 
-/// P0 casts Release to Memory over a graveyard holding a P0-owned and a P1-owned creature;
+/// P0 casts `spell` over a graveyard holding a P0-owned and a P1-owned creature;
 /// returns the runner and the staged `(mine, theirs)`.
-fn release_to_memory_run(format: FormatConfig) -> (GameRunner, ObjectId, ObjectId) {
+fn graveyard_exile_run(format: FormatConfig, spell: &str) -> (GameRunner, ObjectId, ObjectId) {
     let db = shared_card_db().expect("card db");
     let mut sc = scenario(format);
-    let release = sc.add_real_card(P0, "Release to Memory", Zone::Hand, db);
+    let spell = sc.add_real_card(P0, spell, Zone::Hand, db);
     let cards = stage(
         &mut sc,
         db,
@@ -421,7 +421,7 @@ fn release_to_memory_run(format: FormatConfig) -> (GameRunner, ObjectId, ObjectI
         &[(P0, "Grizzly Bears"), (P1, "Grizzly Bears")],
     );
     let mut runner = start(sc, P0);
-    runner.cast(release).resolve();
+    runner.cast(spell).resolve();
     (runner, cards[0], cards[1])
 }
 
@@ -430,7 +430,7 @@ fn v17_exile_all_opponents_graveyards_takes_the_whole_shared_pile() {
     if shared_card_db().is_none() {
         return;
     }
-    let (runner, mine, theirs) = release_to_memory_run(dandan());
+    let (runner, mine, theirs) = graveyard_exile_run(dandan(), "Mnemonic Betrayal");
     assert_eq!(
         runner.state().objects[&theirs].zone,
         Zone::Exile,
@@ -448,9 +448,20 @@ fn v17_exile_all_opponents_graveyards_in_standard_leaves_the_casters_own() {
     if shared_card_db().is_none() {
         return;
     }
-    let (runner, mine, theirs) = release_to_memory_run(FormatConfig::standard());
+    let (runner, mine, theirs) = graveyard_exile_run(FormatConfig::standard(), "Mnemonic Betrayal");
     assert_eq!(runner.state().objects[&theirs].zone, Zone::Exile, "reach");
     assert_eq!(runner.state().objects[&mine].zone, Zone::Graveyard);
+}
+
+/// Release to Memory targets the opponent, whose graveyard is the shared pile.
+#[test]
+fn v17_exile_target_opponents_graveyard_takes_the_whole_shared_pile() {
+    if shared_card_db().is_none() {
+        return;
+    }
+    let (runner, mine, theirs) = graveyard_exile_run(dandan(), "Release to Memory");
+    assert_eq!(runner.state().objects[&theirs].zone, Zone::Exile, "reach");
+    assert_eq!(runner.state().objects[&mine].zone, Zone::Exile);
 }
 
 /// P0's Cogwork Progenitor reaches its end-step "artifact card in your graveyard" choice over a

@@ -4592,8 +4592,8 @@ mod tests {
     use crate::parser::oracle_ir::trigger::TriggerNodeIr;
     use crate::types::ability::{
         ChoiceType, ChooseFromZoneConstraint, Comparator, ContinuousModification, ControllerRef,
-        DigRestOrder, Effect, PtValue, QuantityExpr, QuantityRef, StaticCondition, TargetFilter,
-        TargetSelectionMode, TriggerCondition, TypeFilter, TypedFilter,
+        DigRestOrder, Effect, FilterProp, PtValue, QuantityExpr, QuantityRef, StaticCondition,
+        TargetFilter, TargetSelectionMode, TriggerCondition, TypeFilter, TypedFilter,
     };
     use crate::types::counter::CounterType;
     use crate::types::keywords::Keyword;
@@ -6316,12 +6316,9 @@ When The Ruinous Wrecking Crew enters, choose up to X —\n\
     const DISCIPLE_OF_PERDITION_ORACLE: &str = "When this creature dies, choose one. If you have exactly 13 life, you may choose both instead.\n• You draw a card and you lose 1 life.\n• Exile target opponent's graveyard. That player loses 1 life.";
 
     /// SHAPE (R8b, #7031 second discriminating card): Disciple of Perdition's
-    /// mode-2 "That player loses 1 life" binds to the TARGETED OPPONENT
-    /// (`ParentTargetController` — the CR 608.2c anaphor to the player target
-    /// chosen earlier in the same mode), restoring the verified v0.35.2
-    /// binding. Revert-fail: with the filter reverted the leaked trigger
-    /// subject flips the "that player" arm to `TriggeringPlayer` — the silent
-    /// misbind #6811 introduced (verified in the pre-fix export).
+    /// mode-2 "That player loses 1 life" binds to the TARGETED OPPONENT: the
+    /// exile declares the player target and the life loss reads that
+    /// declaration (CR 608.2c), never the dies trigger's `TriggeringPlayer`.
     #[test]
     fn disciple_of_perdition_that_player_binds_to_targeted_opponent() {
         let parsed = parse_oracle_text(
@@ -6343,12 +6340,24 @@ When The Ruinous Wrecking Crew enters, choose up to X —\n\
         }
 
         let mode2 = &execute.mode_abilities[1];
-        // Reach-guard: the head is the graveyard exile that introduces the
-        // player-target antecedent.
-        assert!(
-            matches!(mode2.effect.as_ref(), Effect::ChangeZoneAll { .. }),
-            "mode 2 head must be the graveyard exile, got {:?}",
-            mode2.effect
+        // The head is the graveyard exile that introduces the player-target
+        // antecedent: the cards the targeted opponent owns, in that graveyard.
+        let Effect::ChangeZoneAll { target, .. } = mode2.effect.as_ref() else {
+            panic!(
+                "mode 2 head must be the graveyard exile, got {:?}",
+                mode2.effect
+            );
+        };
+        assert_eq!(
+            target,
+            &TargetFilter::Typed(TypedFilter::card().properties(vec![
+                FilterProp::Owned {
+                    controller: ControllerRef::TargetOpponent,
+                },
+                FilterProp::InZone {
+                    zone: Zone::Graveyard,
+                },
+            ]))
         );
         let sub = mode2
             .sub_ability
@@ -6356,11 +6365,13 @@ When The Ruinous Wrecking Crew enters, choose up to X —\n\
             .expect("mode 2 second sentence present");
         match sub.effect.as_ref() {
             Effect::LoseLife { target, .. } => {
+                let group = mode2
+                    .declares_chosen_group
+                    .expect("the exile declares the targeted opponent");
                 assert_eq!(
                     target,
-                    &Some(TargetFilter::ParentTargetController),
-                    "'That player' must bind to the targeted opponent \
-                     (ParentTargetController), not TriggeringPlayer"
+                    &Some(TargetFilter::DeclaredPlayer { group }),
+                    "'That player' must bind to the targeted opponent, not TriggeringPlayer"
                 );
             }
             other => panic!("mode 2 second sentence must be LoseLife, got {other:?}"),

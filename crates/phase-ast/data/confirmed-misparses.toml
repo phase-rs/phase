@@ -690,7 +690,7 @@ face = [
   { key = "healing grace", class = "dropped_qualifier", clauses = ["Prevent the next 3 damage that would be dealt to any target this turn by a source of your choice."] },
   { key = "heart wolf", class = "wrong_object", clauses = ["When that creature leaves the battlefield this turn, sacrifice this creature."] },
   { key = "heat stroke", class = "dropped_qualifier", clauses = ["At end of combat, destroy each creature that blocked or was blocked this turn."] },
-  { key = "hedonist's trove", class = "dropped_qualifier", clauses = ["When this enchantment enters, exile target opponent's graveyard.", "You may play lands from among cards exiled with this enchantment.", "You can't cast more than one spell this way each turn."] },
+  { key = "hedonist's trove", class = "dropped_qualifier", clauses = ["You may play lands from among cards exiled with this enchantment.", "You can't cast more than one spell this way each turn."] },
   { key = "hedron alignment", class = "condition_wrong", clauses = ["At the beginning of your upkeep, you may reveal your hand.", "If you do, you win the game if you own a card named Hedron Alignment in exile, in your hand, in your graveyard, and on the battlefield."] },
   # CR 509.3e + CR 509.3f: the blocker-count threshold parses and fires when blockers are declared, but a blocker-filtered threshold deliberately does not fire when an effect adds the first matching blocker (the declaration-only fence), so this trigger stays unsupported.
   { key = "hedron blade", class = "trigger_wrong", clauses = ["Whenever equipped creature becomes blocked by one or more colorless creatures, it gains deathtouch until end of turn."] },

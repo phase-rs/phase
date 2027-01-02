@@ -88,8 +88,8 @@ use crate::types::zones::Zone;
 use super::super::oracle_quantity::parse_for_each_clause_expr_with_context;
 use super::super::oracle_target::{
     exclude_parent_target_from_others, fold_article_led_type_union, is_object_host_filter,
-    linked_exile_return_mark, match_mass_union_separator, parse_anaphoric_target_ref,
-    parse_cards_zone_phrase_head, parse_chosen_target_with_ctx,
+    linked_exile_return_mark, match_mass_union_separator, owned_zone_props,
+    parse_anaphoric_target_ref, parse_cards_zone_phrase_head, parse_chosen_target_with_ctx,
     parse_declared_damage_source_target, parse_definite_parent_reference, parse_event_context_ref,
     parse_exiled_card_anaphor, parse_fight_target, parse_mass_type_union,
     parse_return_target_with_syntax, parse_target, parse_target_with_ctx, parse_target_with_syntax,
@@ -15544,6 +15544,18 @@ pub(super) fn parse_exile_ast(
         #[cfg(debug_assertions)]
         assert_no_compound_remainder(_rem, text);
         let origin = super::infer_origin_zone(rest_lower);
+        // CR 115.1 + CR 404.1: "target opponent's graveyard" targets one opponent and
+        // takes only that player's cards. The bare target phrase reads as every
+        // opponent's permanents, so use the filter the "all cards from" wording gets.
+        let target = match (
+            origin,
+            tag::<_, _, OracleError<'_>>("target opponent's ").parse(rest_lower),
+        ) {
+            (Some(zone), Ok(_)) => TargetFilter::Typed(TypedFilter::card().properties(
+                owned_zone_props(FilterProp::InZone { zone }, ControllerRef::TargetOpponent).into(),
+            )),
+            _ => target,
+        };
         let (origin, target) = super::compose_exile_graveyard_origin_and_target(
             origin,
             target,
