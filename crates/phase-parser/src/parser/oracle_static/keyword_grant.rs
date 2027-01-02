@@ -289,18 +289,7 @@ pub(crate) fn parse_spells_have_keyword(tp: &TextPair<'_>, text: &str) -> Option
     let condition = scoped_tp.as_ref().map(|_| StaticCondition::DuringYourTurn);
     let tp = scoped_tp.as_ref().unwrap_or(tp);
 
-    // CR 702.74a: keyword-grant lines that read "... gain <keyword> as you cast
-    // them" (Ashling, the Limitless) carry a trailing " as you cast them" after
-    // the keyword text. Strip it structurally (period then suffix) BEFORE the
-    // separator split so the keyword residue is "evoke {4}" rather than
-    // "evoke {4} as you cast them" — `parse_keyword_with_where_x` takes up to the
-    // first comma as keyword_text, and `parse_granted_keyword_fragment` would reject
-    // the trailing clause. Mirror the existing trailing-period handling.
     let trimmed_tp = tp.trim_end_matches('.');
-    let trimmed_tp = trimmed_tp
-        // allow-noncombinator: structural trailing-clause cleanup on the pre-delimited grant phrase, not parsing dispatch (mirrors the trim_end_matches period strip above).
-        .strip_suffix(" as you cast them")
-        .unwrap_or(trimmed_tp);
     let tp = &trimmed_tp;
 
     // Pattern 1: "[type] spell(s) you cast [from zone] have/has/gain/gains [keyword]."
@@ -335,6 +324,16 @@ pub(crate) fn parse_spells_have_keyword(tp: &TextPair<'_>, text: &str) -> Option
         })?;
     let subject = &tp.lower[..have_pos];
     let keyword_str = tp.lower[have_pos + have_len..].trim();
+    // CR 610.5 + CR 601.2a: "As you cast them" belongs to the grant. The spell
+    // gains the ability as it goes on the stack, in time to announce additional
+    // costs such as offspring (CR 702.175a) and squad (CR 702.157a), or an
+    // alternative cost such as evoke (CR 702.74a).
+    let keyword_str = all_consuming(terminated(
+        take_until::<_, _, VE<'_>>(" as you cast them"),
+        tag(" as you cast them"),
+    ))
+    .parse(keyword_str)
+    .map_or(keyword_str, |(_, keyword)| keyword);
 
     // Parse the keyword — must be a valid keyword. A trailing "where X is …"
     // clause binds an earlier variable-X mana-value qualifier on the subject.
@@ -1628,18 +1627,14 @@ pub(super) fn parse_continuous_modifications_for(
         });
     }
 
-    // CR 702.73a + CR 205.3 + CR 613.1d: Conjunctive "is/are every creature
-    // type" predicate — the Changeling-class type grant when it appears as
-    // one conjunct in an Aura/Equipment compound static ("Enchanted creature
-    // gets +2/+2, has reach, and is every creature type", "Equipped creature
-    // gets +1/+1 and is every creature type"). The top-level grant form
-    // ("Creatures you control are every creature type", "~ is every creature
-    // type") is owned by `parse_all_creature_types_grant` and never reaches
-    // this helper. Both copulas are scanned because subject number drives
-    // verb agreement at the outer parser layer.
-    if nom_primitives::scan_contains(unquoted_lower.as_str(), "is every creature type")
-        || nom_primitives::scan_contains(unquoted_lower.as_str(), "are every creature type")
-    {
+    // CR 604.2 + CR 205.3m + CR 613.1d: "every creature type" and "all creature
+    // types" add the same layer-4 change to the continuous effect. Keep is/are
+    // predicates before keyword grants in the serialized list (Arachnoform).
+    let creature_type_verb = nom_primitives::scan_at_word_boundaries(
+        &unquoted_lower,
+        parse_all_creature_types_grant_conjunct,
+    );
+    if matches!(creature_type_verb, Some(CreatureTypeVerb::Copula)) {
         modifications.push(ContinuousModification::AddAllCreatureTypes);
     }
 
@@ -1835,18 +1830,10 @@ pub(super) fn parse_continuous_modifications_for(
         }
     }
 
-    // CR 205.3m + CR 613.1d: a "gain(s) all creature types" conjunct in any
-    // position of a coordinated predicate. `extract_keyword_clause` keeps only
-    // the tail after the last grant verb, so an interior conjunct is dropped
-    // there (Wings of Velis Vel: "has base power and toughness 4/4, gains all
-    // creature types, and gains flying"). The list path above already pushed
-    // the grant when the conjunct is the tail.
-    if !modifications.contains(&ContinuousModification::AddAllCreatureTypes)
-        && nom_primitives::scan_at_word_boundaries(
-            &unquoted_lower,
-            parse_all_creature_types_grant_conjunct,
-        )
-        .is_some()
+    // Recover interior grants (Wings of Velis Vel) after keyword extraction.
+    // A trailing grant may already have been emitted by the keyword list.
+    if matches!(creature_type_verb, Some(CreatureTypeVerb::Grant))
+        && !modifications.contains(&ContinuousModification::AddAllCreatureTypes)
     {
         modifications.push(ContinuousModification::AddAllCreatureTypes);
     }
@@ -1894,15 +1881,28 @@ pub(super) fn parse_continuous_modifications_for(
     modifications
 }
 
-/// nom combinator: a "gain(s)/has/have all creature types" conjunct ending at a
-/// conjunct boundary (",", " and ", " until", ".", or the end). The grant verb
-/// keeps "loses all creature types" out.
-fn parse_all_creature_types_grant_conjunct(input: &str) -> OracleResult<'_, ()> {
-    let (input, _) = alt((tag("gains "), tag("gain "), tag("has "), tag("have "))).parse(input)?;
-    let (input, _) = tag("all creature types").parse(input)?;
+#[derive(Clone, Copy)]
+enum CreatureTypeVerb {
+    Copula,
+    Grant,
+}
+
+/// Only "is/are" takes both spellings. A positive verb excludes type loss.
+fn parse_all_creature_types_grant_conjunct(input: &str) -> OracleResult<'_, CreatureTypeVerb> {
+    let copula = alt((tag("is "), tag("are ")));
+    let grant = alt((tag("gains "), tag("gain "), tag("has "), tag("have ")));
+    let all = || tag("all creature types");
+    let (input, verb) = alt((
+        value(
+            CreatureTypeVerb::Copula,
+            preceded(copula, alt((all(), tag("every creature type")))),
+        ),
+        value(CreatureTypeVerb::Grant, preceded(grant, all())),
+    ))
+    .parse(input)?;
     let (input, _) =
         peek(alt((tag(","), tag(" and "), tag(" until "), tag("."), eof))).parse(input)?;
-    Ok((input, ()))
+    Ok((input, verb))
 }
 
 /// The clause-probe recipe the by-reference grant match evaluates: lowercase →

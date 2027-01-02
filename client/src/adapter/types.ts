@@ -2817,7 +2817,15 @@ export type CastingCostOperand =
   | { type: "Energy"; amount: number }
   | { type: "CollectEvidence"; amount: number };
 
+export interface VisibleCard { object_id: ObjectId; name: string }
+export type MoveOrigin = { type: "Graveyard"; player: PlayerRef };
+export type MoveDestination = { type: "Hand"; player: PlayerRef } | { type: "Battlefield"; controller: PlayerRef };
+
+export type SearchedCard = { type: "BasicLand" };
+
 export type ChoiceQuestion =
+  | { type: "SearchLibrary"; library: PlayerRef; find: SearchedCard | null }
+  | { type: "MoveCard"; card: VisibleCard; from: MoveOrigin; to: MoveDestination }
   | { type: "ChooseCastingCost"; caster: PlayerRef; alternative: CastingCostOperand | null; otherwise: OtherwiseCost }
   | { type: "PayResolutionMana"; payer: PlayerRef; cost: ManaCost; description: string; consequence: PaymentConsequence | null }
   | {
@@ -2833,6 +2841,9 @@ export type ChoiceQuestion =
   | { type: "Generic"; description: string | null };
 
 export type ChoiceOutcomeLabel =
+  | { type: "SearchLibrary"; library: PlayerRef }
+  | { type: "DontSearch" }
+  | { type: "MoveCard"; answer: AutoMayChoice }
   | { type: "ResolutionPayment"; answer: AutoMayChoice }
   | { type: "Kick" | "DeclineKicker"; family: KickerFamily; damage_instruction?: { amount: number } }
   | (LifeEntry & { life: { before: number; after: number } | null })
@@ -2881,8 +2892,24 @@ export interface ChoicePresentation {
   default_answer: AutoMayChoice | null;
 }
 
+export type DamageKind = "Combat" | "Noncombat";
+export type DamageRecipientView = { type: "Player" } | { type: "Object"; data: string | null };
+export type TriggerCardView = { type: "Named"; data: string } | { type: "Hidden" } | { type: "Unknown" };
+export type RevealedCardsView = { type: "Named"; data: string } | { type: "Count"; data: number };
+export type PaymentSubjectView = "Permanent" | "CostOnly";
+
+export type TriggerContextEvent =
+  | { type: "DamageDealt"; data: { source: string | null; recipient: DamageRecipientView; amount: number; kind: DamageKind } }
+  | { type: "ZoneChanged"; data: { card: TriggerCardView; from: Zone | null; to: Zone } }
+  | { type: "Milled"; data: { to: Zone } }
+  | { type: "CardsRevealed"; data: { cards: RevealedCardsView } }
+  | { type: "SpellCast"; data: { spell: string | null } }
+  | { type: "AbilityActivated"; data: { source: string | null } }
+  | { type: "VehicleCrewed"; data: { creatures: number; subject: PaymentSubjectView } }
+  | { type: "Saddled"; data: { creatures: number; subject: PaymentSubjectView } };
+
 export interface TriggerContextDisplay {
-  label: string;
+  event: TriggerContextEvent;
   object_id?: ObjectId;
   player?: PlayerId;
 }
@@ -2942,12 +2969,12 @@ export interface PendingCast {
   activation_ability_index?: number;
   target_constraints?: Array<{ type: string }>;
   deferred_sacrificed_permanents?: DeferredSpellSacrifice[];
-  // CR 601.2g + CR 601.2h: exile-cost selections moved at the payment commit,
-  // after the mana-ability window. Absent when none.
+  // CR 601.2b + CR 601.2h: pitch cards defining X or held exiles from older saves.
   deferred_exiled_objects?: {
     object_ids: ObjectId[];
     source_zone: string;
     filter?: TargetFilter;
+    // Saved forage payments from v0.151.0. New casts leave this unset.
     completed_action?: PlayerActionKind;
     origin?: AdditionalCostOrigin;
   }[];
@@ -3169,18 +3196,26 @@ export type CastOpponentChoicePurpose =
   | { type: "EffectCost"; cost: SerializedAbilityCost };
 
 /**
- * CR 508.4 + CR 508.7: why `EntryAttackTargetChoice` asks for a destination —
+ * CR 508.1d + CR 508.4 + CR 508.7: why `EntryAttackTargetChoice` asks for a destination —
  * engine-provided purpose; absent = EnterAttacking (serde default).
  */
 export type AttackTargetChoicePurpose =
   | { type: "EnterAttacking" }
-  | { type: "Reselect" };
+  | { type: "Reselect" }
+  | { type: "MustAttack" };
 
 export type ResolutionOptionalPaymentChoice =
   | { type: "Decline" }
   | { type: "Pay"; data: { index: number } };
 
 // ── Modal Choice metadata ─────────────────────────────────────────────
+
+export type ModeUnavailableReason = "AlreadyChosen" | "NoLegalTarget" | "Unavailable";
+
+export interface UnavailableMode {
+  index: number;
+  reason: ModeUnavailableReason;
+}
 
 export interface ModalChoice {
   min_choices: number;
@@ -3515,6 +3550,13 @@ export interface PendingUnlessEffect {
   payment_kind?: "ward" | "unless";
 }
 
+// CR 118.9 + CR 608.2g: how a cast made during a resolution is paid for. Mirrors
+// the engine's `ResolutionCastCost`.
+export type ResolutionCastCost =
+  | { type: "Free" }
+  | { type: "FullCost"; mana_spend_permission?: "AnyTypeOrColor" | "AnyColor"; additional_cost?: ManaCost }
+  | { type: "Alternative"; cost: SerializedAbilityCost };
+
 export type WaitingFor =
   | { type: "Priority"; data: { player: PlayerId } }
   | { type: "ResolveAllConsent"; data: { epoch: number; representative: PlayerId } }
@@ -3595,7 +3637,7 @@ export type WaitingFor =
   | { type: "DigChoice"; data: { mode: "Select" | "ReorderAllToLibraryTop"; player: PlayerId; source_id?: ObjectId | null; cards: ObjectId[]; keep_count: number; up_to?: boolean; selectable_cards?: ObjectId[]; kept_destination?: Zone | null; rest_destination?: Zone | null; constraint?: ChooseFromZoneConstraint | null } }
   | { type: "DigRestSplitChoice"; data: { player: PlayerId; library_owner: PlayerId; cards: ObjectId[]; top_count: number; bottom_count: number; scope: DigRestSplitScope; source_id?: ObjectId | null } }
   | { type: "SurveilChoice"; data: { player: PlayerId; cards: ObjectId[] } }
-  | { type: "RevealChoice"; data: { player: PlayerId; cards: ObjectId[]; filter: unknown; optional?: boolean; decline_runs_continuation?: boolean; cardinality?: ObjectSelectionCardinality; pending_mana_ability?: unknown } }
+  | { type: "RevealChoice"; data: { player: PlayerId; cards: ObjectId[]; filter: unknown; optional?: boolean; decline_runs_continuation?: boolean; cardinality?: ObjectSelectionCardinality; purpose?: "PickFromRevealed" | "SelectCardsToReveal"; pending_mana_ability?: unknown } }
   | { type: "SearchChoice"; data: { player: PlayerId; cards: ObjectId[]; count: number; reveal?: boolean; up_to?: boolean; allows_partial_find?: boolean; constraint?: SearchSelectionConstraint; ordering_hint?: SearchOrderingHint; split?: SearchDestinationSplit | null } }
   | { type: "SearchPartitionChoice"; data: { player: PlayerId; cards: ObjectId[]; primary_destination: Zone; primary_count: number; primary_enter_tapped: boolean; rest_destination: Zone; source_id: ObjectId } }
   | { type: "OutsideGameChoice"; data: { player: PlayerId; source_id: ObjectId; choices: OutsideGameChoiceEntry[]; count: number; reveal?: boolean; up_to?: boolean; destination: Zone; constraint?: SearchSelectionConstraint; stage?: OutsideGameChoiceStage; selection_mode?: OutsideGameSelectionMode } }
@@ -3609,8 +3651,8 @@ export type WaitingFor =
   | { type: "OpponentGuess"; data: { player: PlayerId; options: string[]; choice_type: string | Record<string, unknown>; source: { prompt: { identity: unknown; controller: PlayerId; display_name: string } }; proposition_truth?: boolean } }
   | { type: "SpellbookDraft"; data: { player: PlayerId; source_id: ObjectId; options: string[]; destination: Zone; tapped?: boolean } }
   | { type: "DamageSourceChoice"; data: { player: PlayerId; source_filter: TargetFilter; options: ObjectId[] } }
-  | { type: "ModeChoice"; data: { player: PlayerId; modal: ModalChoice; pending_cast: PendingCast; unavailable_modes?: number[] } }
-  | { type: "AbilityModeChoice"; data: { player: PlayerId; modal: ModalChoice; source_id: ObjectId; mode_abilities: unknown[]; is_activated: boolean; ability_index?: number; ability_cost?: unknown; activation_cost_snapshot?: ActivationCostSnapshot; activation_payment_mode?: CastPaymentMode; unavailable_modes?: number[] } }
+  | { type: "ModeChoice"; data: { player: PlayerId; modal: ModalChoice; pending_cast: PendingCast; unavailable_modes?: UnavailableMode[] } }
+  | { type: "AbilityModeChoice"; data: { player: PlayerId; modal: ModalChoice; source_id: ObjectId; mode_abilities: unknown[]; is_activated: boolean; ability_index?: number; ability_cost?: unknown; activation_cost_snapshot?: ActivationCostSnapshot; activation_payment_mode?: CastPaymentMode; unavailable_modes?: UnavailableMode[] } }
   | { type: "DiscardToHandSize"; data: { player: PlayerId; count: number; cards: ObjectId[] } }
   | { type: "OptionalCostChoice"; data: { player: PlayerId; cost: AdditionalCost; times_kicked: number; origin?: string; gift_kind?: { type: string }; pending_cast: PendingCast } }
   | { type: "CostTypeChoice"; data: { player: PlayerId; choice_type: string | Record<string, unknown>; options: string[]; pending_cast: PendingCast } }
@@ -3627,7 +3669,7 @@ export type WaitingFor =
   // `keyword.type` mirrors engine `AlternativeCastKeyword` (game_state.rs) 1:1.
   // Keep this union exhaustive with the engine enum so the modal's keyword
   // switch is type-checked against every variant the engine can emit.
-  | { type: "AlternativeCastChoice"; data: { player: PlayerId; object_id: ObjectId; card_id: CardId; payment_mode?: CastPaymentMode; keyword: { type: "Warp" } | { type: "Evoke" } | { type: "Emerge" } | { type: "Dash" } | { type: "Blitz" } | { type: "Overload" } | { type: "Bestow" } | { type: "Awaken" } | { type: "Cleave" } | { type: "MoreThanMeetsTheEye" } | { type: "Impending" } | { type: "Prototype" } | { type: "Mutate" } | { type: "Spectacle" } | { type: "Prowl" } | { type: "FaceDown" } | { type: "Surge" }; normal_cost: ManaCost; alternative_cost: ManaCost | null; alternative_additional_cost: SerializedAbilityCost | null; alternative_additional_cost_description: AlternativeAdditionalCostDescription | null } }
+  | { type: "AlternativeCastChoice"; data: { player: PlayerId; object_id: ObjectId; card_id: CardId; payment_mode?: CastPaymentMode; keyword: { type: "Warp" } | { type: "Evoke" } | { type: "Emerge" } | { type: "Dash" } | { type: "Blitz" } | { type: "Overload" } | { type: "Bestow" } | { type: "Awaken" } | { type: "Cleave" } | { type: "MoreThanMeetsTheEye" } | { type: "Impending" } | { type: "Prototype" } | { type: "Mutate" } | { type: "Spectacle" } | { type: "Prowl" } | { type: "FaceDown" } | { type: "Surge" }; normal_cost: ManaCost; alternative_cost: ManaCost | null; alternative_additional_cost: SerializedAbilityCost | null; alternative_additional_cost_description: AlternativeAdditionalCostDescription | null; resolution_cost?: ResolutionCastCost } }
   // CR 702.140c + CR 731.2a: mutating creature spell resolving with a legal
   // target — controller chooses to put it on top of or under the target creature.
   | { type: "MutateMergeChoice"; data: { player: PlayerId; merging_id: ObjectId; target_id: ObjectId } }
@@ -3765,6 +3807,17 @@ export type WaitingFor =
   // GameAction here — the host (server, or the local driver) stamps clicks and ticks the
   // engine's state machine. See `ContestState`.
   | { type: "PhysicalContest"; data: { contest: ContestState; source_id: ObjectId } }
+  // CR 608.2c + CR 608.2d: a life auction. `high` is null at the opening, which cannot be
+  // declined; `raise` is null when the standing bid cannot be topped.
+  | { type: "AuctionBid"; data: {
+      player: PlayerId;
+      high: { bidder: PlayerId; amount: number } | null;
+      raise: FreeEntry | null;
+      outstanding: PlayerId[];
+      bidders: PlayerId[];
+      controller: PlayerId;
+      source_id: ObjectId;
+    } }
   | { type: "VoteChoice"; data: {
       player: PlayerId;
       remaining_votes: number;
@@ -3962,6 +4015,7 @@ export type DistributionScope =
 export type DistributionUnit =
   | { type: "Damage" }
   | { type: "EvenSplitDamage" }
+  | { type: "Prevention" }
   | { type: "Counters"; data: string }
   | { type: "Life" };
 
@@ -4235,6 +4289,7 @@ export type GameAction =
   | { type: "ChooseStartingPlayer"; data: { player: PlayerId } }
   | { type: "ChooseDrawStepPlayer"; data: { player: PlayerId } }
   | { type: "ChooseOption"; data: { choice: string } }
+  | { type: "SubmitBid"; data: { amount: number | null } }
   // CR 701.38b: Cast a vote for one object candidate in an object-pool vote.
   // `candidate_index` indexes `WaitingFor::VoteChoice.candidate_objects`.
   | { type: "SubmitVoteCandidate"; data: { candidate_index: number } }
@@ -4554,7 +4609,7 @@ export type GameEvent =
   | { type: "ShortcutRepetition"; data: { controller: PlayerId; repetition: number } }
   | { type: "DamageDealt"; data: { source_id: ObjectId; target: TargetRef; amount: number; is_combat: boolean; excess?: number; source_incarnation?: number; target_incarnation?: number; damage_batch_id?: number } }
   /** For display: `hits` is each source's share of `amount`, one entry per source and kind; its `ended` counts the portions this shield brought to 0 (0 = the rest is reported elsewhere). `is_combat` is whether all of it was combat damage. Each is absent when unknown, as from an older host; `is_combat` also when one event covers both kinds. */
-  | { type: "DamagePrevented"; data: { source_id: ObjectId; target: TargetRef; amount: number; hits?: { source_id: ObjectId; amount: number; kind?: "Combat" | "Noncombat"; ended?: number }[]; is_combat?: boolean; damage_batch_id?: number } }
+  | { type: "DamagePrevented"; data: { source_id: ObjectId; target: TargetRef; amount: number; hits?: { source_id: ObjectId; amount: number; kind?: DamageKind; ended?: number }[]; is_combat?: boolean; damage_batch_id?: number } }
   // CR 707.10: a copy of a spell was put on the stack; it was not cast.
   | { type: "SpellCopied"; data: { card_id: CardId; controller: PlayerId; object_id: ObjectId; original_id: ObjectId } }
   | { type: "SpellCountered"; data: { object_id: ObjectId; countered_by: ObjectId } }
@@ -4591,6 +4646,9 @@ export type GameEvent =
   // CR 701.42a: a meld pair entered the battlefield as one melded permanent.
   // `object_id` is the melded permanent; `partner_id` is the pair's other card.
   | { type: "Melded"; data: { object_id: ObjectId; partner_id: ObjectId; controller: PlayerId } }
+  // CR 702.140c + CR 731.2: a mutating creature merged into the survivor.
+  // `merged_id` keeps its ObjectId; `merging_id` became a component of it.
+  | { type: "Mutated"; data: { merged_id: ObjectId; merging_id: ObjectId; controller: PlayerId } }
   // CR 701.3a: an Aura, Equipment or Fortification became attached.
   | { type: "Attached"; data: { attachment_id: ObjectId; target: TargetRef } }
   // CR 701.3d: it came off; a move to another host reports both.
@@ -4805,7 +4863,8 @@ export type TriggerKind = "Proliferate" | "Magecraft" | "Constellation" | "Landf
  * authority.
  */
 export type ResourceAxis =
-  | { Mana: ManaType }
+  // CR 106.4: one type of mana in one player's pool.
+  | { Mana: [PlayerId, ManaType] }
   | { Life: PlayerId }
   | { DamageDealt: PlayerId }
   | { LibraryDelta: PlayerId }
@@ -5248,6 +5307,24 @@ export interface DepartedPlayer {
   /** The commander whose combat damage they lost to and who controlled it then. Absent unless
    *  it is certain which one it was, and every player could see it. */
   commander?: { name: string; controller: PlayerId };
+  /** The one card that made them lose. Absent when more than one did, when it is not certain
+   *  that one did alone, and when not every player could see it. */
+  final_blow?: FinalBlow;
+}
+
+/** The same for all shared-life teammates who leave together. */
+export interface FinalBlow {
+  card: ShownCard;
+  /** Who controlled it then. */
+  controller: PlayerId;
+  /** `LifeLoss` and `Poison` are not sent yet. */
+  cause: "Damage" | "LifeLoss" | "Poison" | "CommanderDamage";
+  /** What it did since the last check for a loss, not its total: for `Damage` the damage it
+   *  dealt, whatever life that cost; for `CommanderDamage` only the damage to each player it
+   *  reached the limit on, leaving out a teammate still below the limit. */
+  amount: number;
+  /** Who took that amount. Absent when several teammates did. */
+  taken_by?: PlayerId;
 }
 
 /** One life total's place; tied standings share a place. */
@@ -5281,15 +5358,19 @@ export interface FinishedGame {
   damage_partial?: boolean;
 }
 
-/** The damage all cards of one name dealt to opponents of the player who controlled them. */
-export interface TopCard {
-  player: PlayerId;
+/** What every player could see of a card when it dealt damage. */
+export interface ShownCard {
   name: string;
   display_source?: "Card" | "Token";
   printed_ref?: PrintedCardRef;
   printing?: CardPrinting;
   token_image_ref?: TokenImageRef;
   token_art?: TokenArtDescriptor;
+}
+
+/** The damage all cards of one name dealt to opponents of the player who controlled them. */
+export interface TopCard extends ShownCard {
+  player: PlayerId;
   damage: number;
 }
 
@@ -5333,6 +5414,7 @@ export interface DerivedViews {
    *  games already completed leaves it in place. */
   shown_result?: number;
   choice_presentation?: ChoicePresentation;
+  choice_source?: ChoiceSourceView;
   /** Where the viewer's next pass leads. `null` is the engine withholding it
    *  (an explicit null on the wire); absent means a writer that predates it. */
   pass_destination?: PassDestination | null;
@@ -6003,7 +6085,25 @@ export interface TrustedGameStateEnvelope {
 /** A legacy raw save or the trusted envelope emitted by the engine worker. */
 export type PersistedGameState = GameState | TrustedGameStateEnvelope;
 
-export type GameRestoreSource = "external";
+/** "admission" asks whether the engine takes a save from outside and holds no
+ * game afterwards. As on main, the import replaces a local game; a hosted one
+ * refuses it. */
+export type GameRestoreSource = "external" | "admission";
+
+/** Keep admission and its successful cleanup in the same queued engine operation. */
+export function restoreGameStateInline(
+  source: GameRestoreSource | undefined,
+  restore: () => void,
+  importExternal: () => void,
+  clear: () => void,
+): void {
+  if (source === "admission" || source === "external") {
+    importExternal();
+    if (source === "admission") clear();
+  } else {
+    restore();
+  }
+}
 
 export interface LocalGamePosition {
   installation: string;
@@ -6280,13 +6380,23 @@ function installLocalResumePreferences(
   return false;
 }
 
-/** Run a queued local resume without yielding between install, readback and capture. */
+/**
+ * Run a queued local resume without yielding between install, readback and capture.
+ *
+ * A resume that fails must leave no ownerless game in the engine: one would
+ * block a P2P host that shares the worker until reload. A `restore()` that
+ * returned has installed the game, so any later throw clears it. A refused
+ * `restore()` installs nothing, but without `recovery` this is a new
+ * installation that has already retired any older local game, so that one is
+ * cleared too. `clear` must leave a hosted game alone.
+ */
 export function resumeLocalGameInline(
   restore: () => void,
   resume: () => RestoredStackAutomationPresentation,
   snapshotAfterResume: (position?: LocalGamePosition) => LocalSnapshotPair,
   eligibleCheckpoints: () => number[],
   capture: (expectedPosition: string) => LocalCaptureWire,
+  clear: () => void,
   recovery?: {
     intent: LocalRecoveryIntent;
     hasTrustedState: boolean;
@@ -6311,33 +6421,50 @@ export function resumeLocalGameInline(
     if (live) return { kind: "current", snapshot: snapshotAfterResume(live) };
     if (!recovery.hasTrustedState) return { kind: "failed" };
   }
-  restore();
-  const restored = recovery?.position();
-  const preferencesUnchanged = !gameplay || installLocalResumePreferences(
-    snapshotAfterResume(restored ?? undefined), gameplay.viewerId, gameplay.preferences, gameplay.action,
-  );
-  const presentation = resume();
-  const after = recovery?.position();
-  const snapshot = snapshotAfterResume(after ?? undefined);
-  const position = snapshot.localPosition;
-  if (!position) throw new Error("Local engine did not publish its installed position");
-  const eligible = eligibleCheckpoints();
-  const positionUnchanged = recovery
-    ? preferencesUnchanged && !!restored && !!after
-      && restored.installation === after.installation && restored.position === after.position
-    : undefined;
-  if (!position.resumable) return { snapshot, presentation, eligible, positionUnchanged, persistence: { kind: "skipped" } };
+  const discard = () => {
+    try {
+      clear();
+    } catch {
+      // The failure being reported owns the throw; a failed clear must not mask it.
+    }
+  };
   try {
-    const captured = capture(position.position);
-    if (captured.kind !== "captured") throw new Error("Installed save capture has no matching position");
-    return { snapshot, presentation, eligible, positionUnchanged, persistence: { kind: "captured", captured } };
+    restore();
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (isStateLostMessage(message) || error instanceof WebAssembly.RuntimeError) throw error;
-    return {
-      snapshot, presentation, eligible, positionUnchanged,
-      persistence: { kind: "failed", message },
-    };
+    if (!recovery) discard();
+    throw error;
+  }
+  try {
+    const restored = recovery?.position();
+    const preferencesUnchanged = !gameplay || installLocalResumePreferences(
+      snapshotAfterResume(restored ?? undefined), gameplay.viewerId, gameplay.preferences, gameplay.action,
+    );
+    const presentation = resume();
+    const after = recovery?.position();
+    const snapshot = snapshotAfterResume(after ?? undefined);
+    const position = snapshot.localPosition;
+    if (!position) throw new Error("Local engine did not publish its installed position");
+    const eligible = eligibleCheckpoints();
+    const positionUnchanged = recovery
+      ? preferencesUnchanged && !!restored && !!after
+        && restored.installation === after.installation && restored.position === after.position
+      : undefined;
+    if (!position.resumable) return { snapshot, presentation, eligible, positionUnchanged, persistence: { kind: "skipped" } };
+    try {
+      const captured = capture(position.position);
+      if (captured.kind !== "captured") throw new Error("Installed save capture has no matching position");
+      return { snapshot, presentation, eligible, positionUnchanged, persistence: { kind: "captured", captured } };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (isStateLostMessage(message) || error instanceof WebAssembly.RuntimeError) throw error;
+      return {
+        snapshot, presentation, eligible, positionUnchanged,
+        persistence: { kind: "failed", message },
+      };
+    }
+  } catch (error) {
+    discard();
+    throw error;
   }
 }
 
@@ -6728,6 +6855,12 @@ export const AdapterErrorCode = {
    * finish or leave the other game first.
    */
   ENGINE_OCCUPIED: "ENGINE_OCCUPIED",
+  /**
+   * The engine refused to restore a save because an earlier version of the game
+   * wrote it and this one cannot continue it. The save itself is intact: keep
+   * it and its checkpoints, and show the player the engine's message.
+   */
+  RESTORE_INCOMPATIBLE: "RESTORE_INCOMPATIBLE",
   /**
    * The engine's actor-authorization guards (`check_actor_authorization` /
    * priority checks, CR 117 priority / CR 500 turn structure) rejected the

@@ -1176,6 +1176,7 @@ fn hydrate_runtime_authorities(shadow: &mut GameState, live: &GameState) {
     shadow.copied_card_data = live.copied_card_data;
     shadow.stored_face_cleanup_rules = live.stored_face_cleanup_rules;
     shadow.player_action_order = live.player_action_order;
+    shadow.solved_trigger_rules = live.solved_trigger_rules;
     shadow.card_face_registry = live.card_face_registry.clone();
     shadow.meld_pair_registry = live.meld_pair_registry.clone();
     shadow.outside_game_back_faces = live.outside_game_back_faces.clone();
@@ -1588,6 +1589,22 @@ mod tests {
         assert_eq!(shadow.player_action_order, live.player_action_order);
     }
 
+    /// CR 702.169c: a payment shadow of a replayed game also reads a Case's "Solved" triggered
+    /// ability as the recording did.
+    #[test]
+    fn a_shadow_takes_the_live_solved_trigger_rule() {
+        use crate::types::game_state::SolvedTriggerRules;
+
+        let mut live = GameState::new_two_player(7);
+        let mut shadow = live.clone();
+        live.solved_trigger_rules = SolvedTriggerRules::AlsoWhileUnsolved;
+        hydrate_runtime_authorities(&mut shadow, &live);
+        assert_eq!(
+            shadow.solved_trigger_rules,
+            SolvedTriggerRules::AlsoWhileUnsolved
+        );
+    }
+
     /// CR 104.3a + CR 118.12: a payment shadow runs in the live action's
     /// ingress window, keeps a failure it already recorded in this action
     /// (replaying the accepted prefix), and a stored checkpoint carries no
@@ -1944,7 +1961,7 @@ mod tests {
                         target_creature: ObjectIncarnationRef::of(ObjectId(3), LEGACY_INCARNATION),
                     },
                 },
-                "pending Equip is missing the Equipment or target creature incarnation",
+                "RESTORE_INCOMPATIBLE_KEYWORD_SOURCE: pending Equip is missing the Equipment or target creature incarnation",
             ),
         ] {
             let mut state = GameState::new_two_player(7);

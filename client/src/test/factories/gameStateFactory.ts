@@ -101,6 +101,7 @@ type OpponentMayChoiceWaitingFor = Extract<WaitingFor, { type: "OpponentMayChoic
 type SearchChoiceWaitingFor = Extract<WaitingFor, { type: "SearchChoice" }>;
 type EffectZoneChoiceWaitingFor = Extract<WaitingFor, { type: "EffectZoneChoice" }>;
 type SeparatePilesPartitionWaitingFor = Extract<WaitingFor, { type: "SeparatePilesPartition" }>;
+type AuctionBidWaitingFor = Extract<WaitingFor, { type: "AuctionBid" }>;
 type SeparatePilesChoiceWaitingFor = Extract<WaitingFor, { type: "SeparatePilesChoice" }>;
 type LearnChoiceWaitingFor = Extract<WaitingFor, { type: "LearnChoice" }>;
 type EachPlayerCopyChosenWaitingFor = Extract<WaitingFor, { type: "EachPlayerCopyChosenSelection" }>;
@@ -372,6 +373,22 @@ export const separatePilesPartitionWaitingForFactory =
       remaining_subjects: [],
       completed: [],
       chooser: { kind: "Seat", player: 0 },
+      source_id: 1,
+    },
+  }));
+
+export class AuctionBidWaitingForFactory extends PlayerWaitingForFactory<AuctionBidWaitingFor> {}
+
+export const auctionBidWaitingForFactory =
+  AuctionBidWaitingForFactory.define((): AuctionBidWaitingFor => ({
+    type: "AuctionBid",
+    data: {
+      player: 0,
+      controller: 0,
+      high: null,
+      raise: { kind: "Number", min: 0, max: 4294967295 },
+      outstanding: [],
+      bidders: [0, 1],
       source_id: 1,
     },
   }));
@@ -992,6 +1009,10 @@ export class WaitingForVariantFactory extends Factory<WaitingFor, WaitingForTran
     return this.variant(separatePilesPartitionWaitingForFactory.withData(data).build());
   }
 
+  auctionBid(data: Partial<AuctionBidWaitingFor["data"]> = {}) {
+    return this.variant(auctionBidWaitingForFactory.withData(data).build());
+  }
+
   separatePilesChoice(data: Partial<SeparatePilesChoiceWaitingFor["data"]> = {}) {
     return this.variant(separatePilesChoiceWaitingForFactory.withData(data).build());
   }
@@ -1378,6 +1399,10 @@ export class GameStateFactory extends Factory<GameState> {
 
   separatePilesPartition(data: Partial<SeparatePilesPartitionWaitingFor["data"]> = {}) {
     return this.waitingFor(waitingForFactory.separatePilesPartition(data).build());
+  }
+
+  auctionBid(data: Partial<AuctionBidWaitingFor["data"]> = {}) {
+    return this.waitingFor(waitingForFactory.auctionBid(data).build());
   }
 
   separatePilesChoice(data: Partial<SeparatePilesChoiceWaitingFor["data"]> = {}) {

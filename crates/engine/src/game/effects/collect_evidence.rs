@@ -38,6 +38,8 @@ pub(crate) fn evidence_candidates(
                 .copied()
                 .filter(|&id| {
                     Some(id) != spell_being_priced
+                        // CR 111.6: a token awaiting state-based actions is not a card.
+                        && state.objects.get(&id).is_some_and(|obj| obj.is_represented_by_a_card())
                         && !super::super::casting::is_spell_being_cast(state, id)
                         && !super::super::casting::is_held_by_payment_probe(state, id)
                 })
@@ -133,14 +135,18 @@ pub(crate) fn begin_cost_payment(
     pending_cast: PendingCast,
     source: crate::types::game_state::SpellCostSource,
 ) -> Result<WaitingFor, EngineError> {
-    if !can_collect_evidence(state, player, None, amount) {
-        return Err(EngineError::ActionNotAllowed(format!(
-            "Not enough total mana value in graveyard to collect evidence {}",
-            amount
-        )));
+    // CR 118.3 + CR 702.66a: a card that already pays for delve isn't evidence.
+    let delved = pending_cast.delved_cards.clone();
+    if !can_collect_evidence_without(state, player, &delved, amount) {
+        // CR 734.1: an intervening mana ability may have consumed the evidence.
+        return Err(super::super::casting_costs::unpayable_cost_leg(
+            player,
+            pending_cast,
+            &format!("Not enough total mana value in graveyard to collect evidence {amount}"),
+        ));
     }
 
-    Ok(waiting_state(
+    let mut waiting = waiting_state(
         state,
         player,
         amount,
@@ -148,7 +154,11 @@ pub(crate) fn begin_cost_payment(
             pending_cast: Box::new(pending_cast),
             source,
         },
-    ))
+    );
+    if let WaitingFor::CollectEvidenceChoice { cards, .. } = &mut waiting {
+        cards.retain(|id| !delved.contains(id));
+    }
+    Ok(waiting)
 }
 
 /// CR 701.59a: Collect evidence N as an effect — prompt player to exile cards.
@@ -274,16 +284,25 @@ fn move_evidence_costs(
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     let source_id = cost_source_id(&resume);
+    // CR 605.3b + CR 734.1: a prompted mana cost still belongs to that
+    // activation. Reversing the enclosing spell must preserve its exile.
+    let node = match &resume {
+        CollectEvidenceResume::ManaAbility {
+            pending_mana_ability,
+        } => pending_mana_ability.rules_execution_node,
+        CollectEvidenceResume::Casting { .. }
+        | CollectEvidenceResume::Effect { .. }
+        | CollectEvidenceResume::Resolution { .. } => None,
+    };
     crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
         state,
         chosen.iter().skip(start_index).copied(),
     );
     for index in start_index..chosen.len() {
-        match zone_pipeline::move_object_with_prepared_exit_layers(
-            state,
-            ZoneMoveRequest::cost(chosen[index], Zone::Exile, source_id),
-            events,
-        ) {
+        let request = ZoneMoveRequest::cost(chosen[index], Zone::Exile, source_id);
+        match state.with_optional_rules_execution_node(node, |state| {
+            zone_pipeline::move_object_with_prepared_exit_layers(state, request, events)
+        }) {
             ZoneMoveResult::Done => {}
             ZoneMoveResult::NeedsChoice(_) => {
                 state.pending_cost_move_resume =
@@ -488,6 +507,7 @@ mod tests {
                     target_player: None,
                     selection_constraint: crate::types::ability::SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones: vec![crate::types::zones::Zone::Library],
                 },
                 vec![],

@@ -168,7 +168,7 @@ async function exitLeaveIsCurrent(leaving: Promise<void>): Promise<boolean> {
 
 /** What a failed host recovery shows: its message, and whether it offers a retry. */
 function hostRecoveryFailurePresentation(kind: HostedPodRecoveryFailure["kind"]): {
-  messageKey: "podError.incompatible" | "podError.unreadable" | "podError.connection";
+  messageKey: "podError.incompatible" | "podError.unreadable" | "podError.ending" | "podError.connection";
   offersRetry: boolean;
 } {
   switch (kind) {
@@ -177,6 +177,9 @@ function hostRecoveryFailurePresentation(kind: HostedPodRecoveryFailure["kind"])
     // A retry reads the same saved draft, which the engine still cannot read.
     case "unreadable":
       return { messageKey: "podError.unreadable", offersRetry: false };
+    // A retry opens the pod once its end is over and its save was kept.
+    case "ending":
+      return { messageKey: "podError.ending", offersRetry: true };
     case "readFailure":
     case "initializationFailure":
       return { messageKey: "podError.connection", offersRetry: true };

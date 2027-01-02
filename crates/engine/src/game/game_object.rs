@@ -3086,17 +3086,12 @@ impl GameObject {
     pub(crate) fn install_resolution_replacement(&mut self, mut def: ReplacementDefinition) {
         // CR 614.3 / CR 615.3: a `Resolution`-origin def is carried across every CR 613.1
         // reset. Only carry effects with a scheduled end: an explicit expiry
-        // or a stack-bound graveyard redirect. CR 400.7h: stack-exit cleanup retires
+        // or a stack-bound cast redirect. CR 400.7h: stack-exit cleanup retires
         // the redirect by purpose when its host leaves the stack. Effects
         // without either lifetime stay live-only and fall away at reseed.
         let expires_on_stack_exit = self.zone == Zone::Stack
-            && matches!(
-                def.purpose,
-                Some(
-                    crate::types::ability::ReplacementPurpose::CastGrantedGraveyardRedirect
-                        | crate::types::ability::ReplacementPurpose::PaidBuyback
-                )
-            )
+            && def.purpose
+                == Some(crate::types::ability::ReplacementPurpose::CastGrantedGraveyardRedirect)
             && def.active_zones.as_slice() == [Zone::Stack];
         if def.expiry.is_none() && !expires_on_stack_exit {
             self.replacement_definitions.push(def);
@@ -3808,6 +3803,18 @@ impl GameObject {
         // chosen half only.
         let combine = zone != Zone::Stack || self.fused_split_spell;
         combine.then_some(bf)
+    }
+
+    /// CR 709.4c: whether this object has card type `core`, on either half for
+    /// a split card. Once a half is elected for a cast, only that half is
+    /// evaluated (CR 709.3a). A face-down object keeps its own type line: its
+    /// real face is only stashed in `back_face`.
+    pub(super) fn has_core_type(&self, core: CoreType) -> bool {
+        self.card_types.core_types.contains(&core)
+            || (!self.face_down && !self.cast_face_committed)
+                .then(|| self.split_half_to_combine(self.zone))
+                .flatten()
+                .is_some_and(|half| half.card_types.core_types.contains(&core))
     }
 
     /// CR 709.3a + CR 709.4b: An elected split half may lose the other
@@ -4641,6 +4648,23 @@ impl GameObject {
         self.additional_cost_payments = context.additional_cost_payments.clone();
         self.gift_recipient = context.gift_recipient;
         self.cast_cost_paid_object = context.cast_cost_paid_object.clone();
+    }
+
+    /// CR 106.3 + CR 601.2h: the distinct type lines of the sources whose mana was
+    /// spent to cast this spell.
+    pub(crate) fn mana_source_types(&self) -> Vec<CardType> {
+        let mut types: Vec<CardType> = Vec::new();
+        for snapshot in &self.mana_spent_source_snapshots {
+            let source = CardType {
+                supertypes: snapshot.lki.supertypes.clone(),
+                core_types: snapshot.lki.card_types.clone(),
+                subtypes: snapshot.lki.subtypes.clone(),
+            };
+            if !types.contains(&source) {
+                types.push(source);
+            }
+        }
+        types
     }
 
     /// CR 106.3 + CR 601.2h: Capture the public source characteristics needed
@@ -6134,7 +6158,7 @@ fn is_initial_next_trigger_base_set_instance(value: &u64) -> bool {
     *value == GameObject::initial_next_trigger_base_set_instance()
 }
 
-pub(crate) const LEGACY_SADDLER_ERROR: &str = "this saved game is from an older version that recorded which creatures saddled a Mount in a format this version cannot resume";
+pub(crate) const LEGACY_SADDLER_ERROR: &str = "RESTORE_INCOMPATIBLE_SADDLED_BY: this saved game is from an older version that recorded which creatures saddled a Mount in a format this version cannot resume";
 
 /// CR 400.7: a bare payer id cannot name the incarnation that saddled, so a save holding one
 /// is refused.

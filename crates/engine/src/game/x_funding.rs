@@ -344,7 +344,7 @@ fn activate_for_mana(
     crate::game::perf_counters::record_state_clone_for_legality();
     let mut after = board.clone();
     let events = &mut Vec::new();
-    let mut waiting = super::mana_abilities::activate_mana_ability(
+    let mut waiting = super::mana_abilities::activate_mana_ability_on_copy(
         &mut after,
         source_id,
         player,

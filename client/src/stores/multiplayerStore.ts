@@ -4771,10 +4771,18 @@ const INVISIBLE_CHARACTERS = /[\p{Cc}\p{Cf}\p{Cs}\p{Z}\p{Default_Ignorable_Code_
  */
 function readableName(name: unknown): string | undefined {
   if (typeof name !== "string") return undefined;
-  const characters = [...name];
-  const shown = characters.slice(0, MAX_SHOWN_NAME_LENGTH).join("");
+  let codePoints = 0;
+  let end = 0;
+  for (const character of name) {
+    // Read at most one code point beyond the display prefix.
+    if (codePoints === MAX_SHOWN_NAME_LENGTH) break;
+    codePoints++;
+    end += character.length;
+  }
+  const truncated = end < name.length;
+  const shown = truncated ? name.slice(0, end) : name;
   if (!shown.replace(INVISIBLE_CHARACTERS, "")) return undefined;
-  return characters.length > MAX_SHOWN_NAME_LENGTH ? `${shown.replace(/\p{Bidi_Control}/gu, "")}…` : name;
+  return truncated ? `${shown.replace(/\p{Bidi_Control}/gu, "")}…` : name;
 }
 
 export function getPlayerDisplayName(
