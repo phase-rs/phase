@@ -2095,12 +2095,12 @@ fn graveyard_object_castable_by_permission_sources(
                 && source.admits_card(judged, player, obj_id)
         })
     };
-    // CR 718.3a: a prototyped spell is judged by its prototype characteristics.
+    // CR 719.3a: a prototyped spell is judged by its prototype characteristics.
     admitted_in(state)
         || prototyped_form(state, obj_id).is_some_and(|prototyped| admitted_in(&prototyped))
 }
 
-/// CR 718.3a + CR 718.3b: `state` showing the prototype card `object_id` as a
+/// CR 719.3a + CR 719.3b: `state` showing the prototype card `object_id` as a
 /// prototyped spell. `None` for any other card.
 fn prototyped_form(state: &GameState, object_id: ObjectId) -> Option<GameState> {
     prototype_form_from_object(state.objects.get(&object_id)?)?;
@@ -9338,7 +9338,7 @@ impl GraveyardLandPlayGrant {
     }
 }
 
-/// CR 116.2a + CR 305.1 + CR 601.2a: every usable graveyard permission
+/// CR 116.2a + CR 305.1: every usable graveyard permission
 /// (`GraveyardCastPermission` with `play_mode: Play`) for every land in
 /// `player`'s graveyard, in source order, one per grant.
 ///
@@ -9405,7 +9405,7 @@ fn graveyard_land_play_grants(state: &GameState, player: PlayerId) -> Vec<Gravey
     grants
 }
 
-/// CR 601.2a: the permissions a play of the graveyard land `land` can be
+/// CR 116.2a + CR 305.1: the permissions a play of the graveyard land `land` can be
 /// announced under (Muldrotha, the Gravetide, 2020-11-10 ruling). The land's
 /// own `PlayFromExile` permission comes first (`authority: None`), then each
 /// graveyard grant; a grant that repeats an earlier one is left out. With two or
@@ -36555,7 +36555,7 @@ fn graveyard_rider_candidates(
             );
         }
     }
-    // CR 718.3 + CR 718.3a: the prototyped form is admitted on its own mana
+    // CR 719.3 + CR 719.3a: the prototyped form is admitted on its own mana
     // value (Serra Paragon's "3 or less"), whatever the printed one is.
     if let Some(prototyped) = prototyped_form(state, object_id) {
         riders.extend(

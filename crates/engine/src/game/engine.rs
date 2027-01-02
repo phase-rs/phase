@@ -17249,7 +17249,7 @@ fn dispatch_remaining_action(
                 }
             }
         }
-        // CR 601.2a: which permission a land play from the graveyard uses. A
+        // CR 116.2a + CR 305.1: which permission a land play from the graveyard uses. A
         // land is never cast (CR 305.9), so this menu is only ever a land play's.
         (
             WaitingFor::CastingVariantChoice {
@@ -23869,7 +23869,7 @@ pub(crate) fn play_land_during_resolution(
     ))
 }
 
-/// CR 601.2a: the permission a graveyard land play was announced under.
+/// CR 116.2a + CR 305.1: the permission a graveyard land play was announced under.
 enum LandPlayElection {
     /// The land's own `PlayFromExile` permission.
     Own,
@@ -24073,7 +24073,7 @@ fn handle_play_land(
         }
     }
 
-    // CR 601.2a: the permission of a graveyard land play, elected after its face
+    // CR 116.2a + CR 305.1: the permission of a graveyard land play, elected after its face
     // and captured before the land leaves the graveyard. It alone decides the
     // slot prompt, the ledger the play spends and the rider the land gains.
     let mut exile_play_authorization = exile_play_authorization;
