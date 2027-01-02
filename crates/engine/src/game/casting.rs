@@ -19037,9 +19037,30 @@ impl ResolutionCastProjection {
         object_id: ObjectId,
         request: &ResolutionCastRequest,
     ) -> ResolutionSpellFaceLegality {
+        self.spell_face_legality_with(
+            player,
+            object_id,
+            request,
+            ResolutionManaCheck::for_offer(&request.cost),
+        )
+    }
+
+    fn spell_face_legality_with(
+        &self,
+        player: PlayerId,
+        object_id: ObjectId,
+        request: &ResolutionCastRequest,
+        mana_check: ResolutionManaCheck,
+    ) -> ResolutionSpellFaceLegality {
         #[cfg(test)]
         let _target_depth = ResolutionCastProjectionTargetDepthGuard::enter();
-        resolution_spell_face_legality_from_baseline(&self.baseline, player, object_id, request)
+        resolution_spell_face_legality_from_baseline(
+            &self.baseline,
+            player,
+            object_id,
+            request,
+            mana_check,
+        )
     }
 
     /// Every legal face of `object_id` under `request`: the spell faces
@@ -19051,8 +19072,40 @@ impl ResolutionCastProjection {
         object_id: ObjectId,
         request: &ResolutionCastRequest,
     ) -> ResolutionFaceLegality {
+        self.face_legality_with(
+            player,
+            object_id,
+            request,
+            ResolutionManaCheck::for_offer(&request.cost),
+        )
+    }
+
+    /// CR 400.2 + CR 601.2h: [`Self::face_legality`] for a free cast that is already
+    /// offered, as its chooser sees it: a Spree or Tiered mode must be payable too.
+    /// That can depend on the chooser's hand, so show the answer to no one else.
+    pub(in crate::game) fn face_legality_for_chooser(
+        &self,
+        player: PlayerId,
+        object_id: ObjectId,
+        request: &ResolutionCastRequest,
+    ) -> ResolutionFaceLegality {
+        self.face_legality_with(
+            player,
+            object_id,
+            request,
+            ResolutionManaCheck::TotalWithModes,
+        )
+    }
+
+    fn face_legality_with(
+        &self,
+        player: PlayerId,
+        object_id: ObjectId,
+        request: &ResolutionCastRequest,
+        mana_check: ResolutionManaCheck,
+    ) -> ResolutionFaceLegality {
         ResolutionFaceLegality::from_faces(
-            self.spell_face_legality(player, object_id, request),
+            self.spell_face_legality_with(player, object_id, request, mana_check),
             resolution_land_front_admission(
                 &self.baseline,
                 player,
@@ -19197,6 +19250,7 @@ fn resolution_spell_face_legality_from_baseline(
     player: PlayerId,
     object_id: ObjectId,
     request: &ResolutionCastRequest,
+    mana_check: ResolutionManaCheck,
 ) -> ResolutionSpellFaceLegality {
     // Window construction happens before `initiate_cast_during_resolution` has
     // appended its real permission. Probe a clone with the same exact request
@@ -19222,7 +19276,7 @@ fn resolution_spell_face_legality_from_baseline(
         object_id,
         &request.face_policy,
         permission.index,
-        ResolutionManaCheck::for_offer(&request.cost),
+        mana_check,
     )
 }
 
@@ -19270,9 +19324,13 @@ fn is_free_exile_cast_permission(permission: &CastingPermission) -> bool {
 /// the answer where that trial stops early.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolutionManaCheck {
-    /// Offering a spell to cast for an alternative cost, or without paying its mana cost:
-    /// the total must be payable.
+    /// Public offer for an alternative-cost or free cast. A mode cost alone skips
+    /// the payment trial here because its mana can depend on the caster's hidden
+    /// hand (Metalworker, CR 400.2). When the cast has another reason to check
+    /// payment, such as a tax, that trial can still include the selected mode cost.
     Total,
+    /// What the chooser of an open offer is told: `Total`, and a mode must be payable.
+    TotalWithModes,
     /// The cast itself, which pays or fails, and a spell offered for its printed cost,
     /// which is announced and then paid for.
     LeftToPayment,
@@ -19599,6 +19657,14 @@ fn free_resolution_cast_passes(
     );
     let check_payment = !prepared.mana_cost.is_without_paying_mana()
         || has_required_cost
+        // CR 118.9d + CR 702.172a + CR 702.183a: a free cast still pays for its
+        // chosen Spree or Tiered mode, so the chooser's answer looks for one that
+        // can be paid for.
+        || (mana_check == ResolutionManaCheck::TotalWithModes
+            && prepared
+                .modal
+                .as_ref()
+                .is_some_and(|modal| !modal.mode_costs.is_empty()))
         || !spell_cost_modifiers_are_stable_before_targets(
             state, player, object_id, prepared.casting_variant,
         )
