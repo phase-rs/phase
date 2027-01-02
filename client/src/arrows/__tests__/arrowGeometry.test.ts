@@ -372,14 +372,25 @@ describe("chooseBow", () => {
     expect(polygonOf).toHaveBeenCalledTimes(1);
   });
 
-  it("counts nothing for a name well under the stack panel, without making an outline", () => {
+  it.each([
+    ["well inside", 580],
+    ["a pixel inside a side", 506],
+  ])("counts nothing for a name under the stack panel, %s, without making an outline", (_, x) => {
     const panel = { left: 500, top: 80, width: 160, height: 220 };
-    const label: Label = { x: 580, y: 190, width: 10, height: 20, turn: 0, ids: ["7"] };
-    const [start, end] = [{ x: 580, y: 100 }, { x: 580, y: 300 }];
+    const label: Label = { x, y: 190, width: 10, height: 20, turn: 0, ids: ["7"] };
+    const [start, end] = [{ x, y: 100 }, { x, y: 300 }];
     expect(chooseBow(start, end, [label], [], [])).not.toBe(0);
     vi.mocked(polygonOf).mockClear();
     expect(chooseBow(start, end, [label], [], [], panel)).toBe(0);
     expect(polygonOf).not.toHaveBeenCalled();
+  });
+
+  it("still cuts a name that lies in a corner of the stack panel by its outline", () => {
+    const panel = { left: 500, top: 80, width: 160, height: 220 };
+    const label: Label = { x: 506, y: 90, width: 10, height: 20, turn: 0, ids: ["7"] };
+    vi.mocked(polygonOf).mockClear();
+    chooseBow({ x: 506, y: 60 }, { x: 506, y: 300 }, [label], [], [], panel);
+    expect(polygonOf).toHaveBeenCalledTimes(1);
   });
 
   it("keeps clear of a name that shows in a round corner of the stack panel", () => {
