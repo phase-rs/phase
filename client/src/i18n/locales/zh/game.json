@@ -1750,7 +1750,8 @@
       "subtitleOpening_one": "在调度开始前，从你的起手牌中选择{{count}}张牌。",
       "subtitleOpening_other": "在调度开始前，从你的起手牌中选择{{count}}张牌。",
       "title_one": "将{{count}}张牌置于牌库底",
-      "title_other": "将{{count}}张牌置于牌库底"
+      "title_other": "将{{count}}张牌置于牌库底",
+      "eyebrowDrawTen": "得克萨斯调度"
     },
     "companion": {
       "decline": "拒绝",
@@ -1882,7 +1883,7 @@
       "eyebrowOpening": "起手牌 · 伦敦调度",
       "freeMulligan": "免费调度",
       "freeReveal": "展示并重新抓牌（免费）",
-      "freeRevealDescription": "展示你的手牌，将其洗回牌库并抓七张 —— 免费，无需将牌置于牌库底，不算调度",
+      "freeRevealDescription": "展示你的手牌，将其洗回牌库并抓相同数量的牌 —— 免费，无需将牌置于牌库底，不算调度",
       "keepHand": "保留手牌",
       "londonTitle": "伦敦调度（已调度{{count}}次）",
       "mulligan": "调度",
@@ -1902,7 +1903,10 @@
       "usePowder": "使用{{name}}",
       "onThePlay": "你先手",
       "onTheDraw": "你后手",
-      "takeTurn": "你在第 {{turn}} 回合行动"
+      "takeTurn": "你在第 {{turn}} 回合行动",
+      "eyebrowOpeningDrawTen": "起手牌 · 得克萨斯调度",
+      "subtitleOpeningDrawTenFree": "保留这手牌（你需将 {{count}} 张牌置于牌库底），或进行一次免费调度以获得全新的七张牌。",
+      "subtitleOpeningDrawTenOne": "保留这手牌（你需将 {{count}} 张牌置于牌库底），或调度以获得全新的七张牌。"
     },
     "opponentDisconnected": {
       "body": "等待对手重新连接…",
@@ -2014,7 +2018,14 @@
       "whoGoesFirst": "谁先手",
       "archenemySeat": "Archenemy",
       "archenemyYou": "你",
-      "archenemyOpponent": "对手{{number}}"
+      "archenemyOpponent": "对手{{number}}",
+      "mulliganRule": "调度规则",
+      "mulliganRules": {
+        "london": "伦敦 (7)",
+        "londonHelp": "标准 MTG 规则（CR 103.5）：抓 7 张牌；每次调度将手牌洗回并重抓 7 张，保留时将等于调度次数的牌置于牌库底（若首次调度免费则减 1）。",
+        "drawTenKeepSeven": "得克萨斯调度",
+        "drawTenKeepSevenHelp": "休闲房规：开局抓 10 张牌并将 3 张置于牌库底以保留 7 张。后续调度抓 7 张并遵循伦敦调度规则（不同于始终从 7 张开始的伦敦调度）。"
+      }
     },
     "deckNotLegal": "套牌在{{format}}中不合法。",
     "deckPreview": {

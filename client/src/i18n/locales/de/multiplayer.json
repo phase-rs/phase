@@ -296,7 +296,12 @@
     "botSeedIgnored": "Einige Einstellungen aus dem Discord-Beitrag können hier nicht verwendet werden — prüfe Format und Spielerzahl.",
     "botP2PNotice": "Dein Gerät führt das Spiel aus. Lass die App geöffnet und bleib verbunden.",
     "botServerNotice": "Ein dedizierter Server führt das Spiel aus. Er kann langsamer werden oder offline gehen.",
-    "poolBracketConflict": "Keines der {{selected}} gewählten Decks ist unter den aktuellen Filtern legal, daher ziehen zufällige KI-Gegner aus allen {{total}} Decks."
+    "poolBracketConflict": "Keines der {{selected}} gewählten Decks ist unter den aktuellen Filtern legal, daher ziehen zufällige KI-Gegner aus allen {{total}} Decks.",
+    "mulliganRule": "Mulligan-Regel",
+    "mulliganRuleLondon": "London (7)",
+    "mulliganRuleLondonHelp": "Standard-MTG-Regel (CR 103.5): Ziehe 7 Karten; jeder Mulligan mischt die Hand zurück und zieht 7, wobei Karten in Höhe der genommenen Mulligans unter die Bibliothek gelegt werden (minus 1 bei kostenlosem erstem Mulligan).",
+    "mulliganRuleDrawTenKeepSeven": "Texas-Mulligan",
+    "mulliganRuleDrawTenKeepSevenHelp": "Casual-Hausregel: Ziehe zum Start 10 Karten und lege 3 unter die Bibliothek, um 7 zu behalten. Weitere Mulligans ziehen 7 nach London-Regeln (anders als London, das immer mit 7 startet)."
   },
   "page": {
     "deckRejected": "Das Deck wurde vom Host abgelehnt.",

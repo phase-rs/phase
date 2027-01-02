@@ -296,7 +296,12 @@
     "botSeedIgnored": "Discordの投稿の一部の設定はここでは使用できません — フォーマットとプレイヤー数を確認してください。",
     "botP2PNotice": "この端末がゲームを実行します。アプリを開いたまま接続を維持してください。",
     "botServerNotice": "専用サーバーがゲームを実行します。遅くなったりオフラインになったりする場合があります。",
-    "poolBracketConflict": "選択中の{{selected}}デッキは現在のフィルターで1つも使用できないため、ランダムな対戦相手は全{{total}}デッキから選択します。"
+    "poolBracketConflict": "選択中の{{selected}}デッキは現在のフィルターで1つも使用できないため、ランダムな対戦相手は全{{total}}デッキから選択します。",
+    "mulliganRule": "マリガンルール",
+    "mulliganRuleLondon": "ロンドン (7)",
+    "mulliganRuleLondonHelp": "標準のMTGルール（CR 103.5）: 7枚を引き、マリガンのたびに手札を戻してシャッフルして7枚引き直し、マリガン回数と同じ枚数（初回無料の場合は-1）をライブラリーの一番下に置きます。",
+    "mulliganRuleDrawTenKeepSeven": "テキサス・マリガン",
+    "mulliganRuleDrawTenKeepSevenHelp": "カジュアルなハウスルール: 初手で10枚引き、3枚をライブラリーの一番下に置いて7枚をキープします。それ以降のマリガンは7枚を引くロンドン・マリガンに従います（常に7枚から始まるロンドンと異なります）。"
   },
   "page": {
     "deckRejected": "ホストにデッキを拒否されました。",

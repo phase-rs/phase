@@ -1,10 +1,12 @@
+use serde::{Deserialize, Serialize};
+
 use crate::game::ability_utils::build_resolved_from_def;
 use crate::game::effects::resolve_ability_chain;
 use crate::types::ability::AbilityKind;
 use crate::types::actions::MulliganChoice;
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
-use crate::types::format::{DealOrder, FreeRevealMulligan, GameFormat, ZoneScope};
+use crate::types::format::{DealOrder, FreeRevealMulligan, GameFormat, MulliganRule, ZoneScope};
 use crate::types::game_state::RandomDraw;
 use crate::types::game_state::{
     GameState, MulliganBottomEntry, MulliganDecisionEntry, MulliganDecisionPhase,
@@ -20,7 +22,7 @@ use super::players::{is_alive, turn_order_index};
 use super::turns;
 
 /// CR 103.5: A player's starting hand size is normally seven cards.
-const STARTING_HAND_SIZE: usize = 7;
+const STARTING_HAND_SIZE: usize = MulliganRule::STARTING_HAND_SIZE;
 /// CR 103.5 (final sentence): a player may take mulligans until their opening
 /// hand would be zero cards. In a standard game that means at most 7 mulligans
 /// (7→6→5→4→3→2→1→0; the 8th would be 0). CR 103.5c adds that in free-first
@@ -71,7 +73,106 @@ pub fn kept_hand_size_after(mulligan_count: u8, free_first: bool) -> usize {
     STARTING_HAND_SIZE.saturating_sub(bottom_count_for(mulligan_count, free_first) as usize)
 }
 
-/// CR 103.3 + CR 103.5: Start the mulligan process — shuffle libraries and draw 7 for each player.
+/// Engine-authored display classification for a pending player's live mulligan prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MulliganPresentationKind {
+    /// CR 103.5: Standard London mulligan hand (or post-mulligan redraw).
+    London,
+    /// Casual Texas Mulligan opening deal (draw 10, put up to 3 on bottom).
+    TexasOpening,
+}
+
+/// Engine-resolved presentation values for a single pending player during
+/// `WaitingFor::MulliganDecision` (CR 103.5 / CR 103.5c). Exposed on
+/// `DerivedViews::viewer_mulligan` so the client renders directly without
+/// re-deriving opening-hand classification, bottom counts, or next-hand size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MulliganView {
+    pub kind: MulliganPresentationKind,
+    /// Number of cards that must be put on the bottom if keeping right now.
+    pub bottom_on_keep: u8,
+    /// Whether the next regular mulligan incurs zero bottom obligations.
+    pub next_mulligan_free: bool,
+    /// Number of cards kept after taking one more regular mulligan.
+    pub next_hand_size: usize,
+}
+
+/// Single authority for a pending player's [`MulliganView`] (CR 103.5 / 103.5c).
+/// Returns `None` unless `waiting_for` is `MulliganDecision` and `viewer` is pending.
+pub fn viewer_mulligan_view(state: &GameState, viewer: PlayerId) -> Option<MulliganView> {
+    let WaitingFor::MulliganDecision {
+        pending,
+        free_first_mulligan,
+        ..
+    } = &state.waiting_for
+    else {
+        return None;
+    };
+    let entry = pending.iter().find(|e| e.player == viewer)?;
+    let prepaid = state
+        .prepaid_mulligan_bottoms
+        .get(&viewer)
+        .copied()
+        .unwrap_or(0);
+    let free_first = *free_first_mulligan;
+    let opening_extra = opening_keep_bottoms_for(state, viewer, entry.mulligan_count, prepaid);
+    let kind = if opening_extra > 0 {
+        MulliganPresentationKind::TexasOpening
+    } else {
+        MulliganPresentationKind::London
+    };
+    let bottom_on_keep = bottom_count_for(entry.mulligan_count, free_first)
+        .saturating_sub(prepaid)
+        .saturating_add(opening_extra);
+    let next_count = entry.mulligan_count.saturating_add(1);
+    let next_mulligan_free = bottom_count_for(next_count, free_first) == 0;
+    let next_hand_size = kept_hand_size_after(next_count, free_first);
+    Some(MulliganView {
+        kind,
+        bottom_on_keep,
+        next_mulligan_free,
+        next_hand_size,
+    })
+}
+
+/// Extra opening-deal cards beyond `STARTING_HAND_SIZE` that must be put on
+/// the bottom when keeping before any regular mulligan under a casual
+/// opening-hand rule (e.g. `MulliganRule::DrawTenKeepSeven` deals 10 and
+/// bottoms 3).
+///
+/// Clamped against the live hand size so a tiny deck that dealt fewer than
+/// `opening_draw_size()` cards never owes more bottoms than it drew beyond the
+/// target hand size (after any `prepaid` forced bottoms already removed).
+fn opening_keep_bottoms_for(
+    state: &GameState,
+    player: PlayerId,
+    mulligan_count: u8,
+    prepaid: u8,
+) -> u8 {
+    // CR 103.5 + TL:R 906.6a/e: Forced opening-hand bottoms increment both
+    // `mulligan_count` and `prepaid_mulligan_bottoms` before any regular redraw.
+    // Only a regular mulligan (which resets `prepaid` to 0 and increments
+    // `mulligan_count`) clears the opening-deal excess.
+    if mulligan_count > prepaid {
+        return 0;
+    }
+    let rule_extra = state.format_config.mulligan_rule.opening_keep_bottoms();
+    if rule_extra == 0 {
+        return 0;
+    }
+    let hand_len = state
+        .players
+        .iter()
+        .find(|p| p.id == player)
+        .map_or(0, |p| p.hand.len());
+    let target = STARTING_HAND_SIZE.saturating_sub(prepaid as usize);
+    let max_excess = hand_len.saturating_sub(target).min(u8::MAX as usize) as u8;
+    rule_extra.min(max_excess)
+}
+
+/// CR 103.3 + CR 103.5: Start the mulligan process — shuffle libraries and deal
+/// the opening hand for each player (`MulliganRule::opening_draw_size`: 7 under
+/// CR 103.5 London, 10 under the casual `DrawTenKeepSeven` house rule).
 ///
 /// CR 103.5 + 103.5b: All players decide simultaneously. The returned
 /// `WaitingFor::MulliganDecision` carries every living player in seat order;
@@ -98,11 +199,12 @@ pub fn start_mulligan(state: &mut GameState, events: &mut Vec<GameEvent>) -> Wai
     // skipped: it has no hand and plays off the top of its library, so an
     // opening hand would strand threats it can never cast and shorten the
     // library it must deck out to lose.
+    let opening_draw = state.format_config.mulligan_rule.opening_draw_size();
     let deals: Vec<(PlayerId, usize)> = state
         .seat_order
         .iter()
         .filter(|&&player| !crate::game::horde::player_skips_opening_hand(state, player))
-        .map(|&player| (player, STARTING_HAND_SIZE))
+        .map(|&player| (player, opening_draw))
         .collect();
     deal_hands(state, &deals, events);
 
@@ -418,8 +520,9 @@ pub fn free_reveal_futile_for(state: &GameState, seat: PlayerId) -> bool {
     lands + nonlands > 0 && !redraw_can_clear(min_lands, min_nonlands, lands, nonlands)
 }
 
-/// Whether a seven-card draw from `lands` lands and `nonlands` nonland cards
-/// can hold at least `min_lands` lands and at least `min_nonlands` nonlands.
+/// Whether a redraw from `lands` lands and `nonlands` nonland cards can hold at
+/// least `min_lands` lands and at least `min_nonlands` nonlands. Judged for a
+/// seven-card hand; a larger opening deal clears whenever that one does.
 fn redraw_can_clear(min_lands: u8, min_nonlands: u8, lands: usize, nonlands: usize) -> bool {
     let (min_lands, min_nonlands) = (usize::from(min_lands), usize::from(min_nonlands));
     lands >= min_lands && nonlands >= min_nonlands && min_lands + min_nonlands <= STARTING_HAND_SIZE
@@ -468,18 +571,25 @@ fn reveal_hand(state: &GameState, player: PlayerId, events: &mut Vec<GameEvent>)
 }
 
 /// The free reveal where each player has their own library: reveal, shuffle
-/// the hand back and redraw, leaving the count and bottoms ledger untouched.
+/// the hand back and redraw that many cards, leaving the count and bottoms
+/// ledger untouched.
 fn redraw_after_free_reveal(state: &mut GameState, player: PlayerId, events: &mut Vec<GameEvent>) {
+    let hand_len = state
+        .players
+        .iter()
+        .find(|p| p.id == player)
+        .map_or(STARTING_HAND_SIZE, |p| p.hand.len());
     reveal_hand(state, player, events);
     shuffle_hand_into_library(state, player, events);
-    draw_n(state, player, STARTING_HAND_SIZE, events);
+    draw_n(state, player, hand_len, events);
 }
 
 /// CR 103.5 + 103.5b: Shared declare-point resolution for `Keep` and
 /// `UseSerumPowder` (and the implicit-Keep at the mulligan cap). Computes the
-/// still-owed bottom count against the ledger and either completes the action
-/// immediately (owed == 0, calling `handle_serum_powder` right away for the
-/// UseSerumPowder case) or parks the entry in `BottomCards`.
+/// still-owed bottom count against the ledger (plus any opening-deal excess for
+/// `Keep` under casual mulligan rules such as `DrawTenKeepSeven`) and either
+/// completes the action immediately (owed == 0, calling `handle_serum_powder`
+/// right away for the UseSerumPowder case) or parks the entry in `BottomCards`.
 fn resolve_declare_point(
     state: &mut GameState,
     pending: &mut Vec<MulliganDecisionEntry>,
@@ -495,7 +605,17 @@ fn resolve_declare_point(
         .get(&player)
         .copied()
         .unwrap_or(0);
-    let owed = bottom_count_for(mulligan_count, free_first).saturating_sub(prepaid);
+    // Only `Keep` bottoms the excess cards from a `DrawTenKeepSeven` opening
+    // deal; `UseSerumPowder` exiles the whole hand and redraws "that many".
+    let opening_extra = match then {
+        PendingMulliganAction::Keep => {
+            opening_keep_bottoms_for(state, player, mulligan_count, prepaid)
+        }
+        PendingMulliganAction::UseSerumPowder { .. } => 0,
+    };
+    let owed = bottom_count_for(mulligan_count, free_first)
+        .saturating_sub(prepaid)
+        .saturating_add(opening_extra);
 
     if owed == 0 {
         match then {
@@ -670,6 +790,17 @@ fn close_declare_round(
             MulliganDeclarationKind::Regular => {}
         }
     }
+    let prior_hand_lens: Vec<(PlayerId, usize)> = redrawers
+        .iter()
+        .map(|declaration| {
+            let count = state
+                .players
+                .iter()
+                .find(|p| p.id == declaration.player)
+                .map_or(STARTING_HAND_SIZE, |p| p.hand.len());
+            (declaration.player, count)
+        })
+        .collect();
     for declaration in &redrawers {
         return_hand_to_library(state, declaration.player, events);
     }
@@ -691,7 +822,16 @@ fn close_declare_round(
     }
     let deals: Vec<(PlayerId, usize)> = redrawers
         .iter()
-        .map(|declaration| (declaration.player, STARTING_HAND_SIZE))
+        .map(|declaration| {
+            let count = match declaration.kind {
+                MulliganDeclarationKind::Regular => STARTING_HAND_SIZE,
+                MulliganDeclarationKind::FreeReveal => prior_hand_lens
+                    .iter()
+                    .find(|(p, _)| *p == declaration.player)
+                    .map_or(STARTING_HAND_SIZE, |&(_, len)| len),
+            };
+            (declaration.player, count)
+        })
         .collect();
     deal_hands(state, &deals, events);
 
@@ -3140,5 +3280,366 @@ mod tests {
             "eight required cards do not fit a seven-card hand"
         );
         assert!(redraw_can_clear(0, 0, 0, 0));
+    }
+
+    #[test]
+    fn draw_ten_keep_seven_deals_ten_and_bottoms_three_in_order_on_keep() {
+        let mut state = setup_with_libraries(20);
+        state.format_config.mulligan_rule = MulliganRule::DrawTenKeepSeven;
+        let mut events = Vec::new();
+
+        state.waiting_for = start_mulligan(&mut state, &mut events);
+        assert_eq!(state.players[0].hand.len(), 10);
+        assert_eq!(state.players[1].hand.len(), 10);
+        assert_eq!(state.players[0].library.len(), 10);
+        assert_eq!(state.players[1].library.len(), 10);
+
+        let p0_bottom: Vec<ObjectId> = state.players[0].hand.iter().take(3).copied().collect();
+        let p1_bottom: Vec<ObjectId> = state.players[1].hand.iter().take(3).copied().collect();
+
+        state.waiting_for =
+            handle_mulligan_decision(&mut state, PlayerId(0), MulliganChoice::Keep, &mut events)
+                .unwrap();
+        assert_eq!(
+            bottom_phase_for(&state.waiting_for, PlayerId(0)),
+            Some((3, PendingMulliganAction::Keep))
+        );
+
+        state.waiting_for =
+            handle_mulligan_bottom(&mut state, PlayerId(0), p0_bottom.clone(), &mut events)
+                .unwrap();
+        assert_eq!(state.players[0].hand.len(), 7);
+        assert_eq!(state.players[0].library.len(), 13);
+        let lib0_tail: Vec<ObjectId> = state.players[0]
+            .library
+            .iter()
+            .skip(state.players[0].library.len() - 3)
+            .copied()
+            .collect();
+        assert_eq!(
+            lib0_tail, p0_bottom,
+            "bottomed cards must be placed in chosen order"
+        );
+
+        state.waiting_for =
+            handle_mulligan_decision(&mut state, PlayerId(1), MulliganChoice::Keep, &mut events)
+                .unwrap();
+        assert_eq!(
+            bottom_phase_for(&state.waiting_for, PlayerId(1)),
+            Some((3, PendingMulliganAction::Keep))
+        );
+        state.waiting_for =
+            handle_mulligan_bottom(&mut state, PlayerId(1), p1_bottom, &mut events).unwrap();
+        assert_eq!(state.players[1].hand.len(), 7);
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        assert!(state.prepaid_mulligan_bottoms.is_empty());
+    }
+
+    #[test]
+    fn draw_ten_keep_seven_mulligan_falls_back_to_london_draw_seven() {
+        // Non-free-first duel: mulliganing from 10 draws 7 and owes 1 bottom.
+        let mut state = setup_with_libraries(20);
+        state.format_config.mulligan_rule = MulliganRule::DrawTenKeepSeven;
+        let mut events = Vec::new();
+        state.waiting_for = start_mulligan(&mut state, &mut events);
+        assert_eq!(state.players[0].hand.len(), 10);
+
+        state.waiting_for = handle_mulligan_decision(
+            &mut state,
+            PlayerId(0),
+            MulliganChoice::Mulligan,
+            &mut events,
+        )
+        .unwrap();
+        assert_eq!(state.players[0].hand.len(), 7);
+        assert_eq!(decision_count_for(&state.waiting_for, PlayerId(0)), Some(1));
+
+        state.waiting_for =
+            handle_mulligan_decision(&mut state, PlayerId(0), MulliganChoice::Keep, &mut events)
+                .unwrap();
+        assert_eq!(
+            bottom_phase_for(&state.waiting_for, PlayerId(0)),
+            Some((1, PendingMulliganAction::Keep))
+        );
+
+        // Free-first format (Commander): mulliganing from 10 draws 7 and owes 0 bottoms.
+        let mut cmd_state = setup_with_libraries(20);
+        cmd_state.format_config = crate::types::format::FormatConfig::commander();
+        cmd_state.format_config.mulligan_rule = MulliganRule::DrawTenKeepSeven;
+        let mut cmd_events = Vec::new();
+        cmd_state.waiting_for = start_mulligan(&mut cmd_state, &mut cmd_events);
+        assert_eq!(cmd_state.players[0].hand.len(), 10);
+
+        cmd_state.waiting_for = handle_mulligan_decision(
+            &mut cmd_state,
+            PlayerId(0),
+            MulliganChoice::Mulligan,
+            &mut cmd_events,
+        )
+        .unwrap();
+        assert_eq!(cmd_state.players[0].hand.len(), 7);
+        cmd_state.waiting_for = handle_mulligan_decision(
+            &mut cmd_state,
+            PlayerId(0),
+            MulliganChoice::Keep,
+            &mut cmd_events,
+        )
+        .unwrap();
+        assert_eq!(bottom_phase_for(&cmd_state.waiting_for, PlayerId(0)), None);
+        assert_eq!(cmd_state.players[0].hand.len(), 7);
+    }
+
+    #[test]
+    fn draw_ten_keep_seven_serum_powder_redraws_ten_before_keeping_seven() {
+        let mut state = setup_with_libraries(30);
+        state.format_config.mulligan_rule = MulliganRule::DrawTenKeepSeven;
+        let mut events = Vec::new();
+        state.waiting_for = start_mulligan(&mut state, &mut events);
+        assert_eq!(state.players[0].hand.len(), 10);
+
+        let powder_id = state.players[0].hand[0];
+        state
+            .objects
+            .get_mut(&powder_id)
+            .expect("powder object")
+            .name = SERUM_POWDER_NAME.to_string();
+
+        state.waiting_for = handle_mulligan_decision(
+            &mut state,
+            PlayerId(0),
+            MulliganChoice::UseSerumPowder {
+                object_id: powder_id,
+            },
+            &mut events,
+        )
+        .unwrap();
+        assert_eq!(
+            state.players[0].hand.len(),
+            10,
+            "Serum Powder must exile 10 and redraw 10 without forcing opening bottoms first"
+        );
+        assert_eq!(decision_count_for(&state.waiting_for, PlayerId(0)), Some(0));
+
+        state.waiting_for =
+            handle_mulligan_decision(&mut state, PlayerId(0), MulliganChoice::Keep, &mut events)
+                .unwrap();
+        assert_eq!(
+            bottom_phase_for(&state.waiting_for, PlayerId(0)),
+            Some((3, PendingMulliganAction::Keep))
+        );
+    }
+
+    #[test]
+    fn draw_ten_keep_seven_tiny_library_clamps_bottoms_to_excess_above_seven() {
+        let mut state = setup_with_libraries(8);
+        state.format_config.mulligan_rule = MulliganRule::DrawTenKeepSeven;
+        let mut events = Vec::new();
+        state.waiting_for = start_mulligan(&mut state, &mut events);
+        assert_eq!(state.players[0].hand.len(), 8);
+
+        state.waiting_for =
+            handle_mulligan_decision(&mut state, PlayerId(0), MulliganChoice::Keep, &mut events)
+                .unwrap();
+        assert_eq!(
+            bottom_phase_for(&state.waiting_for, PlayerId(0)),
+            Some((1, PendingMulliganAction::Keep))
+        );
+    }
+
+    #[test]
+    fn mulligan_rule_omits_default_and_round_trips_draw_ten_keep_seven() {
+        let default_json = serde_json::to_value(FormatConfig::standard()).unwrap();
+        assert!(
+            default_json.get("mulligan_rule").is_none(),
+            "default London mulligan_rule must be omitted from JSON"
+        );
+
+        let mut alt = FormatConfig::commander();
+        alt.mulligan_rule = MulliganRule::DrawTenKeepSeven;
+        let alt_json = serde_json::to_value(&alt).unwrap();
+        assert_eq!(
+            alt_json.get("mulligan_rule").and_then(|v| v.as_str()),
+            Some("DrawTenKeepSeven")
+        );
+        let restored: FormatConfig = serde_json::from_value(alt_json).unwrap();
+        assert_eq!(restored.mulligan_rule, MulliganRule::DrawTenKeepSeven);
+    }
+
+    #[test]
+    fn draw_ten_keep_seven_with_tiny_leaders_forced_bottom_keeps_six() {
+        let mut state = setup_with_libraries(20);
+        state.format_config = FormatConfig::tiny_leaders();
+        state.format_config.mulligan_rule = MulliganRule::DrawTenKeepSeven;
+        state.deck_pools.push(PlayerDeckPool {
+            player: PlayerId(0),
+            current_commander: vec![deck_entry("Commander A", 1), deck_entry("Commander B", 1)]
+                .into(),
+            ..Default::default()
+        });
+        let mut events = Vec::new();
+
+        state.waiting_for = start_mulligan(&mut state, &mut events);
+        assert_eq!(state.players[0].hand.len(), 10);
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::OpeningHandBottomCards {
+                reason: OpeningHandBottomReason::TinyLeadersMultiCommander,
+                ..
+            }
+        ));
+
+        let forced_bottom = vec![state.players[0].hand[0]];
+        state.waiting_for =
+            handle_opening_hand_bottom(&mut state, PlayerId(0), forced_bottom, &mut events)
+                .unwrap();
+        assert_eq!(state.players[0].hand.len(), 9);
+        assert_eq!(decision_count_for(&state.waiting_for, PlayerId(0)), Some(1));
+
+        // Opening-deal view still identifies TexasOpening and reports the 3 excess bottoms.
+        assert_eq!(
+            viewer_mulligan_view(&state, PlayerId(0)),
+            Some(MulliganView {
+                kind: MulliganPresentationKind::TexasOpening,
+                bottom_on_keep: 3,
+                next_mulligan_free: false,
+                next_hand_size: 5,
+            })
+        );
+
+        // Taking a regular mulligan from that 9-card hand resets prepaid, draws 7,
+        // and owes no Texas opening excess.
+        let mut mull_state = state.clone();
+        let mut mull_events = Vec::new();
+        mull_state.waiting_for = handle_mulligan_decision(
+            &mut mull_state,
+            PlayerId(0),
+            MulliganChoice::Mulligan,
+            &mut mull_events,
+        )
+        .unwrap();
+        assert_eq!(mull_state.players[0].hand.len(), 7);
+        assert_eq!(opening_keep_bottoms_for(&mull_state, PlayerId(0), 2, 0), 0);
+        assert_eq!(
+            viewer_mulligan_view(&mull_state, PlayerId(0)),
+            Some(MulliganView {
+                kind: MulliganPresentationKind::London,
+                bottom_on_keep: 2,
+                next_mulligan_free: false,
+                next_hand_size: 4,
+            })
+        );
+
+        let extra_bottom: Vec<ObjectId> = state.players[0].hand.iter().take(3).copied().collect();
+        state.waiting_for =
+            handle_mulligan_decision(&mut state, PlayerId(0), MulliganChoice::Keep, &mut events)
+                .unwrap();
+        assert_eq!(
+            bottom_phase_for(&state.waiting_for, PlayerId(0)),
+            Some((3, PendingMulliganAction::Keep))
+        );
+        state.waiting_for =
+            handle_mulligan_bottom(&mut state, PlayerId(0), extra_bottom, &mut events).unwrap();
+        assert_eq!(
+            state.players[0].hand.len(),
+            6,
+            "Tiny Leaders forced bottom (1) plus Texas excess (3) from 10 must leave 6 cards"
+        );
+    }
+
+    #[test]
+    fn viewer_mulligan_view_rides_client_envelope_and_tracks_redraws() {
+        let mut state = setup_with_libraries(20);
+        state.format_config.mulligan_rule = MulliganRule::DrawTenKeepSeven;
+        let mut events = Vec::new();
+        state.waiting_for = start_mulligan(&mut state, &mut events);
+
+        let json = serde_json::to_string(&crate::game::derived_views::ClientGameStateRef::wrap(
+            &state,
+            Some(PlayerId(0)),
+        ))
+        .expect("serialize seated client envelope");
+        let round: crate::game::derived_views::ClientGameState =
+            serde_json::from_str(&json).expect("deserialize seated client envelope");
+        assert_eq!(
+            round.derived.viewer_mulligan,
+            Some(MulliganView {
+                kind: MulliganPresentationKind::TexasOpening,
+                bottom_on_keep: 3,
+                next_mulligan_free: false,
+                next_hand_size: 6,
+            })
+        );
+
+        let unseated = serde_json::to_string(
+            &crate::game::derived_views::ClientGameStateRef::wrap(&state, None),
+        )
+        .expect("serialize unseated envelope");
+        assert!(!unseated.contains("viewer_mulligan"));
+
+        // After a regular mulligan, the opening-deal excess clears and view reverts to London.
+        state.waiting_for = handle_mulligan_decision(
+            &mut state,
+            PlayerId(0),
+            MulliganChoice::Mulligan,
+            &mut events,
+        )
+        .unwrap();
+        assert_eq!(
+            viewer_mulligan_view(&state, PlayerId(0)),
+            Some(MulliganView {
+                kind: MulliganPresentationKind::London,
+                bottom_on_keep: 1,
+                next_mulligan_free: false,
+                next_hand_size: 5,
+            })
+        );
+    }
+
+    #[test]
+    fn dandan_free_reveal_under_texas_redraws_ten_at_unchanged_count() {
+        let mut state = dandan_with_pile(2, 60);
+        state.format_config.mulligan_rule = MulliganRule::DrawTenKeepSeven;
+        // Make every card in the shared pile a nonland so the 10-card hand lacks lands
+        // and qualifies for FreeReveal.
+        let mut events = Vec::new();
+        state.waiting_for = start_mulligan(&mut state, &mut events);
+        assert_eq!(state.players[0].hand.len(), 10);
+        assert_eq!(state.players[1].hand.len(), 10);
+        assert!(free_reveal_offered_to(&state, PlayerId(0)));
+
+        state.waiting_for = handle_mulligan_decision(
+            &mut state,
+            PlayerId(0),
+            MulliganChoice::FreeReveal,
+            &mut events,
+        )
+        .unwrap();
+        // Simultaneous round waits for P1 to finish their 3 opening bottoms before closing.
+        state.waiting_for =
+            handle_mulligan_decision(&mut state, PlayerId(1), MulliganChoice::Keep, &mut events)
+                .unwrap();
+        let p1_bottom: Vec<ObjectId> = state.players[1].hand.iter().take(3).copied().collect();
+        state.waiting_for =
+            handle_mulligan_bottom(&mut state, PlayerId(1), p1_bottom, &mut events).unwrap();
+
+        assert_eq!(
+            state.players[0].hand.len(),
+            10,
+            "FreeReveal on a 10-card Texas opening hand must redraw 10 cards"
+        );
+        assert_eq!(
+            decision_count_for(&state.waiting_for, PlayerId(0)),
+            Some(0),
+            "FreeReveal must leave mulligan_count unchanged"
+        );
+        assert_eq!(
+            viewer_mulligan_view(&state, PlayerId(0)),
+            Some(MulliganView {
+                kind: MulliganPresentationKind::TexasOpening,
+                bottom_on_keep: 3,
+                next_mulligan_free: false,
+                next_hand_size: 6,
+            })
+        );
     }
 }

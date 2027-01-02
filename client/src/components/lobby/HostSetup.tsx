@@ -1346,6 +1346,45 @@ export function HostSetup({
             </Field>
           )}
 
+          {/* Opening-hand / mulligan house rule (CR 103.5 London vs casual Texas Mulligan) */}
+          <Field label={t("hostSetup.mulliganRule")}>
+            <div role="group" aria-label={t("hostSetup.mulliganRule")} className={segWrap}>
+              <button
+                type="button"
+                aria-pressed={(formatConfig.mulligan_rule ?? "London") === "London"}
+                title={t("hostSetup.mulliganRuleLondonHelp")}
+                onClick={() =>
+                  setLocalFormatConfig((prev) => ({
+                    ...prev,
+                    mulligan_rule: "London",
+                  }))
+                }
+                className={seg((formatConfig.mulligan_rule ?? "London") === "London")}
+              >
+                {t("hostSetup.mulliganRuleLondon")}
+              </button>
+              <button
+                type="button"
+                aria-pressed={formatConfig.mulligan_rule === "DrawTenKeepSeven"}
+                title={t("hostSetup.mulliganRuleDrawTenKeepSevenHelp")}
+                onClick={() =>
+                  setLocalFormatConfig((prev) => ({
+                    ...prev,
+                    mulligan_rule: "DrawTenKeepSeven",
+                  }))
+                }
+                className={seg(formatConfig.mulligan_rule === "DrawTenKeepSeven")}
+              >
+                {t("hostSetup.mulliganRuleDrawTenKeepSeven")}
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-fg-meta">
+              {formatConfig.mulligan_rule === "DrawTenKeepSeven"
+                ? t("hostSetup.mulliganRuleDrawTenKeepSevenHelp")
+                : t("hostSetup.mulliganRuleLondonHelp")}
+            </p>
+          </Field>
+
           <div className="border-t border-hairline-strong" />
 
           {/* Axis A — save the current setup as a reusable custom format, and

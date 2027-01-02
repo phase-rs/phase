@@ -477,6 +477,7 @@ mod external_format_config_tests {
                     sideboard_policy: SideboardPolicy::Unlimited,
                     default_deck_copy_limit: DeckCopyLimit::UpTo(4),
                     poison_counter_threshold: 10,
+                    mulligan_rule: Default::default(),
                 },
                 legality: LegalityRules {
                     legal_sets: None,

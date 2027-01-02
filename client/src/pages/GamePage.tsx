@@ -2984,6 +2984,7 @@ function GamePageContent({
                     playerId={entry.player}
                     count={entry.phase.count}
                     openingHandBottom={false}
+                    drawTenOpening={gameState?.derived?.viewer_mulligan?.kind === "TexasOpening"}
                     excludedCardId={
                       entry.phase.then.type === "UseSerumPowder"
                         ? entry.phase.then.object_id
@@ -2997,7 +2998,6 @@ function GamePageContent({
                 <MulliganDecisionPrompt
                   playerId={entry.player}
                   mulliganCount={entry.mulligan_count}
-                  freeFirstMulligan={waitingFor.data.free_first_mulligan}
                   onChoose={handleMulliganChoice}
                 />
               );
@@ -3205,6 +3205,7 @@ interface MulliganBottomCardsPromptProps {
   playerId: number;
   count: number;
   openingHandBottom?: boolean;
+  drawTenOpening?: boolean;
   // CR 103.5b: when this bottom obligation completes into UseSerumPowder, the
   // earmarked Powder object must stay in hand to be exiled by its own effect,
   // so it is not selectable as a bottomed card (the engine rejects it too).
@@ -3215,7 +3216,6 @@ interface MulliganBottomCardsPromptProps {
 interface MulliganDecisionPromptProps {
   playerId: number;
   mulliganCount: number;
-  freeFirstMulligan: boolean;
   onChoose: (id: string) => void;
 }
 
@@ -3415,12 +3415,12 @@ function OpeningHandCardRow({ children, scrollerClassName = "" }: {
 function MulliganDecisionPrompt({
   playerId,
   mulliganCount,
-  freeFirstMulligan,
   onChoose,
 }: MulliganDecisionPromptProps) {
   const { t } = useTranslation("game");
   const player = useGameStore((s) => s.gameState?.players[playerId]);
   const objects = useGameStore((s) => s.gameState?.objects);
+  const mulliganView = useGameStore((s) => s.gameState?.derived?.viewer_mulligan);
   const legalActions = useGameStore((s) => s.legalActions);
   const hoverProps = useInspectHoverProps(undefined, "pointerHover");
   const drawVeils = useAnimationStore((s) => s.drawVeils);
@@ -3450,11 +3450,13 @@ function MulliganDecisionPrompt({
     instant || (arrived.hand === handKey && dealt.every((id) => arrived.ids.has(id)))
   );
 
-  // Engine rule (CR 103.5 + 103.5c): bottom_count_on_keep = mulligan_count - (free_first ? 1 : 0).
-  // The *next* mulligan is "free" iff applying that formula at mulligan_count + 1 yields 0.
-  const bottomOnKeep = Math.max(0, mulliganCount - (freeFirstMulligan ? 1 : 0));
-  const nextMulliganFree = freeFirstMulligan && mulliganCount === 0;
-  const nextHandSize = 7 - Math.max(0, mulliganCount + 1 - (freeFirstMulligan ? 1 : 0));
+  // Engine-resolved mulligan presentation (CR 103.5 / 103.5c): consume
+  // `DerivedViews::viewer_mulligan` directly rather than re-deriving
+  // opening-hand classification, bottom counts, or next hand size client-side.
+  const isDrawTenOpening = mulliganView?.kind === "TexasOpening";
+  const bottomOnKeep = mulliganView?.bottom_on_keep ?? 0;
+  const nextMulliganFree = mulliganView?.next_mulligan_free ?? false;
+  const nextHandSize = mulliganView?.next_hand_size;
 
   // CR 103.5b + Serum Powder Oracle text: surface one button per legal
   // `UseSerumPowder` action the engine has already enumerated. The engine
@@ -3531,19 +3533,25 @@ function MulliganDecisionPrompt({
       scale="screen"
       dealing={!buttonsVisible}
       eyebrow={
-        mulliganCount > 0
-          ? t("gamePage.mulligan.eyebrowMulligan", { count: mulliganCount })
-          : t("gamePage.mulligan.eyebrowOpening")
+        isDrawTenOpening
+          ? t("gamePage.mulligan.eyebrowOpeningDrawTen")
+          : mulliganCount > 0
+            ? t("gamePage.mulligan.eyebrowMulligan", { count: mulliganCount })
+            : t("gamePage.mulligan.eyebrowOpening")
       }
       title={t("gamePage.mulligan.reviewTitle")}
       subtitle={
-        mulliganCount > 0
-          ? bottomOnKeep > 0
-            ? t("gamePage.mulligan.subtitleKeepWithBottom", { count: bottomOnKeep })
-            : t("gamePage.mulligan.subtitleKeepFree")
-          : nextMulliganFree
-            ? t("gamePage.mulligan.subtitleOpeningFree")
-            : t("gamePage.mulligan.subtitleOpeningOne")
+        isDrawTenOpening && bottomOnKeep > 0
+          ? nextMulliganFree
+            ? t("gamePage.mulligan.subtitleOpeningDrawTenFree", { count: bottomOnKeep })
+            : t("gamePage.mulligan.subtitleOpeningDrawTenOne", { count: bottomOnKeep })
+          : mulliganCount > 0
+            ? bottomOnKeep > 0
+              ? t("gamePage.mulligan.subtitleKeepWithBottom", { count: bottomOnKeep })
+              : t("gamePage.mulligan.subtitleKeepFree")
+            : nextMulliganFree
+              ? t("gamePage.mulligan.subtitleOpeningFree")
+              : t("gamePage.mulligan.subtitleOpeningOne")
       }
       footer={
         <AnimatePresence key={handKey}>
@@ -3560,7 +3568,9 @@ function MulliganDecisionPrompt({
               >
                 {nextMulliganFree
                   ? t("gamePage.mulligan.freeMulligan")
-                  : t("gamePage.mulligan.mulliganTo", { count: nextHandSize })}
+                  : nextHandSize !== undefined
+                    ? t("gamePage.mulligan.mulliganTo", { count: nextHandSize })
+                    : t("gamePage.mulligan.mulligan")}
               </button>
               {freeRevealOffered && (
                 <button
@@ -3745,6 +3755,7 @@ function MulliganBottomCardsPrompt({
   playerId,
   count,
   openingHandBottom = false,
+  drawTenOpening = false,
   excludedCardId,
   onChoose,
 }: MulliganBottomCardsPromptProps) {
@@ -3848,7 +3859,9 @@ function MulliganBottomCardsPrompt({
       eyebrow={
         openingHandBottom
           ? t("gamePage.bottomCards.eyebrowTinyLeaders")
-          : t("gamePage.bottomCards.eyebrowLondon")
+          : drawTenOpening
+            ? t("gamePage.bottomCards.eyebrowDrawTen")
+            : t("gamePage.bottomCards.eyebrowLondon")
       }
       title={t("gamePage.bottomCards.title", { count })}
       subtitle={

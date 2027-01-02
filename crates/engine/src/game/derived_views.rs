@@ -43,6 +43,7 @@ use crate::game::game_object::{
     AttachTarget, DisplaySource, GameObject, KeywordGrantSource, LiveKeywordOrigin,
     ObjectIncarnationRefExt,
 };
+pub use crate::game::mulligan::{MulliganPresentationKind, MulliganView};
 use crate::game::players::{poison_loss_measure, PoisonLossScope};
 use crate::game::printed_cards::effective_case_state;
 use crate::game::stack::{
@@ -3316,6 +3317,13 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewer_play_draw: Option<PlayDrawPosition>,
 
+    /// CR 103.5 / CR 103.5c: Engine-resolved mulligan prompt presentation data
+    /// (opening-deal classification, required bottoms on keep, free-mulligan
+    /// status, and next kept hand size) for the seated viewer. Omitted unless
+    /// `waiting_for` is `MulliganDecision` and the viewer is pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewer_mulligan: Option<MulliganView>,
+
     /// CR 733.2a: the `∞` HUD rows — one per (attributed player, pumped axis) of
     /// every unbounded-resource loop in `GameState::unbounded_resources`. The
     /// engine decides the axis identity, the player attribution
@@ -5423,6 +5431,8 @@ fn derive_views_with_authority(
     views.turn_order = turn_order;
     views.viewer_turn_number = viewer_turn_number;
     views.viewer_play_draw = viewer_play_draw(state, viewer);
+    views.viewer_mulligan =
+        viewer.and_then(|seat| crate::game::mulligan::viewer_mulligan_view(state, seat));
 
     // CR 733.2a: project every unbounded-resource loop into per-(player, axis)
     // `∞` HUD rows, and the per-(player, family) badges they group into. Runs in every format (placed BEFORE the Commander

@@ -653,6 +653,48 @@ export function GameSetupPage() {
                     </label>
                   )}
 
+                  <div className="flex flex-col gap-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs text-slate-400">{t("gameSetup.config.mulliganRule")}</span>
+                      <div
+                        role="group"
+                        aria-label={t("gameSetup.config.mulliganRule")}
+                        className="flex items-center gap-1 rounded-lg border border-gray-700 bg-gray-800/60 p-0.5"
+                      >
+                        {(["London", "DrawTenKeepSeven"] as const).map((rule) => {
+                          const active = (formatConfig.mulligan_rule ?? "London") === rule;
+                          const helpKey =
+                            rule === "London"
+                              ? "gameSetup.config.mulliganRules.londonHelp"
+                              : "gameSetup.config.mulliganRules.drawTenKeepSevenHelp";
+                          return (
+                            <button
+                              key={rule}
+                              type="button"
+                              aria-pressed={active}
+                              title={t(helpKey)}
+                              onClick={() => setFormatConfig({ ...formatConfig, mulligan_rule: rule })}
+                              className={`rounded-md px-2 py-1 text-xs font-medium transition ${
+                                active
+                                  ? "bg-cyan-500/20 text-cyan-200 ring-1 ring-cyan-400/40"
+                                  : "text-slate-400 hover:text-white"
+                              }`}
+                            >
+                              {rule === "London"
+                                ? t("gameSetup.config.mulliganRules.london")
+                                : t("gameSetup.config.mulliganRules.drawTenKeepSeven")}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <p className="text-[11px] leading-snug text-slate-400">
+                      {formatConfig.mulligan_rule === "DrawTenKeepSeven"
+                        ? t("gameSetup.config.mulliganRules.drawTenKeepSevenHelp")
+                        : t("gameSetup.config.mulliganRules.londonHelp")}
+                    </p>
+                  </div>
+
                   {!formatConfig.team_based && formatConfig.max_players > 2 && (
                     <label className="flex flex-col gap-1">
                       <div className="flex items-center justify-between">

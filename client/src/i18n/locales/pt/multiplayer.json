@@ -296,7 +296,12 @@
     "botSeedIgnored": "Algumas configurações da publicação no Discord não puderam ser usadas aqui — verifique o formato e o número de jogadores.",
     "botP2PNotice": "Seu dispositivo executa a partida. Mantenha o app aberto e conectado.",
     "botServerNotice": "Um servidor dedicado executa a partida. Ele pode ficar lento ou sair do ar.",
-    "poolBracketConflict": "Nenhum dos {{selected}} decks selecionados é legal com os filtros atuais, então os oponentes aleatórios escolhem entre os {{total}} decks."
+    "poolBracketConflict": "Nenhum dos {{selected}} decks selecionados é legal com os filtros atuais, então os oponentes aleatórios escolhem entre os {{total}} decks.",
+    "mulliganRule": "Regra de mulligan",
+    "mulliganRuleLondon": "London (7)",
+    "mulliganRuleLondonHelp": "Regra padrão de MTG (CR 103.5): compre 7 cartas; cada mulligan embaralha a mão e compra 7, colocando no fundo cartas iguais ao número de mulligans feitos (menos 1 se o primeiro for grátis).",
+    "mulliganRuleDrawTenKeepSeven": "Mulligan texano",
+    "mulliganRuleDrawTenKeepSevenHelp": "Regra caseira casual: compre 10 cartas na mão inicial e coloque 3 no fundo para manter 7. Mulligans seguintes compram 7 seguindo as regras de London (ao contrário de London, que sempre começa com 7)."
   },
   "page": {
     "deckRejected": "O deck foi rejeitado pelo anfitrião.",

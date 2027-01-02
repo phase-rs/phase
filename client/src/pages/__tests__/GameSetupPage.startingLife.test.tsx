@@ -247,3 +247,30 @@ describe("GameSetupPage — poison counters", () => {
     expect(meta.formatConfig.poison_counter_threshold).toBe(25);
   });
 });
+
+describe("GameSetupPage — mulligan rule", () => {
+  it("hands Texas Mulligan to the game it starts when toggled on", async () => {
+    const user = userEvent.setup();
+    renderSetup();
+
+    const london = await screen.findByRole("button", { name: "London (7)" });
+    const drawTen = screen.getByRole("button", { name: "Texas Mulligan" });
+    expect(london).toHaveAttribute("title", expect.stringContaining("CR 103.5"));
+    expect(drawTen).toHaveAttribute("title", expect.stringContaining("deal 10 cards"));
+    expect(london).toHaveAttribute("aria-pressed", "true");
+    expect(drawTen).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByText(/Standard MTG rule \(CR 103.5\)/)).toBeInTheDocument();
+
+    await user.click(drawTen);
+    expect(drawTen).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText(/deal 10 cards on the opening deal/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Start Match/i }));
+
+    const navState = JSON.parse(screen.getByTestId("nav-state").textContent!);
+    expect(navState.formatConfig.mulligan_rule).toBe("DrawTenKeepSeven");
+
+    const meta = JSON.parse(localStorage.getItem(ACTIVE_GAME_KEY)!);
+    expect(meta.formatConfig.mulligan_rule).toBe("DrawTenKeepSeven");
+  });
+});

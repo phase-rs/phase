@@ -1562,6 +1562,52 @@ fn default_deck_copy_limit_fallback() -> DeckCopyLimit {
     DeckCopyLimit::UpTo(1)
 }
 
+/// How a table handles the opening hand and mulligans (CR 103.5).
+///
+/// `London` is the Comprehensive Rules procedure: deal 7 cards, and each
+/// mulligan shuffles the hand back and draws 7, putting cards on the bottom
+/// equal to the number of mulligans taken (minus 1 when the game grants a free
+/// first mulligan under CR 103.5c). `DrawTenKeepSeven` is a casual house rule:
+/// on the opening deal, draw 10 cards and put 3 on the bottom when keeping
+/// (leaving 7 cards before any forced bottoms or mulligan penalties);
+/// subsequent mulligans draw 7 and follow standard CR 103.5.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MulliganRule {
+    /// CR 103.5: London mulligan — draw 7 each time and keep 7 minus bottoms.
+    #[default]
+    London,
+    /// Casual house rule: deal 10 on the opening deal and keep 7 (put 3 on the
+    /// bottom when keeping). Subsequent mulligans follow CR 103.5 (draw 7).
+    DrawTenKeepSeven,
+}
+
+impl MulliganRule {
+    /// CR 103.5: Normal starting hand size targeted after opening-deal bottoms.
+    pub const STARTING_HAND_SIZE: usize = 7;
+
+    /// Used by `#[serde(skip_serializing_if)]` so existing default payloads
+    /// omit the field and stay byte-identical.
+    pub fn is_default(&self) -> bool {
+        matches!(self, MulliganRule::London)
+    }
+
+    /// Number of cards dealt on the opening hand before any mulligan decision.
+    pub fn opening_draw_size(self) -> usize {
+        match self {
+            MulliganRule::London => Self::STARTING_HAND_SIZE,
+            MulliganRule::DrawTenKeepSeven => 10,
+        }
+    }
+
+    /// Extra cards beyond [`Self::STARTING_HAND_SIZE`] dealt on the opening
+    /// hand that must be put on the bottom when keeping before any regular
+    /// mulligan.
+    pub fn opening_keep_bottoms(self) -> u8 {
+        self.opening_draw_size()
+            .saturating_sub(Self::STARTING_HAND_SIZE) as u8
+    }
+}
+
 /// Provenance of a [`FormatConfig`]'s `deck_size` magnitude.
 ///
 /// CR 100.2b: a Limited deck has a minimum size, and a Cube draft session
@@ -1620,6 +1666,12 @@ pub struct FormatConfig {
     /// time; only Limited and Commander Draft admit that (see [`DeckSizeOrigin`]).
     #[serde(default, skip_serializing_if = "DeckSizeOrigin::is_registry")]
     pub deck_size_origin: DeckSizeOrigin,
+    /// CR 103.5: Opening-hand / mulligan rule used by the table. Defaults to
+    /// [`MulliganRule::London`] (standard CR 103.5) and is omitted on the wire
+    /// when default. Host-adjustable casual house rule, analogous to
+    /// `starting_life` and `poison_counter_threshold`.
+    #[serde(default, skip_serializing_if = "MulliganRule::is_default")]
+    pub mulligan_rule: MulliganRule,
     pub singleton: bool,
     pub command_zone: bool,
     pub commander_damage_threshold: Option<u8>,
@@ -2251,6 +2303,9 @@ fn built_in_axes_no_looser_than_rules(config: &FormatConfig) -> Result<(), Strin
     // allow_debug_actions: HostChoice — session capability, orthogonal to
     // format. Free.
 
+    // mulligan_rule: HostChoice — casual opening-hand / mulligan house rule
+    // (standard CR 103.5 London or Draw 10, keep 7). Free.
+
     // custom_rules: Locked (None) — the built-in arm is defined by
     // custom_rules == None; the biconditional is established upstream by
     // validate_custom_rules_consistency.
@@ -2344,7 +2399,7 @@ impl<'de> Deserialize<'de> for FormatConfig {
                          command_zone {}, commander_damage_threshold {:?}, \
                          poison_counter_threshold {:?}, uses_commander {}, team_based {}, archenemy_player {:?}, supplies_fixed_deck {}, \
                          sideboard_policy {:?}, default_deck_copy_limit {:?}, \
-                         range_of_influence set {}",
+                         range_of_influence set {}, mulligan_rule {:?}",
                         config.format,
                         expected.starting_life,
                         expected.min_players,
@@ -2361,6 +2416,7 @@ impl<'de> Deserialize<'de> for FormatConfig {
                         expected.sideboard_policy,
                         expected.default_deck_copy_limit,
                         expected.range_of_influence.is_some(),
+                        expected.mulligan_rule,
                     )));
                 }
                 // The equality check above only proves `config` is internally
@@ -4765,6 +4821,7 @@ impl FormatConfig {
             horde_ruleset: None,
             custom_rules: None,
             deck_size_origin: Default::default(),
+            mulligan_rule: Default::default(),
         }
     }
 
@@ -4790,6 +4847,7 @@ impl FormatConfig {
             horde_ruleset: None,
             custom_rules: None,
             deck_size_origin: Default::default(),
+            mulligan_rule: Default::default(),
         }
     }
 
@@ -4832,6 +4890,7 @@ impl FormatConfig {
             horde_ruleset: None,
             custom_rules: None,
             deck_size_origin: Default::default(),
+            mulligan_rule: Default::default(),
         }
     }
 
@@ -4929,6 +4988,7 @@ impl FormatConfig {
             horde_ruleset: None,
             custom_rules: None,
             deck_size_origin: Default::default(),
+            mulligan_rule: Default::default(),
         }
     }
 
@@ -4958,6 +5018,7 @@ impl FormatConfig {
             horde_ruleset: None,
             custom_rules: None,
             deck_size_origin: Default::default(),
+            mulligan_rule: Default::default(),
         }
     }
 
@@ -5023,6 +5084,7 @@ impl FormatConfig {
             horde_ruleset: None,
             custom_rules: None,
             deck_size_origin: Default::default(),
+            mulligan_rule: Default::default(),
         }
     }
 
@@ -5051,6 +5113,7 @@ impl FormatConfig {
             horde_ruleset: None,
             custom_rules: None,
             deck_size_origin: Default::default(),
+            mulligan_rule: Default::default(),
         }
     }
 
@@ -5087,6 +5150,7 @@ impl FormatConfig {
             horde_ruleset: None,
             custom_rules: None,
             deck_size_origin: Default::default(),
+            mulligan_rule: Default::default(),
         }
     }
 
@@ -5114,6 +5178,7 @@ impl FormatConfig {
             horde_ruleset: None,
             custom_rules: None,
             deck_size_origin: Default::default(),
+            mulligan_rule: Default::default(),
         }
     }
 
@@ -5177,6 +5242,7 @@ impl FormatConfig {
             horde_ruleset: None,
             custom_rules: None,
             deck_size_origin: Default::default(),
+            mulligan_rule: Default::default(),
         }
     }
 
@@ -5205,6 +5271,7 @@ impl FormatConfig {
             horde_ruleset: None,
             custom_rules: None,
             deck_size_origin: Default::default(),
+            mulligan_rule: Default::default(),
         }
     }
 
@@ -5230,6 +5297,7 @@ impl FormatConfig {
             horde_ruleset: None,
             custom_rules: None,
             deck_size_origin: Default::default(),
+            mulligan_rule: Default::default(),
         }
     }
 
@@ -5267,6 +5335,7 @@ impl FormatConfig {
             horde_ruleset: None,
             custom_rules: None,
             deck_size_origin: Default::default(),
+            mulligan_rule: Default::default(),
         }
     }
 
@@ -5295,6 +5364,7 @@ impl FormatConfig {
             horde_ruleset: None,
             custom_rules: None,
             deck_size_origin: Default::default(),
+            mulligan_rule: Default::default(),
         }
     }
 
@@ -5326,6 +5396,7 @@ impl FormatConfig {
             horde_ruleset: None,
             custom_rules: None,
             deck_size_origin: Default::default(),
+            mulligan_rule: Default::default(),
         }
     }
 
@@ -5365,6 +5436,7 @@ impl FormatConfig {
             horde_ruleset: None,
             custom_rules: None,
             deck_size_origin: Default::default(),
+            mulligan_rule: Default::default(),
         }
     }
 
@@ -5395,6 +5467,7 @@ impl FormatConfig {
             horde_ruleset: None,
             custom_rules: None,
             deck_size_origin: Default::default(),
+            mulligan_rule: Default::default(),
         }
     }
 
@@ -5461,6 +5534,7 @@ impl FormatConfig {
             horde_ruleset: Some(ruleset),
             custom_rules: None,
             deck_size_origin: Default::default(),
+            mulligan_rule: Default::default(),
         }
     }
 
@@ -5597,8 +5671,8 @@ impl FormatConfig {
     /// - Direct copies from `rules.structural`: `starting_life`,
     ///   `min_players`, `max_players`, `deck_size`, `singleton`,
     ///   `range_of_influence`, `team_based`, `sideboard_policy`,
-    ///   `default_deck_copy_limit`, and `poison_counter_threshold` (wrapped in
-    ///   `Some`).
+    ///   `default_deck_copy_limit`, `poison_counter_threshold` (wrapped in
+    ///   `Some`), and `mulligan_rule`.
     /// - `CommandZoneMode`-derived (CR 408.1 / CR 903.10a): `Disabled` gives
     ///   `command_zone: false`, `commander_damage_threshold: None`,
     ///   `uses_commander: false`. `Enabled` gives `command_zone: true`, the
@@ -5651,6 +5725,7 @@ impl FormatConfig {
             horde_ruleset: None,
             custom_rules: Some(Box::new(rules.clone())),
             deck_size_origin: Default::default(),
+            mulligan_rule: structural.mulligan_rule,
         }
     }
 }
@@ -5793,6 +5868,7 @@ mod tests {
             max_players: _,
             deck_size: _,
             deck_size_origin: _,
+            mulligan_rule: _,
             singleton: _,
             command_zone: _,
             commander_damage_threshold: _,
@@ -6946,6 +7022,7 @@ mod tests {
                     sideboard_policy: SideboardPolicy::Forbidden,
                     default_deck_copy_limit: DeckCopyLimit::UpTo(1),
                     poison_counter_threshold: INDIVIDUAL_POISON_LOSS_THRESHOLD,
+                    mulligan_rule: Default::default(),
                 },
                 legality: LegalityRules {
                     legal_sets: None,

@@ -296,7 +296,12 @@
     "botSeedIgnored": "Niektórych ustawień z posta na Discordzie nie można tu użyć — sprawdź format i liczbę graczy.",
     "botP2PNotice": "Twoje urządzenie prowadzi grę. Pozostaw aplikację otwartą i nie rozłączaj się.",
     "botServerNotice": "Grę prowadzi serwer dedykowany. Może zwolnić lub przejść w tryb offline.",
-    "poolBracketConflict": "Żadna z {{selected}} wybranych talii nie jest legalna przy obecnych filtrach, więc losowi przeciwnicy korzystają ze wszystkich {{total}} talii."
+    "poolBracketConflict": "Żadna z {{selected}} wybranych talii nie jest legalna przy obecnych filtrach, więc losowi przeciwnicy korzystają ze wszystkich {{total}} talii.",
+    "mulliganRule": "Zasada mulliganu",
+    "mulliganRuleLondon": "Londyński (7)",
+    "mulliganRuleLondonHelp": "Standardowa zasada MTG (CR 103.5): dobierz 7 kart; każdy mulligan wtasowuje rękę i dobiera 7, odkładając na spód liczbę kart równą liczbie mulliganów (minus 1, jeśli pierwszy jest darmowy).",
+    "mulliganRuleDrawTenKeepSeven": "Mulligan teksaski",
+    "mulliganRuleDrawTenKeepSevenHelp": "Luźna zasada domowa: dobierz 10 kart na rękę startową i odłóż 3 na spód, aby zatrzymać 7. Kolejne mulligany dobierają 7 według zasad londyńskich (w przeciwieństwie do londyńskiego, który zawsze zaczyna od 7)."
   },
   "page": {
     "deckRejected": "Talia została odrzucona przez gospodarza.",

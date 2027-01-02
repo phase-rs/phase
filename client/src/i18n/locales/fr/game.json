@@ -1388,7 +1388,7 @@
       "powderDescription": "Exilez toutes les cartes en main, piochez le même nombre — pas un mulligan",
       "powderTooltip": "Exilez toutes les cartes de votre main et piochez le même nombre. Pas un mulligan — le compte et les cartes en dessous ne sont pas affectés.",
       "freeReveal": "Révéler et repiocher (gratuit)",
-      "freeRevealDescription": "Révélez votre main, mélangez-la et piochez 7 — gratuit, aucune carte dessous, pas un mulligan",
+      "freeRevealDescription": "Révélez votre main, mélangez-la et piochez le même nombre — gratuit, aucune carte dessous, pas un mulligan",
       "eyebrowMulligan": "Mulligan {{count}} · Londres",
       "eyebrowOpening": "Main de départ · Mulligan de Londres",
       "reviewTitle": "Examinez votre main de départ",
@@ -1398,7 +1398,10 @@
       "subtitleOpeningOne": "Gardez cette main ou faites un mulligan pour 7 cartes fraîches (vous placerez 1 carte en dessous quand vous gardez).",
       "onThePlay": "Vous jouez en premier",
       "onTheDraw": "Vous piochez en premier",
-      "takeTurn": "Vous jouez au tour {{turn}}"
+      "takeTurn": "Vous jouez au tour {{turn}}",
+      "eyebrowOpeningDrawTen": "Main de départ · Mulligan texan",
+      "subtitleOpeningDrawTenFree": "Gardez cette main (vous placerez {{count}} cartes en dessous) ou prenez un mulligan gratuit pour 7 cartes fraîches.",
+      "subtitleOpeningDrawTenOne": "Gardez cette main (vous placerez {{count}} cartes en dessous) ou faites un mulligan pour 7 cartes fraîches."
     },
     "companion": {
       "eyebrow": "Avant-partie",
@@ -1417,7 +1420,8 @@
       "subtitleMulligan_one": "Sélectionnez {{count}} carte de votre main. Elle sera replacée au-dessous de votre bibliothèque dans l'ordre que vous choisissez ici.",
       "subtitleMulligan_other": "Sélectionnez {{count}} cartes de votre main. Elles seront replacées au-dessous de votre bibliothèque dans l'ordre que vous choisissez ici.",
       "selectedOf": "{{selected}} sélectionnée(s) sur {{count}}",
-      "confirmSelection": "Confirmer la sélection"
+      "confirmSelection": "Confirmer la sélection",
+      "eyebrowDrawTen": "Mulligan texan"
     },
     "gameOver": {
       "draw": "MATCH NUL",
@@ -1652,6 +1656,13 @@
         "random": "Aléatoire",
         "play": "Jouer",
         "draw": "Piocher"
+      },
+      "mulliganRule": "Règle de mulligan",
+      "mulliganRules": {
+        "london": "Londres (7)",
+        "londonHelp": "Règle MTG standard (CR 103.5) : piochez 7 cartes ; chaque mulligan remélange la main et pioche 7, puis place en dessous autant de cartes que de mulligans pris (moins 1 si le premier est gratuit).",
+        "drawTenKeepSeven": "Mulligan texan",
+        "drawTenKeepSevenHelp": "Règle maison décontractée : piochez 10 cartes au départ et placez-en 3 en dessous pour en garder 7. Les mulligans suivants piochent 7 selon les règles de Londres (contrairement à Londres qui commence toujours à 7)."
       }
     },
     "noLegalAiDecks": {

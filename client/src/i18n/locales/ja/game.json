@@ -1427,7 +1427,7 @@
       "powderDescription": "手札をすべて追放して同じ枚数を引く（マリガンではない）",
       "powderTooltip": "手札をすべて追放し、同じ枚数を引きます。マリガンではないため、回数や一番下に置く枚数は変わりません。",
       "freeReveal": "公開して引き直す（無料）",
-      "freeRevealDescription": "手札を公開して切り直し、7枚引く — 無料、ライブラリーの下に置くカードなし、マリガンではない",
+      "freeRevealDescription": "手札を公開して切り直し、同じ枚数を引く — 無料、ライブラリーの下に置くカードなし、マリガンではない",
       "eyebrowMulligan": "マリガン{{count}}回目・ロンドン方式",
       "eyebrowOpening": "初手・ロンドン・マリガン",
       "reviewTitle": "初手を確認",
@@ -1437,7 +1437,10 @@
       "subtitleOpeningOne": "この手札で始めるか、マリガンして新たに7枚引きます（手札を確定する際に1枚を一番下に置きます）。",
       "onThePlay": "あなたが先攻",
       "onTheDraw": "あなたが後攻",
-      "takeTurn": "あなたの{{turn}}ターン目"
+      "takeTurn": "あなたの{{turn}}ターン目",
+      "eyebrowOpeningDrawTen": "初手 · テキサス・マリガン",
+      "subtitleOpeningDrawTenFree": "この手札をキープする（{{count}}枚をライブラリーの一番下に置きます）か、無料マリガンで新しく7枚引きます。",
+      "subtitleOpeningDrawTenOne": "この手札をキープする（{{count}}枚をライブラリーの一番下に置きます）か、マリガンで新しく7枚引きます。"
     },
     "companion": {
       "eyebrow": "ゲーム開始前",
@@ -1456,7 +1459,8 @@
       "subtitleMulligan_one": "手札から{{count}}枚を選んでください。ここで選んだ順にライブラリーの一番下へ戻します。",
       "subtitleMulligan_other": "手札から{{count}}枚を選んでください。ここで選んだ順にライブラリーの一番下へ戻します。",
       "selectedOf": "{{count}}枚中{{selected}}枚を選択",
-      "confirmSelection": "選択を確定"
+      "confirmSelection": "選択を確定",
+      "eyebrowDrawTen": "テキサス・マリガン"
     },
     "gameOver": {
       "draw": "引き分け",
@@ -1696,6 +1700,13 @@
         "random": "ランダム",
         "play": "先攻",
         "draw": "後攻"
+      },
+      "mulliganRule": "マリガンルール",
+      "mulliganRules": {
+        "london": "ロンドン (7)",
+        "londonHelp": "標準のMTGルール（CR 103.5）: 7枚を引き、マリガンのたびに手札を戻してシャッフルして7枚引き直し、マリガン回数と同じ枚数（初回無料の場合は-1）をライブラリーの一番下に置きます。",
+        "drawTenKeepSeven": "テキサス・マリガン",
+        "drawTenKeepSevenHelp": "カジュアルなハウスルール: 初手で10枚引き、3枚をライブラリーの一番下に置いて7枚をキープします。それ以降のマリガンは7枚を引くロンドン・マリガンに従います（常に7枚から始まるロンドンと異なります）。"
       }
     },
     "noLegalAiDecks": {
