@@ -9632,7 +9632,8 @@ mod tests {
     /// replays the offered span twice from that frame and covers its frames.
     ///
     /// What it shows: the period holds, and the whole replay, every cover comparison included,
-    /// reads no journal row, because neither trigger in the loop reads a damage recipient.
+    /// reads no journal row, because neither trigger in the loop reads a damage recipient
+    /// from the journal.
     #[test]
     fn mandatory_replay_holds_over_a_real_damage_journal_without_reading_it() {
         use crate::game::scenario::GameScenario;

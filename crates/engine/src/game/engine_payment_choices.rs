@@ -3484,6 +3484,7 @@ pub(crate) fn payment_outcome_condition(condition: &AbilityCondition) -> bool {
         | AbilityCondition::HasEnduringStory
         | AbilityCondition::ControlsCommander { .. }
         | AbilityCondition::DiscardedCardMatchesFilter { .. }
+        | AbilityCondition::DamageRecipientMatchesFilter { .. }
         | AbilityCondition::IsRingBearer
         | AbilityCondition::CompletedDungeon { .. }
         | AbilityCondition::TargetHasKeywordInstead { .. }

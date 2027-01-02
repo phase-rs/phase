@@ -802,7 +802,7 @@ fn grab_the_reins_steal_then_sacrifice_triggers_for_p0() {
             .modes(&[0, 1])
             .target_object(victim)
             .target_player(P0)
-            .sacrifice_with(&[victim])
+            .effect_zone(&[victim])
             .resolve();
         runner.advance_until_stack_empty();
         assert_eq!(

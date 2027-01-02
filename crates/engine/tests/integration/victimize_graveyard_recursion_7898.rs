@@ -153,7 +153,7 @@ fn setup(graveyard_names: &[&str], battlefield_names: &[&str]) -> Fixture {
 /// battlefield tapped, and the fodder creature is sacrificed.
 ///
 /// REVERT-FAILING ASSERTION: `assert_zone(&[fodder], Zone::Graveyard)` — before
-/// the `sacrifice.rs` retain, the inherited graveyard targets suppressed the
+/// the #7898 fix, the inherited graveyard targets suppressed the
 /// untargeted pool and NOTHING was sacrificed (fodder stayed on the battlefield).
 #[test]
 fn victimize_sacrifices_fodder_and_returns_both_chosen_cards_tapped() {

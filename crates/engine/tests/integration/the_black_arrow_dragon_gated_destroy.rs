@@ -14,8 +14,8 @@ use engine::game::{effects, zones::create_object};
 use engine::parser::oracle::parse_oracle_text;
 use engine::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use engine::types::ability::{
-    AbilityCondition, Comparator, DamageChannel, Effect, EffectScope, PreventionAmount,
-    PreventionScope, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
+    AbilityCondition, Effect, EffectScope, PreventionAmount, PreventionScope, ResolvedAbility,
+    TargetFilter, TargetRef, TypeFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
@@ -89,45 +89,17 @@ fn the_black_arrow_parses_dragon_gated_destroy_rider() {
         rider.effect
     );
 
-    let Some(AbilityCondition::And { conditions }) = &rider.condition else {
-        panic!(
-            "the destroy rider must retain its Dragon gate: {:?}",
-            rider.condition
-        );
-    };
-
-    // CR 615.1: prevented damage means nothing was "dealt damage this way".
     assert!(
-        conditions.iter().any(|condition| matches!(
-            condition,
-            AbilityCondition::PreviousEffectAmount {
-                comparator: Comparator::GT,
-                rhs: QuantityExpr::Fixed { value: 0 },
-                channel: DamageChannel::Total,
-            }
-        )),
-        "the rider must require damage to actually be dealt: {conditions:?}"
-    );
-    // Without this guard the filter match falls back to the trigger source, which
-    // in an ETB trigger is The Black Arrow itself.
-    assert!(
-        conditions
-            .iter()
-            .any(|condition| matches!(condition, AbilityCondition::HasObjectTarget)),
-        "the rider must require an object recipient: {conditions:?}"
-    );
-    // CR 704.3: SBAs never run mid-resolution, so the damaged Dragon is still the
-    // same battlefield object — present tense, not LKI.
-    assert!(
-        conditions.iter().any(|condition| matches!(
-            condition,
-            AbilityCondition::TargetMatchesFilter {
-                use_lki: false,
-                subject_slot: None,
-                ..
-            }
-        )),
-        "the rider must gate on the recipient's current characteristics: {conditions:?}"
+        matches!(
+            &rider.condition,
+            Some(AbilityCondition::DamageRecipientMatchesFilter {
+                filter: TargetFilter::Typed(filter),
+            }) if filter.type_filters.iter().any(
+                |f| matches!(f, TypeFilter::Subtype(s) if s.eq_ignore_ascii_case("Dragon"))
+            )
+        ),
+        "the destroy rider must keep its Dragon gate: {:?}",
+        rider.condition
     );
 
     assert!(
@@ -383,7 +355,7 @@ fn a_permanent_rider_does_not_fall_back_to_its_creature_source_for_a_player_targ
     assert_eq!(
         runner.state().objects[&source].zone,
         Zone::Battlefield,
-        "the source must be a permanent, so omitting HasObjectTarget would make the fallback match"
+        "the source must be a permanent, so reading the source as the recipient would match"
     );
     assert!(
         runner.state().players[P0.0 as usize].hand.is_empty(),

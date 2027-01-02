@@ -177,9 +177,8 @@ fn cast_dinosaur_under_shield(
 /// CR 615.1a + CR 608.2c: prevented damage is damage that is not dealt, so a
 /// Dinosaur whose 2 damage is fully prevented (Inner Sanctum: "Prevent all
 /// damage that would be dealt to creatures you control.") was not "dealt damage
-/// this way" and the Raptor must not get +2/+0. The rider's
-/// `PreviousEffectAmount > 0` conjunct reads the post-prevention amount the
-/// damage instruction actually dealt, not the entering creature's identity.
+/// this way" and the Raptor must not get +2/+0. The rider reads the recipients
+/// actually dealt damage, and prevented damage records none.
 #[test]
 fn raptor_does_not_pump_when_the_damage_to_the_dinosaur_is_prevented() {
     let Some(db) = load_db() else {

@@ -776,6 +776,7 @@ fn rewrite_cost_x_in_condition(cond: &mut crate::types::ability::AbilityConditio
         // for the cost-X rewrite to bind.
         | AbilityCondition::ControlsCommander { .. }
         | AbilityCondition::DiscardedCardMatchesFilter { .. }
+        | AbilityCondition::DamageRecipientMatchesFilter { .. }
         | AbilityCondition::IsRingBearer
         | AbilityCondition::CompletedDungeon { .. }
         | AbilityCondition::TargetHasKeywordInstead { .. }
@@ -3312,6 +3313,7 @@ fn condition_binds_scoped_player(condition: &AbilityCondition) -> bool {
         | AbilityCondition::HasEnduringStory
         | AbilityCondition::ControlsCommander { .. }
         | AbilityCondition::DiscardedCardMatchesFilter { .. }
+        | AbilityCondition::DamageRecipientMatchesFilter { .. }
         | AbilityCondition::IsRingBearer
         | AbilityCondition::HasObjectTarget
         | AbilityCondition::IsYourTurn

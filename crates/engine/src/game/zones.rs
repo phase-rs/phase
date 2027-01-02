@@ -2681,6 +2681,9 @@ impl InstructionNode {
 /// changes which departures the departure window watches (CR 603.10a), a
 /// separate class (#11393 follow-up), which adds its arms here; `Tap`/`TapAll`
 /// carries no instruction lead and stays unfolded until a class needs it.
+/// A `Destroy`/`DestroyAll` list is normally joined at its first slot
+/// (`destroy::prepare_joined_destroy_run`), so its later slots reach this fold
+/// only when that join is refused.
 ///
 /// Exhaustive by design — no wildcard arm. A new `EffectKind` is a COMPILE
 /// ERROR here, forcing an explicit "is this a scope form of another verb?"

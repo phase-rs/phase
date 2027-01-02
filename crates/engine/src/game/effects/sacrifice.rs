@@ -452,10 +452,12 @@ pub(crate) fn optional_sacrifice_is_infeasible(
         let TargetRef::Object(id) = target else {
             continue;
         };
-        if state
-            .objects
-            .get(&id)
-            .is_some_and(|obj| obj.zone == Zone::Battlefield)
+        // Not for a class filter ("a land"): `resolve` always picks from the pool for it.
+        if !sacrifice_filter_is_class(&filter)
+            && state
+                .objects
+                .get(&id)
+                .is_some_and(|obj| obj.zone == Zone::Battlefield)
         {
             return false;
         }
@@ -561,6 +563,19 @@ pub(crate) fn sacrifice_filter_is_battlefield_population(filter: &TargetFilter) 
 /// are classes.
 pub(crate) fn sacrifice_filter_names_bound_object(filter: &TargetFilter) -> bool {
     sacrifice_filter_shape(filter).referent
+}
+
+/// CR 608.2d + CR 701.21a: True when `filter` describes permanents to pick from ("a land",
+/// "another creature"), so an object an earlier instruction targeted is not what it names.
+/// `Any` stays out: some effects pass it together with the object to sacrifice.
+fn sacrifice_filter_is_class(filter: &TargetFilter) -> bool {
+    matches!(
+        filter,
+        TargetFilter::Typed(_)
+            | TargetFilter::Or { .. }
+            | TargetFilter::And { .. }
+            | TargetFilter::Not { .. }
+    ) && !sacrifice_filter_names_bound_object(filter)
 }
 
 /// The two answers the sacrifice-shape predicates ask about one filter,
@@ -966,11 +981,7 @@ pub(super) fn resolve_with_occurrence(
         // CR 608.2k: the resolved back-reference IS the whole subject set;
         // never widen it with inherited targets.
         vec![referent]
-    } else if matches!(
-        sacrifice_controller_scope(filter),
-        Some(ControllerRef::ParentTargetController)
-    ) && filter.parent_object_reference().is_none()
-    {
+    } else if sacrifice_filter_is_class(filter) {
         // A pool that player chooses from, not one bound object.
         Vec::new()
     } else if matches!(filter, TargetFilter::SelfRef) {
@@ -1031,21 +1042,10 @@ pub(super) fn resolve_with_occurrence(
     // unconditionally battlefield-only — this module never inspects `InZone`,
     // because no zone other than the battlefield can host a sacrifice.
     //
-    // CR 115.1: an effect's targets are only those its own filter declares.
-    // A non-anaphoric sacrifice filter (Victimize's `Sacrifice a creature`,
-    // whose filter carries no controller clause) inherits the PARENT
-    // instruction's object targets — for Victimize, two creature cards in a
-    // GRAVEYARD. Those cards are not targets of the sacrifice and are not on
-    // the battlefield, yet their presence makes `targeted_objects` non-empty,
-    // which suppresses the untargeted-pool branch below while the targeted
-    // loop then skips every one of them on its `zone != Battlefield` guard.
-    // The result is a silently vacuous sacrifice (#7898).
-    //
-    // Safety: because sacrifice is battlefield-only, this retain can only drop
-    // objects the targeted loop below would have skipped anyway. Its sole
-    // behavioral effect is letting a fully-emptied set fall through to the
-    // untargeted pool, which is exactly what the `triggers.rs` Sacrifice
-    // carve-out intends.
+    // CR 115.1: an effect's targets are only those its own filter declares. A filter that is
+    // neither a class (bound to the pool above) nor an explicit back-reference can still
+    // inherit an earlier instruction's objects. One that is not on the battlefield can't be
+    // sacrificed, and keeping it would skip the pool below.
     //
     // Anaphoric shapes are excluded deliberately: `ParentTarget` /
     // `ParentTargetSlot` are explicit back-references (Animate Dead's "that

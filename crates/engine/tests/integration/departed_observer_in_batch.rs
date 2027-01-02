@@ -1553,12 +1553,7 @@ fn barter_in_blood_choice_completion_is_one_instruction_for_kalitas_zombies() {
 /// replace the Bears' death; P1 answers, Kalitas exiles it and a Zombie enters,
 /// and Carnival of Souls ("Whenever a creature enters, you lose 1 life and add
 /// {B}.") is destroyed by the same sentence, so it does not see the Zombie.
-/// Preservation row: a list slot that cannot prove its sibling after a pause
-/// fails closed (`InstructionWatch::Unwatched`) instead of opening a later
-/// instruction start. MEASURED: this board passes with and without that
-/// fallback (the resumed slots still find their siblings), so it guards the
-/// end result and does not isolate the fallback; the reviewer's derivation of a
-/// board that does was not reproduced.
+/// The four slots are one staged destruction, which the choice pauses as a whole.
 #[test]
 fn decimate_slot_after_a_replacement_choice_does_not_see_the_earlier_slots_zombie() {
     let Some(db) = shared_card_db() else {
@@ -1600,8 +1595,8 @@ fn decimate_slot_after_a_replacement_choice_does_not_see_the_earlier_slots_zombi
     );
 }
 
-/// CR 608.2c + CR 603.10a + CR 603.2c: later Decimate list-slot stamps must
-/// not invalidate the first slot's already-collected Soulherder exile.
+/// CR 608.2f + CR 603.10a + CR 603.2c: Decimate's list is one destruction, so
+/// Soulherder sees its exile once, also when a replacement choice pauses it.
 #[test]
 fn decimate_synchronous_slot_restamp_does_not_double_soulherder() {
     decimate_soulherder_case(false);

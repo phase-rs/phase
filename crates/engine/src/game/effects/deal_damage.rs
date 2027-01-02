@@ -6206,6 +6206,7 @@ fn empty_legacy_damage_result_reader(
                 recipient: AwaitedDamageRecipient::None,
                 fight_fought_creature: None,
                 exact_recipients: _,
+                exact_players: _,
             })
         ))
     .then_some(pending.chain.as_ref())
@@ -11322,6 +11323,7 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
                     excess: None,
                     recipient: AwaitedDamageRecipient::None,
                     exact_recipients: None,
+                    exact_players: Vec::new(),
                     fight_fought_creature: None,
                 }),
                 batch_owner,

@@ -125,9 +125,10 @@ fn return_requests(
         .collect()
 }
 
-/// One "return" whose targets are listed separately ("return target A and target B
-/// to their owners' hands"), lowered as a head node and its `ListSlot` nodes.
-pub(super) struct JoinedReturnRun {
+/// One verb whose objects are listed separately ("return target A and target B to
+/// their owners' hands", "destroy that creature and this creature"), lowered as a
+/// head node and its `ListSlot` nodes.
+pub(super) struct JoinedListRun {
     /// The last bound slot; the chain continues from its sub-ability.
     pub(super) tail_anchor: Box<ResolvedAbility>,
     pub(super) requests: Vec<ZoneMoveRequest>,
@@ -147,21 +148,35 @@ fn next_list_slot(parent: &ResolvedAbility) -> Option<&ResolvedAbility> {
 /// the slots are bound and their moves are collected here, before any of them
 /// happens, instead of resolving node by node.
 ///
-/// `None` leaves the node-by-node path unchanged. The join is all or nothing: a
-/// list with a slot that is not admitted (`return_slot_requests`) is not joined in
-/// part, because that slot's owner would still be asked late. With fewer than two
-/// objects left to move there is nothing to join.
-#[inline(never)]
+/// `None` leaves the node-by-node path unchanged. That also covers one object named
+/// twice: the first slot returns it, and the second finds nothing to return.
 pub(super) fn prepare_joined_return_run(
     state: &GameState,
     head: &ResolvedAbility,
-) -> Option<JoinedReturnRun> {
+) -> Option<JoinedListRun> {
+    prepare_joined_list_run(state, head, return_slot_requests).filter(|run| run.requests.len() > 1)
+}
+
+/// CR 608.2f: binds every slot of a list and collects its moves (`slot_requests`)
+/// before any object moves.
+///
+/// The join is all or nothing: a list with a slot that is not admitted
+/// (`slot_requests` is `None`) is not joined in part, because that slot's choices
+/// would still be asked late. With fewer than two moves left there is nothing to join.
+/// Two slots that name one object are joined as the one move of that object, so
+/// `requests` can hold a single move.
+#[inline(never)]
+pub(super) fn prepare_joined_list_run(
+    state: &GameState,
+    head: &ResolvedAbility,
+    slot_requests: impl Fn(&GameState, &ResolvedAbility) -> Option<Vec<ZoneMoveRequest>>,
+) -> Option<JoinedListRun> {
     // A `ListSlot` head is the rest of a list that was not joined at its first slot.
     if head.instruction_join == Some(InstructionJoin::ListSlot) {
         return None;
     }
     next_list_slot(head)?;
-    let mut requests = return_slot_requests(state, head)?;
+    let mut requests = slot_requests(state, head)?;
     let mut tail_anchor: Option<Box<ResolvedAbility>> = None;
     let mut missing_referent = state.last_parent_target_missing_reason;
     loop {
@@ -182,7 +197,7 @@ pub(super) fn prepare_joined_return_run(
         // Only the first hand-off receives the pending relay, as in a joined damage run.
         super::bind_parent_chain_context(&mut bound, parent, None, missing_referent, state);
         missing_referent = None;
-        requests.extend(return_slot_requests(state, &bound)?);
+        requests.extend(slot_requests(state, &bound)?);
         tail_anchor = Some(bound);
     }
     let tail_anchor = tail_anchor?;
@@ -195,16 +210,30 @@ pub(super) fn prepare_joined_return_run(
     {
         return None;
     }
-    // CR 601.2c: two instances of "target" may name one object. It moves once.
-    let mut seen = std::collections::HashSet::new();
-    requests.retain(|request| seen.insert(request.object_id));
     if requests.len() < 2 {
         return None;
     }
-    Some(JoinedReturnRun {
+    // CR 115.3: two instances of "target" may name one object. It moves once.
+    let mut seen = std::collections::HashSet::new();
+    requests.retain(|request| seen.insert(request.object_id));
+    Some(JoinedListRun {
         tail_anchor,
         requests,
     })
+}
+
+/// Whether nothing on `slot` keeps it out of a joined list. The first instruction
+/// of a chosen mode is allowed; a caller that can't join one refuses it.
+pub(super) fn is_plain_list_slot(state: &GameState, slot: &ResolvedAbility) -> bool {
+    super::is_plain_mode_instruction(slot)
+        && slot.optional_player.is_none()
+        && slot.declares_chosen_group.is_none()
+        && slot.duration.is_none()
+        && slot.else_ability.is_none()
+        && slot.declares_return_result.is_none()
+        && slot.reads_return_result.is_none()
+        && slot.target_choice_timing != TargetChoiceTiming::Resolution
+        && !super::fails_shared_quality(state, slot)
 }
 
 /// The moves of one slot of a joined return, or `None` when the slot is not a
@@ -225,16 +254,7 @@ fn return_slot_requests(state: &GameState, slot: &ResolvedAbility) -> Option<Vec
         } => target,
         _ => return None,
     };
-    if !super::is_plain_instruction(slot)
-        || slot.optional_player.is_some()
-        || slot.declares_chosen_group.is_some()
-        || slot.duration.is_some()
-        || slot.else_ability.is_some()
-        || slot.declares_return_result.is_some()
-        || slot.reads_return_result.is_some()
-        || slot.target_choice_timing == TargetChoiceTiming::Resolution
-        || super::fails_shared_quality(state, slot)
-    {
+    if slot.modal_instruction_ordinal.is_some() || !is_plain_list_slot(state, slot) {
         return None;
     }
     if !matches!(target, TargetFilter::SelfRef) {

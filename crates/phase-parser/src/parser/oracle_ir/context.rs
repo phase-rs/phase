@@ -1798,7 +1798,7 @@ impl ParseContext {
     /// turns on, stated as the negative because "instant or sorcery" is the
     /// closed, enumerable side of it.
     ///
-    /// The single authority for the source-type question, so a keyword action
+    /// The single authority for the instant-or-sorcery question, so a keyword action
     /// whose expansion turns on it never re-derives the answer from a proxy (an
     /// enclosing trigger subject, say) that only correlates with it.
     ///
@@ -1811,6 +1811,13 @@ impl ParseContext {
         self.source_core_types
             .iter()
             .any(|t| matches!(t, CoreType::Instant | CoreType::Sorcery))
+    }
+
+    /// CR 110.4 + CR 311.2: is the source a card that is never a permanent (an instant or
+    /// sorcery, or a plane and the other command-zone cards)? With no known types: no.
+    pub(crate) fn source_is_never_a_permanent(&self) -> bool {
+        !self.source_core_types.is_empty()
+            && !self.source_core_types.iter().any(|t| t.is_permanent_type())
     }
 
     /// The antecedents `bind_controller_phrase` reads for an anaphoric

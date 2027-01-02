@@ -4877,7 +4877,8 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
         AbilityCondition::IsInitiative => Axes::NONE,
         AbilityCondition::HasCityBlessing => Axes::NONE,
         AbilityCondition::HasEnduringStory => Axes::NONE,
-        AbilityCondition::DiscardedCardMatchesFilter { filter } => {
+        AbilityCondition::DiscardedCardMatchesFilter { filter }
+        | AbilityCondition::DamageRecipientMatchesFilter { filter } => {
             scan_target_filter(filter, FilterReadContext::SnapshotOrEvent, mode)
         }
         AbilityCondition::IsRingBearer => Axes::NONE,
@@ -12508,6 +12509,7 @@ fn ability_condition_comparators(condition: &AbilityCondition, out: &mut Vec<Com
         | AbilityCondition::HasCityBlessing
         | AbilityCondition::HasEnduringStory
         | AbilityCondition::DiscardedCardMatchesFilter { .. }
+        | AbilityCondition::DamageRecipientMatchesFilter { .. }
         | AbilityCondition::IsRingBearer
         | AbilityCondition::CompletedDungeon { .. }
         | AbilityCondition::TargetHasKeywordInstead { .. }

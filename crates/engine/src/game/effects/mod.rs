@@ -5710,6 +5710,62 @@ fn referentless_chain_damage_result(
     Some(recipient.filter(|recipient| recipient.is_current(state)))
 }
 
+/// CR 120.3 + CR 608.2c + CR 614.9: the objects and players matching `filter` that the
+/// directly preceding damage instruction dealt damage to, after any redirection.
+fn damaged_recipients_matching(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    filter: &TargetFilter,
+) -> Vec<(TargetRef, Option<ObjectIncarnationRef>)> {
+    let Some(DamageInstructionResult::Dealt {
+        exact_recipients: Some(objects),
+        exact_players,
+        ..
+    }) = &ability.context.direct_damage_result
+    else {
+        return Vec::new();
+    };
+    let ctx = crate::game::filter::FilterContext::from_ability(ability);
+    // CR 400.7: a recipient that became a new object isn't found.
+    let objects = objects
+        .iter()
+        .filter(|pin| {
+            pin.is_current(state)
+                && crate::game::filter::matches_target_filter(state, pin.object_id, filter, &ctx)
+        })
+        .map(|pin| (TargetRef::Object(pin.object_id), Some(*pin)));
+    let players = exact_players
+        .iter()
+        .filter(|player| {
+            crate::game::filter::player_matches_target_filter_in_context(
+                state, filter, **player, &ctx,
+            )
+        })
+        .map(|player| (TargetRef::Player(*player), None));
+    objects.chain(players).collect()
+}
+
+/// CR 608.2c + CR 614.9: "it" / "they" after "if a [recipient] is dealt damage this way"
+/// name the recipients that met the gate, not the declared target.
+fn bind_damaged_recipients(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<Box<ResolvedAbility>> {
+    let filter = ability.condition.as_ref()?.damage_recipient_filter()?;
+    // Same rule as `inherited_parent_occurrences`: a node with its own object slot keeps it.
+    if sub_has_independent_object_target_slot(ability) {
+        return None;
+    }
+    let recipients = damaged_recipients_matching(state, ability, filter);
+    (!recipients.is_empty()).then(|| {
+        rebound_ability(ability, |owned| {
+            owned.replace_target_occurrences(recipients);
+            // The gate is settled: a re-entry must not read it again.
+            owned.condition = None;
+        })
+    })
+}
+
 /// A positive delivery recorded at the same boundary as damage history.
 #[derive(Clone)]
 pub(crate) struct RecordedDamageDealt {
@@ -5841,13 +5897,31 @@ fn fold_exact_damage_recipients(
     }
 }
 
+/// CR 120.3 + CR 120.8: the player half of [`fold_exact_damage_recipients`].
+fn fold_exact_damaged_players(players: &mut Vec<PlayerId>, records: &[RecordedDamageDealt]) {
+    for record in records.iter().filter(|record| record.amount > 0) {
+        if let TargetRef::Player(player) = record.target {
+            if !players.contains(&player) {
+                players.push(player);
+            }
+        }
+    }
+}
+
+/// Whether this node's effect or condition reads the exact recipients of the
+/// preceding damage instruction.
+fn reads_exact_damage_recipients(node: &ResolvedAbility) -> bool {
+    node.effect.reads_prior_damage_recipients()
+        || node
+            .condition
+            .as_ref()
+            .is_some_and(|condition| condition.damage_recipient_filter().is_some())
+}
+
 pub(super) fn exact_recipient_accumulator(
     consumer: &ResolvedAbility,
 ) -> Option<std::sync::Arc<Vec<ObjectIncarnationRef>>> {
-    consumer
-        .effect
-        .reads_prior_damage_recipients()
-        .then(std::sync::Arc::default)
+    reads_exact_damage_recipients(consumer).then(std::sync::Arc::default)
 }
 
 pub(crate) fn new_awaiting_damage_result_from_snapshots(
@@ -5869,6 +5943,7 @@ pub(crate) fn new_awaiting_damage_result_from_snapshots(
         excess: None,
         recipient: AwaitedDamageRecipient::None,
         exact_recipients,
+        exact_players: Vec::new(),
         fight_fought_creature,
     };
     fold_snapshots_into_damage_result(&mut result, snapshots);
@@ -5913,6 +5988,7 @@ pub(crate) fn fold_snapshots_into_damage_result(
         excess,
         recipient,
         exact_recipients,
+        exact_players,
         fight_fought_creature,
     } = result
     else {
@@ -5938,6 +6014,7 @@ pub(crate) fn fold_snapshots_into_damage_result(
     }
     if let Some(pins) = exact_recipients {
         fold_exact_damage_recipients(pins, snapshots);
+        fold_exact_damaged_players(exact_players, snapshots);
     }
 }
 
@@ -5990,6 +6067,7 @@ fn finalize_awaiting_damage_result(
         excess,
         recipient,
         exact_recipients,
+        exact_players,
         fight_fought_creature,
     }) = ability
         .context
@@ -6015,6 +6093,7 @@ fn finalize_awaiting_damage_result(
     let dealt = DamageInstructionResult::Dealt {
         recipient: recipient.single(),
         exact_recipients,
+        exact_players,
     };
     ability.set_direct_damage_result(Some(dealt.clone()), None);
     Some(dealt)
@@ -7791,7 +7870,7 @@ fn bind_parent_chain_context(
     // CR 616.1 + CR 608.2c: and a node's wait for its paused damage instruction's
     // delivery (`DamageInstructionResult::AwaitingDelivery` / `ContinuationPortion`).
     let child_damage_delivery_owner = child.context.damage_delivery_owner;
-    let reads_exact_recipients = child.effect.reads_prior_damage_recipients();
+    let reads_exact_recipients = reads_exact_damage_recipients(child);
     let child_awaited_damage = child.context.direct_damage_result.take().filter(|result| {
         matches!(
             result,
@@ -13422,6 +13501,7 @@ fn condition_reads_filter_population(
         } => has_filter(subject) || has_filter(reference),
         AbilityCondition::TargetSharesNameWithOtherExiledThisWay { target } => has_filter(target),
         AbilityCondition::DiscardedCardMatchesFilter { filter }
+        | AbilityCondition::DamageRecipientMatchesFilter { filter }
         | AbilityCondition::TargetMatchesFilter { filter, .. }
         | AbilityCondition::TriggeringSpellTargetsFilter { filter }
         | AbilityCondition::SourceMatchesFilter { filter }
@@ -16608,6 +16688,7 @@ fn should_resolve_subability_on_optional_decline(ability: &ResolvedAbility) -> b
             // commander-control branch. Same reading as `IsMonarch` above.
             | AbilityCondition::ControlsCommander { .. }
             | AbilityCondition::DiscardedCardMatchesFilter { .. }
+            | AbilityCondition::DamageRecipientMatchesFilter { .. }
             | AbilityCondition::IsRingBearer
             | AbilityCondition::TargetHasKeywordInstead { .. }
             | AbilityCondition::TargetMatchesFilter { .. }
@@ -36058,6 +36139,8 @@ fn resolve_chain_body(
         }
         None => ability,
     };
+    let damaged_recipient_ability = bind_damaged_recipients(state, ability);
+    let ability = damaged_recipient_ability.as_deref().unwrap_or(ability);
 
     // CR 603.2h + CR 608.2d: once this ability's controller has taken its indicated action
     // this turn, the instruction is no longer an option — an instance already on the stack
@@ -37593,6 +37676,21 @@ fn resolve_chain_body(
                                     events,
                                 ))
                             })
+                        } else if let Some(run) =
+                            destroy::prepare_joined_destroy_run(state, iter_effective, events)
+                        {
+                            // The joined instruction owns this first hand-off now.
+                            state.last_parent_target_missing_reason = None;
+                            joined_run_tail = Some(run.tail_anchor);
+                            resolve_joined_step(state, iter_effective, events, |state, events| {
+                                destroy::resolve_joined_destroy_run(
+                                    state,
+                                    iter_effective,
+                                    run.requests,
+                                    events,
+                                );
+                                Ok(None)
+                            })
                         } else {
                             let portions =
                                 deal_damage::prepare_joined_damage_run(state, iter_effective).map(
@@ -37877,9 +37975,9 @@ fn resolve_chain_body(
         );
     }
 
-    // CR 608.2c + CR 608.2f: the joined instruction (a damage run, or a return
-    // whose targets are listed separately) has one result. Hand it to the first
-    // unconsumed clause from the last bound clause of the run.
+    // CR 608.2c + CR 608.2f: the joined instruction (a damage run, or a return or
+    // destruction whose objects are listed separately) has one result. Hand it to
+    // the first unconsumed clause from the last bound clause of the run.
     let ability = joined_run_tail.as_deref().unwrap_or(ability);
 
     // CR 608.2c: Extract the numeric result emitted by this parent effect for
@@ -38432,12 +38530,15 @@ fn resolve_chain_body(
                     .as_deref()
                     .and_then(exact_recipient_accumulator)
             };
+            let mut exact_players = Vec::new();
             if let Some(pins) = exact_recipients.as_mut() {
                 fold_exact_damage_recipients(pins, records);
+                fold_exact_damaged_players(&mut exact_players, records);
             }
             DamageInstructionResult::Dealt {
                 recipient: single_damage_recipient(records),
                 exact_recipients,
+                exact_players,
             }
         });
     let paused_damage_snapshots = damage_records
@@ -41392,6 +41493,12 @@ pub(crate) fn is_instead_override(node: &ResolvedAbility) -> bool {
 /// payment, repetition, player fan-out, forwarded result, mode boundary or chosen
 /// group. A joined run admits only such nodes.
 pub(super) fn is_plain_instruction(ability: &ResolvedAbility) -> bool {
+    is_plain_mode_instruction(ability) && ability.modal_instruction_ordinal.is_none()
+}
+
+/// [`is_plain_instruction`], but also true for the first instruction of a chosen
+/// mode (CR 700.2).
+pub(super) fn is_plain_mode_instruction(ability: &ResolvedAbility) -> bool {
     !ability.optional
         && ability.optional_for.is_none()
         && ability.unless_pay.is_none()
@@ -41399,7 +41506,6 @@ pub(super) fn is_plain_instruction(ability: &ResolvedAbility) -> bool {
         && ability.repeat_until.is_none()
         && ability.player_scope.is_none()
         && !ability.forward_result
-        && ability.modal_instruction_ordinal.is_none()
         && ability.reads_chosen_group.is_none()
 }
 
@@ -42563,9 +42669,9 @@ fn resolve_condition_referent(
                     [] | [_, _, ..] => None,
                 };
             }
-            // CR 608.2c + CR 614.9: Marauding Raptor's rider reads the actual
-            // damage recipient. A completed empty result cannot borrow the
-            // hydrated trigger subject that the damage was originally aimed at.
+            // CR 608.2c + CR 614.9: a rider reads the actual damage recipient. A
+            // completed empty result cannot borrow the hydrated trigger subject
+            // that the damage was originally aimed at.
             if let Some(recipient) = referentless_chain_damage_result(state, ability) {
                 return recipient.map(|pin| ConditionReferent {
                     id: pin.object_id,
@@ -43588,6 +43694,9 @@ fn evaluate_condition_for_reader(
                     &crate::game::filter::FilterContext::from_ability(ability),
                 )
             }),
+        AbilityCondition::DamageRecipientMatchesFilter { filter } => {
+            !damaged_recipients_matching(state, ability, filter).is_empty()
+        }
         // CR 201.5 + CR 400.7 + CR 701.54e: A self-name checks the
         // ability source. Blinking it in response cannot rebind the source.
         AbilityCondition::IsRingBearer => {
@@ -43857,8 +43966,8 @@ fn evaluate_condition_for_reader(
         // redirection replaced that event, so the damage was dealt to the
         // other recipient instead (CR 614.6 + CR 614.9). A chain whose
         // declared slot holds a player (CR 115.4) or an "up to N target ..."
-        // slot left with zero chosen (CR 115.6) keeps reading false (The
-        // Black Arrow aimed at a player; Faller's Faithful).
+        // slot left with zero chosen (CR 115.6) keeps reading false
+        // (Faller's Faithful).
         AbilityCondition::HasObjectTarget => {
             if let Some(recipient) = referentless_chain_damage_result(state, ability) {
                 return recipient.is_some();

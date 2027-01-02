@@ -13,19 +13,23 @@
 use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
+use engine::game::combat::AttackTarget;
 use engine::game::game_object::AttachTarget;
 use engine::game::replacement::ReplacementWork;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::ChosenAttribute;
+use engine::types::ability::{ChosenAttribute, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{PersistedGameState, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, PersistedGameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use super::support::{advance_until_stack_empty_and_collect_events, assert_damage_dealt};
 
 const WRATH_OF_GOD: &str = "Destroy all creatures. They can't be regenerated.";
 const DAY_OF_JUDGMENT: &str = "Destroy all creatures.";
@@ -118,6 +122,11 @@ fn assert_no_outer_destroy_approval(state: &engine::types::game_state::GameState
 /// Cast `spell` and pass priority until the population's first decision.
 fn cast_until_decision(runner: &mut GameRunner, spell: ObjectId) {
     runner.cast(spell).commit();
+    pass_until_decision(runner);
+}
+
+/// Pass priority until a player has another decision to make.
+fn pass_until_decision(runner: &mut GameRunner) {
     for _ in 0..8 {
         if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
             return;
@@ -147,17 +156,22 @@ fn asked_choice(runner: &GameRunner) -> (PlayerId, ObjectId) {
 
 /// Apply the replacement whose source is `source`.
 fn choose_source(runner: &mut GameRunner, source: ObjectId) {
+    let index = candidate_index(runner, source);
+    runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("the chooser answers");
+}
+
+/// Where the asked choice lists the replacement whose source is `source`.
+fn candidate_index(runner: &GameRunner, source: ObjectId) -> usize {
     let WaitingFor::ReplacementChoice { candidates, .. } = runner.state().waiting_for.clone()
     else {
         panic!("expected a replacement choice");
     };
-    let index = candidates
+    candidates
         .iter()
         .position(|candidate| candidate.source_id == source)
-        .expect("the source is offered");
-    runner
-        .act(GameAction::ChooseReplacement { index })
-        .expect("the chooser answers");
+        .expect("the source is offered")
 }
 
 fn select_decision(runner: &mut GameRunner, object: ObjectId) {
@@ -3981,4 +3995,364 @@ fn armor_children_share_a_warm_index_and_restore_rebuilds_only_on_demand() {
         assert!(runner.state().stack.is_empty() && runner.state().resolution_stack.is_empty());
         assert_eq!(branch_events.iter().filter(|event| matches!(event, GameEvent::EffectResolved { source_id, kind: engine::types::ability::EffectKind::DestroyAll, .. } if *source_id == wrath)).count(), 1);
     }
+}
+
+const LOYAL_SENTRY: &str =
+    "When this creature blocks a creature, destroy that creature and this creature.";
+const BLOOD_ARTIST: &str = "Whenever this creature or another creature dies, target player loses 1 life and you gain 1 life.";
+const HULL_BREACH: &str = "Choose one —\n• Destroy target artifact.\n• Destroy target enchantment.\n• Destroy target artifact and target enchantment.";
+const WHIP_OF_EREBOS: &str = "Creatures you control have lifelink.\n{2}{B}{B}, {T}: Return target creature card from your graveyard to the battlefield. It gains haste. Exile it at the beginning of the next end step. If it would leave the battlefield, exile it instead of putting it anywhere else. Activate only as a sorcery.";
+const WELDING_JAR: &str = "Sacrifice this artifact: Regenerate target artifact.";
+const JADE_MONOLITH: &str = "{1}: The next time a source of your choice would deal damage to target creature this turn, that source deals that damage to you instead.";
+const GLORIOUS_ANTHEM: &str = "Creatures you control get +1/+1.";
+const MAELSTROM_PULSE: &str = "Destroy target nonland permanent and all other permanents with the same name as that permanent.";
+const VOLCANIC_OFFERING: &str = "Destroy target nonbasic land you don't control and target nonbasic land of an opponent's choice you don't control.\nVolcanic Offering deals 7 damage to target creature you don't control and 7 damage to target creature of an opponent's choice you don't control.";
+const DECIMATE: &str = "Destroy target artifact, target creature, target enchantment, and target land. (You can't cast this spell unless you have legal choices for all its targets.)";
+const TERRA_ETERNAL: &str = "All lands have indestructible.";
+
+/// `player`'s Leyline of the Void and Dauthi Voidwalker, in that order. Each replaces a card
+/// going to an opponent's graveyard, so that card's controller chooses between them.
+fn add_two_exilers(scenario: &mut GameScenario, player: PlayerId) -> [ObjectId; 2] {
+    let leyline = scenario
+        .add_enchantment_from_oracle(player, "Leyline of the Void", LEYLINE_OF_THE_VOID)
+        .id();
+    let dauthi = scenario
+        .add_creature_from_oracle(player, "Dauthi Voidwalker", 3, 2, DAUTHI_VOIDWALKER)
+        .id();
+    [leyline, dauthi]
+}
+
+/// Put every waiting trigger on the stack with `target` as its target. Returns who chose each
+/// target.
+fn aim_triggers(runner: &mut GameRunner, target: PlayerId) -> Vec<PlayerId> {
+    let mut choosers = Vec::new();
+    for _ in 0..16 {
+        let action = match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+            WaitingFor::TriggerTargetSelection { player, .. } => {
+                choosers.push(player);
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(target)),
+                }
+            }
+            _ => return choosers,
+        };
+        runner.act(action).expect("the trigger is announced");
+    }
+    panic!("the triggers never settled");
+}
+
+/// P0's Blood Artist attacks and P1's Loyal Sentry blocks it, with Leyline of the Void and
+/// Dauthi Voidwalker controlled by `exilers`. Returns the runner at the first decision after
+/// the block, then the Artist, the Sentry and the Voidwalker.
+fn loyal_sentry_blocks_blood_artist(
+    exilers: Option<PlayerId>,
+) -> (GameRunner, [ObjectId; 2], Option<ObjectId>) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let artist = scenario
+        .add_creature_from_oracle(P0, "Blood Artist", 0, 1, BLOOD_ARTIST)
+        .id();
+    let sentry = scenario
+        .add_creature_from_oracle(P1, "Loyal Sentry", 1, 1, LOYAL_SENTRY)
+        .id();
+    let dauthi = exilers.map(|player| add_two_exilers(&mut scenario, player)[1]);
+    let mut runner = scenario.build();
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(artist, AttackTarget::Player(P1))])
+        .expect("Blood Artist can attack");
+    pass_until_decision(&mut runner);
+    runner
+        .declare_blockers(&[(sentry, artist)])
+        .expect("Loyal Sentry can block");
+    assert_eq!(runner.state().stack.len(), 1, "the block trigger waits");
+    pass_until_decision(&mut runner);
+    (runner, [artist, sentry], dauthi)
+}
+
+/// CR 608.2f + CR 616.1 + CR 603.10a: Loyal Sentry destroys both creatures at once. The choice
+/// of how one of them is exiled is made while both are on the battlefield, and Blood Artist
+/// still sees the other one die. The exiled card didn't die (CR 700.4).
+#[test]
+fn loyal_sentry_and_blood_artist_leave_together_across_a_replacement_choice() {
+    for exilers in [P1, P0] {
+        let case = format!("exilers={exilers:?}");
+        let (mut runner, [artist, sentry], dauthi) =
+            loyal_sentry_blocks_blood_artist(Some(exilers));
+        let dauthi = dauthi.expect("the Voidwalker is on the battlefield");
+        let (chooser, exiled, dies) = if exilers == P1 {
+            (P0, artist, sentry)
+        } else {
+            (P1, sentry, artist)
+        };
+
+        assert_eq!(asked_choice(&runner), (chooser, exiled), "{case}");
+        let WaitingFor::ReplacementChoice { candidates, .. } = runner.state().waiting_for.clone()
+        else {
+            unreachable!()
+        };
+        assert_eq!(candidates.len(), 2, "{case}");
+        assert_eq!(zone(&runner, artist), Zone::Battlefield, "{case}");
+        assert_eq!(zone(&runner, sentry), Zone::Battlefield, "{case}");
+        round_trip(&mut runner);
+        // The second candidate, so a default answer can't pass for this one. Only Dauthi
+        // Voidwalker adds a void counter.
+        let picked = candidates[1].source_id;
+        choose_source(&mut runner, picked);
+
+        assert_eq!(zone(&runner, exiled), Zone::Exile, "{case}");
+        assert_eq!(
+            void_counters(&runner, exiled),
+            u32::from(picked == dauthi),
+            "{case}"
+        );
+        assert_eq!(zone(&runner, dies), Zone::Graveyard, "{case}");
+        assert_eq!(aim_triggers(&mut runner, P1), [P0], "{case}");
+        finish(&mut runner);
+        assert_eq!((runner.life(P0), runner.life(P1)), (21, 19), "{case}");
+    }
+}
+
+/// CR 608.2f + CR 603.10a: with nothing to choose, both creatures die at once and Blood Artist
+/// sees both deaths.
+#[test]
+fn blood_artist_sees_itself_and_the_loyal_sentry_that_blocked_it_die() {
+    let (mut runner, [artist, sentry], _) = loyal_sentry_blocks_blood_artist(None);
+
+    assert_eq!(zone(&runner, artist), Zone::Graveyard);
+    assert_eq!(zone(&runner, sentry), Zone::Graveyard);
+    assert_eq!(aim_triggers(&mut runner, P1), [P0, P0]);
+    finish(&mut runner);
+    assert_eq!((runner.life(P0), runner.life(P1)), (22, 18));
+}
+
+/// CR 608.2f + CR 616.1: Hull Breach's third mode destroys both permanents at once, so their
+/// controller makes both choices, in either order, before either permanent leaves.
+#[test]
+fn hull_breach_asks_both_choices_before_either_permanent_leaves() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let [leyline, dauthi] = add_two_exilers(&mut scenario, P0);
+    let artifact = scenario
+        .add_artifact_from_oracle(P1, "Jade Monolith", JADE_MONOLITH)
+        .id();
+    let enchantment = scenario
+        .add_enchantment_from_oracle(P1, "Glorious Anthem", GLORIOUS_ANTHEM)
+        .id();
+    let breach = zero_cost_spell(&mut scenario, "Hull Breach", HULL_BREACH);
+    let mut runner = scenario.build();
+
+    runner
+        .cast(breach)
+        .modes(&[2])
+        .target_objects(&[artifact, enchantment])
+        .commit();
+    pass_until_decision(&mut runner);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementDecisionOrder {
+            player: P1,
+            objects: vec![artifact, enchantment],
+        }
+    );
+    select_decision(&mut runner, enchantment);
+    for (asked, source) in [(enchantment, dauthi), (artifact, leyline)] {
+        assert_eq!(asked_choice(&runner), (P1, asked));
+        assert_eq!(zone(&runner, artifact), Zone::Battlefield);
+        assert_eq!(zone(&runner, enchantment), Zone::Battlefield);
+        round_trip(&mut runner);
+        choose_source(&mut runner, source);
+    }
+    finish(&mut runner);
+
+    assert_eq!(zone(&runner, artifact), Zone::Exile);
+    assert_eq!(void_counters(&runner, artifact), 0);
+    assert_eq!(zone(&runner, enchantment), Zone::Exile);
+    assert_eq!(void_counters(&runner, enchantment), 1);
+    assert_eq!(zone(&runner, breach), Zone::Graveyard);
+}
+
+/// CR 115.3 + CR 608.2f + CR 701.19a: Whip of Erebos is both the target artifact and the
+/// target enchantment. It is destroyed once, so one regeneration saves it.
+#[test]
+fn hull_breach_destroys_a_permanent_that_fills_both_slots_once() {
+    for regenerate in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let whip = scenario
+            .add_enchantment_from_oracle(P1, "Whip of Erebos", WHIP_OF_EREBOS)
+            .as_legendary()
+            .as_artifact()
+            .id();
+        let jar = scenario
+            .add_artifact_from_oracle(P1, "Welding Jar", WELDING_JAR)
+            .id();
+        let breach = zero_cost_spell(&mut scenario, "Hull Breach", HULL_BREACH);
+        let mut runner = scenario.build();
+
+        runner
+            .cast(breach)
+            .modes(&[2])
+            .target_objects(&[whip, whip])
+            .commit();
+        assert!(!runner.state().objects[&whip].tapped);
+        if regenerate {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("P0 passes priority");
+            assert_eq!(zone(&runner, breach), Zone::Stack);
+            // Resolves Welding Jar's ability, then the spell below it.
+            runner.activate(jar, 0).target_object(whip).resolve();
+            assert_eq!(zone(&runner, jar), Zone::Graveyard);
+        }
+        finish(&mut runner);
+
+        assert_eq!(zone(&runner, breach), Zone::Graveyard);
+        if regenerate {
+            assert_eq!(zone(&runner, whip), Zone::Battlefield);
+            assert!(runner.state().objects[&whip].tapped);
+        } else {
+            assert_eq!(zone(&runner, whip), Zone::Graveyard);
+        }
+    }
+}
+
+/// CR 608.2f + CR 603.10a: the target and "all other permanents with the same name" are
+/// destroyed at once, so each Blood Artist sees both die.
+#[test]
+fn maelstrom_pulse_destroys_same_named_blood_artists_together() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let artists = [(); 2].map(|()| {
+        scenario
+            .add_creature_from_oracle(P1, "Blood Artist", 0, 1, BLOOD_ARTIST)
+            .id()
+    });
+    let pulse = zero_cost_spell(&mut scenario, "Maelstrom Pulse", MAELSTROM_PULSE);
+    let mut runner = scenario.build();
+
+    runner.cast(pulse).target_object(artists[0]).commit();
+    pass_until_decision(&mut runner);
+    for artist in artists {
+        assert_eq!(zone(&runner, artist), Zone::Graveyard);
+    }
+    assert_eq!(aim_triggers(&mut runner, P0), [P1; 4]);
+    finish(&mut runner);
+    assert_eq!((runner.life(P0), runner.life(P1)), (16, 24));
+}
+
+/// CR 608.2c + CR 608.2f + CR 616.1: Volcanic Offering's two lands wait for both choices, and
+/// the damage that follows is dealt once, after the lands are gone.
+#[test]
+fn volcanic_offering_deals_its_damage_once_after_both_land_choices() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let [leyline, dauthi] = add_two_exilers(&mut scenario, P0);
+    let lands = ["Wasteland", "Strip Mine"].map(|name| scenario.add_land(P1, name).id());
+    let creatures = ["Creature A", "Creature B"].map(|name| {
+        // Toughness 8 survives the damage.
+        scenario.add_creature(P1, name, 8, 8).id()
+    });
+    let offering = scenario
+        .add_spell_to_hand_from_oracle(P0, "Volcanic Offering", true, VOLCANIC_OFFERING)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+
+    let card_id = runner.state().objects[&offering].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: offering,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Volcanic Offering can be cast");
+    for (announcer, target) in [
+        (P0, lands[0]),
+        (P1, lands[1]),
+        (P0, creatures[0]),
+        (P1, creatures[1]),
+    ] {
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { player, .. } if player == announcer
+        ));
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(target)),
+            })
+            .expect("the target is legal");
+    }
+    pass_until_decision(&mut runner);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementDecisionOrder {
+            player: P1,
+            objects: lands.to_vec(),
+        }
+    );
+    select_decision(&mut runner, lands[0]);
+
+    let mut events = Vec::new();
+    for (asked, source) in [(lands[0], dauthi), (lands[1], leyline)] {
+        assert_eq!(asked_choice(&runner), (P1, asked));
+        for land in lands {
+            assert_eq!(zone(&runner, land), Zone::Battlefield);
+        }
+        round_trip(&mut runner);
+        let index = candidate_index(&runner, source);
+        let answer = runner
+            .act(GameAction::ChooseReplacement { index })
+            .expect("the chooser answers");
+        events.extend(answer.events);
+    }
+    events.extend(advance_until_stack_empty_and_collect_events(&mut runner));
+    finish(&mut runner);
+
+    for land in lands {
+        assert_eq!(zone(&runner, land), Zone::Exile);
+    }
+    for creature in creatures {
+        assert_damage_dealt(&events, offering, TargetRef::Object(creature), 7, false);
+        let marked = runner.state().objects[&creature].damage_marked(Reader::Outside);
+        assert_eq!(marked, 7);
+    }
+    assert_eq!(zone(&runner, offering), Zone::Graveyard);
+}
+
+/// CR 608.2f + CR 702.12b: Decimate destroys all four targets at once. Terra Eternal is still
+/// on the battlefield when the land is checked, so the land is indestructible.
+#[test]
+fn decimate_checks_indestructible_for_the_whole_list_at_once() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let artifact = scenario
+        .add_artifact_from_oracle(P1, "Jade Monolith", JADE_MONOLITH)
+        .id();
+    let creature = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let terra = scenario
+        .add_enchantment_from_oracle(P1, "Terra Eternal", TERRA_ETERNAL)
+        .id();
+    let land = scenario.add_basic_land(P1, ManaColor::Green);
+    let decimate = zero_cost_spell(&mut scenario, "Decimate", DECIMATE);
+    let mut runner = scenario.build();
+    engine::game::layers::flush_layers(runner.state_mut());
+    assert!(runner.state().objects[&land].has_keyword(&Keyword::Indestructible));
+
+    runner
+        .cast(decimate)
+        .target_objects(&[artifact, creature, terra, land])
+        .commit();
+    finish(&mut runner);
+
+    for destroyed in [artifact, creature, terra] {
+        assert_eq!(zone(&runner, destroyed), Zone::Graveyard);
+    }
+    assert_eq!(zone(&runner, land), Zone::Battlefield);
+    assert_eq!(zone(&runner, decimate), Zone::Graveyard);
 }

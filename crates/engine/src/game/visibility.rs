@@ -38,12 +38,19 @@ fn redact_parent_target_iteration_members(ability: &mut crate::types::ability::R
     match ability.context.direct_damage_result.as_mut() {
         Some(
             DamageInstructionResult::AwaitingDelivery {
-                exact_recipients, ..
+                exact_recipients,
+                exact_players,
+                ..
             }
             | DamageInstructionResult::Dealt {
-                exact_recipients, ..
+                exact_recipients,
+                exact_players,
+                ..
             },
-        ) => *exact_recipients = None,
+        ) => {
+            *exact_recipients = None;
+            exact_players.clear();
+        }
         Some(DamageInstructionResult::ContinuationPortion) | None => {}
     }
     for (_, child) in ability.child_links_mut() {
@@ -12011,6 +12018,7 @@ mod tests {
         pending.context.direct_damage_result = Some(DamageInstructionResult::Dealt {
             recipient: None,
             exact_recipients: Some(Arc::new(vec![ObjectIncarnationRef::of(ObjectId(11), 2)])),
+            exact_players: vec![PlayerId(1)],
         });
         state.waiting_for = WaitingFor::UnlessPayment {
             player: PlayerId(0),
@@ -12035,11 +12043,12 @@ mod tests {
         );
         assert!(
             matches!(
-                pending_effect.context.direct_damage_result,
+                &pending_effect.context.direct_damage_result,
                 Some(DamageInstructionResult::Dealt {
                     exact_recipients: None,
+                    exact_players,
                     ..
-                })
+                }) if exact_players.is_empty()
             ),
             "the viewer keeps the result tag but receives no private damage receipts"
         );

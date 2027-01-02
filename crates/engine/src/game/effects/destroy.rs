@@ -344,17 +344,19 @@ pub(super) fn destroyed_targets(state: &GameState, ability: &ResolvedAbility) ->
         Effect::Destroy { target, .. } => Some(target),
         _ => None,
     };
-    if matches!(target_filter, Some(TargetFilter::SelfRef)) && ability.targets.is_empty() {
+    // CR 700.7 + CR 608.2c: "destroy this" names the source. Any object target here came
+    // from an earlier instruction (Loyal Sentry). CR 702.26b: a phased-out source is
+    // treated as though it doesn't exist, so it isn't destroyed.
+    if matches!(target_filter, Some(TargetFilter::SelfRef)) {
         return ability
             .self_ref_binding(state)
+            .filter(|id| crate::game::targeting::is_phased_in_battlefield_permanent(state, *id))
             .map(TargetRef::Object)
             .into_iter()
             .collect();
     }
     // CR 400.7 + CR 603.7c: a delayed destroy's pinned referent that became a
-    // new object is dropped. The SelfRef fallback above still reads the RAW
-    // `ability.targets`, so dropping every element here cannot re-bind the
-    // destroy to the source.
+    // new object is dropped.
     //
     // CR 603.2 + CR 608.2k: an untargeted object anaphor on a triggered ability
     // ("whenever ... is dealt damage, destroy IT") names an object carried by the
@@ -407,20 +409,95 @@ pub(crate) fn filter_excludes_other(filter: &TargetFilter) -> bool {
     }
 }
 
-/// Destroy all permanents matching the filter.
-/// CR 701.8: Routes each destruction through the replacement pipeline
-/// so regeneration shields and other replacements can intercept.
-pub fn resolve_all(
+/// Whether this destroy effect says "can't be regenerated"; `None` for any other effect.
+fn destroy_cant_regenerate(effect: &Effect) -> Option<bool> {
+    match effect {
+        Effect::Destroy {
+            cant_regenerate, ..
+        }
+        | Effect::DestroyAll {
+            cant_regenerate, ..
+        } => Some(*cant_regenerate),
+        _ => None,
+    }
+}
+
+/// CR 608.2f + CR 616.1: "destroy that creature and this creature" is one action on two
+/// objects. Every slot is bound here, before any object moves, so a replacement choice on
+/// one slot can't split the list. Two slots that name one permanent (CR 115.3) destroy it
+/// once, so the first slot can't use up the regeneration (CR 701.19a) that would save it
+/// from the second.
+#[inline(never)]
+pub(super) fn prepare_joined_destroy_run(
+    state: &GameState,
+    head: &ResolvedAbility,
+    events: &[GameEvent],
+) -> Option<super::bounce::JoinedListRun> {
+    let cant_regenerate = destroy_cant_regenerate(&head.effect)?;
+    super::bounce::prepare_joined_list_run(state, head, |state, slot| {
+        if destroy_cant_regenerate(&slot.effect) != Some(cant_regenerate)
+            || !super::bounce::is_plain_list_slot(state, slot)
+        {
+            return None;
+        }
+        let slot = super::hydrate_event_context_targets(state, slot);
+        let victims: Vec<ObjectId> = match &slot.effect {
+            Effect::DestroyAll { .. } => destroyed_population(state, &slot, events),
+            _ => destroyed_targets(state, &slot)
+                .into_iter()
+                .filter_map(|target| match target {
+                    TargetRef::Object(id) => Some(id),
+                    TargetRef::Player(_) => None,
+                })
+                .collect(),
+        };
+        Some(
+            victims
+                .into_iter()
+                .filter(|id| crate::game::targeting::is_phased_in_battlefield_permanent(state, *id))
+                .map(|id| {
+                    zone_pipeline::ZoneMoveRequest::effect(id, Zone::Graveyard, slot.source_id)
+                })
+                .collect(),
+        )
+    })
+}
+
+/// CR 701.8a + CR 603.10a: destroy a joined list as one staged population. If it pauses,
+/// the batch keeps every member until the answer.
+#[inline(never)]
+pub(super) fn resolve_joined_destroy_run(
     state: &mut GameState,
-    ability: &ResolvedAbility,
+    head: &ResolvedAbility,
+    requests: Vec<zone_pipeline::ZoneMoveRequest>,
     events: &mut Vec<GameEvent>,
-) -> Result<(), EffectError> {
-    let (target_filter, cant_regenerate) = match &ability.effect {
-        Effect::DestroyAll {
-            target,
-            cant_regenerate,
-        } => (target.clone(), *cant_regenerate),
-        _ => (crate::types::ability::TargetFilter::Any, false),
+) {
+    let objects: Vec<ObjectId> = requests.iter().map(|request| request.object_id).collect();
+    let group = crate::game::triggers::allocate_logical_zone_change_group(
+        state,
+        &ZoneChangeAnnouncement::all(&objects, Zone::Graveyard),
+    );
+    let cant_regenerate = destroy_cant_regenerate(&head.effect).unwrap_or(false);
+    let _ = zone_pipeline::deliver_staged_destroy_batch(
+        state,
+        requests,
+        group,
+        head,
+        Some(head.source_id),
+        cant_regenerate,
+        events,
+    );
+}
+
+/// The permanents a `DestroyAll` destroys. `events` are this resolution's events so far.
+fn destroyed_population(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    events: &[GameEvent],
+) -> Vec<ObjectId> {
+    let target_filter = match &ability.effect {
+        Effect::DestroyAll { target, .. } => target.clone(),
+        _ => crate::types::ability::TargetFilter::Any,
     };
 
     // Use a creature filter as default if the effect's target is None
@@ -476,7 +553,7 @@ pub fn resolve_all(
     let ctx = crate::game::filter::FilterContext::from_ability(ability);
     let last_created = crate::game::filter::scan_last_created(state, &effective_filter, &ctx);
     let ctx = ctx.scoped_to_last_created(&last_created);
-    let matching: Vec<_> = state
+    state
         .battlefield
         .iter()
         .filter(|id| {
@@ -490,7 +567,19 @@ pub fn resolve_all(
                 && crate::game::filter::matches_target_filter(state, **id, &effective_filter, &ctx)
         })
         .copied()
-        .collect();
+        .collect()
+}
+
+/// Destroy all permanents matching the filter.
+/// CR 701.8: Routes each destruction through the replacement pipeline
+/// so regeneration shields and other replacements can intercept.
+pub fn resolve_all(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    let cant_regenerate = destroy_cant_regenerate(&ability.effect).unwrap_or(false);
+    let matching = destroyed_population(state, ability, events);
 
     // CR 701.8a: the whole guarded mass population is one announced
     // simultaneous destruction. A pause must not lose the unprocessed suffix.
@@ -1832,5 +1921,67 @@ mod tests {
                 assert!(state.return_result_frames[&occurrence].is_empty());
             }
         }
+    }
+
+    /// CR 608.2f: a destroy list is joined only when every slot can be, and only when its
+    /// slots name at least two objects, counting one that fills two slots twice.
+    #[test]
+    fn a_destroy_list_is_joined_whole_or_not_at_all() {
+        fn slot(head: &mut ResolvedAbility) -> &mut ResolvedAbility {
+            head.sub_ability.as_deref_mut().expect("the second slot")
+        }
+        let mut state = GameState::new_two_player(42);
+        let first = battlefield_creature(&mut state, "Grizzly Bears");
+        let second = battlefield_creature(&mut state, "Runeclaw Bear");
+        let destroy = |target: ObjectId| {
+            ResolvedAbility::new(
+                Effect::Destroy {
+                    target: TargetFilter::Any,
+                    cant_regenerate: false,
+                },
+                vec![TargetRef::Object(target)],
+                ObjectId(100),
+                PlayerId(0),
+            )
+        };
+        let list = |target: ObjectId| {
+            let mut head = destroy(first);
+            let mut next = destroy(target);
+            next.instruction_join = Some(InstructionJoin::ListSlot);
+            head.sub_ability = Some(Box::new(next));
+            head
+        };
+        let joined = |head: &ResolvedAbility| {
+            prepare_joined_destroy_run(&state, head, &[]).map(|run| {
+                run.requests
+                    .iter()
+                    .map(|request| request.object_id)
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        assert_eq!(joined(&list(second)), Some(vec![first, second]));
+        let mut mode_root = list(second);
+        mode_root.modal_instruction_ordinal = Some(0);
+        assert_eq!(joined(&mode_root), Some(vec![first, second]));
+
+        // CR 115.3: both slots name one permanent. It is destroyed once.
+        assert_eq!(joined(&list(first)), Some(vec![first]));
+        assert_eq!(joined(&list(ObjectId(999))), None, "one object is gone");
+        let mut conditional = list(second);
+        slot(&mut conditional).condition = Some(AbilityCondition::IsYourTurn);
+        assert_eq!(joined(&conditional), None, "a condition on the second slot");
+        let mut unequal = list(second);
+        slot(&mut unequal).effect = Effect::Destroy {
+            target: TargetFilter::Any,
+            cant_regenerate: true,
+        };
+        assert_eq!(joined(&unequal), None, "only one slot can't be regenerated");
+        let mut rest = list(second);
+        rest.instruction_join = Some(InstructionJoin::ListSlot);
+        assert_eq!(joined(&rest), None, "the rest of a list already begun");
+        let mut own = list(second);
+        slot(&mut own).instruction_join = Some(InstructionJoin::Own);
+        assert_eq!(joined(&own), None, "two separate instructions");
     }
 }

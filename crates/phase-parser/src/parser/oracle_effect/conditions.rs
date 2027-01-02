@@ -7123,6 +7123,7 @@ pub(super) fn reads_cast_time_snapshot(condition: &AbilityCondition) -> bool {
         | AbilityCondition::HasEnduringStory
         | AbilityCondition::ControlsCommander { .. }
         | AbilityCondition::DiscardedCardMatchesFilter { .. }
+        | AbilityCondition::DamageRecipientMatchesFilter { .. }
         | AbilityCondition::IsRingBearer
         | AbilityCondition::HasObjectTarget
         | AbilityCondition::IsYourTurn
@@ -9393,7 +9394,8 @@ pub fn ability_condition_to_static_condition(ac: &AbilityCondition) -> Option<St
         // a resolution-flow guard with no continuous-effect form.
         | AbilityCondition::PlayerAttackedPlayer { .. }
         | AbilityCondition::ScopedPlayerMatches { .. } => None,
-        AbilityCondition::DiscardedCardMatchesFilter { .. } => None,
+        AbilityCondition::DiscardedCardMatchesFilter { .. }
+        | AbilityCondition::DamageRecipientMatchesFilter { .. } => None,
 
         AbilityCondition::CurrentPhaseIs { phases } => Some(StaticCondition::CurrentPhaseIs { phases: phases.clone() }),
         // No `StaticCondition` counterpart exists for these game-state
@@ -11276,55 +11278,16 @@ fn parse_previous_effect_damage_recipient_condition(
         .map(|(_, recipient)| recipient)
 }
 
-/// CR 120.3 + CR 615.1: lower a parsed "dealt damage this way" recipient into the
-/// resolution-time gate.
-///
-/// Both arms conjoin `PreviousEffectAmount { GT 0, Total }`: CR 615.1 prevention
-/// shields can reduce the dealt amount to zero, in which case nothing "is dealt
-/// damage this way" and the rider must not fire.
-///
-/// Deal-damage targets are either players or permanents (CR 120.3), so the
-/// player arm is the *negated* permanent match while the typed arm is a positive
-/// filter match. The typed arm additionally conjoins
-/// [`AbilityCondition::HasObjectTarget`]: `TargetMatchesFilter` falls back to
-/// `TargetFilter::TriggeringSource` when the ability carries no object target
-/// (`game/effects/mod.rs`), which in a *triggered* ability would bind the
-/// anaphor to the ability's own source rather than to a damage recipient. `And`
-/// short-circuits, so the guard stops that fallback from ever being consulted
-/// when the damage landed on a player.
+/// CR 120.3 + CR 608.2c + CR 614.9: lower a parsed "dealt damage this way" recipient
+/// into the gate over the recipients the damage actually reached. Prevented damage
+/// (CR 615.6) and redirected damage record no result for the original recipient.
 fn previous_effect_damage_recipient_to_condition(
     recipient: DamagedThisWayRecipient,
 ) -> AbilityCondition {
-    let damage_was_dealt = AbilityCondition::PreviousEffectAmount {
-        comparator: Comparator::GT,
-        rhs: QuantityExpr::Fixed { value: 0 },
-        channel: DamageChannel::Total,
-    };
-    match recipient {
-        DamagedThisWayRecipient::Player => AbilityCondition::And {
-            conditions: vec![
-                damage_was_dealt,
-                AbilityCondition::Not {
-                    condition: Box::new(referent_condition(
-                        TargetFilter::Typed(TypedFilter::new(TypeFilter::Permanent)),
-                        ReferentTense::Past,
-                        ObjectScope::Target,
-                        None,
-                    )),
-                },
-            ],
-        },
-        // CR 704.3 + CR 400.7: `use_lki: false`. The rider resolves inside the
-        // same resolution that dealt the damage, and state-based actions are
-        // checked only when a player would receive priority — so the damaged
-        // permanent has not been destroyed yet and is still the same object.
-        // There is no zone change, so last-known information never applies.
-        DamagedThisWayRecipient::Typed(filter) => AbilityCondition::And {
-            conditions: vec![
-                damage_was_dealt,
-                AbilityCondition::HasObjectTarget,
-                referent_condition(filter, ReferentTense::Present, ObjectScope::Target, None),
-            ],
+    AbilityCondition::DamageRecipientMatchesFilter {
+        filter: match recipient {
+            DamagedThisWayRecipient::Player => TargetFilter::Player,
+            DamagedThisWayRecipient::Typed(filter) => filter,
         },
     }
 }
@@ -17166,33 +17129,17 @@ mod tests {
             &mut ParseContext::default(),
         );
         assert_eq!(body, "destroy it.");
-        let Some(AbilityCondition::And { conditions }) = condition else {
-            panic!("expected a conjunction gate, got {condition:?}");
-        };
-        // CR 615.1: fully prevented damage means nothing was dealt this way.
+        // CR 614.9: the gate reads who was dealt the damage, not the declared target.
         assert!(
-            conditions.contains(&AbilityCondition::PreviousEffectAmount {
-                comparator: Comparator::GT,
-                rhs: QuantityExpr::Fixed { value: 0 },
-                channel: DamageChannel::Total,
-            })
-        );
-        // Guards the `TargetMatchesFilter` fallback to the triggering source.
-        assert!(conditions.contains(&AbilityCondition::HasObjectTarget));
-        // CR 704.3 + CR 400.7: present tense, not LKI — SBAs have not run yet.
-        assert!(
-            conditions.iter().any(|condition| matches!(
-                condition,
-                AbilityCondition::TargetMatchesFilter {
+            matches!(
+                &condition,
+                Some(AbilityCondition::DamageRecipientMatchesFilter {
                     filter: TargetFilter::Typed(filter),
-                    use_lki: false,
-                    subject_slot: None,
-                    subject: ObjectScope::Target
-                } if filter.type_filters.iter().any(
+                }) if filter.type_filters.iter().any(
                     |f| matches!(f, TypeFilter::Subtype(s) if s.eq_ignore_ascii_case("Dragon"))
                 )
-            )),
-            "expected a Dragon recipient filter, got {conditions:?}"
+            ),
+            "expected a Dragon recipient filter, got {condition:?}"
         );
     }
 
@@ -17218,31 +17165,25 @@ mod tests {
                 strip_leading_general_conditional(text, &mut ParseContext::default());
             assert_eq!(body, expected_body, "{text:?}");
             assert!(
-                matches!(condition, Some(AbilityCondition::And { .. })),
+                matches!(
+                    condition,
+                    Some(AbilityCondition::DamageRecipientMatchesFilter { .. })
+                ),
                 "{text:?} must produce a gated rider, got {condition:?}"
             );
         }
     }
 
-    /// The player arm keeps its own lowering (negated permanent match) and is not
-    /// claimed by the typed arm — Play with Fire's AST must be unchanged.
+    /// The player arm lowers to the same gate with a player filter and is not
+    /// claimed by the typed arm (Play with Fire).
     #[test]
-    fn player_dealt_damage_this_way_keeps_the_negated_permanent_shape() {
-        let condition =
-            parse_previous_effect_player_damage_condition("a player is dealt damage this way")
-                .expect("the player recipient must still lower");
-        let AbilityCondition::And { conditions } = condition else {
-            panic!("expected a conjunction gate");
-        };
-        assert!(conditions.iter().any(|condition| matches!(
-            condition,
-            AbilityCondition::Not { condition }
-                if matches!(condition.as_ref(), AbilityCondition::TargetMatchesFilter {
-                    filter: TargetFilter::Typed(filter),
-                    use_lki: true,
-                    ..
-                } if filter.type_filters == vec![TypeFilter::Permanent])
-        )));
+    fn player_dealt_damage_this_way_reads_player_recipients() {
+        assert_eq!(
+            parse_previous_effect_player_damage_condition("a player is dealt damage this way"),
+            Some(AbilityCondition::DamageRecipientMatchesFilter {
+                filter: TargetFilter::Player,
+            })
+        );
         assert!(
             parse_previous_effect_typed_damage_recipient_condition(
                 "a player is dealt damage this way"

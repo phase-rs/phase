@@ -44641,6 +44641,10 @@ pub enum AbilityCondition {
     /// discard operation's captured hand-time result, never current-zone state
     /// or a global last-discarded side channel.
     DiscardedCardMatchesFilter { filter: TargetFilter },
+    /// CR 120.3 + CR 608.2c + CR 614.9: true when the directly preceding damage
+    /// instruction dealt damage, after any redirection, to at least one recipient
+    /// matching `filter` (`TargetFilter::Player` for "a player").
+    DamageRecipientMatchesFilter { filter: TargetFilter },
     /// CR 701.54a: True when the ability's source permanent is its controller's
     /// Ring-bearer. For "unless ~ is your Ring-bearer", wrap with `Not`.
     IsRingBearer,
@@ -44993,6 +44997,7 @@ impl AbilityCondition {
             | AbilityCondition::CastVariantPaidInstead { .. }
             | AbilityCondition::ControlsCommander { .. }
             | AbilityCondition::DiscardedCardMatchesFilter { .. }
+            | AbilityCondition::DamageRecipientMatchesFilter { .. }
             | AbilityCondition::CompletedDungeon { .. }
             | AbilityCondition::TargetHasKeywordInstead { .. }
             | AbilityCondition::TargetMatchesFilter { .. }
@@ -45041,6 +45046,7 @@ impl AbilityCondition {
             } => filter_grammar_any(subject, visit) || filter_grammar_any(reference, visit),
             AbilityCondition::TargetSharesNameWithOtherExiledThisWay { target: filter }
             | AbilityCondition::DiscardedCardMatchesFilter { filter }
+            | AbilityCondition::DamageRecipientMatchesFilter { filter }
             | AbilityCondition::TargetMatchesFilter { filter, .. }
             | AbilityCondition::TriggeringSpellTargetsFilter { filter }
             | AbilityCondition::SourceMatchesFilter { filter }
@@ -45217,6 +45223,7 @@ impl AbilityCondition {
             | AbilityCondition::HasEnduringStory
             | AbilityCondition::ControlsCommander { .. }
             | AbilityCondition::DiscardedCardMatchesFilter { .. }
+            | AbilityCondition::DamageRecipientMatchesFilter { .. }
             | AbilityCondition::IsRingBearer
             | AbilityCondition::HasObjectTarget
             | AbilityCondition::IsYourTurn
@@ -45302,6 +45309,7 @@ impl AbilityCondition {
             | AbilityCondition::HasEnduringStory
             | AbilityCondition::ControlsCommander { .. }
             | AbilityCondition::DiscardedCardMatchesFilter { .. }
+            | AbilityCondition::DamageRecipientMatchesFilter { .. }
             | AbilityCondition::IsRingBearer
             | AbilityCondition::HasObjectTarget
             | AbilityCondition::IsYourTurn
@@ -45462,6 +45470,7 @@ impl AbilityCondition {
             // `CompletedDungeon` below.
             | AbilityCondition::ControlsCommander { .. }
             | AbilityCondition::DiscardedCardMatchesFilter { .. }
+            | AbilityCondition::DamageRecipientMatchesFilter { .. }
             | AbilityCondition::IsRingBearer
             | AbilityCondition::HasObjectTarget
             | AbilityCondition::IsYourTurn
@@ -45545,6 +45554,7 @@ impl AbilityCondition {
             | AbilityCondition::HasEnduringStory
             | AbilityCondition::ControlsCommander { .. }
             | AbilityCondition::DiscardedCardMatchesFilter { .. }
+            | AbilityCondition::DamageRecipientMatchesFilter { .. }
             | AbilityCondition::IsRingBearer
             | AbilityCondition::HasObjectTarget
             | AbilityCondition::IsYourTurn
@@ -45613,6 +45623,77 @@ impl AbilityCondition {
                 })
             )
         })
+    }
+
+    /// The recipient filter of a [`Self::DamageRecipientMatchesFilter`] anywhere in this condition.
+    /// Exhaustive, no wildcard arm, so a new condition must say whether it carries one.
+    pub fn damage_recipient_filter(&self) -> Option<&TargetFilter> {
+        match self {
+            Self::DamageRecipientMatchesFilter { filter } => Some(filter),
+            Self::Not { condition } | Self::ConditionInstead { inner: condition } => {
+                condition.damage_recipient_filter()
+            }
+            Self::And { conditions } | Self::Or { conditions } => {
+                conditions.iter().find_map(Self::damage_recipient_filter)
+            }
+            AbilityCondition::TriggerEventTargetDamagedBySourceThisTurn
+            | AbilityCondition::TriggerEventTargetExploitedBySource
+            | AbilityCondition::AdditionalCostPaid { .. }
+            | AbilityCondition::AdditionalCostPaidInstead
+            | AbilityCondition::AlternativeManaCostPaid
+            | AbilityCondition::EffectOutcome { .. }
+            | AbilityCondition::EventOutcomeWon
+            | AbilityCondition::CoinFlipOutcome { .. }
+            | AbilityCondition::ChosenLabelIs { .. }
+            | AbilityCondition::WhenYouDo
+            | AbilityCondition::WasCast { .. }
+            | AbilityCondition::CastDuringPhase { .. }
+            | AbilityCondition::CurrentPhaseIs { .. }
+            | AbilityCondition::CastTimingPermission { .. }
+            | AbilityCondition::ManaColorSpent { .. }
+            | AbilityCondition::RevealedHasCardType { .. }
+            | AbilityCondition::ObjectsShareQuality { .. }
+            | AbilityCondition::TargetSharesNameWithOtherExiledThisWay { .. }
+            | AbilityCondition::SourceEnteredThisTurn
+            | AbilityCondition::CastVariantPaid { .. }
+            | AbilityCondition::CastVariantPaidInstead { .. }
+            | AbilityCondition::QuantityCheck { .. }
+            | AbilityCondition::QuantityQuality { .. }
+            | AbilityCondition::PreviousEffectAmount { .. }
+            | AbilityCondition::HasMaxSpeed
+            | AbilityCondition::IsMonarch
+            | AbilityCondition::IsInitiative
+            | AbilityCondition::HasCityBlessing
+            | AbilityCondition::HasEnduringStory
+            | AbilityCondition::ControlsCommander { .. }
+            | AbilityCondition::DiscardedCardMatchesFilter { .. }
+            | AbilityCondition::IsRingBearer
+            | AbilityCondition::CompletedDungeon { .. }
+            | AbilityCondition::TargetHasKeywordInstead { .. }
+            | AbilityCondition::TargetMatchesFilter { .. }
+            | AbilityCondition::HasObjectTarget
+            | AbilityCondition::TriggeringSpellTargetsFilter { .. }
+            | AbilityCondition::SourceMatchesFilter { .. }
+            | AbilityCondition::PostReplacementDamageSourceMatchesFilter { .. }
+            | AbilityCondition::ZoneChangeObjectMatchesFilter { .. }
+            | AbilityCondition::ControllerControlsMatching { .. }
+            | AbilityCondition::ControllerControlledMatchingAsCast { .. }
+            | AbilityCondition::IsYourTurn
+            | AbilityCondition::WasStartingPlayer { .. }
+            | AbilityCondition::SpellCastWithVariantThisTurn { .. }
+            | AbilityCondition::FirstCombatPhaseOfTurn
+            | AbilityCondition::FirstEndStepOfTurn
+            | AbilityCondition::ZoneChangedThisWay { .. }
+            | AbilityCondition::CostPaidObjectMatchesFilter { .. }
+            | AbilityCondition::SourceIsTapped
+            | AbilityCondition::SourceAttachedToCreature
+            | AbilityCondition::DayNightIsNeither
+            | AbilityCondition::DayNightIs { .. }
+            | AbilityCondition::AbilityUseCountThisTurn { .. }
+            | AbilityCondition::SourceLacksKeyword { .. }
+            | AbilityCondition::ScopedPlayerMatches { .. }
+            | AbilityCondition::PlayerAttackedPlayer { .. } => None,
+        }
     }
 
     /// CR 608.2d + CR 101.4: `Not(OptionalEffectPerformed)` — the "if no one
