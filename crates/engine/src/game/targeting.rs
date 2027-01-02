@@ -5195,6 +5195,8 @@ fn stack_ability_matches_filter(
                     })
                 }),
                 FilterProp::InZone { zone } => *zone == Zone::Stack,
+                // CR 109.5: "ability you don't control".
+                prop if prop.is_not_controlled_by_you() => entry.controller != source_controller,
                 // CR 115.9b / CR 115.9c: "that targets [only] …" reads the
                 // entry's chosen targets through the shared stack-target authority.
                 FilterProp::Targets { filter } => super::filter::stack_entry_targets_satisfy(

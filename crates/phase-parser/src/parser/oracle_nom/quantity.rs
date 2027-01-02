@@ -725,7 +725,7 @@ fn parse_quantity_controller_suffix(input: &str) -> OracleResult<'_, ControllerR
                     admits_quantity_controller(&controller, phrase.form).then_some(controller)
                 }
                 (ControllerSubject::Direct(_), ControllerTense::Past)
-                | (ControllerSubject::Anaphoric(_), _) => None,
+                | (ControllerSubject::Anaphoric(_) | ControllerSubject::NotYou, _) => None,
             }
         }),
     )
@@ -739,10 +739,10 @@ fn admits_quantity_controller(controller: &ControllerRef, form: ControllerForm) 
         ControllerRef::You | ControllerRef::SourceChosenPlayer => true,
         // CR 109.4: "your opponents control" — aggregate across each opponent's
         // permanents (Angry Mob, Chameleon Spirit, Entropic Specter class).
-        // "an opponent controls" and "you don't control" are not admitted.
+        // "an opponent controls" is not admitted.
         ControllerRef::Opponent => match form {
             ControllerForm::Plural => true,
-            ControllerForm::Singular | ControllerForm::Negated | ControllerForm::Passive => false,
+            ControllerForm::Singular | ControllerForm::Passive => false,
         },
         ControllerRef::ScopedPlayer
         | ControllerRef::TargetPlayer
@@ -775,7 +775,12 @@ fn controller_you_or_they<'a>(
             (ControllerSubject::Anaphoric(PlayerAnaphor::They), ControllerTense::Present) => {
                 bind_controller_phrase(&phrase, antecedents)
             }
-            (ControllerSubject::Direct(_), _) | (ControllerSubject::Anaphoric(_), _) => None,
+            (
+                ControllerSubject::Direct(_)
+                | ControllerSubject::Anaphoric(_)
+                | ControllerSubject::NotYou,
+                _,
+            ) => None,
         }
     })
     .parse(input)
@@ -4249,7 +4254,7 @@ fn filter_is_population_anchored(filter: &TargetFilter) -> bool {
         return true;
     }
     match filter {
-        TargetFilter::Typed(typed) => typed.controller.is_some(),
+        TargetFilter::Typed(typed) => typed.has_controller_clause(),
         TargetFilter::And { filters } | TargetFilter::Or { filters } => {
             !filters.is_empty() && filters.iter().all(filter_is_population_anchored)
         }

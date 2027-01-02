@@ -7583,10 +7583,10 @@ fn one_sided_fight_subject_binding(
 ///
 /// Single authority for that pairing, because the two halves are
 /// order-dependent and easy to get wrong apart: `apply_parent_chain_context`
-/// CLEARS the one-hop binding, so the stamp must follow it. Both descents that
-/// deliver such a child — the ordinary chain path and the `ConditionInstead`
-/// not-swap tail runner — go through here, so neither can prepend a subject
-/// without recording how it bound, nor lose the binding to context propagation.
+/// CLEARS the one-hop binding, so the stamp must follow it. The ordinary chain
+/// path and the `ConditionInstead` not-swap tail runner go through here. The
+/// false-gate escape hands context on itself, then calls
+/// `bind_one_sided_fight_subject`.
 fn prepare_one_sided_fight_child(
     subject: OneSidedFightSubject,
     parent: &ResolvedAbility,
@@ -35896,7 +35896,13 @@ fn resolve_chain_body(
                     // instead of letting each independently-gated sibling
                     // offer its own choice (Kathril, Aspect Warper, issue
                     // #6321 / PR #6533).
-                    if should_propagate_parent_targets(ability, &sub_resolved) {
+                    // CR 115.6: a declined "up to one" recipient stays declined;
+                    // the damage doesn't land on the creature dealing it.
+                    let declined_fight_recipient =
+                        is_one_sided_fight_damage_sub(&sub.effect) && sub.targeting_is_optional();
+                    if !declined_fight_recipient
+                        && should_propagate_parent_targets(ability, &sub_resolved)
+                    {
                         sub_resolved.mirror_targets_from(ability);
                     }
                     sub_resolved.context = ability.context.clone();
@@ -35907,6 +35913,12 @@ fn resolve_chain_body(
                     // finds no resolution key and can never match.
                     if escape == FalseGateEscape::OrdinalSibling {
                         apply_parent_chain_context(&mut sub_resolved, ability, None, state);
+                    }
+                    // CR 608.2c + CR 120.1: a skipped boost still names the
+                    // creature the next instruction has deal damage (Wolf Strike
+                    // by day).
+                    if let Some(subject) = one_sided_fight_subject_binding(ability, sub) {
+                        bind_one_sided_fight_subject(&mut sub_resolved, subject);
                     }
                     // CR 608.2c + CR 608.2d: this node's own gate was false, so
                     // an OPTIONAL node was never offered and never performed —

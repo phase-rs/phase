@@ -27,10 +27,10 @@
 //!   dropped — `ChangeZoneAll` does not carry them and the overload corpus
 //!   exiles to a hidden zone where they have no semantics.)
 //!
-//! Effects with no all-matching counterpart (e.g. `Counter` — Counterflux)
-//! are preserved unchanged; the overloaded cast simply has no useful effect
-//! for those. CR 702.96a's clarification that the transformation applies
-//! only to the word "target" in the spell's text matches this behavior.
+//! - `Counter { target }` → `CounterAll { target }` (Counterflux)
+//!
+//! Effects with no all-matching counterpart are preserved unchanged, as is a
+//! `Counter` with a rider, which `CounterAll` can't carry.
 
 #[cfg(test)]
 use crate::types::ability::TapStateChange;
@@ -249,9 +249,15 @@ fn transform_effect_in_place(effect: &mut Effect) {
             random_order: false,
             host_restriction: None,
         },
-        // Effects without an all-matching counterpart (e.g. `Counter` for
-        // Counterflux) are preserved as-is. No overload corpus card has a
-        // meaningful transformation for these today.
+        // CR 702.96b + CR 701.6a: Counterflux — counter each spell the filter
+        // matches. The riders have no mass form, and no overload card has one.
+        Effect::Counter {
+            target,
+            source_rider: None,
+            countered_spell_zone: None,
+        } => Effect::CounterAll { target },
+        // Effects without an all-matching counterpart are preserved as-is. No
+        // overload corpus card has a meaningful transformation for these today.
         other => other,
     };
 }
@@ -778,14 +784,17 @@ mod tests {
     }
 
     #[test]
-    fn counter_preserved_unchanged() {
+    fn counter_becomes_counter_all() {
         let mut def = leaf(Effect::Counter {
             target: creature_filter(),
             source_rider: None,
             countered_spell_zone: None,
         });
         transform_ability_def(&mut def);
-        assert!(matches!(*def.effect, Effect::Counter { .. }));
+        assert!(matches!(
+            *def.effect,
+            Effect::CounterAll { target } if target == creature_filter()
+        ));
     }
 
     #[test]

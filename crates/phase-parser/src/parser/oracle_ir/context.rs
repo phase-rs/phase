@@ -209,7 +209,9 @@ impl PlayerAntecedents {
 
 /// The single binder for a parsed controller phrase. A direct phrase names its
 /// own player; an anaphor binds to its antecedent, and with none in scope the
-/// result is `None` (fail closed). Tense does not affect the binding.
+/// result is `None` (fail closed). "you don't control" names no single player and
+/// is `None` too; a reader that admits it records a `ControllerScope::NotYou`.
+/// Tense does not affect the binding.
 pub(crate) fn bind_controller_phrase(
     phrase: &ControllerPhrase,
     antecedents: &PlayerAntecedents,
@@ -217,6 +219,7 @@ pub(crate) fn bind_controller_phrase(
     match &phrase.subject {
         ControllerSubject::Direct(controller) => Some(controller.clone()),
         ControllerSubject::Anaphoric(anaphor) => bind_player_anaphor(*anaphor, antecedents),
+        ControllerSubject::NotYou => None,
     }
 }
 

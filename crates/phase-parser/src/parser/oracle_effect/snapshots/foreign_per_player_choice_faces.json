@@ -99,25 +99,19 @@
           "zone": "Battlefield",
           "zone_owner": "AllOwners",
           "filter": {
-            "type": "And",
-            "filters": [
-              {
-                "type": "Typed",
-                "type_filters": [
-                  "Creature"
-                ],
-                "controller": null,
-                "properties": []
-              },
+            "type": "Typed",
+            "type_filters": [
+              "Creature"
+            ],
+            "controller": null,
+            "properties": [
               {
                 "type": "Not",
-                "filter": {
-                  "type": "Typed",
-                  "type_filters": [
-                    "Permanent"
-                  ],
-                  "controller": "You",
-                  "properties": []
+                "prop": {
+                  "type": "ControllerMatches",
+                  "player": {
+                    "type": "Controller"
+                  }
                 }
               }
             ]

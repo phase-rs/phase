@@ -229,14 +229,14 @@ pub(super) fn default_earthbend_target() -> TargetFilter {
 }
 
 /// CR 115.1 + Whitemane Lion ruling: True iff the filter constrains by a
-/// controller scope (`controller: Some(...)`) at the top level (or inside an
-/// `And`/`Or`/`Not` composition). This is the precondition for treating a
+/// controller clause at the top level (or inside an `And`/`Or`/`Not`
+/// composition). This is the precondition for treating a
 /// non-targeted bounce as a controller-choice EffectZoneChoice instead of a
 /// no-op — without a controller scope, the resolver has no eligible-set to
 /// enumerate. Mirrors the shape of `filter_targets_zone` in `effects/bounce.rs`.
 pub(super) fn filter_has_controller_scope(filter: &TargetFilter) -> bool {
     match filter {
-        TargetFilter::Typed(tf) => tf.controller.is_some(),
+        TargetFilter::Typed(tf) => tf.has_controller_clause(),
         TargetFilter::And { filters } | TargetFilter::Or { filters } => {
             filters.iter().any(filter_has_controller_scope)
         }
@@ -4327,7 +4327,7 @@ fn operand_dropped_player_possessive_source(rest_lower: &str, target: &TargetFil
     fn binds_a_player(filter: &TargetFilter) -> bool {
         match filter {
             TargetFilter::Typed(tf) => {
-                tf.controller.is_some()
+                tf.has_controller_clause()
                     || tf
                         .properties
                         .iter()
@@ -8746,30 +8746,19 @@ fn shared_battlefield_choice_filter(
             }),
             opt(preceded(
                 tag(" "),
-                verify(nom_target::parse_controller_phrase, |phrase| {
-                    phrase.form == ControllerForm::Negated
-                }),
+                controller_phrase_among(&[ControllerPhrase::YOU_DONT_CONTROL]),
             )),
         ),
         opt(tag(".")),
     ))
     .parse(body)
     {
-        let creature = TargetFilter::Typed(TypedFilter::creature());
-        return Ok(if controller_restriction.is_some() {
-            TargetFilter::And {
-                filters: vec![
-                    creature,
-                    TargetFilter::Not {
-                        filter: Box::new(TargetFilter::Typed(
-                            TypedFilter::permanent().controller(ControllerRef::You),
-                        )),
-                    },
-                ],
-            }
+        let creature = TypedFilter::creature();
+        return Ok(TargetFilter::Typed(if controller_restriction.is_some() {
+            creature.not_controlled_by_you()
         } else {
             creature
-        });
+        }));
     }
     let (suffix, _) = tag::<_, _, OracleError<'_>>("permanent ")
         .parse(body)
@@ -36411,13 +36400,11 @@ mod tests {
     }
 
     /// CR 609.7b: "by sources you don't control" lowers to a
-    /// controller-axis source filter (`ControllerRef::Opponent`) via the shared
+    /// controller-axis source filter (`not_controlled_by_you`) via the shared
     /// replacement-side source grammar — a self source (you control) is NOT
     /// matched (Comeuppance / Channel Harm).
     #[test]
     fn prevent_by_sources_you_dont_control_source_filter() {
-        use crate::types::ability::ControllerRef;
-
         let text = "Prevent all damage that would be dealt to you and planeswalkers you control \
                     this turn by sources you don't control.";
         let Effect::PreventDamage {
@@ -36430,7 +36417,7 @@ mod tests {
         let Some(TargetFilter::Typed(tf)) = damage_source_filter else {
             panic!("expected Typed source filter, got {damage_source_filter:?}");
         };
-        assert_eq!(tf.controller, Some(ControllerRef::Opponent));
+        assert_eq!(tf.properties, [FilterProp::not_controlled_by_you()]);
         assert!(
             tf.type_filters.is_empty(),
             "\"sources\" carries no type restriction"

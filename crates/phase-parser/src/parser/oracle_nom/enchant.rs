@@ -75,7 +75,7 @@ pub(crate) fn parse_enchant_target_full(input: &str) -> OracleResult<'_, TargetF
     let mut filters = Vec::with_capacity(type_legs.len());
     for mut typed in type_legs {
         if let Some(c) = controller.clone() {
-            typed = typed.controller(c);
+            typed = c.restrict(typed);
         }
 
         if let Some(prop) = attachment.clone() {

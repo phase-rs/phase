@@ -62,7 +62,7 @@ use crate::types::ability::TurnWindow;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag, CastVariantPaid,
     ChoiceType, ChooseOneOfKind, CoinFlipCall, CoinFlipRun, CombatDamageScope, Comparator,
-    ContinuousModification, ControllerRef, CopyManaValueLimit, CountScope,
+    ContinuousModification, ControllerRef, ControllerScope, CopyManaValueLimit, CountScope,
     CounterReplacementSubject, DamageModification, DamageRedirectTarget, DamageTargetFilter,
     DamageTargetPlayerScope, DieRollIgnoreRule, DrawReplacementScope, Duration, Effect,
     EffectScope, FilterProp, LibraryInstructionActor, LibraryPosition, ManaModification,
@@ -9256,7 +9256,7 @@ fn graveyard_replacement_subject_filter(subject: &str) -> Option<TargetFilter> {
 fn filter_constrains_beyond_token_axis(filter: &TargetFilter) -> bool {
     match filter {
         TargetFilter::Typed(typed) => {
-            typed.controller.is_some()
+            typed.has_controller_clause()
                 || typed
                     .type_filters
                     .iter()
@@ -12294,19 +12294,18 @@ fn parse_damage_source_subject(subject: &str) -> Option<TargetFilter> {
 
     let mut tail = tail.trim();
     // CR 609.7b: controller-axis restriction on the damage source.
-    // "you don't control" and "an opponent controls" both mean the source's
-    // controller is not the shield controller — for a single-controller object
-    // these are equivalent to `ControllerRef::Opponent` (Comeuppance: "by
-    // sources you don't control"). "you control" is `ControllerRef::You`
-    // (a self-source restriction). Most specific ("don't") first.
-    if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("you don't control").parse(tail) {
-        filter = filter.controller(ControllerRef::Opponent);
-        tail = rest.trim();
-    } else if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("you control").parse(tail) {
-        filter = filter.controller(ControllerRef::You);
-        tail = rest.trim();
-    } else if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("an opponent controls").parse(tail) {
-        filter = filter.controller(ControllerRef::Opponent);
+    // CR 102.3: "you don't control" (Comeuppance) includes a teammate's source,
+    // "an opponent controls" does not. "you control" is a self-source restriction.
+    if let Ok((rest, scope)) = verify(parse_controller_suffix, |scope| {
+        matches!(
+            scope,
+            ControllerScope::Player(ControllerRef::You | ControllerRef::Opponent)
+                | ControllerScope::NotYou
+        )
+    })
+    .parse(tail)
+    {
+        scope.record(&mut filter.controller, &mut props);
         tail = rest.trim();
     }
 
@@ -15368,8 +15367,12 @@ fn parse_inverted_typed_counter_prohibition(
             // " can't have …" unchanged.
             opt(preceded(
                 tag(" "),
-                verify(parse_controller_suffix, |controller| {
-                    matches!(controller, ControllerRef::You | ControllerRef::Opponent)
+                verify(parse_controller_suffix, |scope| {
+                    matches!(
+                        scope,
+                        ControllerScope::Player(ControllerRef::You | ControllerRef::Opponent)
+                            | ControllerScope::NotYou
+                    )
                 }),
             )),
             tag::<_, _, OracleError<'_>>(" can't have "),
@@ -15397,7 +15400,7 @@ fn parse_inverted_typed_counter_prohibition(
         _ => TypeFilter::AnyOf(type_filters),
     };
     let typed = match controller {
-        Some(ctrl) => TypedFilter::new(type_filter).controller(ctrl),
+        Some(scope) => scope.restrict(TypedFilter::new(type_filter)),
         None => TypedFilter::new(type_filter),
     };
 
@@ -18706,8 +18709,8 @@ mod tests {
                 ..TypedFilter::default()
             }))
         };
-        let opponents_sources = DamageSourceScope::Scoped(TargetFilter::Typed(
-            TypedFilter::default().controller(ControllerRef::Opponent),
+        let others_sources = DamageSourceScope::Scoped(TargetFilter::Typed(
+            TypedFilter::default().not_controlled_by_you(),
         ));
         for (text, expected) in [
             // Type-phrase subjects.
@@ -18744,12 +18747,19 @@ mod tests {
             ),
             (
                 "prevent all damage that would be dealt to you by sources you don't control.",
-                opponents_sources.clone(),
+                others_sources.clone(),
             ),
             // A duration between the recipient and "by".
             (
                 "prevent all damage that would be dealt to you and permanents you control this turn by sources you don't control.",
-                opponents_sources,
+                others_sources,
+            ),
+            // Judgment of Alexander.
+            (
+                "prevent all damage that would be dealt to you this turn by sources your opponents control.",
+                DamageSourceScope::Scoped(TargetFilter::Typed(
+                    TypedFilter::default().controller(ControllerRef::Opponent),
+                )),
             ),
             // An unqualified "by sources" is every source.
             (
@@ -22290,7 +22300,7 @@ mod tests {
         );
         assert!(matches!(
             damage_source_filter,
-            Some(TargetFilter::Typed(tf)) if tf.controller == Some(ControllerRef::Opponent)
+            Some(TargetFilter::Typed(tf)) if tf.properties.contains(&FilterProp::not_controlled_by_you())
         ));
 
         // Rider 1 (creature source): gated on Creature, reflects to the source.
@@ -22369,7 +22379,7 @@ mod tests {
         assert!(
             matches!(
                 damage_source_filter,
-                Some(TargetFilter::Typed(tf)) if tf.controller == Some(ControllerRef::Opponent)
+                Some(TargetFilter::Typed(tf)) if tf.properties.contains(&FilterProp::not_controlled_by_you())
             ),
             "Channel Harm's \"by sources you don't control\" filter must not be dropped"
         );
@@ -38967,9 +38977,13 @@ mod snapshot_tests {
     /// SHAPE: shared target grammar owns controller qualifiers in either role.
     #[test]
     fn oneshot_damage_target_controller_qualifiers_and_owned_remainders() {
-        for (phrase, controller) in [
-            ("you control", ControllerRef::You),
-            ("you don't control", ControllerRef::Opponent),
+        let creature = TypedFilter::default().with_type(TypeFilter::Creature);
+        for (phrase, expected) in [
+            (
+                "you control",
+                creature.clone().controller(ControllerRef::You),
+            ),
+            ("you don't control", creature.not_controlled_by_you()),
         ] {
             for (would, result, original_role) in [
                 (format!("target creature {phrase}"), "you".to_string(), true),
@@ -38995,14 +39009,7 @@ mod snapshot_tests {
                 } else {
                     (redirect_object_filter, recipient_object_filter)
                 };
-                assert_eq!(
-                    selected,
-                    Some(TargetFilter::Typed(
-                        TypedFilter::default()
-                            .with_type(TypeFilter::Creature)
-                            .controller(controller.clone())
-                    ))
-                );
+                assert_eq!(selected, Some(TargetFilter::Typed(expected.clone())));
                 assert_eq!(other, None);
             }
         }

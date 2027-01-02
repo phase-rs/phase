@@ -304,6 +304,11 @@ fn population_side(filter: &TargetFilter, actor: BoonTargetSide) -> Option<BoonT
     let TargetFilter::Typed(typed) = filter else {
         return None;
     };
+    // "You don't control" reads as an enemy's: a teammate's permanent is legal
+    // but not the one to aim at.
+    if typed.excludes_your_objects() {
+        return Some(BoonTargetSide::Enemy);
+    }
     match typed.controller {
         Some(ControllerRef::You | ControllerRef::ScopedPlayer) => Some(actor),
         // CR 506.2: the defending player is always an opponent of the attacker.
@@ -2124,6 +2129,7 @@ fn boon_filter_side(filter: &TargetFilter) -> BoonTargetSide {
         // as is the player an attack was declared against (CR 508.7a).
         TargetFilter::Opponent | TargetFilter::DefendingPlayer { .. } => BoonTargetSide::Enemy,
         TargetFilter::Player | TargetFilter::Any => BoonTargetSide::Chosen,
+        TargetFilter::Typed(typed) if typed.excludes_your_objects() => BoonTargetSide::Enemy,
         TargetFilter::Typed(typed) => match typed.controller {
             // Unrestricted "target creature" — the holder aims it.
             None => BoonTargetSide::Chosen,
@@ -4327,6 +4333,18 @@ mod create_boon_polarity_tests {
         }
     }
 
+    /// A population or a granted body's target you don't control is the enemy's side, not
+    /// one the holder chooses freely.
+    #[test]
+    fn you_dont_control_is_the_enemys_side() {
+        let theirs = TargetFilter::Typed(TypedFilter::creature().not_controlled_by_you());
+        assert_eq!(
+            population_side(&theirs, BoonTargetSide::Holder),
+            Some(BoonTargetSide::Enemy)
+        );
+        assert_eq!(boon_filter_side(&theirs), BoonTargetSide::Enemy);
+    }
+
     #[test]
     fn boon_opponent_aimed_harm_reads_beneficial_to_hold() {
         // A weapon aimed at the holder's enemies is a benefit to RECEIVE: the
@@ -4335,6 +4353,7 @@ mod create_boon_polarity_tests {
         for target in [
             typed_controller(Some(ControllerRef::Opponent)),
             typed_controller(Some(ControllerRef::TargetOpponent)),
+            TargetFilter::Typed(TypedFilter::default().not_controlled_by_you()),
             TargetFilter::PlayerMatching {
                 player: Box::new(PlayerFilter::Opponent),
             },

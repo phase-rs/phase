@@ -25,8 +25,9 @@ use engine::game::object_reads::Reader;
 use engine::game::phasing::phase_out_object;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
-use engine::types::ability::EffectKind;
+use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::events::GameEvent;
+use engine::types::game_state::CastPaymentMode;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -43,6 +44,10 @@ const SOULS_FIRE_ORACLE: &str =
 /// Ambuscade: a `Pump` parent supplies the subject and the amount is the
 /// anaphoric "its power" rather than a `Target`-scoped read.
 const AMBUSCADE_ORACLE: &str = "Target creature you control gets +1/+0 until end of turn. It deals damage equal to its power to target creature an opponent controls.";
+
+const WOLF_STRIKE_ORACLE: &str = "Target creature you control gets +2/+0 until end of turn if it's night. Then it deals damage equal to its power to target creature you don't control.";
+const BURROG_BARRAGE_ORACLE: &str = "Target creature you control gets +1/+0 until end of turn if you've cast another instant or sorcery spell this turn. Then it deals damage equal to its power to up to one target creature an opponent controls.";
+const SYLVAN_SMITE_ORACLE: &str = "Put a +1/+1 counter on target creature you control if you weren't the starting player. Then that creature deals damage equal to its power to target creature you don't control.";
 
 /// Chandra's Ignition: the child is a `DamageAll` batch with no target slot of
 /// its own.
@@ -349,6 +354,100 @@ fn pump_subject_chain_deals_no_damage_when_its_subject_dies_in_response() {
     );
 
     assert_reported_no_damage_source(&events, EffectKind::DealDamage, spell);
+}
+
+/// CR 608.2c + CR 120.1: when the condition on the boost is false, the creature
+/// chosen for it still deals the damage, with its own power. If that creature
+/// died in response, nothing does (CR 608.2b).
+#[test]
+fn a_skipped_boost_still_supplies_the_damage_subject() {
+    for (name, instant, oracle) in [
+        ("Wolf Strike", true, WOLF_STRIKE_ORACLE),
+        ("Burrog Barrage", true, BURROG_BARRAGE_ORACLE),
+        ("Sylvan Smite", true, SYLVAN_SMITE_ORACLE),
+    ] {
+        for (dies_in_response, expected) in [(false, 1), (true, 0)] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let spell = scenario
+                .add_spell_to_hand_from_oracle(P0, name, instant, oracle)
+                .id();
+            let subject = scenario.add_creature(P0, "Ogre", 1, 5).id();
+            let recipient = scenario.add_creature(P1, "Bear", 4, 6).id();
+            let mut runner = scenario.build();
+            {
+                let _commit = runner
+                    .cast(spell)
+                    .target_objects(&[subject, recipient])
+                    .commit();
+            }
+            if dies_in_response {
+                kill(&mut runner, subject, spell);
+            }
+            runner.advance_until_stack_empty();
+            assert_eq!(
+                runner.state().objects[&recipient].damage_marked(Reader::Outside),
+                expected,
+                "{name}, subject died in response: {dies_in_response}"
+            );
+        }
+    }
+}
+
+/// CR 115.6: with no recipient chosen for "up to one", Burrog Barrage deals no damage,
+/// least of all to the creature dealing it, whether or not the boost is skipped.
+#[test]
+fn burrog_barrage_with_no_recipient_deals_no_damage() {
+    for boosted in [false, true] {
+        burrog_barrage_with_no_recipient(boosted);
+    }
+}
+
+fn burrog_barrage_with_no_recipient(boosted: bool) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Burrog Barrage", true, BURROG_BARRAGE_ORACLE)
+        .id();
+    let subject = scenario.add_creature(P0, "Ogre", 1, 5).id();
+    let bystander = scenario.add_creature(P1, "Bear", 4, 6).id();
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Lightning Bolt",
+            true,
+            "Lightning Bolt deals 3 damage to any target.",
+        )
+        .id();
+    let mut runner = scenario.build();
+    if boosted {
+        runner.cast(bolt).target_player(P1).resolve();
+    }
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the spell is cast");
+    for target in [Some(TargetRef::Object(subject)), None] {
+        runner
+            .act(GameAction::ChooseTarget { target })
+            .expect("your creature, then no recipient");
+    }
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    let power = runner.state().objects[&subject].power(Reader::Outside);
+    assert_eq!(power, Some(if boosted { 2 } else { 1 }));
+    for creature in [subject, bystander] {
+        assert_eq!(
+            runner.state().objects[&creature].damage_marked(Reader::Outside),
+            0
+        );
+    }
 }
 
 /// `DamageAll` child (Chandra's Ignition, Alpha Brawl, Waltz of Rage). The

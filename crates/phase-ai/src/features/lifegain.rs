@@ -19,9 +19,7 @@
 //! redundancy penalty) are unaffected.
 
 use engine::game::DeckEntry;
-use engine::types::ability::{
-    AbilityDefinition, ControllerRef, Effect, TargetFilter, TriggerDefinition,
-};
+use engine::types::ability::{AbilityDefinition, Effect, TargetFilter, TriggerDefinition};
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
 use engine::types::keywords::Keyword;
@@ -153,7 +151,7 @@ pub(crate) fn filter_is_opponent_scoped(filter: Option<&TargetFilter>) -> bool {
         return false;
     };
     match filter {
-        TargetFilter::Typed(typed) => matches!(typed.controller, Some(ControllerRef::Opponent)),
+        TargetFilter::Typed(typed) => typed.excludes_your_objects(),
         TargetFilter::Or { filters } => filters.iter().all(|f| filter_is_opponent_scoped(Some(f))),
         TargetFilter::And { filters } => filters.iter().any(|f| filter_is_opponent_scoped(Some(f))),
         _ => false,

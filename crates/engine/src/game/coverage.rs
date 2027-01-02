@@ -1441,6 +1441,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                 let inner_tf = TypedFilter::default().properties(props.clone());
                 parts.push(format!("any of ({})", fmt_typed_filter(&inner_tf)));
             }
+            prop if prop.is_not_controlled_by_you() => parts.push("you don't control".into()),
             // CR 608.2c: Negation label wraps the inner prop's rendering.
             FilterProp::Not { prop } => {
                 let inner_tf = TypedFilter::default().properties(vec![(**prop).clone()]);
@@ -33794,6 +33795,14 @@ mod swallow_provenance_tests {
             swallow_clause_text(&warning, CUT_SHORT).as_deref(),
             Some(DESTROY)
         );
+    }
+
+    #[test]
+    fn you_dont_control_label_keeps_the_printed_words() {
+        let filter = crate::types::ability::TypedFilter::creature().not_controlled_by_you();
+        let label = super::fmt_typed_filter(&filter);
+        assert!(label.contains("you don't control"), "got {label}");
+        assert!(!label.contains("not"), "got {label}");
     }
 
     #[test]

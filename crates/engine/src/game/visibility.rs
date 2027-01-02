@@ -6109,7 +6109,7 @@ fn viewer_may_look_at_face_down(
         // continuous effect (it grants a look permission, it does not modify
         // characteristics or change control), its affected set stays dynamic — we
         // re-evaluate the affected filter (e.g. "you don't control" =
-        // `ControllerRef::Opponent`) against that latched controller on each query.
+        // `not_controlled_by_you`) against that latched controller on each query.
         // A later control change of the source must not reinterpret who the looker
         // may see. `from_source` would derive `source_controller` from the current
         // object and silently rebind "you" to the new controller.

@@ -29,7 +29,7 @@ use engine::types::ability::{Effect, EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
-use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
+use engine::types::confirmed_misparse::ConfirmedMisparses;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
@@ -1076,21 +1076,14 @@ fn novel_nunchaku_destroyed_before_its_reflexive_fight_the_last_equipped_creatur
     );
 }
 
-/// V-C: Warbriar Blessing keeps its `target_wrong` hold: "up to one target creature
-/// you don't control" lowers to opponents' creatures, so a teammate's creature is
-/// not offered (CR 102.3, issue #12141). The attachment-fight cards that share the
-/// "enchanted/equipped creature fights" clause, and Foe-Razer Regent, are supported
-/// with no gap in the same stamped report, so the hold is not a blanket.
+/// V-C: every card sharing the "enchanted/equipped creature fights" clause, and
+/// Foe-Razer Regent, is supported with no gap in a report stamped with the
+/// committed misparse rows.
 #[test]
-fn warbriar_blessing_stays_held_while_attachment_fight_cards_are_supported() {
+fn attachment_fight_cards_are_supported() {
     let committed = ConfirmedMisparses::committed();
-    let held = "warbriar blessing";
-    assert_eq!(
-        committed.class_of(held),
-        Some(MisparseClass::TargetWrong),
-        "the hold row is committed"
-    );
     let supported = [
+        "warbriar blessing",
         "pitiless fists",
         "meltstrider's resolve",
         "cartouche of strength",
@@ -1100,8 +1093,8 @@ fn warbriar_blessing_stays_held_while_attachment_fight_cards_are_supported() {
 
     let json = engine::database::integration_fixture::json().unwrap();
     let raw: Map<String, Value> = serde_json::from_str(&json).unwrap();
-    let mut faces: Vec<(&str, CardFace)> = std::iter::once(held)
-        .chain(supported)
+    let mut faces: Vec<(&str, CardFace)> = supported
+        .into_iter()
         .map(|key| (key, serde_json::from_value(raw[key].clone()).unwrap()))
         .collect();
     committed.stamp_all(faces.iter_mut().map(|(key, face)| (*key, face)));
@@ -1137,16 +1130,6 @@ fn warbriar_blessing_stays_held_while_attachment_fight_cards_are_supported() {
             .find(|c| c.card_face_key.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("{key} is in the report"))
     };
-    let warbriar = card(held);
-    assert!(!warbriar.supported, "Warbriar Blessing stays held");
-    assert!(
-        warbriar
-            .gap_details
-            .iter()
-            .any(|gap| gap.handler == MisparseClass::TargetWrong.handler()),
-        "the held row is reported as a target_wrong misparse: {:?}",
-        warbriar.gap_details
-    );
     for key in supported {
         let sibling = card(key);
         assert!(sibling.supported, "{key} is supported");

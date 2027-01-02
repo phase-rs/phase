@@ -1138,6 +1138,10 @@ fn filterprop_reads_only_candidate_fp(p: &FilterProp) -> bool {
         FilterProp::AnyOf { props } => props.iter().all(filterprop_reads_only_candidate_fp),
         FilterProp::Not { prop } => filterprop_reads_only_candidate_fp(prop),
 
+        // SAFE — "you (don't) control" reads the fingerprinted controller, as a
+        // filter's `controller` does.
+        p if p.is_controlled_by_you() => true,
+
         // POISON — read another object / side-table / combat / history / identity.
         // CR 601.2a + CR 400.11: cast-origin matching reads the shared cast
         // provenance authority, including whether the object was created
@@ -3067,6 +3071,9 @@ mod tests {
         assert!(!filterprop_reads_only_candidate_fp(&FilterProp::Not {
             prop: Box::new(FilterProp::AttackedThisTurn { defender: None })
         }));
+        assert!(filterprop_reads_only_candidate_fp(
+            &FilterProp::not_controlled_by_you()
+        ));
         assert!(!filterprop_reads_only_candidate_fp(&FilterProp::AnyOf {
             props: vec![
                 FilterProp::Tapped,

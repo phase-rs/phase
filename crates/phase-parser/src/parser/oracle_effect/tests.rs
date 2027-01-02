@@ -2694,24 +2694,26 @@ fn two_target_fight_pump_keeps_both_slots_and_buffs_slot_zero() {
         collect(ability, &mut effects);
 
         // Both target slots announced: you-control (A) and you-don't-control (B).
-        let controllers: Vec<Option<ControllerRef>> = effects
+        let slots: Vec<&TypedFilter> = effects
             .iter()
             .filter_map(|e| match e {
                 Effect::TargetOnly {
                     target: TargetFilter::Typed(tf),
-                } => Some(tf.controller.clone()),
+                } => Some(tf),
                 _ => None,
             })
             .collect();
         assert!(
-            controllers.contains(&Some(ControllerRef::You)),
-            "missing the you-control target slot: {controllers:?}"
+            slots
+                .iter()
+                .any(|tf| tf.controller == Some(ControllerRef::You)),
+            "missing the you-control target slot: {slots:?}"
         );
         assert!(
-            controllers
+            slots
                 .iter()
-                .any(|c| matches!(c, Some(ControllerRef::Opponent))),
-            "missing the opponent target slot: {controllers:?}"
+                .any(|tf| tf.properties.contains(&FilterProp::not_controlled_by_you())),
+            "missing the you-don't-control target slot: {slots:?}"
         );
 
         // CR 611.2c: the "the creature you control gets +N/+M" buff binds slot 0,
@@ -3399,7 +3401,7 @@ fn graceful_takedown_compound_source_parses_each_deals() {
     // CR 115.1 + CR 109.4: recipient — a creature you DON'T control.
     assert!(matches!(recipient, TargetFilter::Typed(r)
             if r.type_filters.contains(&TypeFilter::Creature)
-            && r.controller == Some(ControllerRef::Opponent)));
+            && r.properties.contains(&FilterProp::not_controlled_by_you())));
 
     // CR 115.1d: "any number of" → 0..unbounded group-A count.
     assert_eq!(ability.multi_target, Some(MultiTargetSpec::unlimited(0)));
@@ -3493,7 +3495,7 @@ fn friendly_rivalry_singular_group_a_compound_parses_each_deals() {
     // Recipient: a creature you don't control.
     assert!(matches!(recipient, TargetFilter::Typed(r)
             if r.type_filters.contains(&TypeFilter::Creature)
-            && r.controller == Some(ControllerRef::Opponent)));
+            && r.properties.contains(&FilterProp::not_controlled_by_you())));
 }
 
 /// CR 205.2a + CR 608.2c: the card-type form of the for-each-category exile
@@ -6331,9 +6333,8 @@ fn compound_verb_carry_forward_return_target_only_tail_aether_tradewinds() {
     match sub.effect.as_ref() {
         Effect::Bounce { target, .. } => {
             let tf = typed_leg(target).expect("sub return target should be typed");
-            assert_eq!(
-                tf.controller,
-                Some(ControllerRef::Opponent),
+            assert!(
+                tf.properties.contains(&FilterProp::not_controlled_by_you()),
                 "sub return target should resolve to 'you don't control'",
             );
         }
@@ -8332,7 +8333,7 @@ fn effect_damage_compound_planeswalker_you_dont_control() {
             damage_source: None,
         } => match target {
             TargetFilter::Typed(tf) => {
-                assert_eq!(tf.controller, Some(ControllerRef::Opponent));
+                assert!(tf.properties.contains(&FilterProp::not_controlled_by_you()));
                 assert!(tf
                     .type_filters
                     .iter()
@@ -14026,7 +14027,9 @@ fn for_each_of_those_creatures_copies_each_chosen_target() {
         panic!("sentence 1 must choose targets, got {:?}", choose.effect);
     };
     assert_eq!(chosen.type_filters, [TypeFilter::Creature]);
-    assert_eq!(chosen.controller, Some(ControllerRef::Opponent));
+    assert!(chosen
+        .properties
+        .contains(&FilterProp::not_controlled_by_you()));
     assert_eq!(
         choose.multi_target,
         Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 2 }))
@@ -44213,19 +44216,19 @@ fn choose_from_sentence_bare_card_from_it_is_any_card() {
 
 /// CR 109.4 + CR 115.1: "choose a creature you don't control" is a
 /// controller-scoped selection just like "you control" — the negated
-/// controller suffix must route through the targeting path (resolving to
-/// `ControllerRef::Opponent`) instead of falling through to `Unimplemented`.
+/// controller suffix must route through the targeting path instead of falling
+/// through to `Unimplemented`.
 /// Covers the whole negated-controller `choose` class (Sadistic Shell Game,
 /// Ticking Mime Bomb, et al.).
 #[test]
-fn choose_creature_you_dont_control_routes_to_opponent_target() {
-    let opponent_filter = |eff: &Effect| {
+fn choose_creature_you_dont_control_routes_to_target() {
+    let not_yours_filter = |eff: &Effect| {
         matches!(
             eff,
             Effect::TargetOnly {
                 target: TargetFilter::Typed(tf),
             } if tf.type_filters == vec![TypeFilter::Creature]
-                && tf.controller == Some(ControllerRef::Opponent)
+                && tf.properties.contains(&FilterProp::not_controlled_by_you())
         )
     };
     for text in [
@@ -44233,13 +44236,13 @@ fn choose_creature_you_dont_control_routes_to_opponent_target() {
         "they choose a creature you don't control",
     ] {
         assert!(
-            opponent_filter(&parse_effect(text)),
+            not_yours_filter(&parse_effect(text)),
             "{text:?} must parse to a creature-you-don't-control target, got {:?}",
             parse_effect(text)
         );
     }
     // Only `"you don't control"` is admitted: `nom_target::parse_controller_phrase`
-    // maps that exact phrase to `ControllerRef::Opponent` and nothing else.
+    // reads that exact phrase as `ControllerSubject::NotYou` and nothing else.
     // Broader negated forms are NOT consumed by `parse_target`, so the gate
     // must NOT route them as targeting (which would silently drop the
     // controller restriction). They stay out until the shared controller
@@ -44249,9 +44252,9 @@ fn choose_creature_you_dont_control_routes_to_opponent_target() {
         "choose a creature an opponent doesn't control",
     ] {
         assert!(
-            !opponent_filter(&parse_effect(unconsumed)),
+            !not_yours_filter(&parse_effect(unconsumed)),
             "{unconsumed:?} is not consumable by parse_target and must not \
-                 route to an Opponent target (restriction would be lost), got {:?}",
+                 route to a target (restriction would be lost), got {:?}",
             parse_effect(unconsumed)
         );
     }
@@ -47514,7 +47517,7 @@ fn effect_goad_all_creatures_you_do_not_control() {
     };
     assert_eq!(
         target,
-        TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::Opponent))
+        TargetFilter::Typed(TypedFilter::creature().not_controlled_by_you())
     );
 }
 
@@ -59662,7 +59665,7 @@ fn one_sided_fight_dealdamage_keeps_fresh_opponent_recipient() {
 /// boosted creature (targets[0] at runtime), so the amount is coerced
 /// Source → Power{Anaphoric} (resolved to targets[0] by the runtime
 /// one-sided-fight fallback), NOT Power{Source} (which would read the spell
-/// source, power 0). The recipient ("you don't control" == Opponent) is
+/// source, power 0). The recipient ("you don't control") is
 /// preserved.
 #[test]
 fn one_sided_fight_power_source_variant() {
@@ -59681,12 +59684,10 @@ fn one_sided_fight_power_source_variant() {
             assert!(
                 matches!(
                     target,
-                    TargetFilter::Typed(TypedFilter {
-                        controller: Some(ControllerRef::Opponent),
-                        ..
-                    })
+                    TargetFilter::Typed(tf)
+                        if tf.properties.contains(&FilterProp::not_controlled_by_you())
                 ),
-                "expected Typed opponent recipient, got {target:?}"
+                "expected a recipient you don't control, got {target:?}"
             );
             assert_eq!(damage_source, &Some(DamageSource::Target));
             // SelfRef-subject Source amount coerced to Anaphoric (boosted
@@ -91724,9 +91725,8 @@ fn compound_player_object_preserves_you_dont_control_arm() {
     assert_eq!(*player_filter, Some(PlayerFilter::Opponent));
     let tf = typed_of(target);
     assert!(tf.type_filters.contains(&TypeFilter::Planeswalker));
-    assert_eq!(
-        tf.controller,
-        Some(ControllerRef::Opponent),
+    assert!(
+        tf.properties.contains(&FilterProp::not_controlled_by_you()),
         "'you don't control' is an EXPLICIT possessive owned by parse_target",
     );
 }
@@ -97774,7 +97774,7 @@ fn hunters_bow_damage_amount_reads_the_declared_creatures_power() {
         ),
         vec![(
             Some(DamageSource::Target),
-            TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::Opponent)),
+            TargetFilter::Typed(TypedFilter::creature().not_controlled_by_you()),
             anaphoric_power(),
             None
         )]
@@ -100619,10 +100619,9 @@ fn gate_a_requires_chain_context_head_and_reader() {
     else {
         panic!("the head-led TMB chunk must fire, got {tmb_head_led:?}");
     };
-    assert_eq!(
-        tf.controller,
-        Some(ControllerRef::Opponent),
-        "the head-led TMB chunk's class must be the opponent-controlled creature"
+    assert!(
+        tf.properties.contains(&FilterProp::not_controlled_by_you()),
+        "the head-led TMB chunk's class must be a creature you don't control"
     );
 
     // Fail-closed: the same positive chunk with NO chain context declines (the

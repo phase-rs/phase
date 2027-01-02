@@ -926,6 +926,8 @@ impl EventObjectSnapshot {
 
             // ---- embedded controller/owner vs externally resolved ControllerRef ----
             FilterProp::Owned { .. } | FilterProp::ProtectorMatches { .. } => Supported,
+            // CR 109.5: "you (don't) control" compares the embedded controller.
+            prop if prop.is_controlled_by_you() => Supported,
 
             // ---- exact-identity comparisons against the trigger source ----
             // CR 400.7: a returned object at the same storage id is *another* object.
@@ -4085,6 +4087,7 @@ mod tests {
             },
             FilterProp::SaddledSource,
             FilterProp::HasNoAbilities,
+            FilterProp::not_controlled_by_you(),
         ] {
             let f = TargetFilter::Typed(TypedFilter {
                 type_filters: vec![TypeFilter::Creature],

@@ -5016,6 +5016,47 @@ mod tests {
         assert!(cands[0].unbounded.contains(&ResourceAxis::Life(OPPONENT)));
     }
 
+    /// Your own Blood Pet dying is not "a creature you don't control dies", so it does
+    /// not feed Grave Betrayal.
+    #[test]
+    fn a_creature_you_dont_control_dying_is_not_fed_by_your_own() {
+        let face = |name: &str, core: CoreType, oracle: &str| {
+            let core_name = format!("{core:?}");
+            let parsed =
+                crate::parser::oracle::parse_oracle_text(oracle, name, &[], &[core_name], &[]);
+            let mut face = CardFace {
+                name: name.to_string(),
+                abilities: parsed.abilities,
+                triggers: parsed.triggers,
+                ..CardFace::default()
+            };
+            face.card_type.core_types = vec![core];
+            face
+        };
+        let mut betrayal = face(
+            "Grave Betrayal",
+            CoreType::Enchantment,
+            "Whenever a creature you don't control dies, return it to the battlefield under your control with an additional +1/+1 counter on it at the beginning of the next end step. That creature is a black Zombie in addition to its other colors and types.",
+        );
+        let pet = face(
+            "Blood Pet",
+            CoreType::Creature,
+            "Sacrifice this creature: Add {B}.",
+        );
+        let feeds = |betrayal: &CardFace| {
+            let graph = ability_graph_from_sources(&[betrayal, &pet].map(AbilitySource::from));
+            graph.edge_indices().any(|edge| {
+                let (from, to) = graph.edge_endpoints(edge).unwrap();
+                (graph[from].origin.source, graph[to].origin.source) == (1, 0)
+            })
+        };
+        assert!(!feeds(&betrayal));
+
+        // Reach: without the restriction it does.
+        betrayal.triggers[0].valid_card = Some(TargetFilter::Typed(TypedFilter::creature()));
+        assert!(feeds(&betrayal));
+    }
+
     #[test]
     fn lifegain_feedback_loop_is_candidate() {
         // Node H (Heliod): "whenever you gain life, put a +1/+1 counter." lifegain

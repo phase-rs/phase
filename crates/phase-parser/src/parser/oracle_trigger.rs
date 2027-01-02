@@ -18059,13 +18059,15 @@ fn parse_spell_designation_adjective(i: &str) -> OracleResult<'_, FilterProp> {
 
 fn add_controller(filter: TargetFilter, controller: ControllerRef) -> TargetFilter {
     match filter {
+        // "you don't control" already names whose objects these are.
+        TargetFilter::Typed(typed) if typed.has_controller_clause() => TargetFilter::Typed(typed),
         TargetFilter::Typed(TypedFilter {
             type_filters,
-            controller: existing,
+            controller: _,
             properties,
         }) => TargetFilter::Typed(TypedFilter {
             type_filters,
-            controller: Some(existing.unwrap_or(controller)),
+            controller: Some(controller),
             properties,
         }),
         TargetFilter::Or { filters } => TargetFilter::Or {

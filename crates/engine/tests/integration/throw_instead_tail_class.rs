@@ -38,7 +38,9 @@
 
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
-use engine::types::ability::{AbilityDefinition, DamageSource, Effect, ObjectScope, QuantityRef};
+use engine::types::ability::{
+    AbilityDefinition, DamageSource, Effect, ObjectScope, QuantityRef, TargetFilter, TypedFilter,
+};
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::phase::Phase;
@@ -89,7 +91,8 @@ fn find_deal_damage(def: &AbilityDefinition) -> Option<&Effect> {
 /// FIX A reroutes Throw to the chunk parser (else the whole damage clause + the
 /// Mount gate are swallowed at the line level). FIX A' binds the override
 /// counter to `ParentTarget`. FIX C rebinds the nested damage tail to the
-/// Ambuscade anaphor. The assembled `DealDamage` node must be byte-identical to
+/// Ambuscade anaphor. Apart from the target ("you don't control" against "an
+/// opponent controls"), the assembled `DealDamage` node must be byte-identical to
 /// Ambuscade's: `amount = Ref{Power{Anaphoric}}`, `damage_source = Target`.
 #[test]
 fn throw_parses_to_full_chain_with_ambuscade_damage_shape() {
@@ -116,10 +119,14 @@ fn throw_parses_to_full_chain_with_ambuscade_damage_shape() {
 
     // FIX C — the nested damage tail matches the Ambuscade one-sided-fight shape.
     let throw_dd = find_deal_damage(&throw).expect("Throw must produce a DealDamage tail");
-    let ambuscade_dd =
-        find_deal_damage(&ambuscade).expect("Ambuscade must produce a DealDamage node");
+    let mut expected = find_deal_damage(&ambuscade)
+        .expect("Ambuscade must produce a DealDamage node")
+        .clone();
+    if let Effect::DealDamage { target, .. } = &mut expected {
+        *target = TargetFilter::Typed(TypedFilter::creature().not_controlled_by_you());
+    }
     assert_eq!(
-        throw_dd, ambuscade_dd,
+        throw_dd, &expected,
         "FIX C: Throw's nested damage tail must be byte-identical to Ambuscade's \
          one-sided-fight node. A mismatch means it kept the broken Power{{Source}} + \
          damage_source:None default (0 damage from the spell)."

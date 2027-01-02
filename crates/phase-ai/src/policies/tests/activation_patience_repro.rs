@@ -2969,6 +2969,8 @@ fn held_line_reads_a_spells_resolution_against_the_draw() {
         ("Think Twice", "Draw a card.\nFlashback {2}{U} (You may cast this card from your graveyard for its flashback cost. Then exile it.)", Phase::Upkeep, 0, Reproducible),
         ("Shock", "Shock deals 2 damage to any target.", Phase::Upkeep, 0, Reproducible),
         ("Giant Growth", "Target creature gets +3/+3 until end of turn.", Phase::Upkeep, 0, Reproducible),
+        // This resolution's exiled cards can't come from the AI's library: it can't target its own permanent.
+        ("Transforming Flourish", "Demonstrate (When you cast this spell, you may copy it. If you do, choose an opponent to also copy it. Players may choose new targets for their copies.)\nDestroy target artifact or creature you don't control. If that permanent is destroyed this way, its controller exiles cards from the top of their library until they exile a nonland card, then they may cast that card without paying its mana cost.", Phase::Upkeep, 0, Reproducible),
         // CR 601.2a + CR 609.3: the spell has left the hand, so it can't pay its own discard.
         ("Faithless Salvaging", FAITHLESS_SALVAGING, Phase::Upkeep, 0, Irreproducible),
         ("Faithless Salvaging", FAITHLESS_SALVAGING, Phase::Upkeep, 1, Reproducible),

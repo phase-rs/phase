@@ -27,10 +27,10 @@ use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     filter_references_target_player, AbilityDefinition, AbilityKind, ChooseOneOfKind,
     ChosenSubtypeKind, ColorChangeMode, ContinuousEffectOnset, ContinuousModification,
-    ControllerRef, CopyRecipient, DamageSource, Duration, EachDamageRecipient, Effect, EffectScope,
-    FilterProp, MultiTargetSpec, ObjectScope, PlayerFilter, PlayerRelation, PlayerScope, PtValue,
-    QuantityExpr, SharedQuality, StaticCondition, StaticDefinition, TargetFilter, ThisWayCause,
-    TypeFilter, TypedFilter,
+    ControllerRef, ControllerScope, CopyRecipient, DamageSource, Duration, EachDamageRecipient,
+    Effect, EffectScope, FilterProp, MultiTargetSpec, ObjectScope, PlayerFilter, PlayerRelation,
+    PlayerScope, PtValue, QuantityExpr, SharedQuality, StaticCondition, StaticDefinition,
+    TargetFilter, ThisWayCause, TypeFilter, TypedFilter,
 };
 use crate::types::game_state_kinds::DayNight;
 use crate::types::identifiers::TrackedSetId;
@@ -96,13 +96,13 @@ pub(super) fn parse_chosen_controller_target(lower: &str) -> Option<TargetFilter
     )
     .parse(input)
     .ok()?;
-    let (rest, controller) = alt((
+    let (rest, scope) = alt((
         value(
-            ControllerRef::You,
+            ControllerScope::Player(ControllerRef::You),
             tag::<_, _, OracleError<'_>>(" you control"),
         ),
         value(
-            ControllerRef::Opponent,
+            ControllerScope::NotYou,
             tag::<_, _, OracleError<'_>>(" you don't control"),
         ),
     ))
@@ -111,7 +111,7 @@ pub(super) fn parse_chosen_controller_target(lower: &str) -> Option<TargetFilter
     rest.is_empty().then_some(TargetFilter::And {
         filters: vec![
             TargetFilter::ParentTarget,
-            TargetFilter::Typed(TypedFilter::default().controller(controller)),
+            TargetFilter::Typed(scope.restrict(TypedFilter::default())),
         ],
     })
 }
@@ -3349,27 +3349,31 @@ pub(super) fn subject_player_antecedent(subject: &SubjectPhraseAst) -> Option<Co
         return Some(declared);
     }
     match target {
-        TargetFilter::Typed(tf) if !tf.type_filters.is_empty() => match tf.controller.as_ref()? {
+        TargetFilter::Typed(tf) if !tf.type_filters.is_empty() => match ControllerScope::of(tf)? {
             // "target creature you control": the caster is not a third-person
             // "that player" / "they" antecedent, so the subject seeds nothing.
-            ControllerRef::You => None,
-            // "target creature an opponent controls": the targeted object's
-            // controller.
-            ControllerRef::Opponent => Some(ControllerRef::ParentTargetController),
-            other @ (ControllerRef::ScopedPlayer
-            | ControllerRef::TargetPlayer
-            | ControllerRef::TargetOpponent
-            | ControllerRef::ParentTargetController
-            | ControllerRef::EventTargetController
-            | ControllerRef::ParentTargetOwner
-            | ControllerRef::DefendingPlayer { .. }
-            | ControllerRef::ChosenPlayer { .. }
-            | ControllerRef::DeclaredPlayer { .. }
-            | ControllerRef::SourceChosenPlayer
-            | ControllerRef::TriggeringPlayer
-            | ControllerRef::EnchantedPlayer
-            | ControllerRef::ActivePlayer
-            | ControllerRef::SpecificPlayer { .. }) => Some(other.clone()),
+            ControllerScope::Player(ControllerRef::You) => None,
+            // "target creature an opponent controls" / "you don't control": the
+            // targeted object's controller.
+            ControllerScope::Player(ControllerRef::Opponent) | ControllerScope::NotYou => {
+                Some(ControllerRef::ParentTargetController)
+            }
+            ControllerScope::Player(
+                other @ (ControllerRef::ScopedPlayer
+                | ControllerRef::TargetPlayer
+                | ControllerRef::TargetOpponent
+                | ControllerRef::ParentTargetController
+                | ControllerRef::EventTargetController
+                | ControllerRef::ParentTargetOwner
+                | ControllerRef::DefendingPlayer { .. }
+                | ControllerRef::ChosenPlayer { .. }
+                | ControllerRef::DeclaredPlayer { .. }
+                | ControllerRef::SourceChosenPlayer
+                | ControllerRef::TriggeringPlayer
+                | ControllerRef::EnchantedPlayer
+                | ControllerRef::ActivePlayer
+                | ControllerRef::SpecificPlayer { .. }),
+            ) => Some(other),
         },
         _ => None,
     }
@@ -12998,7 +13002,7 @@ mod tests {
         assert_eq!(
             recipient,
             EachDamageRecipient::Shared(TargetFilter::Typed(
-                TypedFilter::new(TypeFilter::Creature).controller(ControllerRef::Opponent)
+                TypedFilter::new(TypeFilter::Creature).not_controlled_by_you()
             )),
             "Signature Slam recipient is a creature you don't control"
         );

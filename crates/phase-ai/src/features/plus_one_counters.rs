@@ -39,8 +39,8 @@ use std::collections::BTreeSet;
 
 use engine::game::DeckEntry;
 use engine::types::ability::{
-    AbilityDefinition, ControllerRef, Effect, FilterProp, ReplacementDefinition, StaticDefinition,
-    TargetFilter, TriggerDefinition,
+    AbilityDefinition, Effect, FilterProp, ReplacementDefinition, StaticDefinition, TargetFilter,
+    TriggerDefinition,
 };
 use engine::types::card_type::CoreType;
 use engine::types::counter::{CounterMatch, CounterType};
@@ -405,7 +405,7 @@ fn filter_is_opponent_scoped(filter: Option<&TargetFilter>) -> bool {
         return false;
     };
     match filter {
-        TargetFilter::Typed(tf) => matches!(tf.controller, Some(ControllerRef::Opponent)),
+        TargetFilter::Typed(tf) => tf.excludes_your_objects(),
         // For Or, opponent-scoped iff EVERY branch is opponent-scoped (a mixed
         // filter like "creature you control or a creature an opponent controls"
         // is still partially yours). For And, opponent-scoped iff ANY branch
@@ -727,17 +727,20 @@ mod tests {
         // controls" trigger is NOT a payoff for the AI — it punishes opponents.
         // Mirrors aristocrats::typed_filter_is_creature_you_control rejection.
         use engine::types::ability::ControllerRef;
-        let mut face = make_face("Punisher Trigger");
-        let t = TriggerDefinition::new(TriggerMode::CounterAdded)
-            .counter_filter(CounterTriggerFilter {
-                counter_type: CounterType::Plus1Plus1,
-                threshold: None,
-            })
-            .valid_card(TargetFilter::Typed(
-                TypedFilter::creature().controller(ControllerRef::Opponent),
-            ));
-        face.triggers.push(t);
-        assert!(!face_has_triggered_counter_payoff(&face));
+        for theirs in [
+            TypedFilter::creature().controller(ControllerRef::Opponent),
+            TypedFilter::creature().not_controlled_by_you(),
+        ] {
+            let mut face = make_face("Punisher Trigger");
+            let t = TriggerDefinition::new(TriggerMode::CounterAdded)
+                .counter_filter(CounterTriggerFilter {
+                    counter_type: CounterType::Plus1Plus1,
+                    threshold: None,
+                })
+                .valid_card(TargetFilter::Typed(theirs));
+            face.triggers.push(t);
+            assert!(!face_has_triggered_counter_payoff(&face));
+        }
     }
 
     #[test]

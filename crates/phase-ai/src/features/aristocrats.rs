@@ -236,7 +236,7 @@ fn filter_references_creature_you_control(filter: &TargetFilter) -> bool {
 
 fn typed_filter_is_creature_you_control(typed: &TypedFilter) -> bool {
     // Reject opponent-scoped filters.
-    if matches!(typed.controller, Some(ControllerRef::Opponent)) {
+    if typed.excludes_your_objects() {
         return false;
     }
     typed.type_filters.iter().any(type_filter_is_creature)
@@ -302,7 +302,7 @@ pub(crate) fn filter_references_creature_you_control_or_any(filter: &TargetFilte
 pub(crate) fn typed_filter_is_creature_you_control_or_any(typed: &TypedFilter) -> bool {
     // Reject opponent-scoped filters — those don't benefit from sacrificing your
     // own creatures.
-    if matches!(typed.controller, Some(ControllerRef::Opponent)) {
+    if typed.excludes_your_objects() {
         return false;
     }
     // CR 400.3: "put into an opponent's graveyard" scopes the dying card's OWNER
@@ -620,10 +620,12 @@ mod tests {
 
     /// "Whenever an opponent's creature dies" trigger — must be rejected.
     fn dies_trigger_opponent() -> TriggerDefinition {
+        dies_trigger_for(TypedFilter::creature().controller(ControllerRef::Opponent))
+    }
+
+    fn dies_trigger_for(dying: TypedFilter) -> TriggerDefinition {
         TriggerDefinition::new(TriggerMode::ChangesZone)
-            .valid_card(TargetFilter::Typed(
-                TypedFilter::creature().controller(ControllerRef::Opponent),
-            ))
+            .valid_card(TargetFilter::Typed(dying))
             .origin(Zone::Battlefield)
             .destination(Zone::Graveyard)
             .execute(AbilityDefinition::new(
@@ -839,14 +841,27 @@ mod tests {
     }
 
     #[test]
-    fn opponent_dies_trigger_ignored() {
-        let mut face = creature_face("Punisher Effect");
-        face.triggers.push(dies_trigger_opponent());
-        let deck = vec![entry(face, 1)];
+    fn a_creature_you_dont_control_is_no_sacrifice_fodder() {
+        let reads = |typed| filter_references_creature_you_control(&TargetFilter::Typed(typed));
+        assert!(reads(TypedFilter::creature()));
+        assert!(!reads(TypedFilter::creature().not_controlled_by_you()));
+    }
 
-        let feature = detect(&deck);
-        assert_eq!(feature.death_trigger_count, 0);
-        assert!(feature.death_trigger_names.is_empty());
+    #[test]
+    fn opponent_dies_trigger_ignored() {
+        for trigger in [
+            dies_trigger_opponent(),
+            // Grave Betrayal: "Whenever a creature you don't control dies".
+            dies_trigger_for(TypedFilter::creature().not_controlled_by_you()),
+        ] {
+            let mut face = creature_face("Punisher Effect");
+            face.triggers.push(trigger);
+            let deck = vec![entry(face, 1)];
+
+            let feature = detect(&deck);
+            assert_eq!(feature.death_trigger_count, 0);
+            assert!(feature.death_trigger_names.is_empty());
+        }
     }
 
     /// The single `ChangesZone` trigger parsed from verbatim `oracle` text through the
