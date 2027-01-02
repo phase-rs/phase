@@ -719,3 +719,55 @@ fn a_stolen_adventure_leaves_the_creature_to_the_thief() {
         }]
     );
 }
+
+/// CR 716.3d: the thief of a spell that paused on its search gets the creature.
+#[test]
+fn a_stolen_adventure_paused_on_its_search_leaves_the_creature_to_the_thief() {
+    let Some((mut scenario, giant, db)) = scenario_with_hand_card("Beanstalk Giant") else {
+        return;
+    };
+    let commandeer = scenario.add_real_card(P1, "Commandeer", Zone::Hand, db);
+    let forest = scenario.add_real_card(P1, "Forest", Zone::Library, db);
+    let mut runner = build(scenario, db);
+    set_mana(&mut runner, &[ManaType::Green; 3]);
+    runner.cast(giant).adventure_face(false).commit();
+    runner.act(GameAction::PassPriority).expect("pass to P1");
+    let pool = &mut runner
+        .state_mut()
+        .players
+        .iter_mut()
+        .find(|p| p.id == P1)
+        .unwrap()
+        .mana_pool;
+    for _ in 0..7 {
+        pool.add(ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]));
+    }
+    runner.cast(commandeer).target_object(giant).resolve();
+
+    let mut thief_searched = false;
+    for _ in 0..16 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::SearchChoice { player, .. } => {
+                assert_eq!(*player, P1, "the thief searches");
+                thief_searched = true;
+                GameAction::SelectCards {
+                    cards: vec![forest],
+                }
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        runner.act(action).expect("answer");
+    }
+
+    assert!(thief_searched, "reach: the resolution paused on the search");
+    let card = &runner.state().objects[&giant];
+    assert_eq!(card.zone, Zone::Exile, "reach: Fertile Footsteps resolved");
+    assert_eq!(
+        card.casting_permissions,
+        vec![CastingPermission::AdventureCreature {
+            granted_to: Some(P1)
+        }]
+    );
+}
