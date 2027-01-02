@@ -386,6 +386,7 @@
     "companion": "行侣",
     "condCantActivate": "不能起动异能",
     "condCantCast": "不能施放咒语",
+    "condCantCastNamedSpell": "不能施放名为“{{name}}”的咒语",
     "condCantGainLife": "不能获得生命",
     "condCantLoseLife": "不能失去生命",
     "condCantPayLife": "不能支付生命",

@@ -765,6 +765,7 @@
     "condCantLoseLife": "Ne peut pas perdre de points de vie",
     "condCantPayLife": "Ne peut pas payer de points de vie",
     "condCantCast": "Ne peut pas lancer de sorts",
+    "condCantCastNamedSpell": "Ne peut pas lancer de sorts nommés « {{name}} »",
     "condCantActivate": "Ne peut pas activer de capacités",
     "condCastOnlyFromZones": "Ne peut lancer que depuis certaines zones",
     "condFromSource": "{{condition}} — de {{name}}",

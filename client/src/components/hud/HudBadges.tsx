@@ -542,6 +542,7 @@ const CONDITION_GLYPH: Record<PlayerConditionKind["type"], string> = {
   CantLoseLife: "💚",
   CantPayLifeAsCost: "🩸",
   CantCastSpells: "🚫",
+  CantCastNamedSpell: "🚫",
   CantActivateAbilities: "🛑",
   CastOnlyFromZones: "📤",
 };
@@ -552,6 +553,7 @@ const CONDITION_LABEL_KEY = {
   CantLoseLife: "badges.condCantLoseLife",
   CantPayLifeAsCost: "badges.condCantPayLife",
   CantCastSpells: "badges.condCantCast",
+  CantCastNamedSpell: "badges.condCantCastNamedSpell",
   CantActivateAbilities: "badges.condCantActivate",
   CastOnlyFromZones: "badges.condCastOnlyFromZones",
 } as const satisfies Record<PlayerConditionKind["type"], ParseKeys<"game">>;
@@ -594,8 +596,11 @@ export function ConditionBadge({ condition, touch }: { condition: PlayerStatusVi
       ? (s.gameState?.objects[String(condition.source)]?.name ?? null)
       : null,
   );
-  const kind = condition.kind.type;
-  const label = t(CONDITION_LABEL_KEY[kind]);
+  const { kind } = condition;
+  const label =
+    kind.type === "CantCastNamedSpell"
+      ? t(CONDITION_LABEL_KEY.CantCastNamedSpell, { name: kind.data.name })
+      : t(CONDITION_LABEL_KEY[kind.type]);
   const title = sourceName ? t("badges.condFromSource", { condition: label, name: sourceName }) : label;
   return (
     <BadgeTip text={title} touch={touch}>
@@ -608,7 +613,7 @@ export function ConditionBadge({ condition, touch }: { condition: PlayerStatusVi
           aria-hidden
           className="absolute inset-0 rounded-full bg-[radial-gradient(circle_at_30%_24%,rgba(255,255,255,0.85)_0_9%,transparent_11%),linear-gradient(135deg,#fee2e2_0%,#ef4444_42%,#7f1d1d_100%)]"
         />
-        <span className="relative drop-shadow-[0_1px_1px_rgba(0,0,0,0.5)]">{CONDITION_GLYPH[kind]}</span>
+        <span className="relative drop-shadow-[0_1px_1px_rgba(0,0,0,0.5)]">{CONDITION_GLYPH[kind.type]}</span>
       </span>
     </BadgeTip>
   );

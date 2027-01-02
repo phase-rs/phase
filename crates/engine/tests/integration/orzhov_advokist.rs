@@ -6,7 +6,7 @@ use engine::game::combat::{declare_attackers, AttackTarget};
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::triggers::process_triggers;
-use engine::game::turns::execute_untap;
+use engine::game::turns::start_next_turn;
 use engine::game::zones::{create_object, move_to_zone};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -380,11 +380,14 @@ fn orzhov_advokist_restriction_tracks_acceptance_controller_changes_and_expiry()
         AttackTarget::Player(P2)
     ));
 
-    // CR 514.2: expiry occurs at P0's next turn, not P1's next turn.
-    runner.state_mut().active_player = P0;
-    runner.state_mut().turn_number += 3;
-    let mut untap_events = Vec::new();
-    execute_untap(runner.state_mut(), &mut untap_events);
+    // CR 611.2a: the ban ends as P0's next turn begins, not as P1's or P2's does.
+    for player in [P1, P2] {
+        start_next_turn(runner.state_mut(), &mut Vec::new());
+        assert_eq!(runner.state().active_player, player);
+        assert_eq!(runner.state().restrictions.len(), 1);
+    }
+    start_next_turn(runner.state_mut(), &mut Vec::new());
+    assert_eq!(runner.state().active_player, P0);
     assert!(runner.state().restrictions.is_empty());
     assert!(attack_is_legal(
         runner.state(),

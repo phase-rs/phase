@@ -765,6 +765,7 @@
     "condCantLoseLife": "Kann keine Lebenspunkte verlieren",
     "condCantPayLife": "Kann keine Lebenspunkte als Kosten bezahlen",
     "condCantCast": "Kann keine Zauber wirken",
+    "condCantCastNamedSpell": "Kann keine Zauber namens „{{name}}“ wirken",
     "condCantActivate": "Kann keine Fähigkeiten aktivieren",
     "condCastOnlyFromZones": "Kann nur aus bestimmten Zonen wirken",
     "condFromSource": "{{condition}} — von {{name}}",

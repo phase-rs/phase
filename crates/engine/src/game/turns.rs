@@ -2007,8 +2007,8 @@ pub(crate) fn select_next_turn_after_completion(
 /// CR 800.4i + CR 800.4m: when turn order passes a departed player's seat, the
 /// turn they would have taken would have begun. Their last-turn attack record
 /// and their transient continuous effects lasting until that turn, or until its
-/// end, expire then. Goad and detain marks, stored restrictions and
-/// replacements, delayed triggers and casting permissions are not covered.
+/// end, expire then. Prohibitions lasting until that turn begins also expire.
+/// Goad and detain marks, replacements, delayed triggers and casting permissions are not covered.
 ///
 /// CR 805.4: on shared team turns a departed member's turn is their team's, so
 /// these expire when that team's next turn begins: not as the walk leaves the
@@ -2076,6 +2076,7 @@ fn expire_beginning_team_departed_turn_durations(state: &mut GameState, next_act
 fn expire_departed_player_turn_durations(state: &mut GameState, departed: PlayerId) {
     state.attacked_defenders_last_turn.remove(&departed);
     super::layers::prune_departed_player_turn_durations(state, departed);
+    withdraw_next_turn_prohibitions(state, &[departed]);
 }
 
 /// CR 101.4 + CR 103.1 + CR 500.1 + CR 500.7 + CR 805.4: Display-only turn
@@ -2497,6 +2498,21 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // CR 106.4). Truncating here bounds journal growth to one turn until the
     // CR 734 settlement consumer defines the real retention window.
     state.reset_resolved_rules_journal();
+    // CR 611.2a + CR 500.11: The ban ends when the turn begins, even if untap is skipped.
+    // CR 805.4: A shared turn begins for the whole team. The Two Towers Horde
+    // ruleset instead alternates its commanders, as handled by `is_turn_of`.
+    let expiring: Vec<PlayerId> = state
+        .restrictions
+        .iter()
+        .filter_map(|restriction| match restriction {
+            GameRestriction::ProhibitActivity {
+                expiry: RestrictionExpiry::UntilPlayerNextTurn { player },
+                ..
+            } if super::topology::is_turn_of(state, state.active_player, *player) => Some(*player),
+            _ => None,
+        })
+        .collect();
+    withdraw_next_turn_prohibitions(state, &expiring);
     // CR 514.2 + CR 500.7 + CR 805.4a: the turn has committed here (both turn-skip
     // gates returned above). Arm "until the end of that player's next turn"
     // prohibitions and casting permissions now, not at the untap step: a skipped
@@ -3204,14 +3220,17 @@ fn expire_next_turn_durations(state: &mut GameState, active: PlayerId) {
     state.withdraw_shields(|r| {
         matches!(r.expiry, Some(RestrictionExpiry::UntilPlayerNextTurn { player }) if player == active)
     });
-    state.withdraw_restrictions(|restriction| match restriction {
-        GameRestriction::ProhibitActivity { expiry, .. } => {
-            matches!(expiry, RestrictionExpiry::UntilPlayerNextTurn { player } if *player == active)
-        }
-        // Not untap-anchored — CantEnterBattlefieldFrom expires at cleanup
-        // (CR 514.2), withdrawn by `execute_cleanup`.
-        GameRestriction::DamagePreventionDisabled { .. }
-        | GameRestriction::CantEnterBattlefieldFrom { .. } => false,
+}
+
+fn withdraw_next_turn_prohibitions(state: &mut GameState, expiring: &[PlayerId]) {
+    state.withdraw_restrictions(|restriction| {
+        matches!(
+            restriction,
+            GameRestriction::ProhibitActivity {
+                expiry: RestrictionExpiry::UntilPlayerNextTurn { player },
+                ..
+            } if expiring.contains(player)
+        )
     });
 }
 
@@ -13454,15 +13473,10 @@ card into your hand at the beginning of your next end step.";
     /// and permission stay unarmed. CR 500.4: the permission that lasts until
     /// the next untap step still ends there.
     ///
-    /// The added-untap arm keeps no turn-start retirement or arming — only the
-    /// untap-step permission prune. The natural arm crosses the committed turn
-    /// boundary (`cross_turn_boundary`): `begin_next_turn` arms the restriction
-    /// and the permission, and `finish_enter_phase` retires the TCE, goad/detain
-    /// and delayed trigger and arms the end-of-next-turn effect after the
-    /// outgoing cleanup's mana drain; the opening untap then
-    /// expires the untap-seam deadlines (replacements, shields,
-    /// `UntilPlayerNextTurn` restrictions and stale permissions) while leaving
-    /// the armed `EndOfTurn` marker and armed permission.
+    /// The added untap only prunes untap-step permissions. The natural turn
+    /// boundary ends the next-turn restriction and arms the end-of-next-turn
+    /// restriction and permission; phase entry retires the other turn-start
+    /// deadlines, and opening untap expires the remaining untap-step deadlines.
     #[test]
     fn an_added_untap_step_ends_and_arms_no_next_turn_duration() {
         let (mut added, foe, exiled) = next_turn_durations_board();
@@ -13528,13 +13542,18 @@ card into your hand at the beginning of your next end step.";
             }
         );
 
-        let (mut turn_start, _, exiled) = next_turn_durations_board();
+        let (mut turn_start, foe, exiled) = next_turn_durations_board();
         turn_start.active_player = PlayerId(1);
         start_next_turn(&mut turn_start, &mut Vec::new());
         assert_eq!(
             turn_start.active_player,
             PlayerId(0),
             "reach guard: P0's next real turn began"
+        );
+        assert_eq!(
+            next_turn_durations(&turn_start, foe, exiled).next_turn_restrictions,
+            0,
+            "begin_next_turn ends the until-next-turn prohibition before untap"
         );
         let armed = turn_start
             .restrictions
@@ -15429,14 +15448,14 @@ card into your hand at the beginning of your next end step.";
     }
 
     #[test]
-    fn execute_untap_prunes_until_player_next_turn_restrictions() {
+    fn a_new_turn_prunes_until_player_next_turn_restrictions() {
         use crate::types::ability::{
             GameRestriction, ProhibitedActivity, RestrictionExpiry, RestrictionPlayerScope,
         };
         use crate::types::identifiers::{CardId, ObjectId};
 
         let mut state = GameState::new_two_player(42);
-        state.active_player = PlayerId(1);
+        state.active_player = PlayerId(0);
         let source = crate::game::zones::create_object(
             &mut state,
             CardId(1),
@@ -15462,9 +15481,9 @@ card into your hand at the beginning of your next end step.";
                 scope: None,
             });
 
-        let mut events = Vec::new();
-        execute_untap(&mut state, &mut events);
+        start_next_turn(&mut state, &mut Vec::new());
 
+        assert_eq!(state.active_player, PlayerId(1));
         assert_eq!(state.restrictions.len(), 1);
         assert!(matches!(
             state.restrictions[0],

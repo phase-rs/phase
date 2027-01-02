@@ -5766,7 +5766,7 @@ fn parse_type_phrase_folding_unbound<'a>(
     let remaining_chosen = lower[pos..].trim_start();
     let chosen_offset = lower[pos..].len() - remaining_chosen.len();
     if let Ok((rest, _)) = alt((
-        tag::<_, _, OracleError<'_>>("with the chosen name"),
+        parse_chosen_name_suffix,
         tag::<_, _, OracleError<'_>>("with a name chosen for ~"),
     ))
     .parse(remaining_chosen)
@@ -10672,6 +10672,11 @@ fn parse_keyword_suffix(text: &str) -> Option<(KeywordSuffix, usize)> {
             consumed,
         ))
     }
+}
+
+/// CR 201.2a + CR 201.4: Parse the suffix referring to the source's chosen name.
+pub(crate) fn parse_chosen_name_suffix(input: &str) -> OracleResult<'_, &str> {
+    tag("with the chosen name").parse(input)
 }
 
 /// CR 201.2: Parse a "with the same name as <referent>" filter suffix, mapping

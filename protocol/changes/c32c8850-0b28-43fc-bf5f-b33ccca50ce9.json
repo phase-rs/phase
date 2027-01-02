@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Resolve named casting prohibitions independently of the source, match either name of a fused spell, and expose the restricted name in player status."
+}

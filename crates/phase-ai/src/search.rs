@@ -7654,6 +7654,88 @@ mod tests {
     }
 
     #[test]
+    fn comply_leaves_the_ai_a_legal_lethal_spell() {
+        let db = CardDatabase::from_integration_fixture_cached().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_life(P0, 2);
+        for player in [P0, P1] {
+            scenario.with_library_top(player, &["Island"; 8]);
+        }
+        scenario.add_real_card(P0, "Plains", Zone::Battlefield, &db);
+        scenario.add_real_card(P1, "Mountain", Zone::Battlefield, &db);
+        let comply = scenario.add_real_card(P0, "Failure", Zone::Graveyard, &db);
+        let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, &db);
+        let shock = scenario.add_real_card(P1, "Shock", Zone::Hand, &db);
+        let mut runner = scenario.build();
+        rehydrate_game_from_card_db(runner.state_mut(), &db);
+        runner.state_mut().all_card_names = db.card_names();
+        assert!(engine::game::casting::can_cast_object_now(
+            runner.state(),
+            P1,
+            bolt
+        ));
+        assert!(engine::game::casting::can_cast_object_now(
+            runner.state(),
+            P1,
+            shock
+        ));
+
+        // CR 608.2d + CR 601.3: naming Bolt during resolution leaves Shock available.
+        assert!(matches!(
+            runner
+                .cast(comply)
+                .modal_back_face(true)
+                .resolve()
+                .final_waiting_for(),
+            WaitingFor::NamedChoice { player: P0, .. }
+        ));
+        runner
+            .act(GameAction::ChooseOption {
+                choice: "Lightning Bolt".into(),
+            })
+            .unwrap();
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ) {
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ));
+        assert!(!engine::game::casting::can_cast_object_now(
+            runner.state(),
+            P1,
+            bolt
+        ));
+
+        let config = create_config(AiDifficulty::Hard, Platform::Native);
+        let mut rng = SmallRng::seed_from_u64(42);
+        let action = choose_action(runner.state(), P1, &config, &mut rng).unwrap();
+        assert!(
+            matches!(action, GameAction::CastSpell { object_id, .. } if object_id == shock),
+            "{action:?}"
+        );
+        runner.act(action).expect("the AI's cast is accepted");
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { player: P1, .. }
+        ) {
+            let target = choose_action(runner.state(), P1, &config, &mut rng)
+                .expect("the AI chooses a target for Shock");
+            runner.act(target).expect("the AI's target is accepted");
+        }
+        runner.resolve_top();
+        assert!(runner.state().players[0].is_eliminated);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::GameOver { winner: Some(P1) }
+        ));
+    }
+
+    #[test]
     fn noncaster_ai_answers_its_own_table_creature_type_choice() {
         let fixture = CardDatabase::from_integration_fixture_cached().unwrap();
         let mut face = fixture.get_face_by_name("Harsh Mercy").unwrap().clone();

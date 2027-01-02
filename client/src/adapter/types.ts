@@ -4757,6 +4757,7 @@ export type PlayerConditionKind =
   | { type: "CantLoseLife" }
   | { type: "CantPayLifeAsCost" }
   | { type: "CantCastSpells" }
+  | { type: "CantCastNamedSpell"; data: { name: string } }
   | { type: "CantActivateAbilities" }
   | { type: "CastOnlyFromZones"; data: { allowed_zones: Zone[] } };
 
