@@ -530,8 +530,13 @@ pub(crate) fn lethality_bonus_in_sweep(
 /// per slot, so there is no already-declared prefix to price a remaining budget
 /// against. Only the step-wise `TargetSelection` / `TriggerTargetSelection`
 /// arms are covered.
-pub(super) fn pending_ability_distributes_damage(ctx: &PolicyContext<'_>) -> bool {
-    let unit = match &ctx.decision.waiting_for {
+fn pending_ability_distributes_damage(ctx: &PolicyContext<'_>) -> bool {
+    pending_division(ctx) == Some(&DistributionUnit::Damage)
+}
+
+/// The unit [`pending_ability_distributes_damage`] reads.
+fn pending_division<'a>(ctx: &PolicyContext<'a>) -> Option<&'a DistributionUnit> {
+    match &ctx.decision.waiting_for {
         WaitingFor::TargetSelection { pending_cast, .. } => pending_cast.distribute.as_ref(),
         WaitingFor::TriggerTargetSelection { .. } => ctx
             .state
@@ -539,8 +544,105 @@ pub(super) fn pending_ability_distributes_damage(ctx: &PolicyContext<'_>) -> boo
             .as_ref()
             .and_then(|trigger| trigger.distribute.as_ref()),
         _ => None,
+    }
+}
+
+/// Whether the targets already declared leave one more target only a share of the damage.
+pub(super) fn declared_targets_share_damage(ctx: &PolicyContext<'_>) -> bool {
+    match pending_division(ctx) {
+        Some(DistributionUnit::Damage) => true,
+        Some(DistributionUnit::EvenSplitDamage) => !bound_target_slice(ctx).is_empty(),
+        Some(
+            DistributionUnit::Prevention | DistributionUnit::Counters(_) | DistributionUnit::Life,
+        )
+        | None => false,
+    }
+}
+
+/// What `candidate` does to damage "divided evenly, rounded down" (Fireball) after the
+/// targets already declared. `CannotKill` when it leaves every target with nothing, when
+/// a declared opponent, opposing creature or opposing planeswalker would survive only
+/// because of it, or when it is an opposing creature that survives its own share. An
+/// opponent its share eliminates (CR 704.5a) is worth sparing permanents for, so it is
+/// `Lethal` unless it spares another opponent. `None` for other damage, for the first
+/// target, for an opponent or planeswalker that only loses life or loyalty, for a
+/// recipient whose death isn't modeled (a battle, the AI's own permanents), and while its result
+/// is unknown.
+pub(super) fn even_split_verdict_in_sweep(
+    ctx: &PolicyContext<'_>,
+    sweep: &mut PolicySweep<'_>,
+    candidate: &TargetRef,
+) -> Option<DividedDamage> {
+    if pending_division(ctx) != Some(&DistributionUnit::EvenSplitDamage) {
+        return None;
+    }
+    let declared = bound_target_slice(ctx);
+    if declared.is_empty() {
+        return None;
+    }
+    let mut facts = divided_damage_facts(ctx, sweep, None)?;
+    let share = DistributionUnit::even_share(facts.total, declared.len());
+    let next_share = DistributionUnit::even_share(facts.total, declared.len() + 1);
+    if next_share == 0 {
+        return Some(DividedDamage::CannotKill);
+    }
+    let mut dies_to = |target: &TargetRef, share: u32| {
+        let id = match target {
+            TargetRef::Object(id) => id,
+            TargetRef::Player(player) => {
+                return is_opponent(ctx.state, ctx.ai_player, *player)
+                    .then(|| facts.damage.try_forecast(target, share))
+                    .flatten()
+                    .map(|hit| hit.lethal_to_player)
+            }
+        };
+        let object = ctx
+            .state
+            .objects
+            .get(id)
+            .filter(|object| object.controller != ctx.ai_player)?;
+        let is_planeswalker = is_planeswalker(object);
+        // CR 120.3c + CR 704.5i: damage removes loyalty, and none left is death.
+        if is_planeswalker && facts.damage.try_forecast(target, share)?.kills_planeswalker {
+            return Some(true);
+        }
+        if object.card_types.core_types.contains(&CoreType::Creature) {
+            let requirement = divided_lethal_requirement(&mut facts, object, share).ok()?;
+            return Some(requirement.is_some());
+        }
+        is_planeswalker.then_some(false)
     };
-    matches!(unit, Some(DistributionUnit::Damage))
+    let spared: Vec<_> = declared
+        .iter()
+        .filter(|target| {
+            dies_to(target, share) == Some(true) && dies_to(target, next_share) == Some(false)
+        })
+        .collect();
+    let candidate_dies = dies_to(candidate, next_share);
+    let eliminates_a_player =
+        matches!(candidate, TargetRef::Player(_)) && candidate_dies == Some(true);
+    let spares_a_player = spared
+        .iter()
+        .any(|target| matches!(target, TargetRef::Player(_)));
+    if !spared.is_empty() && (spares_a_player || !eliminates_a_player) {
+        return Some(DividedDamage::CannotKill);
+    }
+    if candidate_dies? {
+        return Some(DividedDamage::Lethal);
+    }
+    // Life or loyalty lost is still worth something. Marked damage isn't.
+    let only_marks_damage = match candidate {
+        TargetRef::Object(id) => !ctx.state.objects.get(id).is_some_and(is_planeswalker),
+        TargetRef::Player(_) => false,
+    };
+    only_marks_damage.then_some(DividedDamage::CannotKill)
+}
+
+fn is_planeswalker(object: &GameObject) -> bool {
+    object
+        .card_types
+        .core_types
+        .contains(&CoreType::Planeswalker)
 }
 
 /// CR 120.3 + CR 601.2d: everything a divided-damage pool's lethality maths

@@ -25,7 +25,7 @@ use crate::parser::oracle_trigger::{
 
 use super::ability::is_zero_usize;
 use super::ability::{
-    default_target_filter_permanent, legacy_trigger_entry_list,
+    default_target_filter_permanent, filter_references_target_opponent, legacy_trigger_entry_list,
     materialize_legacy_printed_trigger_entries, AbilityCost, AbilityDefinition, AdditionalCost,
     AdditionalCostInstance, AdditionalCostInstanceKey, AdditionalCostInstancePayment,
     AdditionalCostOrigin, AttackSubject, BeholdCostAction, CastTimingPermission, CastVariantPaid,
@@ -22068,6 +22068,46 @@ fn flag_legacy_unrecorded_damage_last_turn(value: &mut serde_json::Value) {
     }
 }
 
+/// CR 601.2d: refuses a save v0.153.0 made with damage "divided evenly" that can't be
+/// continued: a Dwarven Catapult, which it aimed at one of the opponent's creatures
+/// instead of all of them, or a Fireball already dealing the shares it had asked for.
+/// Journal records are past spells and are not read.
+fn reject_misread_even_split(value: &serde_json::Value) -> Result<(), String> {
+    fn is_even_split(ability: &serde_json::Value) -> bool {
+        ability["distribute"]["type"] == "EvenSplitDamage"
+    }
+    fn holds_single_target_catapult(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Object(object) => {
+                (is_even_split(value)
+                    && object.contains_key("targets")
+                    && value["effect"]["type"] == "DealDamage"
+                    && serde_json::from_value(value["effect"]["target"].clone())
+                        .is_ok_and(|filter| filter_references_target_opponent(&filter)))
+                    || object.iter().any(|(key, child)| {
+                        key != "resolved_rules_journal" && holds_single_target_catapult(child)
+                    })
+            }
+            serde_json::Value::Array(values) => values.iter().any(holds_single_target_catapult),
+            serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::String(_) => false,
+        }
+    }
+    let resolving = &value["resolving_stack_entry"]["kind"]["data"]["ability"];
+    if holds_single_target_catapult(value)
+        || (is_even_split(resolving) && !resolving["distribution"].is_null())
+    {
+        return Err(
+            "RESTORE_INCOMPATIBLE_EVEN_SPLIT: the save has a spell whose evenly divided damage \
+             an earlier version aimed or divided wrongly"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// CR 506.7 + CR 508.1h: whether the save holds an attack declaration paused on its
 /// cost without the answer to which attackers had to attack. The current writer
 /// always emits it. The declaration sits in the prompt or in a mana ability's resume,
@@ -30878,6 +30918,32 @@ fn reject_legacy_raw_prompt_authority(value: &serde_json::Value) -> Result<(), S
             );
         }
         return Ok(());
+    }
+    // CR 601.2c: v0.153.0 offered Fireball no more targets than X. The choice can go on
+    // only if that left out no legal target.
+    if kind == "TargetSelection" {
+        let selection = &waiting_for["data"];
+        let ability = &selection["pending_cast"]["ability"];
+        let offered = |slots: &serde_json::Value| slots.as_array().map_or(0, Vec::len);
+        let slots = &selection["target_slots"];
+        if ability["distribute"]["type"] == "EvenSplitDamage"
+            && !ability["multi_target"]["max"].is_null()
+            && offered(slots) < offered(&slots[0]["legal_targets"])
+        {
+            return Err(
+                "RESTORE_INCOMPATIBLE_EVEN_SPLIT: the save asks for fewer targets than a spell \
+                 that divides its damage evenly may have"
+                    .into(),
+            );
+        }
+        return Ok(());
+    }
+    // CR 601.2d: v0.153.0 asked the player to divide damage "divided evenly" (Fireball).
+    if kind == "DistributeAmong" && waiting_for["data"]["unit"]["type"] == "EvenSplitDamage" {
+        return Err(
+            "RESTORE_INCOMPATIBLE_EVEN_SPLIT: the save asks how to divide damage that is divided evenly"
+                .into(),
+        );
     }
     if !matches!(kind, "NamedChoice" | "OpponentGuess") {
         return Ok(());
@@ -46846,6 +46912,7 @@ impl GameStateDecode {
             }
         }
         reject_legacy_pending_shortcut_take(&value)?;
+        reject_misread_even_split(&value)?;
         migrate_legacy_batched_zone_change_trigger_fired(&mut value)?;
         migrate_legacy_unrecognized_static_conditions(&mut value);
         migrate_legacy_modular_trigger_origins(&mut value);

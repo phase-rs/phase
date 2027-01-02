@@ -17,8 +17,8 @@ use super::effect_classify::targeted_object_impact;
 use super::effect_legs::{slot_reading, SlotReading};
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 use super::removal_lethality::{
-    divided_damage_remaining_budget_in_sweep, divided_damage_verdict_in_sweep,
-    pending_ability_distributes_damage, DividedDamage,
+    declared_targets_share_damage, divided_damage_remaining_budget_in_sweep,
+    divided_damage_verdict_in_sweep, even_split_verdict_in_sweep, DividedDamage,
 };
 use super::strategy_helpers::ai_can_block;
 
@@ -92,7 +92,7 @@ impl EvasionRemovalPriorityPolicy {
         // damage is actually lethal (CR 704.5g) so a clean kill outranks a whiff.
         // A cached full-pool hit cannot establish lethality when the search
         // for an affordable share stopped partway through.
-        let lethality_bonus = if division.is_none() && pending_ability_distributes_damage(ctx) {
+        let lethality_bonus = if division.is_none() && declared_targets_share_damage(ctx) {
             0.0
         } else {
             super::removal_lethality::lethality_bonus_in_sweep(ctx, sweep, *target_id, target)
@@ -104,6 +104,9 @@ impl EvasionRemovalPriorityPolicy {
 
 /// CR 601.2d: is this candidate an opposing CREATURE that the divided-damage
 /// pool remaining after the already-declared targets cannot kill?
+///
+/// Damage "divided evenly" is judged first, on the shares one more target of any kind
+/// would leave ([`even_split_verdict_in_sweep`]). The rest is about announced divisions.
 ///
 /// Deliberately narrow. Player and planeswalker candidates are untouched — chip
 /// damage to the face is a legitimate use of a leftover point (CR 120.3a /
@@ -120,6 +123,9 @@ fn divided_target_verdict(
     else {
         return None;
     };
+    if let Some(verdict) = even_split_verdict_in_sweep(ctx, sweep, target_ref) {
+        return Some(verdict);
+    }
     // CR 601.2d: with the pool fully reserved there is no free point left. Any
     // further target — player and planeswalker included — must still be given
     // its mandatory one, and that one comes out of a reserve that was killing
@@ -292,13 +298,9 @@ impl TacticalPolicy for EvasionRemovalPriorityPolicy {
         ctx: &PolicyContext<'_>,
         sweep: &mut PolicySweep<'_>,
     ) -> PolicyVerdict {
-        // CR 601.2d: a divided-damage target the remaining pool cannot kill is
-        // categorically wrong, not merely low-value — every chosen target must
-        // receive at least one point, so adding it strictly shrinks what the
-        // targets that CAN die are assigned. Computed before `score`, whose
-        // early returns (impact threshold, threat value) would otherwise leave
-        // the candidate at a plain 0.0 that another policy's positive term
-        // outvotes. The registry maps `Reject` to -inf, so this is a bound.
+        // Apply the divided-damage policy before scoring. An early return for
+        // impact or threat value can leave a candidate at zero, where another
+        // policy can outvote it. The registry treats Reject as a hard bound.
         let division = divided_target_verdict(ctx, sweep);
         if division == Some(DividedDamage::CannotKill) {
             return PolicyVerdict::reject(PolicyReason::new("divided_damage_cannot_kill"));

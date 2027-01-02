@@ -4542,7 +4542,8 @@ pub struct ResolvedAbility {
     pub distribution_order: DivisionOrder,
     /// CR 601.2d + CR 603.3d: Unassigned division metadata carried from the
     /// definition until this stack object's targets and portions are announced.
-    /// Distinct from `distribution`, which stores the completed assignment.
+    /// Distinct from `distribution`, which stores the completed assignment. An even
+    /// split is never announced and is read as the damage is dealt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distribute: Option<DistributionUnit>,
     /// Player scope for "each player/opponent [effect]" patterns.
@@ -4818,6 +4819,18 @@ impl<'de> Deserialize<'de> for ResolvedAbility {
         ability
             .normalize_decoded_target_pins()
             .map_err(de::Error::custom)?;
+        // CR 601.2d: damage "divided evenly" has no division to announce. v0.153.0 asked
+        // for one (Fireball); that answer is dropped and the damage split as it is dealt.
+        // CR 601.2c: it also allowed no more targets than X, a limit no card prints.
+        if ability.distribute == Some(DistributionUnit::EvenSplitDamage) {
+            ability.distribution = None;
+            ability.distribution_order = DivisionOrder::default();
+            if let (Effect::DealDamage { amount, .. }, Some(targets)) =
+                (&ability.effect, ability.multi_target.as_mut())
+            {
+                targets.max.take_if(|max| max == amount);
+            }
+        }
         ability
             .normalize_decoded_division()
             .map_err(de::Error::custom)?;

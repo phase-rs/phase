@@ -154,7 +154,10 @@ fn place_trigger_targets(
     let dist_targets = distribution_targets(&ability);
 
     let controller = trigger.controller;
-    let distribute = trigger.distribute.clone();
+    let distribute = trigger
+        .distribute
+        .clone()
+        .filter(crate::types::game_state::DistributionUnit::is_announced);
     trigger.ability = ability;
 
     // CR 601.2d + CR 603.3d: When a triggered ability divides damage or

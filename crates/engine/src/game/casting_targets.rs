@@ -363,7 +363,11 @@ fn maybe_pause_for_cast_distribution(
     pending: &PendingCast,
     ability: &ResolvedAbility,
 ) -> Result<Option<WaitingFor>, EngineError> {
-    let Some(unit) = &pending.distribute else {
+    let Some(unit) = pending
+        .distribute
+        .as_ref()
+        .filter(|unit| unit.is_announced())
+    else {
         return Ok(None);
     };
     let Some(node) = distributing_node(ability) else {

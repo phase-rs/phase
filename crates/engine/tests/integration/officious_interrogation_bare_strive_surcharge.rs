@@ -18,12 +18,7 @@
 //! the residual pool stops depending on the target count, and the
 //! discriminating assertions below fail.
 //!
-//! NOTE (see implementation report): Fireball — the OTHER bare-clause card —
-//! cannot be used for this runtime proof. Its "divided evenly … among any
-//! number of targets" + {X} cost routes through a DistributeAmong pause that
-//! occurs BEFORE the CR 601.2f surcharge seam, so its surcharge is dropped at
-//! runtime by an INDEPENDENT engine gap unrelated to this parser fix. Officious
-//! exercises the same parser fix on a route that actually reaches the surcharge.
+//! Fireball, the other card with the bare clause, is covered by `even_split_damage`.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;

@@ -5034,14 +5034,19 @@ pub(super) fn record_announced_division(
 }
 
 /// CR 601.2d: The unit of a division still to be announced. `None` once the
-/// dividing node holds its division, or when it has no targets to divide among.
+/// dividing node holds its division, when it has no targets to divide among, or for an
+/// even split, which leaves nothing to announce.
 pub(super) fn unannounced_division(
     ability: &ResolvedAbility,
     distribute: Option<&DistributionUnit>,
 ) -> Option<DistributionUnit> {
     let node = distributing_node(ability)?;
     distribute
-        .filter(|_| node.distribution.is_none() && !distribution_targets(ability).is_empty())
+        .filter(|unit| {
+            unit.is_announced()
+                && node.distribution.is_none()
+                && !distribution_targets(ability).is_empty()
+        })
         .cloned()
 }
 
@@ -7706,17 +7711,19 @@ pub(crate) struct MultiTargetBounds {
 /// nothing, which the rules forbid. Returns the resolved pool size for a
 /// distributing ability, peeling any outer "up to" wrapper so the structural
 /// maximum (not the cap) drives the bound. Returns `None` when the dividing node
-/// has no divisible amount (`divided_pool`), in which case no pool cap applies.
+/// has no divisible amount (`divided_pool`), in which case no pool cap applies, and for
+/// an even split, which may leave its targets with nothing (Fireball for 2 with three
+/// targets).
 ///
 /// `distribute` is the distribution-unit flag carried on the originating
-/// `AbilityDefinition` / `PendingCast` (the runtime `ResolvedAbility` does not
-/// itself carry it), so callers in the cast/trigger pipeline pass it through.
+/// `AbilityDefinition` / `PendingCast`; callers in the cast/trigger pipeline pass it
+/// through.
 pub(crate) fn distribution_pool_cap(
     state: &GameState,
     ability: &ResolvedAbility,
     distribute: Option<&crate::types::game_state::DistributionUnit>,
 ) -> Option<usize> {
-    distribute?;
+    distribute.filter(|unit| unit.is_announced())?;
     let node = distributing_node(ability)?;
     let amount = divided_pool(&node.effect)?;
     // CR 601.2d: "up to N divided as you choose" still divides the *resolved*
@@ -8502,7 +8509,8 @@ fn quantity_expr_has_unresolved_x(ability: &ResolvedAbility, expr: &QuantityExpr
 /// spell may have is `min(printed cap, pool)`, so the pool — and therefore X —
 /// must be known before target slots are built. Used to route Shatterskull-class
 /// X-divided spells through `ChooseXValue` ahead of target selection even though
-/// their `multi_target.max` is a fixed printed value.
+/// their `multi_target.max` is a fixed printed value. An even split has no such cap,
+/// but its X is still announced before its targets (CR 601.2b, then CR 601.2c).
 fn ability_distribution_pool_needs_chosen_x(
     ability: &ResolvedAbility,
     distribute: Option<&crate::types::game_state::DistributionUnit>,
@@ -8510,11 +8518,17 @@ fn ability_distribution_pool_needs_chosen_x(
     if distribute.is_none() {
         return false;
     }
-    distributing_node(ability).is_some_and(|node| {
-        divided_pool(&node.effect).is_some_and(|amount| {
-            let (inner, _) = amount.peel_up_to();
-            quantity_expr_has_unresolved_x(node, inner)
-        })
+    let (node, pool) = match &ability.effect {
+        // Dwarven Catapult, whose target is the opponent.
+        Effect::DamageAll { amount, .. } => (ability, Some(amount.clone())),
+        _ => match distributing_node(ability) {
+            Some(node) => (node, divided_pool(&node.effect)),
+            None => return false,
+        },
+    };
+    pool.is_some_and(|amount| {
+        let (inner, _) = amount.peel_up_to();
+        quantity_expr_has_unresolved_x(node, inner)
     })
 }
 

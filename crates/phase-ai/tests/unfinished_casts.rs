@@ -20,6 +20,7 @@ use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use phase_ai::config::{create_config, AiConfig, AiDifficulty, Platform};
 use phase_ai::{
     choose_action, choose_action_with_session, score_candidates, select_from_worker_scores,
@@ -30,6 +31,7 @@ use rand::SeedableRng;
 
 const FIRE_COVENANT: &str = "As an additional cost to cast this spell, pay X life.\nFire Covenant deals X damage divided as you choose among any number of target creatures.";
 const FIREBALL: &str = "This spell costs {1} more to cast for each target beyond the first.\nFireball deals X damage divided evenly, rounded down, among any number of targets.";
+const JACE_BELEREN: &str = "[+2]: Each player draws a card.\n[−1]: Target player draws a card.\n[−10]: Target player mills twenty cards.";
 const TWINFLAME: &str = "Strive — This spell costs {2}{R} more to cast for each target beyond the first.\nChoose any number of target creatures you control. For each of them, create a token that's a copy of that creature, except it has haste. Exile those tokens at the beginning of the next end step.";
 const DARKSTEEL_MYR: &str = "Indestructible (Damage and effects that say \"destroy\" don't destroy this creature. If its toughness is 0 or less, it still dies.)";
 const TOLARIAN_TERROR: &str = "This spell costs {1} less to cast for each instant and sorcery card in your graveyard.\nWard {2} (Whenever this creature becomes the target of a spell or ability an opponent controls, counter it unless that player pays {2}.)";
@@ -459,6 +461,124 @@ fn fireball_rejects_a_second_target_it_cannot_pay_for() {
             "stopping at one target stays available"
         );
     }
+}
+
+/// P0's Fireball for `x`, with `first` chosen and any further target still to be.
+fn fireball_aimed_at(mut scenario: GameScenario, x: u32, first: TargetRef) -> GameRunner {
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Fireball", false, FIREBALL)
+        .with_mana_cost(cost(0, &[ManaCostShard::X, ManaCostShard::Red]))
+        .id();
+    let mut runner = scenario.build();
+    let action = cast(runner.state(), spell);
+    act(&mut runner, action);
+    act(&mut runner, GameAction::ChooseX { value: x });
+    let target = Some(first);
+    act(&mut runner, GameAction::ChooseTarget { target });
+    runner
+}
+
+/// Fireball's damage is divided evenly, so each further target shrinks every share. The
+/// AI refuses one that spares a creature already targeted, that survives its own share, or
+/// that leaves nobody any damage.
+#[test]
+fn fireball_rejects_a_target_that_wastes_its_damage() {
+    for (x, first, second, rejected) in [
+        (4, (4, 4), (2, 2), true),
+        (4, (2, 2), (3, 3), true),
+        (1, (1, 1), (1, 1), true),
+        (4, (2, 2), (2, 2), false),
+    ] {
+        let mut scenario = board(&[ManaColor::Red; 6]);
+        let [first_id, second_id] = [first, second]
+            .map(|(power, toughness)| scenario.add_vanilla(P1, power, toughness))
+            .map(TargetRef::Object);
+        let runner = fireball_aimed_at(scenario, x, first_id);
+        assert_eq!(
+            rejects(runner.state(), second_id),
+            rejected,
+            "X = {x}, a {first:?} and then a {second:?}"
+        );
+        assert!(
+            target_verdicts(runner.state())
+                .iter()
+                .any(|(target, verdict)| target.is_none() && verdict.is_some()),
+            "stopping at one target stays available"
+        );
+    }
+}
+
+/// CR 120.3c + CR 704.5i: with X = 4, a second target cuts the share of a targeted
+/// planeswalker from 4 to 2. The AI refuses a Grizzly Bears that spares one with 4 loyalty,
+/// and takes it when the planeswalker dies or survives either way. Loyalty lost is worth
+/// damage that doesn't kill, unless it spares the creature already targeted.
+#[test]
+fn fireball_does_not_spare_a_targeted_planeswalker() {
+    for (loyalty, creature, planeswalker_first, rejected) in [
+        (4, (2, 2), true, true),
+        (2, (2, 2), true, false),
+        (5, (2, 2), true, false),
+        (4, (2, 2), false, false),
+        (4, (3, 3), false, true),
+    ] {
+        let mut scenario = board(&[ManaColor::Red; 6]);
+        let jace = scenario
+            .add_planeswalker_from_oracle(P1, "Jace Beleren", "Jace", loyalty, JACE_BELEREN)
+            .id();
+        let creature_id = scenario.add_vanilla(P1, creature.0, creature.1);
+        let mut targets = [jace, creature_id].map(TargetRef::Object);
+        if !planeswalker_first {
+            targets.reverse();
+        }
+        let [first, second] = targets;
+        let runner = fireball_aimed_at(scenario, 4, first);
+        assert_eq!(
+            rejects(runner.state(), second),
+            rejected,
+            "Jace at {loyalty} and a {creature:?}, Jace first: {planeswalker_first}"
+        );
+    }
+}
+
+/// CR 704.5a: with X = 4, a second target cuts the share of a targeted Centaur Courser
+/// from a lethal 4 to 2, but those 2 eliminate an opponent at 2 life. The AI takes the win.
+#[test]
+fn fireball_adds_the_opponent_its_smaller_share_eliminates() {
+    for (life, rejected) in [(2, false), (3, true)] {
+        let mut scenario = board(&[ManaColor::Red; 6]);
+        scenario.with_life(P1, life);
+        let courser = scenario.add_creature(P1, "Centaur Courser", 3, 3).id();
+        let runner = fireball_aimed_at(scenario, 4, TargetRef::Object(courser));
+        let opponent = TargetRef::Player(P1);
+        assert_eq!(rejects(runner.state(), opponent.clone()), rejected);
+        for difficulty in LEVELS {
+            for seed in FEWER_SEEDS {
+                let mut rng = SmallRng::seed_from_u64(seed);
+                let action = choose_action(runner.state(), P0, &config(difficulty), &mut rng);
+                let target = (!rejected).then(|| opponent.clone());
+                assert_eq!(
+                    action,
+                    Some(GameAction::ChooseTarget { target }),
+                    "{difficulty:?}, seed {seed}, opponent at {life}"
+                );
+            }
+        }
+    }
+}
+
+/// With X = 4, adding an opponent at 2 life would spare the targeted one at 4 life.
+#[test]
+fn fireball_does_not_trade_one_opponent_for_another() {
+    let other = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..6 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    scenario.with_life(P1, 4);
+    scenario.with_life(other, 2);
+    let runner = fireball_aimed_at(scenario, 4, TargetRef::Player(P1));
+    assert!(rejects(runner.state(), TargetRef::Player(other)));
 }
 
 /// Every further target raises Fireball to the same cost, so whether the AI can pay
