@@ -49,6 +49,8 @@ pub struct LogPresentation {
     pub boundary: LogBoundary,
     #[serde(default)]
     pub visibility: LogVisibility,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<LogRowKind>,
 }
 
 impl Default for LogPresentation {
@@ -58,8 +60,24 @@ impl Default for LogPresentation {
             tone: LogTone::Neutral,
             boundary: LogBoundary::None,
             visibility: LogVisibility::Public,
+            kind: None,
         }
     }
+}
+
+/// The action reported by the engine on this row, not a rules or outcome
+/// judgment. An absent kind does not imply the action did not happen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum LogRowKind {
+    /// Segment 0 names the caster; segment 2 references the spell, even if unnamed.
+    Cast,
+    /// Segment 0 names the player; segment 2 references the land, even if unnamed.
+    LandPlay,
+    /// The last segment is the sole reported recipient; preceding card segments
+    /// are the declared attackers. Only a final player segment denotes a directly
+    /// attacked seat. This does not establish legality, participation, or damage.
+    Attack,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
