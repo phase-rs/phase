@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
@@ -8,17 +8,29 @@ import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { CardChoiceModal } from "../CardChoiceModal.tsx";
 
-// Both cards show the same card type, as a split card and an instant do.
+const dispatchMock = vi.fn();
+
+vi.mock("../../../hooks/useGameDispatch.ts", () => ({
+  useGameDispatch: () => dispatchMock,
+}));
+
+// Commit // Memory is instant // sorcery, but its serialized card_types show
+// only the instant half.
 const table = gameStateFactory
-  .withPlayers({ id: 0, graveyard: [2, 3] }, 1)
+  .withPlayers({ id: 0, library: [2, 3] }, 1)
   .withObjects(
-    gameObjectFactory.creature().inGraveyard().named("Shows one type").withId(2).build(),
-    gameObjectFactory.creature().inGraveyard().named("Other card").withId(3).build(),
+    gameObjectFactory.instant().inLibrary().named("Commit").withId(2).build(),
+    gameObjectFactory.instant().inLibrary().named("Opt").withId(3).build(),
   );
 const prompt = table.chooseFromZoneChoice({
   cards: [2, 3],
   count: 2,
-  constraint: { type: "DistinctCardTypes", categories: ["Creature", "Sorcery"] },
+  constraint: { type: "DistinctCardTypes", categories: ["Instant", "Sorcery"] },
+});
+
+beforeEach(() => {
+  dispatchMock.mockClear();
+  useMultiplayerStore.setState({ activePlayerId: 0 });
 });
 
 afterEach(() => {
@@ -27,22 +39,32 @@ afterEach(() => {
   useMultiplayerStore.setState(useMultiplayerStore.getInitialState(), true);
 });
 
-it.each([
-  ["the engine's types", { 2: ["Creature", "Sorcery"], 3: ["Creature"] }, false],
-  ["no published types", undefined, true],
-] as const)("judges a distinct-type pick by %s", (_, choice_card_types, disabled) => {
-  useMultiplayerStore.setState({ activePlayerId: 0 });
+function pickBoth() {
+  render(<CardChoiceModal />);
+  fireEvent.click(screen.getByRole("button", { name: /Commit/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Opt/ }));
+  return screen.getByRole("button", { name: /confirm/i });
+}
+
+it("submits a split card and an instant under the engine's card types", () => {
   setGameStoreForTest({
     gameState: {
       ...prompt.build(),
-      derived: choice_card_types && {
-        choice_card_types: { 2: [...choice_card_types[2]], 3: [...choice_card_types[3]] },
-      },
+      derived: { choice_card_types: { 2: ["Instant", "Sorcery"], 3: ["Instant"] } },
     },
     gameMode: "online",
   });
-  render(<CardChoiceModal />);
-  fireEvent.click(screen.getByRole("button", { name: /Shows one type/ }));
-  fireEvent.click(screen.getByRole("button", { name: /Other card/ }));
-  expect(screen.getByRole("button", { name: /confirm/i })).toHaveProperty("disabled", disabled);
+
+  fireEvent.click(pickBoth());
+
+  expect(dispatchMock).toHaveBeenCalledWith({
+    type: "SelectCards",
+    data: { cards: [2, 3] },
+  });
+});
+
+it("judges by the card's own types when the engine publishes none", () => {
+  setGameStoreForTest({ gameState: prompt.build(), gameMode: "online" });
+
+  expect(pickBoth()).toHaveProperty("disabled", true);
 });

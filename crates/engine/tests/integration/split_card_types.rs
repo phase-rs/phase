@@ -541,7 +541,7 @@ fn exile_board_with(
     let grant = scenario
         .add_spell_to_hand_from_oracle(
             P0,
-            "Instant Grant",
+            "Exile Grant",
             false,
             &format!(
                 "Exile the top {count} of {whose} library. You may cast {permitted} from among \
