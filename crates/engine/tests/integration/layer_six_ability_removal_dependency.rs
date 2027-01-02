@@ -365,7 +365,7 @@ fn a_copy_of_the_lord_still_grants_when_the_original_cannot() {
     assert_eq!(read(&mut runner, goblin), (3, 2, true));
 }
 
-/// CR 613.8a: Humility removes its own ability and still applies, also to a
+/// CR 613.6: Humility removes its own ability and still applies, also to a
 /// creature that enters.
 #[test]
 fn humility_made_a_creature_still_applies_to_an_entrant() {
@@ -428,8 +428,10 @@ fn a_started_effect_keeps_its_timestamp_place_before_a_newer_removal() {
     assert!(ally.abilities.is_empty());
 }
 
-/// Synthetic: one ability's own parts never wait for each other, so they apply
-/// in written order.
+/// Synthetic: no printed card applies a grant before "loses all abilities"
+/// within one ability (nearest: Darksteel Mutation, whose "loses all other
+/// abilities" applies before its own indestructible). One ability's own parts
+/// never wait for each other, so they apply in written order.
 #[test]
 fn one_ability_applies_its_own_parts_in_written_order() {
     let mut scenario = scenario();
