@@ -4592,8 +4592,8 @@ mod tests {
     use crate::parser::oracle_ir::trigger::TriggerNodeIr;
     use crate::types::ability::{
         ChoiceType, ChooseFromZoneConstraint, Comparator, ContinuousModification, ControllerRef,
-        DigRestOrder, Effect, PtValue, QuantityExpr, QuantityRef, StaticCondition, TargetFilter,
-        TargetSelectionMode, TriggerCondition, TypeFilter, TypedFilter,
+        DigRestOrder, Effect, FilterProp, PtValue, QuantityExpr, QuantityRef, StaticCondition,
+        TargetFilter, TargetSelectionMode, TriggerCondition, TypeFilter, TypedFilter,
     };
     use crate::types::counter::CounterType;
     use crate::types::keywords::Keyword;
@@ -6340,12 +6340,24 @@ When The Ruinous Wrecking Crew enters, choose up to X —\n\
         }
 
         let mode2 = &execute.mode_abilities[1];
-        // Reach-guard: the head is the graveyard exile that introduces the
-        // player-target antecedent.
-        assert!(
-            matches!(mode2.effect.as_ref(), Effect::ChangeZoneAll { .. }),
-            "mode 2 head must be the graveyard exile, got {:?}",
-            mode2.effect
+        // The head is the graveyard exile that introduces the player-target
+        // antecedent: the cards the targeted opponent owns, in that graveyard.
+        let Effect::ChangeZoneAll { target, .. } = mode2.effect.as_ref() else {
+            panic!(
+                "mode 2 head must be the graveyard exile, got {:?}",
+                mode2.effect
+            );
+        };
+        assert_eq!(
+            target,
+            &TargetFilter::Typed(TypedFilter::card().properties(vec![
+                FilterProp::Owned {
+                    controller: ControllerRef::TargetOpponent,
+                },
+                FilterProp::InZone {
+                    zone: Zone::Graveyard,
+                },
+            ]))
         );
         let sub = mode2
             .sub_ability
