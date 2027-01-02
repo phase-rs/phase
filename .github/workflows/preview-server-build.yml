@@ -109,13 +109,15 @@ jobs:
     needs: [gate]
     if: needs.gate.outputs.already_published != 'true'
     runs-on: ${{ matrix.runner }}
-    # Same ceiling as release.yml's build-server. The macOS leg took 17-48 min
-    # through Dec 16, then outran 55 after two days of engine growth; a run
-    # cancelled at the limit saves no cache, so the next one starts as cold.
+    # Windows is the slowest leg, at 38-50 min in late December. A run cancelled
+    # at the limit saves no cache, so the next one starts as cold.
     timeout-minutes: 75
     env:
       PHASE_CHANNEL: preview
       PHASE_ENGINE_FINGERPRINT: ${{ inputs.fingerprint }}
+      # rustc's own default for aarch64-apple-darwin; zig 0.16 defaults to 13.0.
+      # The other targets ignore it.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
     strategy:
       fail-fast: false
       matrix:
@@ -130,11 +132,15 @@ jobs:
             triple: aarch64-unknown-linux-musl
             extension: ""
             cargo_cmd: zigbuild
+          # Cross-compiled: hosted macOS runners took 48-75 min for this build and
+          # vary 2x in speed, so staging deploys kept failing at the limit. zig
+          # ships the libSystem stubs, and phase-server links no Apple framework.
+          # A dependency that needs one fails this leg at link time.
           - os: macos
-            runner: macos-latest
+            runner: ubuntu-latest
             triple: aarch64-apple-darwin
             extension: ""
-            cargo_cmd: build
+            cargo_cmd: zigbuild
           - os: windows
             runner: windows-latest
             triple: x86_64-pc-windows-msvc
@@ -162,8 +168,14 @@ jobs:
         # Python is PEP 668 externally-managed since GitHub reverted its
         # pip workaround (actions/runner-images#10897, 2025-05-09). Same
         # flag the Dockerfile already passes for this identical install.
+        #
+        # The pin comes from the workflow's commit, not from the one being built:
+        # an older commit pins a cargo-zigbuild that ignores
+        # MACOSX_DEPLOYMENT_TARGET.
         run: |
-          pip install --break-system-packages --require-hashes -r scripts/requirements-zigbuild.txt
+          git fetch --depth=1 origin "$GITHUB_WORKFLOW_SHA"
+          git show "$GITHUB_WORKFLOW_SHA:scripts/requirements-zigbuild.txt" > "$RUNNER_TEMP/requirements-zigbuild.txt"
+          pip install --break-system-packages --require-hashes -r "$RUNNER_TEMP/requirements-zigbuild.txt"
           rustup target add ${{ matrix.triple }}
 
       - name: Build phase-server
@@ -171,6 +183,27 @@ jobs:
         # an unscoped workspace build unifies feed-scraper's default-features
         # reqwest (native-tls -> openssl-sys) into the musl target and fails.
         run: cargo ${{ matrix.cargo_cmd }} -p phase-server --profile server-release --bin phase-server --target ${{ matrix.triple }}
+
+      - name: Check the oldest macOS the server runs on
+        # Desktops keep a server they have downloaded, so one that needs a newer
+        # macOS must not be published. minos is packed as major<<16 | minor<<8.
+        if: matrix.os == 'macos'
+        env:
+          BINARY: target/${{ matrix.triple }}/server-release/phase-server
+        shell: python
+        run: |
+          import os, struct, sys
+          data = open(os.environ["BINARY"], "rb").read()
+          count, offset, minos = struct.unpack_from("<I", data, 16)[0], 32, None
+          for _ in range(count):
+              command, size = struct.unpack_from("<II", data, offset)
+              if command == 0x32:  # LC_BUILD_VERSION
+                  minos = struct.unpack_from("<I", data, offset + 12)[0]
+              offset += size
+          major, minor = map(int, os.environ["MACOSX_DEPLOYMENT_TARGET"].split("."))
+          if minos != major << 16 | minor << 8:
+              sys.exit(f"::error::phase-server has minos {minos and hex(minos)}, not macOS {major}.{minor}")
+          print(f"phase-server runs on macOS {major}.{minor} and later")
 
       - name: Prepare preview server binary (Unix)
         if: matrix.os != 'windows'

@@ -1,6 +1,6 @@
-# Hash-locked zig cross-toolchain for the musl phase-server builds, installed
-# with --require-hashes by the workflows that cross-compile and by the
-# Dockerfile's compile stage.
+# Hash-locked zig cross-toolchain for the musl and macOS phase-server builds,
+# installed with --require-hashes by the workflows that cross-compile and by
+# the Dockerfile's compile stage.
 #
 # The pins name particular wheels, not merely versions, and PyPI permits wheels
 # to be added to an already-published version. A hash mismatch here is therefore
@@ -17,14 +17,14 @@
 # --require-hashes cannot trip over an unlisted build dependency such as
 # setuptools or wheel.
 #
-# manylinux x86_64 and aarch64 wheels. Only the zigbuild matrix leg installs this
-# file, and it runs on x86_64; the Dockerfile's compile stage follows its build
+# manylinux x86_64 and aarch64 wheels. Only the zigbuild matrix legs install this
+# file, and they run on x86_64; the Dockerfile's compile stage follows its build
 # host, which may be either. Both install hosts are glibc, which is why manylinux
 # covers them -- cargo-zigbuild publishes no musllinux wheel at all, so this set
 # would not serve a musl host.
-cargo-zigbuild==0.23.0 \
-    --hash=sha256:3a2e021435a5e3c8b3a70bfc490580a3af6952185aa5ffb722b005d1fbe000c9 \
-    --hash=sha256:d984af93da7a230606452ef5f6df47e6a081b12dcead8a3e8e5ff024728c94f0
+cargo-zigbuild==0.24.1 \
+    --hash=sha256:238a1ab54a95053a4eadc34775c81f795a8ad75f80bfed63f3f445f518102375 \
+    --hash=sha256:07c5e3dcddf208500462ec927c556bb306cca2b533b0abe29446bffb63767b85
 ziglang==0.16.0 \
     --hash=sha256:9fcda73f62b851dd72a54b710ad40a209896db14cfb13649e62191243556342b \
     --hash=sha256:e27d409812b11e0fb89ed0200cf2e55b6464d43f9461553104e4a4f9a94a1fd5
