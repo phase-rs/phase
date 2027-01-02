@@ -960,7 +960,7 @@ impl ManaPool {
         &self,
         units: impl IntoIterator<Item = (&'u ManaUnit, Option<&'u str>)>,
     ) -> Option<ManaPool> {
-        // Of equal units of one name these are the first in pool order.
+        // Of equal units of one name these are the ones a payment from those alone takes.
         let mut left = self.clone();
         let mut take = |like: &dyn Fn(&ManaShape) -> bool, name: Option<&str>| {
             let slot = (left.walk().filter(|entry| like(&entry.shape)))
