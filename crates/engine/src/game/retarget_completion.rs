@@ -337,6 +337,7 @@ fn filter_prop_deps(prop: &FilterProp) -> RetargetDeps {
         FilterProp::DifferentNameFrom { filter }
         | FilterProp::TargetsOnly { filter }
         | FilterProp::AbilitySource { filter }
+        | FilterProp::CastWithManaFrom { filter }
         | FilterProp::Targets { filter } => retarget_dependencies(filter),
         FilterProp::DistinctFrom { reference } => retarget_dependencies(reference),
         // CR 115.7e: a shared-quality or same-name read against another

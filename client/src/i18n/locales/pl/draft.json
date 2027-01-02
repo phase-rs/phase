@@ -818,6 +818,7 @@
     "connection": "Błąd połączenia",
     "incompatible": "Ten draft nie jest zgodny z twoją wersją protokołu.",
     "unreadable": "Nie można odczytać tego zapisanego draftu, więc nie można go wznowić.",
+    "ending": "Ten draft jest jeszcze zamykany. Spróbuj ponownie za chwilę.",
     "recoverySave": "Nie udało się zapisać danych przywracania draftu",
     "selectSetFirst": "Najpierw wybierz dodatek.",
     "displayNameRequired": "Wpisz wyświetlaną nazwę.",

@@ -29,7 +29,18 @@ pub fn resolve(
     if let Some(card) = card_copied_to_be_cast(state, ability) {
         return copy_exiled_card(state, ability, card, events);
     }
-    let Some(copy) = prepare(state, ability, None)? else {
+    let copy = if matches!(
+        ability.effect,
+        Effect::CopySpell {
+            retarget: CopyRetargetPermission::RetargetEachCopyToIterationMember,
+            ..
+        }
+    ) {
+        prepare_iteration_copy(state, ability)?
+    } else {
+        prepare(state, ability, None)?
+    };
+    let Some(copy) = copy else {
         emit_copy_resolved(ability.source_id, events);
         return Ok(());
     };
@@ -59,6 +70,8 @@ pub fn resolve(
         // EffectResolved deferred until after retarget choice completes.
         return Ok(());
     }
+    // CR 707.10d + CR 707.10e: A fixed target is final when the copy is published.
+    emit_copy_targeting_events(state, copy_id, events);
     emit_copy_resolved(ability.source_id, events);
     drain_spell_copied_observer_triggers(state, events, copied_spell.is_some());
     Ok(())
@@ -319,20 +332,22 @@ fn stage_copy(
     ability: &ResolvedAbility,
     event: Option<&GameEvent>,
 ) -> Result<Option<StagedSpellCopy>, EffectError> {
-    // CR 400.7 + CR 603.7c: a delayed copy whose pinned referent became a new
-    // object copies nothing. The trigger DID fire and DID resolve (CR 603.7b) —
-    // it simply affected nothing — so the game log, event observers and the
-    // chain machinery must see an EffectResolved, exactly as the sibling
-    // `stack_entry_cant_be_copied` guard below does.
-    //
-    // PLACEMENT IS LOAD-BEARING: this guard resolves a stale target before
-    // source lookup; a missing target must not be reported as a missing source.
-    //
-    // Inert for every non-pinned caller: `pinned_object_targets_all_stale`
-    // requires a non-empty `target_incarnations`, which only a pinned delayed
-    // ParentTarget trigger has. Measured: all 14 in-class CopySpell pairs carry
-    // `target: ParentTarget`, so Saruman (ExiledBySource) and Isochron Scepter
-    // (TrackedSet) can never satisfy it and their branches run untouched.
+    let Some(source) = staging_source(state, ability, event)? else {
+        return Ok(None);
+    };
+    prepare_from_source(state, ability, *source, None)
+}
+
+fn staging_source(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    event: Option<&GameEvent>,
+) -> Result<Option<Box<CopySource>>, EffectError> {
+    // CR 400.7: a pin identifies an object incarnation. When all pinned
+    // object targets are stale, there is no copy to stage. This includes
+    // keyed incarnation pins and positional pins on declared targets.
+    // CR 603.7c: a delayed copy does not affect a referent that became a new object.
+    // Check before source lookup so a stale target is not reported as a missing source.
     if ability.pinned_object_targets_all_stale(state) {
         return Ok(None);
     }
@@ -352,46 +367,48 @@ fn stage_copy(
     } else {
         copy_source_entry(state, ability)
     };
-    let mut top_entry = match source {
-        CopySourceLookup::Source(source) => source,
-        CopySourceLookup::Gone => {
-            return Ok(None);
-        }
-        CopySourceLookup::Absent => {
-            return Err(EffectError::MissingParam(
-                "No spell or ability on stack to copy".to_string(),
-            ));
-        }
+    match source {
+        CopySourceLookup::Source(source) => Ok(Some(source)),
+        CopySourceLookup::Gone => Ok(None),
+        CopySourceLookup::Absent => Err(EffectError::MissingParam(
+            "No spell or ability on stack to copy".to_string(),
+        )),
+    }
+}
+
+/// CR 707.10d: The copy for the creature the repeat loop bound. The caller
+/// owns the state, so a departed original is read in place, not from a clone.
+fn prepare_iteration_copy(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+) -> Result<Option<StagedSpellCopy>, EffectError> {
+    let Some(mut top_entry) = staging_source(state, ability, state.current_trigger_event.as_ref())?
+    else {
+        return Ok(None);
     };
-    if matches!(
-        ability.effect,
-        Effect::CopySpell {
-            retarget: CopyRetargetPermission::RetargetEachCopyToIterationMember,
-            ..
-        }
-    ) {
-        // CR 707.10d + CR 115.7f: Install the original's assignment, including
-        // its shares, before rebinding source and controller on the copy.
-        let Some(member) = ability
+    // CR 707.10d + CR 115.7f: Install the original's assignment, including
+    // its shares, before rebinding source and controller on the copy.
+    let Some(member) =
+        ability
             .live_object_targets(state)
             .into_iter()
             .find_map(|target| match target {
                 TargetRef::Object(id) => Some(id),
                 TargetRef::Player(_) => None,
             })
-        else {
-            return Ok(None);
-        };
-        let assigned = crate::game::targeting::with_triggering_spell_entry(state, |view, entry| {
+    else {
+        return Ok(None);
+    };
+    let assigned =
+        crate::game::targeting::with_triggering_spell_entry_in_place(state, |view, entry| {
             specified_assignment(view, entry, member)
         })
         .transpose()?
         .flatten();
-        let (Some(assigned), Some(copied)) = (assigned, top_entry.entry.ability_mut()) else {
-            return Ok(None);
-        };
-        *copied = assigned;
-    }
+    let (Some(assigned), Some(copied)) = (assigned, top_entry.entry.ability_mut()) else {
+        return Ok(None);
+    };
+    *copied = assigned;
     prepare_from_source(state, ability, *top_entry, None)
 }
 
@@ -550,6 +567,9 @@ fn prepare_from_source(
         // CR 707.2 + CR 707.10: the redirect belongs to the spell cast through
         // the grant. The copy acquires the original's choices and characteristics.
         crate::game::casting_costs::retire_spell_graveyard_replacement_rider(&mut copy_obj);
+        // CR 707.2 + CR 707.10: "that spell can't be countered" (Overmaster, Cavern of
+        // Souls' mana) isn't a copiable value or a choice, and the copy isn't cast.
+        crate::game::zones::retire_cast_counterprohibition(&mut copy_obj);
         // CR 123.1 + CR 707.2: stickers and their changes aren't copiable values.
         crate::game::stickers::remove_stickers_from_copy(&mut copy_obj);
         copy_obj.id = copy_id;
@@ -741,6 +761,61 @@ fn publish(state: &mut GameState, copy: StagedSpellCopy, events: &mut Vec<GameEv
     crate::game::stack::push_copy_to_stack(state, copy.entry, copy.copied_trigger_firing, events);
 }
 
+/// Announces the targets of a spell copy that is on the stack with its targets
+/// decided.
+///
+/// CR 707.10 + CR 603.2e: the copy is a new spell, so each object or player it
+/// targets becomes its target now, once, even when several target positions
+/// name it.
+pub(in crate::game) fn emit_copy_targeting_events(
+    state: &mut GameState,
+    copy_id: ObjectId,
+    events: &mut Vec<GameEvent>,
+) {
+    let Some(entry) = state.stack.iter().find(|entry| entry.id == copy_id) else {
+        return;
+    };
+    // CR 707.10 + CR 707.10b: A spell copy has its own spell announcement. An
+    // ability copy keeps the original ability's source and needs an
+    // ability-targeter identity, which is not built here.
+    let StackEntryKind::Spell { .. } = &entry.kind else {
+        return;
+    };
+    // CR 115.9b: Ignore departed subjects, keeping present targets even if illegal.
+    let mut targets = Vec::new();
+    for target in crate::game::filter::stack_entry_counted_targets(state, entry)
+        .into_iter()
+        .flatten()
+    {
+        // CR 702.26b + CR 707.10c: A phased-out permanent is treated as though it
+        // does not exist, so it does not become the copy's target. The copy still
+        // keeps it as the target it was given.
+        if matches!(&target, TargetRef::Object(id) if state.objects.get(id).is_some_and(GameObject::is_phased_out))
+        {
+            continue;
+        }
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
+    if targets.is_empty() {
+        return;
+    }
+    let controller = crate::game::stack::stack_object_controller(state, entry);
+    let targeter = crate::game::casting::spell_targeter(state, copy_id);
+    let start = events.len();
+    crate::game::casting::emit_targeting_events(
+        state, &targets, copy_id, controller, targeter, events,
+    );
+
+    // CR 603.2c + CR 603.3: Collect once before another copy choice can
+    // pause resolution. Placement waits for the next priority.
+    let span = crate::game::announcement_triggers::take_inline_trigger_span(state, events, start);
+    if !span.is_empty() {
+        crate::game::triggers::collect_paused_exit_triggers(state, &events[..span.end], span.start);
+    }
+}
+
 fn emit_copy_resolved(source_id: ObjectId, events: &mut Vec<GameEvent>) {
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::CopySpell,
@@ -766,7 +841,7 @@ fn spell_copied_event(copy: &StagedSpellCopy) -> Option<GameEvent> {
 
 /// CR 603.2 + CR 707.10: Magecraft (`SpellCastOrCopy`) and other copy
 /// observers react when a spell copy is created mid-resolution. Collect now
-/// and drain after the copy is fully formed. CR 601.2h + CR 603.3: under a
+/// and leave placement to the next priority. CR 601.2h + CR 603.3: under a
 /// live announcement it waits in that announcement's carrier instead.
 fn collect_spell_copied(state: &mut GameState, events: &mut Vec<GameEvent>, event: &GameEvent) {
     events.push(event.clone());
@@ -797,23 +872,20 @@ pub(super) fn publish_batch(
 ) {
     let mut published = Vec::with_capacity(copies.len());
     for copy in copies {
-        published.push(spell_copied_event(&copy));
+        published.push((copy.entry.id, spell_copied_event(&copy)));
         publish(state, copy, events);
     }
     let mut copied_spell = false;
-    for event in published {
+    for (copy_id, event) in published {
         if let Some(event) = event {
             collect_spell_copied(state, events, &event);
             copied_spell = true;
         }
+        // CR 707.10c: The batch is now on the stack with its chosen targets.
+        emit_copy_targeting_events(state, copy_id, events);
         emit_copy_resolved(source_id, events);
     }
-    // CR 603.3 + CR 608.2c: publishing one instruction's copies is not a
-    // priority boundary. Leave observers queued through the remaining instructions,
-    // including when the batch publishes inline with no parked choice frame.
-    if state.resolving_stack_entry.is_none() {
-        drain_spell_copied_observer_triggers(state, events, copied_spell);
-    }
+    drain_spell_copied_observer_triggers(state, events, copied_spell);
 }
 
 /// CR 707.9 + CR 707.2: Stamp copy exceptions onto a spell copy's GameObject at
@@ -872,24 +944,24 @@ fn apply_spell_copy_modifications(
     }
 }
 
-/// CR 603.2 + CR 707.10: Drain `SpellCopied` observers collected when the copy
-/// was announced. Deferred until the copy is fully formed — after any CR 707.10c
-/// retarget choice, or immediately when no retarget pause is armed.
+/// CR 117.2e + CR 603.3 + CR 603.3b: Collect each copy as it happens, but
+/// place its triggers together at the next priority after resolution.
 fn drain_spell_copied_observer_triggers(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     spell_copied_collected: bool,
 ) {
-    if spell_copied_collected {
-        // CR 603.2c: the resolving effect's buffer is the reducer action's, so
-        // the drain's window ranges are claimed for the post-action pipeline.
-        if let Some(wf) = crate::game::triggers::drain_on_action_buffer(
-            state,
-            events,
-            crate::game::triggers::drain_deferred_triggers_after_stack_object_announcement,
-        ) {
-            state.set_waiting_for(wf);
-        }
+    if !spell_copied_collected || state.resolving_stack_entry.is_some() {
+        return;
+    }
+    // CR 603.2c: the resolving effect's buffer is the reducer action's, so
+    // the drain's window ranges are claimed for the post-action pipeline.
+    if let Some(wf) = crate::game::triggers::drain_on_action_buffer(
+        state,
+        events,
+        crate::game::triggers::drain_deferred_triggers_after_stack_object_announcement,
+    ) {
+        state.set_waiting_for(wf);
     }
 }
 

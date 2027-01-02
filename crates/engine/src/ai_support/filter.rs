@@ -1201,6 +1201,7 @@ fn filterprop_reads_only_candidate_fp(p: &FilterProp) -> bool {
         | FilterProp::HasKeywordKind { .. }
         | FilterProp::WithoutKeywordKind { .. }
         | FilterProp::AbilitySource { .. }
+        | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::TargetsOnly { .. }
         | FilterProp::HasSingleTarget

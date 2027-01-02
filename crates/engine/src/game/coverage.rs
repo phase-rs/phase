@@ -1427,6 +1427,9 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
             FilterProp::AbilitySource { filter } => {
                 parts.push(format!("from source {}", fmt_target(filter)));
             }
+            FilterProp::CastWithManaFrom { filter } => {
+                parts.push(format!("cast with mana from {}", fmt_target(filter)));
+            }
             FilterProp::Named { name } => parts.push(format!("named \"{name}\"")),
             FilterProp::IsChosenColor { chosen_by } => parts.push(
                 match chosen_by {
@@ -2522,8 +2525,8 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             };
             format!("# of {kind} counters {scope_s}")
         }
-        QuantityRef::TargetControllerCounter { kind } => {
-            format!("# of {kind} counters its controller has")
+        QuantityRef::SinglePlayerCounter { kind, player } => {
+            format!("# of {kind} counters {} has", fmt_player_scope(player))
         }
         QuantityRef::PartySize { player } => {
             format!("party size ({})", fmt_player_scope(player))
@@ -2629,6 +2632,7 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
         PlayerFilter::OpponentAttackingEnchantedPlayer => {
             "each opponent attacking the enchanted player"
         }
+        PlayerFilter::BeingAttacked => "each player being attacked",
         PlayerFilter::All => "each player",
         // CR 109.4: `AllExcept` is a recursive carrier — the excluded player is
         // itself a `PlayerFilter`, so two different exclusions must not render
@@ -2650,6 +2654,14 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
                 .map(fmt_player_filter)
                 .collect::<Vec<_>>()
                 .join(" and ");
+        }
+        // `AllOf` is a recursive carrier; it must not render like the union.
+        PlayerFilter::AllOf { filters } => {
+            return filters
+                .iter()
+                .map(fmt_player_filter)
+                .collect::<Vec<_>>()
+                .join(" who are also ");
         }
         PlayerFilter::HighestSpeed => "each player with the highest speed",
         PlayerFilter::ZoneChangedThisWay => "each player who changed a card this way",
@@ -4804,6 +4816,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         } => {
             d.push(("mv limit".into(), format!("{:?}", mana_value_limit)));
             d.push(("player".into(), format!("{player:?}")));
+        }
+        Effect::BidLife { bidders, opening } => {
+            d.push(("bidders".into(), format!("{bidders:?}")));
+            d.push(("opening".into(), format!("{opening:?}")));
         }
         Effect::PhysicalContest { kind, contestant } => {
             d.push(("contest".into(), format!("{kind:?}")));
@@ -12776,15 +12792,8 @@ fn extract_quantity_features(qty: &QuantityExpr, features: &mut HashMap<String, 
             // the same `PlayerCount` key (`record_feature` merges, `Unhandled` winning),
             // so an attr the per-candidate reader fails closed on cannot be advertised
             // as supported. No new published feature key.
-            if let QuantityRef::PlayerCount {
-                filter: PlayerFilter::PlayerAttribute { attr, .. },
-            } = qref
-            {
-                record_feature(
-                    features,
-                    ResolverFeatureFamily::QuantityRef.key("PlayerCount"),
-                    window_attr_support(attr),
-                );
+            if let QuantityRef::PlayerCount { filter } = qref {
+                record_player_count_attr_support(filter, features);
             }
         }
         QuantityExpr::Offset { inner, .. }
@@ -12807,11 +12816,67 @@ fn extract_quantity_features(qty: &QuantityExpr, features: &mut HashMap<String, 
     }
 }
 
+/// Record the support of every per-candidate `PlayerAttribute` attr under a
+/// `PlayerCount` population, descending through the `AllOf` / `AnyOf` member
+/// combinators (Norn's Decree: `AllOf[BeingAttacked, PlayerAttribute{poison}]`)
+/// and the `AllExcept` exclusion, so a nested attr the per-candidate reader
+/// fails closed on stays visible.
+/// Other player filters carry no per-candidate attr.
+fn record_player_count_attr_support(
+    filter: &PlayerFilter,
+    features: &mut HashMap<String, FeatureSupport>,
+) {
+    match filter {
+        PlayerFilter::PlayerAttribute { attr, .. } => record_feature(
+            features,
+            ResolverFeatureFamily::QuantityRef.key("PlayerCount"),
+            window_attr_support(attr),
+        ),
+        PlayerFilter::AllOf { filters } | PlayerFilter::AnyOf { filters } => {
+            for member in filters {
+                record_player_count_attr_support(member, features);
+            }
+        }
+        PlayerFilter::AllExcept { exclude, .. } => {
+            record_player_count_attr_support(exclude, features);
+        }
+        PlayerFilter::Controller
+        | PlayerFilter::Opponent
+        | PlayerFilter::DefendingPlayer
+        | PlayerFilter::OpponentLostLife
+        | PlayerFilter::OpponentGainedLife
+        | PlayerFilter::HasLostTheGame
+        | PlayerFilter::OpponentDealtDamage { .. }
+        | PlayerFilter::OpponentAttacked { .. }
+        | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
+        | PlayerFilter::All
+        | PlayerFilter::HighestSpeed
+        | PlayerFilter::ZoneChangedThisWay
+        | PlayerFilter::PerformedActionThisWay { .. }
+        | PlayerFilter::OwnersOfCardsExiledBySource
+        | PlayerFilter::TriggeringPlayer
+        | PlayerFilter::TriggeringSourceController
+        | PlayerFilter::OpponentOtherThanTriggering
+        | PlayerFilter::OpponentOfTriggeringPlayer
+        | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
+        | PlayerFilter::VotedFor { .. }
+        | PlayerFilter::ParentObjectTargetController
+        | PlayerFilter::ControlsCount { .. }
+        | PlayerFilter::ChosenPlayer { .. }
+        | PlayerFilter::ParentObjectTargetOwner
+        | PlayerFilter::GrantingObjectCaster
+        | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
+        | PlayerFilter::TrackedSetPossessor { .. } => {}
+    }
+}
+
 /// Coverage for the windowed history families read by
-/// `effects::candidate_player_scalar`. Both life-loss windows are readable.
-/// A this-turn spell attr, a filtered last-turn spell attr, `CardsCycled`, and
-/// `DamageDealtThisTurn` (both windows) fail closed in that reader and must
-/// remain `Unhandled`. Other attrs are unchanged.
+/// `effects::candidate_player_scalar_with_state`. Life loss and an unfiltered
+/// spell count are readable over both windows. A filtered spell count,
+/// `CardsCycled`, and `DamageDealtThisTurn` (both windows) fail closed in that
+/// reader and must remain `Unhandled`. Other attrs are unchanged.
 fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
     use FeatureSupport::*;
     match attr {
@@ -12859,7 +12924,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::CountersOn { .. }
         | QuantityRef::CountersOnObjects { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }
@@ -13583,7 +13648,16 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         QuantityRef::CommanderManaValue { .. } => ("CommanderManaValue", Handled),
         QuantityRef::AttachmentsOnLeavingObject { .. } => ("AttachmentsOnLeavingObject", Handled),
         QuantityRef::PlayerCounter { .. } => ("PlayerCounter", Handled),
-        QuantityRef::TargetControllerCounter { .. } => ("TargetControllerCounter", Handled),
+        QuantityRef::SinglePlayerCounter { player, .. } => (
+            "SinglePlayerCounter",
+            // CR 122.1 + CR 109.4: one player reached through a target, the
+            // receiving object, or an attack relation.
+            if player.supports_single_player_counter() {
+                Handled
+            } else {
+                Unhandled
+            },
+        ),
         QuantityRef::PartySize { .. } => ("PartySize", Handled),
         QuantityRef::ControlledByEachPlayer { .. } => ("ControlledByEachPlayer", Handled),
     }
@@ -13610,6 +13684,20 @@ fn player_filter_feature(scope: &PlayerFilter) -> (&'static str, FeatureSupport)
                 Unhandled
             },
         ),
+        // CR 102.1 + CR 608.2c: supported only when every member is (the
+        // intersection resolves each member through `players_for_filter` /
+        // `matches_player_scope`).
+        PlayerFilter::AllOf { filters } => (
+            "AllOf",
+            if filters
+                .iter()
+                .all(|member| player_filter_feature(member).1 == Handled)
+            {
+                Handled
+            } else {
+                Unhandled
+            },
+        ),
         PlayerFilter::Opponent => ("Opponent", Handled),
         PlayerFilter::DefendingPlayer => ("DefendingPlayer", Handled),
         PlayerFilter::OpponentLostLife => ("OpponentLostLife", Handled),
@@ -13620,6 +13708,9 @@ fn player_filter_feature(scope: &PlayerFilter) -> (&'static str, FeatureSupport)
         PlayerFilter::OpponentAttackingEnchantedPlayer => {
             ("OpponentAttackingEnchantedPlayer", Handled)
         }
+        // CR 506.3 + CR 508.6 + CR 506.4: resolved live by
+        // `combat::player_is_being_attacked` through `matches_player_scope`.
+        PlayerFilter::BeingAttacked => ("BeingAttacked", Handled),
         PlayerFilter::HighestSpeed => ("HighestSpeed", Handled),
         // CR 109.4: the ability's controller alone. Resolved by
         // `speed_effects::players_for_filter` and `matches_player_scope`.
@@ -14756,6 +14847,41 @@ fn split_trigger_variants(norm: &str) -> Option<Vec<String>> {
     None
 }
 
+fn self_combat_trigger_head(input: &str) -> nom::IResult<&str, &str> {
+    nom::sequence::terminated(
+        alt((tag("whenever"), tag("when"))),
+        tag(" ~ attack or block,"),
+    )
+    .parse(input)
+}
+
+// CR 603.1b: a single printed "attack or block" trigger can be represented by
+// two events. An Unknown event retains its description, so text alone cannot
+// establish that the parser kept both branches.
+fn split_self_combat_trigger<'a>(
+    keyword: &str,
+    body: &str,
+    card_name_lower: &str,
+    elements: &'a [ParsedElement<'a>],
+) -> Option<Vec<&'a ParsedElement<'a>>> {
+    [
+        ("attack", TriggerMode::Attacks),
+        ("block", TriggerMode::Blocks),
+    ]
+    .into_iter()
+    .map(|(verb, mode)| {
+        let expected = format!("{keyword} ~ {verb},{body}");
+        elements.iter().find(|element| {
+            matches!(element, ParsedElement::Trigger(t)
+                    if t.mode == mode && t.valid_card == Some(TargetFilter::SelfRef))
+                && element
+                    .description_lower()
+                    .is_some_and(|desc| normalize_for_matching(&desc, card_name_lower) == expected)
+        })
+    })
+    .collect()
+}
+
 fn mana_color_word(color: ManaColor) -> &'static str {
     match color {
         ManaColor::White => "white",
@@ -14940,25 +15066,41 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
         let norm = normalize_for_matching(&effective_lower, &card_name_lower);
         // --- Match this line to parsed element(s) ---
         let mut matched_via_split = false;
-        let mut matched: Vec<&ParsedElement<'_>> = elements
-            .iter()
-            .filter(|e| {
-                if let Some(desc) = e.description_lower() {
-                    // Try both raw and normalized matching against the effective text.
-                    // Also normalize the description side to handle cases where the
-                    // description has card-name references that norm also replaced.
-                    let desc_norm = normalize_for_matching(&desc, &card_name_lower);
-                    desc.contains(effective_lower.as_str())
-                        || effective_lower.contains(desc.as_str())
-                        || desc.contains(&norm)
-                        || norm.contains(desc.as_str())
-                        || desc_norm.contains(&norm)
-                        || norm.contains(desc_norm.as_str())
-                } else {
-                    false
-                }
-            })
-            .collect();
+        let mut matched: Vec<&ParsedElement<'_>> = if let Ok((body, keyword)) =
+            self_combat_trigger_head(&norm)
+        {
+            // A surviving branch can retain the full printed line. Require both
+            // typed events before any generic description can credit the line.
+            let Some(pair) = split_self_combat_trigger(keyword, body, &card_name_lower, &elements)
+            else {
+                findings.push(SemanticFinding::SilentDrop {
+                    oracle_line: line.to_string(),
+                });
+                continue;
+            };
+            matched_via_split = true;
+            pair
+        } else {
+            elements
+                .iter()
+                .filter(|e| {
+                    if let Some(desc) = e.description_lower() {
+                        // Try both raw and normalized matching against the effective text.
+                        // Also normalize the description side to handle cases where the
+                        // description has card-name references that norm also replaced.
+                        let desc_norm = normalize_for_matching(&desc, &card_name_lower);
+                        desc.contains(effective_lower.as_str())
+                            || effective_lower.contains(desc.as_str())
+                            || desc.contains(&norm)
+                            || norm.contains(desc.as_str())
+                            || desc_norm.contains(&norm)
+                            || norm.contains(desc_norm.as_str())
+                    } else {
+                        false
+                    }
+                })
+                .collect()
+        };
         if matched.is_empty() {
             if let Some(variants) = split_trigger_variants(&norm) {
                 let split_matched: Vec<&ParsedElement<'_>> = variants
@@ -19244,7 +19386,28 @@ mod tests {
                 "the triggering object's controller",
                 &PlayerFilter::TriggeringSourceController,
             ),
+            // The union and the intersection over the same members
+            // must not render alike.
+            (
+                "players being attacked or opponents",
+                &PlayerFilter::AnyOf {
+                    filters: vec![PlayerFilter::BeingAttacked, PlayerFilter::Opponent],
+                },
+            ),
+            (
+                "players being attacked who are also opponents",
+                &PlayerFilter::AllOf {
+                    filters: vec![PlayerFilter::BeingAttacked, PlayerFilter::Opponent],
+                },
+            ),
         ]);
+        assert!(
+            fmt_player_filter(&PlayerFilter::AllOf {
+                filters: vec![PlayerFilter::BeingAttacked, PlayerFilter::Opponent],
+            })
+            .contains(" who are also "),
+            "the intersection renders its connective"
+        );
     }
 
     /// Assert every rendering in `cases` is pairwise distinct, naming the pair
@@ -19298,6 +19461,8 @@ mod tests {
             PlayerFilter::ChosenPlayer { index: 0 },
             PlayerFilter::ChosenPlayer { index: 1 },
             PlayerFilter::ParentObjectTargetController,
+            // CR 506.3 + CR 508.6: the live "players being attacked" population.
+            PlayerFilter::BeingAttacked,
         ] {
             assert_eq!(
                 player_filter_feature(&with_controller(member.clone())),
@@ -19328,6 +19493,51 @@ mod tests {
             player_filter_feature(&PlayerFilter::TriggeringSourceController),
             ("TriggeringSourceController", FeatureSupport::Handled),
             "the trigger event object's controller is a supported scope"
+        );
+        assert_eq!(
+            player_filter_feature(&PlayerFilter::BeingAttacked),
+            ("BeingAttacked", FeatureSupport::Handled),
+            "the live being-attacked population resolves through matches_player_scope"
+        );
+    }
+
+    /// CR 102.1 + CR 608.2c + CR 122.1f: a `player_scope` intersection is
+    /// supported only when every member is. Norn's Decree's "players being
+    /// attacked [that] are poisoned" is the supported shape; an unsupported
+    /// member makes the intersection unsupported.
+    #[test]
+    fn all_of_player_scope_folds_its_members() {
+        use super::{player_filter_feature, FeatureSupport};
+        use crate::types::ability::{
+            Comparator, CountScope, PlayerFilter, PlayerRelation, QuantityExpr, QuantityRef,
+        };
+        use crate::types::player::PlayerCounterKind;
+
+        let poisoned = PlayerFilter::PlayerAttribute {
+            relation: PlayerRelation::All,
+            attr: Box::new(QuantityRef::PlayerCounter {
+                kind: PlayerCounterKind::Poison,
+                scope: CountScope::ScopedPlayer,
+            }),
+            comparator: Comparator::GE,
+            value: Box::new(QuantityExpr::Fixed { value: 1 }),
+        };
+        assert_eq!(
+            player_filter_feature(&PlayerFilter::AllOf {
+                filters: vec![PlayerFilter::BeingAttacked, poisoned],
+            }),
+            ("AllOf", FeatureSupport::Handled),
+            "every member is supported"
+        );
+        assert_eq!(
+            player_filter_feature(&PlayerFilter::AllOf {
+                filters: vec![
+                    PlayerFilter::BeingAttacked,
+                    PlayerFilter::ZoneChangedThisWay
+                ],
+            }),
+            ("AllOf", FeatureSupport::Unhandled),
+            "an unsupported member makes the intersection unsupported"
         );
     }
 
@@ -20598,10 +20808,11 @@ mod tests {
         PreventionScope, QuantityExpr, ReplacementCondition, StaticDefinition, TargetFilter,
         TriggerConstraint, TriggerDefinition, VoteSubject, VoteTally, VoteVisibility, VoterScope,
     };
+    use crate::types::ability::{AggregateFunction, AttackRelationReading, PossessionAxis};
     use crate::types::card_type::CardType;
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::keywords::KeywordKind;
-    use crate::types::player::PlayerId;
+    use crate::types::player::{PlayerCounterKind, PlayerId};
     use crate::types::replacements::ReplacementEvent;
     use crate::types::statics::{BlockExceptionKind, ProhibitionScope};
     use crate::types::zones::{EtbTapState, Zone};
@@ -27346,6 +27557,70 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         );
     }
 
+    /// CR 122.1 + CR 109.4: a single-player counter read is canonical only
+    /// for scopes that reach one player through a target, the receiving
+    /// object, or an attack relation; every other scope has a canonical
+    /// encoding elsewhere and is unhandled here.
+    #[test]
+    fn single_player_counter_feature_handles_only_canonical_player_scopes() {
+        let feature = |player| {
+            quantity_ref_feature(&QuantityRef::SinglePlayerCounter {
+                kind: PlayerCounterKind::Poison,
+                player,
+            })
+        };
+        let handled = [
+            PlayerScope::ParentObjectTarget {
+                possession: PossessionAxis::Controller,
+            },
+            PlayerScope::ParentObjectTarget {
+                possession: PossessionAxis::Owner,
+            },
+            PlayerScope::RecipientController,
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+        ];
+        let unhandled = [
+            PlayerScope::Target,
+            PlayerScope::Controller,
+            PlayerScope::ScopedPlayer,
+            PlayerScope::SourceChosenPlayer,
+            PlayerScope::Opponent {
+                aggregate: AggregateFunction::Max,
+            },
+            PlayerScope::AllPlayers {
+                aggregate: AggregateFunction::Sum,
+                exclude: None,
+            },
+            PlayerScope::AnyTurn,
+            PlayerScope::SpecificPlayer {
+                id: crate::types::player::PlayerId(1),
+            },
+        ];
+        for player in handled {
+            assert_eq!(
+                feature(player.clone()),
+                ("SinglePlayerCounter", FeatureSupport::Handled),
+                "{player:?}"
+            );
+        }
+        for player in unhandled {
+            assert_eq!(
+                feature(player.clone()),
+                ("SinglePlayerCounter", FeatureSupport::Unhandled),
+                "{player:?}"
+            );
+        }
+        assert_eq!(
+            fmt_quantity_ref(&QuantityRef::SinglePlayerCounter {
+                kind: PlayerCounterKind::Poison,
+                player: PlayerScope::RecipientController,
+            }),
+            "# of poison counters recipient's controller has"
+        );
+    }
+
     #[test]
     fn target_zone_card_count_quantity_feature_is_marked_handled() {
         let (name, support) = quantity_ref_feature(&QuantityRef::TargetZoneCardCount {
@@ -28530,9 +28805,10 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     }
 
     /// C5 (D3): Check coverage at both the top-level quantity and nested
-    /// candidate attr positions. The candidate reader supports both life-loss
-    /// windows, but only the unfiltered last-turn spell count. The unmodified
-    /// Howler face is the positive control for the substituted conditions.
+    /// candidate attr positions. The candidate reader supports life loss and an
+    /// unfiltered spell count over both windows, but no filtered spell count. The
+    /// unmodified Howler face is the positive control for the substituted
+    /// conditions.
     #[test]
     fn windowed_history_coverage_distinguishes_supported_payloads() {
         let supported_with = |condition: TriggerCondition| {
@@ -28547,8 +28823,13 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 window,
             })
         };
-        assert!(supported_with(spell_attr(None, TurnWindow::LastTurn)));
         for window in [TurnWindow::ThisTurn, TurnWindow::LastTurn] {
+            assert!(supported_with(spell_attr(None, window)));
+            // Nested attr the per-candidate reader fails closed on.
+            assert!(!supported_with(spell_attr(
+                Some(TargetFilter::Typed(TypedFilter::creature())),
+                window
+            )));
             assert!(supported_with(existential_over_attr(
                 QuantityRef::LifeLost {
                     player: PlayerScope::ScopedPlayer,
@@ -28566,12 +28847,6 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 rhs: QuantityExpr::Fixed { value: 1 },
             }));
         }
-        // Nested attrs the per-candidate reader fails closed on.
-        assert!(!supported_with(spell_attr(
-            Some(TargetFilter::Typed(TypedFilter::creature())),
-            TurnWindow::LastTurn
-        )));
-        assert!(!supported_with(spell_attr(None, TurnWindow::ThisTurn)));
         // Top-level filtered last-turn spell count: no per-spell data survives.
         assert!(!supported_with(TriggerCondition::QuantityComparison {
             lhs: QuantityExpr::Ref {
@@ -29810,6 +30085,55 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         assert!(is_keyword_line(
             "firebending x, where x is this creature's power."
         ));
+    }
+
+    #[test]
+    fn audit_requires_both_self_combat_events() {
+        const NAME: &str = "Bebop & Rocksteady";
+        const ORACLE: &str =
+            "Whenever Bebop & Rocksteady attack or block, sacrifice a permanent unless you discard a card.";
+        let parsed =
+            crate::parser::parse_oracle_text(ORACLE, NAME, &[], &["Creature".to_string()], &[]);
+        let mut face = make_face();
+        face.name = NAME.to_string();
+        face.oracle_text = Some(ORACLE.to_string());
+        face.triggers = parsed.triggers;
+        assert_eq!(face.triggers.len(), 2);
+        let findings = audit_card_lines(ORACLE, &face);
+        assert!(findings.is_empty(), "{findings:?}");
+
+        let assert_drop = |broken: &CardFace| {
+            let findings = audit_card_lines(ORACLE, broken);
+            assert!(
+                findings
+                    .iter()
+                    .any(|f| matches!(f, SemanticFinding::SilentDrop { .. })),
+                "{findings:?}"
+            );
+        };
+        for mode in [TriggerMode::Attacks, TriggerMode::Blocks] {
+            let mut broken = face.clone();
+            let index = broken.triggers.iter().position(|t| t.mode == mode).unwrap();
+            broken.triggers[index].mode = TriggerMode::Unknown("unrecognized event".to_string());
+            assert_drop(&broken);
+            broken.triggers.remove(index);
+            assert_drop(&broken);
+
+            let survivor = &mut broken.triggers[0];
+            survivor.description = Some(ORACLE.to_string());
+            survivor.execute.as_mut().unwrap().description = None;
+            assert_drop(&broken);
+
+            let mut wrong_subject = face.clone();
+            wrong_subject.triggers[index].valid_card = Some(TargetFilter::Any);
+            assert_drop(&wrong_subject);
+
+            let mut wrong_description = face.clone();
+            let branch = &mut wrong_description.triggers[index];
+            branch.description = Some(ORACLE.to_string());
+            branch.execute.as_mut().unwrap().description = None;
+            assert_drop(&wrong_description);
+        }
     }
 
     #[test]
@@ -33020,6 +33344,68 @@ mod cycling_quantity_coverage_tests {
                 assert_eq!(feature(outer, "PlayerCount"), FeatureSupport::Unhandled);
             }
         }
+    }
+
+    /// The per-candidate attr nested under a `PlayerCount` population is found
+    /// through `AllOf` / `AnyOf` members: Norn's Decree's poison attr records
+    /// Handled, while an attr the per-candidate reader fails closed on
+    /// (`CardsCycled`) records Unhandled even when it sits inside the
+    /// intersection or union.
+    #[test]
+    fn player_count_attr_support_descends_through_member_combinators() {
+        use crate::types::ability::PlayerRelation;
+        use crate::types::player::PlayerCounterKind;
+
+        let feature = |filter| {
+            let mut features = HashMap::new();
+            extract_quantity_features(
+                &QuantityExpr::Ref {
+                    qty: QuantityRef::PlayerCount { filter },
+                },
+                &mut features,
+            );
+            features[&ResolverFeatureFamily::QuantityRef.key("PlayerCount")]
+        };
+        let attribute = |attr| PlayerFilter::PlayerAttribute {
+            relation: PlayerRelation::All,
+            attr: Box::new(attr),
+            comparator: Comparator::GE,
+            value: Box::new(QuantityExpr::Fixed { value: 1 }),
+        };
+        let poison = attribute(QuantityRef::PlayerCounter {
+            kind: PlayerCounterKind::Poison,
+            scope: CountScope::ScopedPlayer,
+        });
+        let cycled = attribute(QuantityRef::CardsCycled {
+            scope: CountScope::ScopedPlayer,
+            window: crate::types::ability::HistoryWindow::ThisTurn,
+            name: None,
+        });
+        assert_eq!(
+            feature(PlayerFilter::AllOf {
+                filters: vec![PlayerFilter::BeingAttacked, poison.clone()],
+            }),
+            FeatureSupport::Handled
+        );
+        assert_eq!(
+            feature(PlayerFilter::AllOf {
+                filters: vec![PlayerFilter::BeingAttacked, cycled.clone()],
+            }),
+            FeatureSupport::Unhandled
+        );
+        assert_eq!(
+            feature(PlayerFilter::AnyOf {
+                filters: vec![poison, cycled.clone()],
+            }),
+            FeatureSupport::Unhandled
+        );
+        assert_eq!(
+            feature(PlayerFilter::AllExcept {
+                exclude: Box::new(cycled),
+                relation: PlayerRelation::All,
+            }),
+            FeatureSupport::Unhandled
+        );
     }
 }
 
