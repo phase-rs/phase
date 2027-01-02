@@ -407,8 +407,11 @@ pub(crate) fn commit_meld_battlefield(state: &mut GameState, context: &MeldSelec
         .get(&context.partner_id)
         .map(|partner| partner.zone);
     crate::game::zones::absorb_component(state, context.partner_id, partner_zone);
+    let components = vec![context.source_id, context.partner_id];
+    let commander_component = crate::game::merge::any_is_commander(state, &components);
     if let Some(survivor) = state.objects.get_mut(&context.source_id) {
-        survivor.merged_components = vec![context.source_id, context.partner_id];
+        survivor.merged_components = components;
+        survivor.commander_component = commander_component;
         survivor.merge_kind = Some(MergeKind::Meld);
     }
     crate::game::layers::flush_layers(state);

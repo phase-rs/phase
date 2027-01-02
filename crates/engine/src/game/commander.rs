@@ -65,7 +65,9 @@ pub fn controls_any_commander(state: &GameState, player: PlayerId) -> bool {
             .objects
             .get(id)
             // CR 702.26b: a phased-out permanent is treated as though it does not exist.
-            .is_some_and(|obj| obj.is_commander && obj.controller == player && obj.is_phased_in())
+            .is_some_and(|obj| {
+                obj.is_commander_object() && obj.controller == player && obj.is_phased_in()
+            })
     })
 }
 
@@ -80,7 +82,7 @@ pub fn controls_own_commander(state: &GameState, player: PlayerId) -> bool {
             .get(id)
             // CR 702.26b: a phased-out permanent is treated as though it does not exist.
             .is_some_and(|obj| {
-                obj.is_commander
+                obj.is_commander_object()
                     && obj.owner == player
                     && obj.controller == player
                     && obj.is_phased_in()

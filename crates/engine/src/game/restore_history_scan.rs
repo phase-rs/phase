@@ -174,6 +174,7 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         merge_kind: _,
         merge_layer_effect_id: _,
         pre_merge_is_token: _,
+        commander_component: _,
         component_face_down: _,
         split_from_merge_survivor: _,
         unimplemented_mechanics: _,

@@ -198,8 +198,10 @@ pub fn merge_object_onto(
     let (values, display) = merged_copiable_values(state, &ordered, topmost_id)
         .expect("all merge components were checked before absorption");
 
+    let commander_component = any_is_commander(state, &ordered);
     if let Some(survivor) = state.objects.get_mut(&target_id) {
         survivor.merged_components = ordered;
+        survivor.commander_component = commander_component;
         // CR 731.2: mark this pile as Mutate-built so the CR 713.1c transform
         // guard can distinguish it from a Meld survivor (a two-creature mutate
         // also has `merged_components.len() == 2`).
@@ -239,6 +241,17 @@ pub fn merge_object_onto(
         controller,
     });
     true
+}
+
+/// CR 903.3b + CR 903.3c: whether one of the cards that represent a melded or
+/// merged permanent is a commander.
+pub(super) fn any_is_commander(state: &GameState, components: &[ObjectId]) -> bool {
+    components.iter().any(|id| {
+        state
+            .objects
+            .get(id)
+            .is_some_and(|component| component.is_commander)
+    })
 }
 
 /// CR 731.2a + CR 702.140e: Build the copiable values for a merged permanent:

@@ -11743,7 +11743,8 @@ fn collect_pending_triggers_with_collection(
                         .subtypes
                         .iter()
                         .any(|s| s == "Assassin");
-                let is_commander = source_obj.is_commander;
+                // CR 903.3c: a merged permanent can be one through a component.
+                let is_commander = source_obj.is_commander_object();
                 // CR 702.76a + CR 608.2i: snapshot the controller and the source's
                 // creature types AT DAMAGE TIME (LKI) before any later mutation.
                 let controller = source_obj.controller;

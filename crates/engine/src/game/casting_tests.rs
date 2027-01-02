@@ -16529,6 +16529,12 @@ fn cast_without_mana_cost_option_checks_commander_control() {
         "controlling a commander should make the free-cast option payable"
     );
 
+    // CR 903.3c: so is a permanent with a commander merged into it.
+    let merged = state.objects.get_mut(&commander_id).unwrap();
+    merged.is_commander = false;
+    merged.commander_component = true;
+    assert!(can_cast_object_now(&state, PlayerId(0), spell_id));
+
     crate::game::engine::apply_as_current(
         &mut state,
         GameAction::CastSpell {

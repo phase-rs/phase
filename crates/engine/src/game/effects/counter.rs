@@ -100,9 +100,10 @@ pub fn resolve(
     // mid-resolution replacement choice loses nothing.
     // CR 113.7 + CR 400.7: a source that left and returned is a new object, not
     // the permanent whose ability was countered.
+    // CR 702.26b: a phased-out source is treated as though it doesn't exist.
     if let Some(source_permanent_id) = countered_ability_source
-        .filter(|source| source.is_current(state))
-        .map(|source| source.object_id)
+        .and_then(|source| crate::game::targeting::phased_in_permanent_for_pin(state, source))
+        .map(|source| source.id)
     {
         match source_rider {
             // CR 611.2: Apply the "loses all abilities ..." static to the

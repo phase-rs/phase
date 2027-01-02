@@ -8,7 +8,10 @@
 use std::collections::BTreeSet;
 
 use engine::game::casting::activated_ability_definitions;
+use engine::game::commander::{controls_any_commander, controls_own_commander};
 use engine::game::coverage::build_parse_details_for_face;
+use engine::game::dungeon::DungeonId;
+use engine::game::merge::MergeSide;
 use engine::game::object_reads::Reader;
 use engine::game::quantity::resolve_quantity;
 use engine::game::scenario::{CardBuilder, GameRunner, GameScenario, P0, P1};
@@ -17,12 +20,12 @@ use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
     AbilityTag, Effect, QuantityExpr, QuantityRef, TargetFilter, TargetRef,
 };
-use engine::types::actions::GameAction;
+use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, CastingVariant, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -72,6 +75,13 @@ const SHOCK: &str = "Shock deals 2 damage to any target.";
 const INALLA: &str = "Eminence — Whenever another nontoken Wizard you control enters, if Inalla is in the command zone or on the battlefield, you may pay {1}. If you do, create a token that's a copy of that Wizard. The token gains haste. Exile it at the beginning of the next end step.\nTap five untapped Wizards you control: Target player loses 7 life.";
 const BIOTRANSFERENCE: &str = "Creatures you control are artifacts in addition to their other types. The same is true for creature spells you control and creature cards you own that aren't on the battlefield.\nWhenever you cast an artifact spell, you lose 1 life and create a 2/2 black Necron Warrior artifact creature token.";
 const SAURON: &str = "When you cast this spell, amass Orcs 5, mill five cards, then return a creature card from your graveyard to the battlefield.\nTrample\nWhenever a commander an opponent controls dies, the Ring tempts you.";
+const VETERAN_DUNGEONEER: &str = "When this creature enters, venture into the dungeon. (Enter the first room or advance to the next room.)";
+const VEDALKEN_ORRERY: &str = "You may cast spells as though they had flash.";
+const PRIDE_OF_THE_CLOUDS: &str = "Flying\nThis creature gets +1/+1 for each other creature on the battlefield with flying.\nForecast — {2}{W}{U}, Reveal this creature from your hand: Create a 1/1 white and blue Bird creature token with flying. (Activate only during your upkeep and only once each turn.)";
+const FUNERAL_CHARM: &str = "Choose one —\n• Target player discards a card.\n• Target creature gets +2/-1 until end of turn.\n• Target creature gains swampwalk until end of turn. (It can't be blocked as long as defending player controls a Swamp.)";
+const SCRAPWORK_MUTT: &str = "When this creature enters, you may discard a card. If you do, draw a card.\nUnearth {1}{R} ({1}{R}: Return this card from your graveyard to the battlefield. It gains haste. Exile it at the beginning of the next end step or if it would leave the battlefield. Unearth only as a sorcery.)";
+const BROKKOS: &str = "Mutate {2}{U/B}{G}{G} (If you cast this spell for its mutate cost, put it over or under target non-Human creature you own. They mutate into the creature on top plus all abilities from under it.)\nTrample\nYou may cast this card from your graveyard using its mutate ability.";
+const TIDEBINDER: &str = "Flash\nWhen this creature enters, counter up to one target activated or triggered ability. If an ability of an artifact, creature, or planeswalker is countered this way, that permanent loses all abilities for as long as this creature remains on the battlefield. (Mana abilities can't be targeted.)";
 
 // ---- Boards ---------------------------------------------------------------
 
@@ -133,6 +143,21 @@ fn transmuter(s: &mut GameScenario) -> ObjectId {
 fn bonesplitter(s: &mut GameScenario, player: PlayerId) -> ObjectId {
     s.add_artifact_from_oracle(player, "Bonesplitter", BONESPLITTER)
         .with_subtypes(vec!["Equipment"])
+        .id()
+}
+
+fn dynamo(s: &mut GameScenario) -> ObjectId {
+    s.add_creature_from_oracle(P0, "The Peregrine Dynamo", 1, 5, PEREGRINE_DYNAMO)
+        .as_artifact_creature()
+        .as_legendary()
+        .id()
+}
+
+fn reveka(s: &mut GameScenario) -> ObjectId {
+    s.add_creature_from_oracle(P0, "Reveka, Wizard Savant", 0, 1, REVEKA)
+        .as_legendary()
+        .with_subtypes(vec!["Dwarf", "Wizard"])
+        .with_color(vec![ManaColor::Blue])
         .id()
 }
 
@@ -590,18 +615,6 @@ fn an_equip_and_its_copy_are_abilities_of_the_equipment() {
 fn peregrine_dynamo_excludes_itself_and_commanders() {
     let mut s = board(Phase::PreCombatMain);
     s.add_artifact_from_oracle(P0, "Mirror Gallery", MIRROR_GALLERY);
-    let dynamo = |s: &mut GameScenario| {
-        s.add_creature_from_oracle(P0, "The Peregrine Dynamo", 1, 5, PEREGRINE_DYNAMO)
-            .as_artifact_creature()
-            .as_legendary()
-            .id()
-    };
-    let reveka = |s: &mut GameScenario| {
-        s.add_creature_from_oracle(P0, "Reveka, Wizard Savant", 0, 1, REVEKA)
-            .as_legendary()
-            .with_color(vec![ManaColor::Blue])
-            .id()
-    };
     let first = dynamo(&mut s);
     let second = dynamo(&mut s);
     let ordinary = reveka(&mut s);
@@ -1277,5 +1290,383 @@ fn sauron_is_tempted_when_a_commander_dies() {
         resolve_all(&mut r);
         assert_ne!(zone(&r, victim), Zone::Battlefield, "reach: it died");
         assert_eq!(r.state().ring_level.get(&P0).copied(), level);
+    }
+}
+
+// ---- V16: a dungeon room --------------------------------------------------
+
+/// CR 309.4c + CR 109.2c + CR 202.2b: the source of a room ability is the
+/// dungeon card in the command zone, which is colorless and no artifact.
+#[test]
+fn a_room_ability_has_its_colorless_dungeon_as_the_source() {
+    let mut s = board(Phase::PreCombatMain);
+    let archaic = s
+        .add_creature_from_oracle(P0, "Abstruse Archaic", 3, 4, ABSTRUSE_ARCHAIC)
+        .id();
+    let tawnos = tawnos(&mut s, P0);
+    let echo = echo(&mut s);
+    let dungeoneer = s
+        .add_creature_to_hand_from_oracle(P0, "Veteran Dungeoneer", 3, 4, VETERAN_DUNGEONEER)
+        .with_color(vec![ManaColor::White])
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut r = start(s, P0);
+
+    enters_trigger(&mut r, dungeoneer);
+    while !matches!(r.state().waiting_for, WaitingFor::ChooseDungeon { .. }) {
+        pass(&mut r);
+    }
+    r.act(GameAction::ChooseDungeon {
+        dungeon: DungeonId::LostMineOfPhandelver,
+    })
+    .expect("enter the dungeon");
+    let room = top(&r);
+    assert_eq!(r.state().stack.len(), 1, "reach: only Cave Entrance");
+    assert_eq!(offers(&r, archaic), set(&[room]));
+    assert_eq!(offers(&r, tawnos), set(&[]));
+    assert_eq!(offers(&r, echo), set(&[]));
+
+    let copying = activate(&mut r, archaic, 0, &[object(room)]);
+    resolve(&mut r, copying);
+    let copy = top(&r);
+    assert!(copy != room && on_stack(&r, room), "reach: copied");
+    // Cave Entrance: "Scry 1", once for the copy and once for the original.
+    for ability in [copy, room] {
+        while on_stack(&r, ability) {
+            pass(&mut r);
+        }
+        assert!(
+            matches!(&r.state().waiting_for, WaitingFor::ScryChoice { cards, .. } if cards.len() == 1),
+            "{:?}",
+            r.state().waiting_for
+        );
+        step(&mut r);
+    }
+}
+
+// ---- V17: a source in the hand --------------------------------------------
+
+/// CR 113.7a + CR 702.29a: Biotransference makes the graveyard card an artifact.
+/// The card that was cycled was none, and became none later.
+#[test]
+fn a_cycled_card_is_not_judged_as_the_graveyard_card() {
+    let mut s = board(Phase::PreCombatMain);
+    let tawnos = tawnos(&mut s, P0);
+    let echo = echo(&mut s);
+    s.add_artifact_from_oracle(P0, "Vedalken Orrery", VEDALKEN_ORRERY);
+    let biotransference = s
+        .add_enchantment_to_hand_from_oracle(P0, "Biotransference", BIOTRANSFERENCE)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let [before, after] = [(); 2].map(|()| {
+        s.add_creature_to_hand_from_oracle(P0, "Barkhide Mauler", 4, 4, BARKHIDE_MAULER)
+            .with_color(vec![ManaColor::Green])
+            .id()
+    });
+    let mut r = start(s, P0);
+
+    let was_no_artifact = cycle(&mut r, before);
+    let enchantment = cast(&mut r, biotransference, &[]);
+    resolve(&mut r, enchantment);
+    assert!(on_stack(&r, was_no_artifact));
+    assert!(has_type(&r, before, CoreType::Artifact), "reach: changed");
+    assert_eq!(offers(&r, tawnos), set(&[]));
+    assert_eq!(offers(&r, echo), set(&[was_no_artifact]));
+
+    let was_artifact = cycle(&mut r, after);
+    assert_eq!(offers(&r, tawnos), set(&[was_artifact]));
+}
+
+/// CR 608.2b + CR 702.57b: the revealed card is discarded while Echo's ability
+/// targets its forecast.
+#[test]
+fn a_discarded_forecast_card_is_still_a_creature_source() {
+    for discarded in [true, false] {
+        let mut s = board(Phase::Upkeep);
+        let echo = echo(&mut s);
+        let tawnos = tawnos(&mut s, P0);
+        let pride = s
+            .add_creature_to_hand_from_oracle(P0, "Pride of the Clouds", 1, 1, PRIDE_OF_THE_CLOUDS)
+            .with_color(vec![ManaColor::White, ManaColor::Blue])
+            .id();
+        let charm = instant(&mut s, P1, "Funeral Charm", FUNERAL_CHARM);
+        let mut r = start(s, P0);
+
+        let forecast = activate(&mut r, pride, 0, &[]);
+        assert_eq!(offers(&r, echo), set(&[forecast]));
+        let copying = activate(&mut r, echo, 0, &[object(forecast)]);
+        if discarded {
+            pass(&mut r);
+            r.cast(charm).modes(&[0]).target_player(P0).commit();
+            resolve(&mut r, charm);
+            assert_eq!(zone(&r, pride), Zone::Graveyard, "reach: discarded");
+            assert_eq!(offers(&r, tawnos), set(&[]));
+        }
+        resolve(&mut r, copying);
+        resolve_all(&mut r);
+        let birds = r.state().battlefield.iter();
+        let birds = birds.filter(|id| r.state().objects[id].name == "Bird");
+        assert_eq!(birds.count(), 2, "discarded={discarded}");
+    }
+}
+
+// ---- V18: a copier that left and returned ---------------------------------
+
+/// CR 400.7: the returned Dynamo is another legendary source than the one that
+/// activated, in both directions, and the same as itself.
+#[test]
+fn another_source_is_told_apart_by_incarnation() {
+    let mut s = board(Phase::PreCombatMain);
+    let dynamo = dynamo(&mut s);
+    let reveka = reveka(&mut s);
+    let echo = echo(&mut s);
+    let incision = instant(&mut s, P0, "Planar Incision", PLANAR_INCISION);
+    let burst = instant(&mut s, P0, "Burst of Energy", BURST_OF_ENERGY);
+    let mut r = start(s, P0);
+
+    let ping = activate(&mut r, reveka, 0, &[TargetRef::Player(P1)]);
+    let by_old = activate(&mut r, dynamo, 0, &[object(ping)]);
+    let blink = cast(&mut r, incision, &[object(dynamo)]);
+    resolve(&mut r, blink);
+    assert!(on_stack(&r, ping) && on_stack(&r, by_old));
+    assert_eq!(offers(&r, dynamo), set(&[ping, by_old]));
+
+    let by_new = activate(&mut r, dynamo, 0, &[object(by_old)]);
+    let untap = cast(&mut r, burst, &[object(dynamo)]);
+    resolve(&mut r, untap);
+    assert!(!r.state().objects[&dynamo].tapped && on_stack(&r, by_new));
+    assert_eq!(offers(&r, dynamo), set(&[ping, by_old]));
+
+    // CR 707.10b: Echo's copy of the old Dynamo's ability has the old Dynamo as
+    // its source, so the new Dynamo's ability is from another one.
+    let copying = activate(&mut r, echo, 0, &[object(by_old)]);
+    while on_stack(&r, copying) {
+        pass(&mut r);
+    }
+    let WaitingFor::CopyRetarget { target_slots, .. } = &r.state().waiting_for else {
+        panic!("{:?}", r.state().waiting_for);
+    };
+    let choices: BTreeSet<_> = target_slots[0]
+        .legal_alternatives
+        .iter()
+        .chain(&target_slots[0].current)
+        .map(object_id)
+        .collect();
+    assert_eq!(choices, set(&[ping, by_new]));
+
+    // The new Dynamo's ability resolves: its target is still legal.
+    resolve(&mut r, copying);
+    let echoed = top(&r);
+    resolve(&mut r, echoed);
+    while on_stack(&r, by_new) {
+        let id = top(&r);
+        resolve(&mut r, id);
+        if id == by_new {
+            let copy = top(&r);
+            assert!(![by_old, ping].contains(&copy), "copied");
+        }
+    }
+}
+
+// ---- V19: unearth ---------------------------------------------------------
+
+/// CR 603.7e + CR 400.7j: the exile trigger is from the graveyard card whose
+/// ability created it, and its instruction finds the permanent that returned.
+#[test]
+fn green_slime_spares_the_permanent_unearth_returned() {
+    for (countered, still_artifact) in [(true, true), (true, false), (false, true)] {
+        let mut s = board(Phase::PostCombatMain);
+        let mutt = s
+            .add_creature_to_graveyard(P1, "Scrapwork Mutt", 2, 1)
+            .as_artifact_creature()
+            .from_oracle_text_with_keywords(&["Unearth"], SCRAPWORK_MUTT)
+            .id();
+        let tawnos = tawnos(&mut s, P1);
+        let rod = rod(&mut s, P1);
+        let transmuter = s
+            .add_creature_from_oracle(P1, "Neurok Transmuter", 2, 2, NEUROK_TRANSMUTER)
+            .id();
+        let slime = green_slime_in_hand(&mut s);
+        let mut r = start(s, P1);
+
+        let unearth = activate(&mut r, mutt, 0, &[]);
+        resolve(&mut r, unearth);
+        resolve_all(&mut r);
+        assert_eq!(zone(&r, mutt), Zone::Battlefield, "reach: unearthed");
+        r.advance_to_phase(Phase::End);
+        let exile = top(&r);
+        assert_eq!(r.state().stack.back().unwrap().source_id, mutt);
+        if !still_artifact {
+            let lose_type = activate(&mut r, transmuter, 1, &[object(mutt)]);
+            resolve(&mut r, lose_type);
+        }
+        assert_eq!(has_type(&r, mutt, CoreType::Artifact), still_artifact);
+        assert_eq!(offers(&r, tawnos), set(&[exile]));
+
+        if countered {
+            let zap = activate(&mut r, rod, 0, &[TargetRef::Player(P0)]);
+            pass(&mut r);
+            slime_prompt(&mut r, slime);
+            assert_eq!(prompt_targets(&r), Some(set(&[exile, zap])));
+            let counter = choose(&mut r, exile);
+            resolve(&mut r, counter);
+            assert!(!on_stack(&r, exile) && on_stack(&r, zap));
+        } else {
+            resolve(&mut r, exile);
+        }
+        let expected = if countered {
+            Zone::Battlefield
+        } else {
+            Zone::Exile
+        };
+        assert_eq!(zone(&r, mutt), expected, "countered={countered}");
+    }
+}
+
+/// CR 113.7 + CR 603.7e: a creator that stayed where it was is still the source,
+/// so the counter's rider destroys it.
+#[test]
+fn green_slime_destroys_the_creator_of_a_countered_delayed_trigger() {
+    let mut s = board(Phase::PostCombatMain);
+    let assembler = s
+        .add_creature_from_oracle(P1, "Cogwork Assembler", 2, 3, COGWORK_ASSEMBLER)
+        .as_artifact_creature()
+        .id();
+    let rod = rod(&mut s, P1);
+    let slime = green_slime_in_hand(&mut s);
+    let mut r = start(s, P1);
+
+    for _ in 0..2 {
+        fund(&mut r);
+    }
+    let build = activate(&mut r, assembler, 0, &[object(rod)]);
+    resolve(&mut r, build);
+    r.advance_to_phase(Phase::End);
+    let exile = top(&r);
+    let zap = activate(&mut r, rod, 0, &[TargetRef::Player(P0)]);
+    pass(&mut r);
+    slime_prompt(&mut r, slime);
+    let counter = choose(&mut r, exile);
+    resolve(&mut r, counter);
+    assert!(!on_stack(&r, exile) && on_stack(&r, zap));
+    assert_eq!(zone(&r, assembler), Zone::Graveyard);
+}
+
+// ---- V20: a commander in a merged permanent -------------------------------
+
+/// CR 903.3c + CR 603.10a: a permanent with a commander merged into it is a
+/// commander, now and when a dies trigger looks back at it. CR 731.3: the cards
+/// are separate again afterwards, and only Brokkos is one.
+#[test]
+fn a_merged_permanent_with_a_commander_is_a_commander() {
+    for (commander, side) in [
+        (true, MergeSide::Bottom),
+        (true, MergeSide::Top),
+        (false, MergeSide::Bottom),
+    ] {
+        let mut s = commander_board(Phase::PreCombatMain);
+        let dynamo = dynamo(&mut s);
+        let echo = echo(&mut s);
+        let reveka = reveka(&mut s);
+        let brokkos = {
+            let mut card =
+                s.add_creature_to_hand_from_oracle(P0, "Brokkos, Apex of Forever", 6, 6, BROKKOS);
+            card.as_legendary()
+                .with_subtypes(vec!["Nightmare", "Beast", "Elemental"])
+                .with_color(vec![ManaColor::Black, ManaColor::Green, ManaColor::Blue]);
+            if commander {
+                card.commander();
+            }
+            card.id()
+        };
+        s.add_creature_from_oracle(P1, "Sauron, Lord of the Rings", 9, 9, SAURON)
+            .as_legendary();
+        let murder = instant(&mut s, P1, "Murder", MURDER);
+        let mut r = start(s, P0);
+        assert!(!controls_any_commander(r.state(), P0));
+
+        fund(&mut r);
+        r.cast(brokkos)
+            .alternative_cast(AlternativeCastDecision::Alternative)
+            .casting_variant(CastingVariant::Mutate)
+            .target_object(reveka)
+            .resolve();
+        r.act(GameAction::ChooseMutateMergeSide { side })
+            .expect("mutate");
+        assert_eq!(r.state().objects[&reveka].merged_components.len(), 2);
+        assert_eq!(controls_any_commander(r.state(), P0), commander);
+        assert_eq!(controls_own_commander(r.state(), P0), commander);
+
+        // The abilities are listed from the top card down; Brokkos has one other.
+        let nth = usize::from(side == MergeSide::Top);
+        let ping = activate(&mut r, reveka, nth, &[TargetRef::Player(P1)]);
+        let expected = if commander { set(&[]) } else { set(&[ping]) };
+        assert_eq!(offers(&r, echo), set(&[ping]));
+        assert_eq!(offers(&r, dynamo), expected, "{side:?} {commander}");
+
+        pass(&mut r);
+        let destroy = cast(&mut r, murder, &[object(reveka)]);
+        resolve(&mut r, destroy);
+        while top(&r) != ping {
+            let trigger = top(&r);
+            resolve(&mut r, trigger);
+        }
+        assert_eq!(zone(&r, reveka), Zone::Graveyard, "reach: it died");
+        let level = commander.then_some(1);
+        assert_eq!(r.state().ring_level.get(&P1).copied(), level, "{side:?}");
+        // CR 608.2h: the pending activation is still a commander's.
+        assert_eq!(offers(&r, dynamo), expected, "{side:?} {commander}");
+        let is_commander = |id| r.state().objects[&id].is_commander_object();
+        assert!(!is_commander(reveka));
+        assert_eq!(is_commander(brokkos), commander);
+        assert!(!controls_any_commander(r.state(), P0));
+    }
+}
+
+// ---- V21: a counter's rider and a phased-out source -----------------------
+
+/// CR 702.26b: a phased-out permanent is treated as though it doesn't exist, so
+/// "destroy that permanent" and "loses all abilities" pass it by.
+#[test]
+fn a_counter_rider_does_not_reach_a_phased_out_source() {
+    for phased_out in [true, false] {
+        for (name, text) in [
+            ("Green Slime", GREEN_SLIME),
+            ("Tishana's Tidebinder", TIDEBINDER),
+        ] {
+            let mut s = board(Phase::PreCombatMain);
+            let rod = rod(&mut s, P1);
+            let other = pyromancer(&mut s, P1);
+            let omen = omen_in_hand(&mut s, P1);
+            let ripple = instant(&mut s, P1, "Reality Ripple", REALITY_RIPPLE);
+            let counterer = free(s.add_creature_to_hand_from_oracle(P0, name, 2, 2, text));
+            let mut r = start(s, P1);
+
+            // A second legal target, so that the trigger's target is a choice.
+            enters_trigger(&mut r, omen);
+            activate(&mut r, other, 0, &[TargetRef::Player(P0)]);
+            let zap = activate(&mut r, rod, 0, &[TargetRef::Player(P0)]);
+            if phased_out {
+                let phase_out = cast(&mut r, ripple, &[object(rod)]);
+                resolve(&mut r, phase_out);
+            }
+            assert_eq!(r.state().objects[&rod].is_phased_out(), phased_out);
+            pass(&mut r);
+            slime_prompt(&mut r, counterer);
+            let counter = choose(&mut r, zap);
+            resolve(&mut r, counter);
+            assert!(!on_stack(&r, zap), "countered");
+
+            let rod = &r.state().objects[&rod];
+            let expected = if name == "Green Slime" && !phased_out {
+                Zone::Graveyard
+            } else {
+                Zone::Battlefield
+            };
+            assert_eq!(rod.zone, expected, "{name} phased_out={phased_out}");
+            if name != "Green Slime" {
+                assert_eq!(rod.abilities.is_empty(), !phased_out, "{name}");
+            }
+        }
     }
 }

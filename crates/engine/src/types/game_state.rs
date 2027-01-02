@@ -1465,6 +1465,18 @@ pub struct TriggerSourceContext {
     pub printing: DisplayOnly<Option<SharedPrinting>>,
     #[serde(default)]
     pub is_token: bool,
+    /// CR 903.3 + CR 903.3b + CR 903.3c + CR 603.10a: whether the observed object was a
+    /// commander, through its own card or one merged or melded into it. The cards are
+    /// separate objects once it leaves, so a look-back can't ask the card at its id.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_commander: bool,
+    /// CR 603.7e + CR 400.7e/f/j: on a delayed triggered ability whose creator moved its
+    /// own source, the exact object that is the delayed ability's source. `identity`
+    /// then names the new object that source became, which the ability's instructions
+    /// find ("exile it"). `None` while the two are the same object. Read through
+    /// [`TriggerSourceContext::ability_source`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_ability_source: Option<ObjectIncarnationRef>,
     /// CR 601.2a + CR 707.13 + CR 400.11: whether the observed object was
     /// created outside the game. Its `cast_from_zone` value is only the
     /// casting pipeline's staging zone and is not a cast origin.
@@ -1634,6 +1646,8 @@ impl PartialEq for TriggerSourceContext {
             printed_ref,
             printing,
             is_token,
+            is_commander,
+            moved_ability_source,
             created_outside_game,
             face_down,
             mana_cost,
@@ -1683,6 +1697,8 @@ impl PartialEq for TriggerSourceContext {
             && card_id == &other.card_id
             && printed_ref == &other.printed_ref
             && is_token == &other.is_token
+            && is_commander == &other.is_commander
+            && moved_ability_source == &other.moved_ability_source
             && created_outside_game == &other.created_outside_game
             && face_down == &other.face_down
             && mana_cost == &other.mana_cost
@@ -1739,6 +1755,8 @@ impl std::fmt::Debug for TriggerSourceContext {
             printed_ref,
             printing: _,
             is_token,
+            is_commander,
+            moved_ability_source,
             created_outside_game,
             face_down,
             mana_cost,
@@ -1797,6 +1815,12 @@ impl std::fmt::Debug for TriggerSourceContext {
             .field("is_saddled", is_saddled);
         if *transformed_permanent {
             debug.field("transformed_permanent", transformed_permanent);
+        }
+        if *is_commander {
+            debug.field("is_commander", is_commander);
+        }
+        if moved_ability_source.is_some() {
+            debug.field("moved_ability_source", moved_ability_source);
         }
         if *created_outside_game {
             debug.field("created_outside_game", created_outside_game);
@@ -1895,6 +1919,13 @@ impl TriggerSourceContext {
             .trigger_source_context()
             .cloned()
             .expect("zone-change source snapshot always owns its trigger source context")
+    }
+
+    /// CR 113.7 + CR 603.7e: the object that is the source of the ability carrying this
+    /// context, for a question about the ability itself ("counter target ability from
+    /// an artifact source"). An instruction that acts on the source reads `identity`.
+    pub fn ability_source(&self) -> ObjectIncarnationRef {
+        self.moved_ability_source.unwrap_or(self.identity.reference)
     }
 
     /// Returns the exact definition reference for an entry captured with this
@@ -52053,7 +52084,7 @@ impl GameState {
                 mana_value: object.effective_mana_value(),
                 counters: (object.counters(Reader::Bookkeeping).clone()).into(),
                 is_token: object.is_token,
-                is_commander: object.is_commander,
+                is_commander: object.is_commander_object(),
                 tapped: object.tapped,
                 face_down: object.face_down,
                 // CR 701.27h: whether the subject was a transformed permanent when observed
@@ -52241,9 +52272,8 @@ impl GameState {
                 mana_value: lki.mana_value,
                 counters: (lki.counters.read(Reader::Bookkeeping).clone()).into(),
                 is_token: context.is_some_and(|context| context.is_token),
-                // CR 903.3: commander status is a property of the card, but the
-                // departure evidence does not record it; absent, not inferred.
-                is_commander: false,
+                // CR 903.3 + CR 903.3c: the departed permanent's own designation.
+                is_commander: context.is_some_and(|context| context.is_commander),
                 tapped: lki.tapped,
                 face_down: context.is_some_and(|context| context.face_down),
                 // CR 701.27h + CR 400.7: the departed incarnation's latched answer.
@@ -58192,11 +58222,11 @@ impl GameState {
                 trigger_source_context_incarnations(context, incarnations, grant_generations);
             }
         }
-        /// Every incarnation pin a `TriggerSourceContext` names: the identity binding,
-        /// the LKI snapshot, the attachments and linked-exile snapshots, the trigger
-        /// entries' occurrences and layer-6 grant generations, the captured combat
-        /// target, the saddle riders, every mana-spent source snapshot, the cast's paid
-        /// object and the granting object.
+        /// Every incarnation pin a `TriggerSourceContext` names: the identity binding, a
+        /// delayed ability's moved source, the LKI snapshot, the attachments and
+        /// linked-exile snapshots, the trigger entries' occurrences and layer-6 grant
+        /// generations, the captured combat target, the saddle riders, every mana-spent
+        /// source snapshot, the cast's paid object and the granting object.
         fn trigger_source_context_incarnations<I, G>(
             context: &mut TriggerSourceContext,
             incarnations: &mut I,
@@ -58212,6 +58242,8 @@ impl GameState {
                 printed_ref: _,
                 printing: _,
                 is_token: _,
+                is_commander: _,
+                moved_ability_source,
                 created_outside_game: _,
                 face_down: _,
                 mana_cost: _,
@@ -58261,6 +58293,9 @@ impl GameState {
                 expected_zone: _,
             } = identity;
             incarnations(reference.object_id, &mut reference.incarnation);
+            if let Some(source) = moved_ability_source {
+                incarnations(source.object_id, &mut source.incarnation);
+            }
             lki_incarnations(lki, incarnations);
             attachment_incarnations(attachments, incarnations);
             linked_exile_incarnations(linked_exile_snapshot, incarnations);

@@ -85,8 +85,13 @@ pub(crate) fn delayed_source_context(
         && ability.finds_source_successor(state)
     {
         if let Some(obj) = state.objects.get(&delayed_source_id) {
+            let found = ObjectIncarnationRef::from_object(obj);
+            // CR 603.7e: the source stays the object whose ability created this one.
+            if found != source_context.identity.reference {
+                source_context.moved_ability_source = Some(source_context.ability_source());
+            }
             source_context.identity.expected_zone = obj.zone;
-            source_context.identity.reference.incarnation = obj.incarnation;
+            source_context.identity.reference = found;
         }
     }
     Some(source_context)

@@ -4267,6 +4267,8 @@ impl AdvanceOperands for TriggerSourceContext {
             printed_ref: _,
             printing: _,
             is_token: _,
+            is_commander: _,
+            moved_ability_source,
             created_outside_game: _,
             face_down: _,
             mana_cost: _,
@@ -4312,6 +4314,7 @@ impl AdvanceOperands for TriggerSourceContext {
             subject_scope: _,
         } = self;
         identity.operands(f);
+        moved_ability_source.operands(f);
         lki_operands(lki, identity.reference.object_id, f);
         saddled_by.operands(f);
         convoked_creatures.operands(f);

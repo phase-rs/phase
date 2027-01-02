@@ -2,6 +2,7 @@
 //! Freerunning alternative cost.
 
 use engine::game::combat::AttackTarget;
+use engine::game::game_object::GameObject;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -13,6 +14,16 @@ const EAGLE_VISION_ORACLE: &str = "Freerunning {1}{U} (You may cast this spell f
 /// this turn permits paying Freerunning's alternative cost.
 #[test]
 fn commander_combat_damage_enables_eagle_vision_freerunning() {
+    combat_damage_enables_eagle_vision_freerunning(|attacker| attacker.is_commander = true);
+}
+
+/// CR 903.3c: a creature with a commander merged into it is a commander too.
+#[test]
+fn merged_commander_combat_damage_enables_eagle_vision_freerunning() {
+    combat_damage_enables_eagle_vision_freerunning(|attacker| attacker.commander_component = true);
+}
+
+fn combat_damage_enables_eagle_vision_freerunning(designate: fn(&mut GameObject)) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_library_top(P0, &["First Draw", "Second Draw", "Third Draw"]);
@@ -27,12 +38,13 @@ fn commander_combat_damage_enables_eagle_vision_freerunning() {
         .id();
 
     let mut runner = scenario.build();
-    runner
-        .state_mut()
-        .objects
-        .get_mut(&commander)
-        .expect("commander exists")
-        .is_commander = true;
+    designate(
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&commander)
+            .expect("commander exists"),
+    );
 
     runner.advance_to_combat();
     runner

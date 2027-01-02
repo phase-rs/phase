@@ -12709,6 +12709,80 @@ fn source_is_current_object(
     object_matches_trigger_source(state, object_id, source.id, source.trigger_source)
 }
 
+/// CR 109.1 + CR 400.7: whether the live `object` is the source itself, which
+/// "another" excludes. An activated ability's source is the incarnation that was
+/// announced; the object it became after it left and returned is another one.
+fn object_is_asking_source(
+    state: &GameState,
+    source: &SourceContext<'_>,
+    object: &GameObject,
+    object_id: ObjectId,
+) -> bool {
+    source_is_current_object(state, source, object_id)
+        && (source.trigger_source.is_some()
+            || announced_source_incarnation(source)
+                .is_none_or(|announced| announced == object.incarnation))
+}
+
+/// CR 602.2a + CR 400.7: the incarnation the asking activated ability was
+/// announced from, where that ability's source is the one the filter is read for.
+fn announced_source_incarnation(source: &SourceContext<'_>) -> Option<u64> {
+    source
+        .ability
+        .filter(|ability| ability.source_id == source.id)?
+        .announced_source_incarnation
+}
+
+/// CR 109.1 + CR 400.7: whether `record` describes the source itself, which
+/// "another" excludes. A record that names the permanent it describes
+/// (`entered_incarnation`) is compared with the exact source: the permanent a
+/// trigger latched, the one an activated ability was announced from, or, before
+/// either capture, the permanent now on the battlefield. Where one side is not
+/// known, the storage id decides.
+fn record_describes_source(
+    state: &GameState,
+    record: &ZoneChangeRecord,
+    source: &SourceContext<'_>,
+) -> bool {
+    if record.object_id != source.id {
+        return false;
+    }
+    let recorded = record
+        .entered_incarnation
+        .filter(|incarnation| *incarnation != crate::types::identifiers::LEGACY_INCARNATION);
+    let asking = match source.trigger_source {
+        Some(context) => (context.identity.expected_zone == Zone::Battlefield)
+            .then_some(context.identity.reference.incarnation),
+        None => announced_source_incarnation(source).or_else(|| {
+            state
+                .objects
+                .get(&source.id)
+                .filter(|object| object.zone == Zone::Battlefield)
+                .map(|object| object.incarnation)
+        }),
+    };
+    recorded
+        .zip(asking)
+        .is_none_or(|(recorded, asking)| recorded == asking)
+}
+
+/// CR 903.3 + CR 903.3b + CR 903.3c: whether the object `record` describes was a
+/// commander. CR 603.10a + CR 608.2h: a permanent is read as it left, since a card
+/// that made it one by being merged or melded into it is a separate object now. The
+/// designation of the card itself survives zone changes.
+fn record_subject_is_commander(state: &GameState, record: &ZoneChangeRecord) -> bool {
+    let departed = record.trigger_source_context().or_else(|| {
+        let identity = ObjectIncarnationRef::of(record.object_id, record.entered_incarnation?);
+        crate::types::game_state::exact_battlefield_departure_row(state, identity)?
+            .trigger_source_context()
+    });
+    departed.is_some_and(|context| context.is_commander)
+        || state
+            .objects
+            .get(&record.object_id)
+            .is_some_and(|object| object.is_commander)
+}
+
 fn object_matches_trigger_source(
     state: &GameState,
     object_id: ObjectId,
@@ -13100,7 +13174,7 @@ pub(crate) fn ability_source_incarnation(
     id: ObjectId,
 ) -> Option<ObjectIncarnationRef> {
     trigger_source
-        .map(|context| context.identity.reference)
+        .map(TriggerSourceContext::ability_source)
         // CR 113.7: the ability's capture describes its own source, so it does not answer
         // for a context rebound to another object (a damage source chosen as a target).
         .or_else(|| {
@@ -13115,10 +13189,10 @@ pub(crate) fn ability_source_incarnation(
 }
 
 /// CR 113.7 + CR 707.10b: the object that generated the activated or triggered
-/// ability `entry`, as the incarnation it was then. A delayed trigger whose
-/// source its creator moved names the card that source became
-/// (`delayed_source_context`). `None` for an entry that is not an ability, or
-/// an ability with no source.
+/// ability `entry`, as the incarnation it was then. A delayed trigger's source is
+/// its creator's (CR 603.7e), even where its instructions act on the object that
+/// source became (`TriggerSourceContext::ability_source`). `None` for an entry that
+/// is not an ability, or an ability with no source.
 pub(crate) fn stack_ability_source(
     state: &GameState,
     entry: &StackEntry,
@@ -13174,36 +13248,11 @@ pub(crate) fn stack_ability_source_matches(
         exit_lki_for_incarnation(state, pin.object_id, pin.incarnation)
             .map(|lki| matches_lki(pin, lki))
     };
-    let ability = entry.ability();
-    // CR 603.7e + CR 113.7a: a delayed trigger's binding follows a permanent that
-    // its creator's cost or effect moved. The latched record is the source, not
-    // the card it became. A source that was never a permanent (a commander's
-    // eminence) did not leave that way, and is read as it is now.
-    let is_delayed = state
-        .stack_trigger_firings
-        .get(&entry.id)
-        .is_some_and(|firing| firing.is_delayed());
-    if let Some(moved) = ability
-        .and_then(|ability| ability.trigger_source.as_ref())
-        .filter(|latched| {
-            is_delayed
-                && latched.identity.expected_zone != Zone::Battlefield
-                && latched.entered_battlefield_turn.is_some()
-        })
-    {
-        return matches_lki(source, &moved.lki);
-    }
     read(source)
         // CR 113.7a: the exit record has rolled; the trigger latched its own.
         .or_else(|| {
-            let latched = ability?.trigger_source.as_ref()?;
+            let latched = entry.ability()?.trigger_source.as_ref()?;
             Some(matches_lki(source, &latched.lki))
-        })
-        // CR 113.7a + CR 702.29a: cycling's cost discards its card from the
-        // hand, which records no exit; read the card where the cost put it.
-        .or_else(|| {
-            let placed = ability?.source_incarnation?;
-            read(ObjectIncarnationRef::of(source.object_id, placed))
         })
         .unwrap_or(false)
 }
@@ -14547,7 +14596,7 @@ fn matches_filter_prop(
         // recipient when it belongs to the reference population
         // (`object_shares_quality_with_reference_filter`).
         FilterProp::Another => source.recipient_id.map_or_else(
-            || !source_is_current_object(state, source, object_id),
+            || !object_is_asking_source(state, source, obj, object_id),
             |recipient| object_id != recipient,
         ),
         // CR 702.95b: An unpaired creature is one that is not paired.
@@ -15067,7 +15116,8 @@ fn matches_filter_prop(
         // CR 903.3d: "If an effect refers to controlling a commander, it refers
         // to a permanent on the battlefield that is a commander." `is_commander`
         // is the deck-construction designation per CR 903.3.
-        FilterProp::IsCommander => obj.is_commander,
+        // CR 903.3b + CR 903.3c: so is the permanent it is melded or merged into.
+        FilterProp::IsCommander => obj.is_commander_object(),
         // CR 205.3m + CR 903.3: the object must be a creature AND share at least one
         // creature type with the filter-controller's commander(s) (Path of Ancestry).
         //
@@ -15452,7 +15502,7 @@ fn zone_change_record_matches_property(
         // CR 109.1 "another": `record.object_id` is event attribution, not a
         // read of a current object. It identifies the historical object this
         // zone-change record describes.
-        FilterProp::Another => record.object_id != source.id,
+        FilterProp::Another => !record_describes_source(state, record, source),
         // CR 603.4 + CR 603.6a: Record-variant of OtherThanTriggerObject, keyed
         // on the record's own event attribution rather than a live object read.
         // `record.object_id` IS the zone-change subject, so when a triggering
@@ -15905,11 +15955,7 @@ fn zone_change_record_matches_property(
         // a preparation after triggering but before departure suppresses the
         // ability at resolution.
         FilterProp::Prepared => record.was_prepared,
-        // CR 903.3: the commander designation belongs to the card and survives zone changes.
-        FilterProp::IsCommander => state
-            .objects
-            .get(&record.object_id)
-            .is_some_and(|object| object.is_commander),
+        FilterProp::IsCommander => record_subject_is_commander(state, record),
         // CR 702.171b + CR 508.1m: saddled is no longer snapshotted onto
         // zone-change records — the "attacks while saddled" attack gate is a
         // declaration-time subject match folded into the trigger's `valid_card`
