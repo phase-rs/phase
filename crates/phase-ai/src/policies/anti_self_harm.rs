@@ -52,10 +52,10 @@ use super::copy_value::{
     copy_effect_strips_legendary, copy_target_penalties, score_legend_rule_keep,
 };
 use super::effect_classify::{
-    aggregate_player_impact, aura_polarity, effect_polarity, effect_targets_object,
-    exact_pending_player_impact, extract_target_filter, filter_admits_creature,
-    is_spell_beneficial, lethal_to_creature, targeted_object_impact, targeted_player_impact,
-    targets_creatures, EffectPolarity, PLAYER_IMPACT_PREFERENCE_BAND,
+    aggregate_player_impact, aura_polarity, aura_takes_control, effect_polarity,
+    effect_targets_object, exact_pending_player_impact, extract_target_filter,
+    filter_admits_creature, is_spell_beneficial, lethal_to_creature, targeted_object_impact,
+    targeted_player_impact, targets_creatures, EffectPolarity, PLAYER_IMPACT_PREFERENCE_BAND,
 };
 use super::effect_legs::{
     is_player_graveyard_exile, opponent_wants_card_in_graveyard, slot_reading, slot_targets,
@@ -881,12 +881,7 @@ fn harmful_aura_has_opposing_host(ctx: &PolicyContext<'_>) -> bool {
         return true;
     };
     // CR 613.1b: "You control enchanted land" takes the land.
-    let takes_control = source.static_definitions.iter_unchecked().any(|granted| {
-        granted
-            .modifications
-            .contains(&ContinuousModification::ChangeController)
-    });
-    if !takes_control {
+    if !aura_takes_control(source) {
         return ctx.has_legal_opponent_creature_target(filter, source.id, |_| true);
     }
     find_legal_targets(ctx.state, filter, ctx.ai_player, source.id)
@@ -6021,6 +6016,57 @@ mod tests {
             ) < -5.0,
             "no opposing artifact to take"
         );
+    }
+
+    #[test]
+    fn control_magic_and_become_the_pilot_require_an_opposing_creature() {
+        use engine::game::scenario::{GameScenario, P0, P1};
+
+        let control_magic = "Enchant creature\nYou control enchanted creature.";
+        let become_the_pilot = "Enchant noncommander creature\nYou control enchanted creature.\nEnchanted creature gets +2/+2 and can't be blocked unless it's attacking its owner or a permanent its owner controls.";
+        let creature = TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature));
+
+        for (name, text) in [
+            ("Control Magic", control_magic),
+            ("Become the Pilot", become_the_pilot),
+        ] {
+            // When the AI controls a creature and the opponent has none,
+            // casting a gain-control Aura must trigger the wasted-cast penalty.
+            assert!(
+                aura_cast_score(name, text, creature.clone(), |_| {}) < -5.0,
+                "{name}: no opposing creature to steal must be penalized"
+            );
+
+            // Build a fresh board with ZERO friendly creatures so a Beneficial
+            // misclassification would trigger the no-friendly-recipient reject/penalty.
+            let mut scenario = GameScenario::new();
+            scenario.add_creature(P1, "Angel of Vitality", 2, 2);
+            let aura = scenario
+                .add_enchantment_to_hand_from_oracle(P0, name, text)
+                .with_subtypes(vec!["Aura"])
+                .with_keyword(Keyword::Enchant(creature.clone()))
+                .id();
+            let runner = scenario.build();
+            let state = runner.state();
+            assert!(
+                !state.battlefield.iter().any(|id| {
+                    let obj = &state.objects[id];
+                    obj.controller == P0 && obj.card_types.core_types.contains(&CoreType::Creature)
+                }),
+                "reach guard: AI must control no creatures in the zero-own-creature arm"
+            );
+            let cast = GameAction::CastSpell {
+                object_id: aura,
+                card_id: state.objects[&aura].card_id,
+                targets: Vec::new(),
+                payment_mode: CastPaymentMode::Auto,
+            };
+            assert_eq!(
+                priority_action_score(state, P0, cast),
+                0.0,
+                "{name}: opposing creature present must not be penalized or rejected even with no own creatures"
+            );
+        }
     }
 
     #[test]

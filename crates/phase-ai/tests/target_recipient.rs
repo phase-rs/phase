@@ -508,6 +508,8 @@ const HYPNOTIC_SIREN: &str = "Bestow {5}{U}{U} (If you cast this card for its be
 const BLASTODERM: &str = "Shroud (This creature can't be the target of spells or abilities.)\nFading 3 (This creature enters with three fade counters on it. At the beginning of your upkeep, remove a fade counter from it. If you can't, sacrifice it.)";
 const TANNUK: &str = "Other creatures you control have haste.\nArtifact cards and red creature cards in your hand have warp {2}{R}. (You may cast a card from your hand for its warp cost. Exile that permanent at the beginning of the next end step, then you may cast it from exile on a later turn.)";
 const LIGHTNING_GREAVES: &str = "Equipped creature has haste and shroud. (It can't be the target of spells or abilities.)\nEquip {0}";
+const CONTROL_MAGIC: &str = "Enchant creature\nYou control enchanted creature.";
+const BECOME_THE_PILOT: &str = "Enchant noncommander creature\nYou control enchanted creature.\nEnchanted creature gets +2/+2 and can't be blocked unless it's attacking its owner or a permanent its owner controls.";
 const SPIRIT_AWAY: &str = "Enchant creature\nYou control enchanted creature.\nEnchanted creature gets +2/+2 and has flying.";
 const ANNEX: &str = "Enchant land (Target a land as you cast this. This card enters attached to that land.)\nYou control enchanted land.";
 const CONFISCATE: &str = "Enchant permanent\nYou control enchanted permanent.";
@@ -543,18 +545,29 @@ fn land_board(color: ManaColor, lands: usize) -> GameScenario {
     sc
 }
 
-/// How many of `seeds` pick one of `wanted`, at Medium, Hard and VeryHard.
-fn count_picks(state: &GameState, seeds: u64, wanted: &[GameAction]) -> [u64; 3] {
+/// How many of `seeds` pick one of `wanted` for `player`, at Medium, Hard and VeryHard.
+fn count_picks_for(
+    state: &GameState,
+    player: PlayerId,
+    seeds: u64,
+    wanted: &[GameAction],
+) -> [u64; 3] {
     LEVELS.map(|difficulty| {
         (0..seeds)
             .filter(|&seed| {
                 let config = create_config(difficulty, Platform::Native).into_measurement(seed);
-                let chosen = choose_action(state, P0, &config, &mut SmallRng::seed_from_u64(seed))
-                    .expect("the AI answers its prompt");
+                let chosen =
+                    choose_action(state, player, &config, &mut SmallRng::seed_from_u64(seed))
+                        .expect("the AI answers its prompt");
                 wanted.contains(&chosen)
             })
             .count() as u64
     })
+}
+
+/// How many of `seeds` pick one of `wanted`, at Medium, Hard and VeryHard.
+fn count_picks(state: &GameState, seeds: u64, wanted: &[GameAction]) -> [u64; 3] {
+    count_picks_for(state, P0, seeds, wanted)
 }
 
 fn assert_offered(row: &str, state: &GameState, actions: &[GameAction]) {
@@ -567,6 +580,24 @@ fn assert_offered(row: &str, state: &GameState, actions: &[GameAction]) {
     }
 }
 
+/// One of `good` at every seed and level for `player`, although `bad` is offered too.
+fn assert_always_for(
+    row: &str,
+    state: &GameState,
+    player: PlayerId,
+    seeds: u64,
+    good: &[GameAction],
+    bad: &[GameAction],
+) {
+    assert_offered(row, state, good);
+    assert_offered(row, state, bad);
+    assert_eq!(
+        count_picks_for(state, player, seeds, good),
+        [seeds; 3],
+        "{row}: right picks at Medium, Hard and VeryHard"
+    );
+}
+
 /// One of `good` at every seed and level, although `bad` is offered too.
 fn assert_always(
     row: &str,
@@ -575,13 +606,7 @@ fn assert_always(
     good: &[GameAction],
     bad: &[GameAction],
 ) {
-    assert_offered(row, state, good);
-    assert_offered(row, state, bad);
-    assert_eq!(
-        count_picks(state, seeds, good),
-        [seeds; 3],
-        "{row}: right picks at Medium, Hard and VeryHard"
-    );
+    assert_always_for(row, state, P0, seeds, good, bad);
 }
 
 fn cast_action(state: &GameState, card: ObjectId) -> GameAction {
@@ -769,6 +794,152 @@ fn everflame_eidolon_is_not_bestowed_without_a_friendly_host() {
         &[option(CastingVariant::Normal)],
         &[option(CastingVariant::Warp), option(CastingVariant::Bestow)],
     );
+}
+
+/// CR 613.1b (issue #9881). Control Magic must take an opposing creature in
+/// either seat, even when the AI's own creature has the strictly lower ObjectId,
+/// and must not be cast when no opposing creature is targetable.
+#[test]
+fn control_magic_takes_opposing_creature_in_either_seat() {
+    for caster in [P0, P1] {
+        let mut sc = GameScenario::new_n_player(2, 42);
+        sc.at_phase(Phase::PreCombatMain);
+        for seat in [P0, P1] {
+            sc.with_library_top(
+                seat,
+                &["Card A", "Card B", "Card C", "Card D", "Card E", "Card F"],
+            );
+        }
+        // Add P0's creature first so P0 strictly owns the lower ObjectId.
+        let p0_creature = sc.add_creature(P0, "Prideful Parent", 2, 2).id();
+        let p1_creature = sc.add_creature(P1, "Angel of Vitality", 2, 2).id();
+        assert!(
+            p0_creature < p1_creature,
+            "fixture invariant: P0's creature must have the lower ObjectId"
+        );
+        for _ in 0..4 {
+            sc.add_basic_land(caster, ManaColor::Blue);
+        }
+        let control_magic = sc
+            .add_enchantment_to_hand_from_oracle(caster, "Control Magic", CONTROL_MAGIC)
+            .with_subtypes(vec!["Aura"])
+            .with_keyword(Keyword::Enchant(TargetFilter::Typed(TypedFilter::new(
+                TypeFilter::Creature,
+            ))))
+            .with_mana_cost(cost(2, &[ManaCostShard::Blue; 2]))
+            .id();
+
+        let mut state = sc.build().state().clone();
+        state.active_player = caster;
+        state.priority_player = caster;
+        state.waiting_for = WaitingFor::Priority { player: caster };
+
+        let (own, opposing) = if caster == P0 {
+            (p0_creature, p1_creature)
+        } else {
+            (p1_creature, p0_creature)
+        };
+        let cast = cast_action(&state, control_magic);
+        assert_always_for(
+            &format!("Control Magic cast ({caster:?})"),
+            &state,
+            caster,
+            10,
+            std::slice::from_ref(&cast),
+            &[GameAction::PassPriority],
+        );
+        assert_always_for(
+            &format!("Control Magic target ({caster:?})"),
+            &after(&state, &[cast]),
+            caster,
+            10,
+            &[object(opposing)],
+            &[object(own)],
+        );
+    }
+
+    // With no opposing creature on board, VeryHard holds Control Magic instead
+    // of wasting it on the AI's own creature (`score_pre_cast` applies the soft
+    // `wasted_cast_penalty` rather than a temperature-immune reject).
+    let mut sc = land_board(ManaColor::Blue, 4);
+    sc.add_creature(P0, "Prideful Parent", 2, 2);
+    let control_magic = aura(
+        &mut sc,
+        "Control Magic",
+        CONTROL_MAGIC,
+        TypeFilter::Creature,
+        cost(2, &[ManaCostShard::Blue; 2]),
+    );
+    let state = sc.build().state().clone();
+    let cast = cast_action(&state, control_magic);
+    assert_offered(
+        "Control Magic held",
+        &state,
+        &[GameAction::PassPriority, cast],
+    );
+    assert_eq!(
+        count_picks(&state, 10, &[GameAction::PassPriority])[2],
+        10,
+        "VeryHard holds Control Magic when no opposing creature is on board"
+    );
+}
+
+/// CR 613.1b. A gain-control Aura that also grants a buff and `CantBeBlocked`
+/// (Become the Pilot) must still target an opposing creature in either seat.
+#[test]
+fn become_the_pilot_takes_opposing_creature_in_either_seat() {
+    for caster in [P0, P1] {
+        let mut sc = GameScenario::new_n_player(2, 42);
+        sc.at_phase(Phase::PreCombatMain);
+        for seat in [P0, P1] {
+            sc.with_library_top(
+                seat,
+                &["Card A", "Card B", "Card C", "Card D", "Card E", "Card F"],
+            );
+        }
+        let p0_creature = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let p1_creature = sc.add_creature(P1, "Centaur Courser", 3, 3).id();
+        assert!(p0_creature < p1_creature);
+        for _ in 0..5 {
+            sc.add_basic_land(caster, ManaColor::Blue);
+        }
+        let pilot = sc
+            .add_enchantment_to_hand_from_oracle(caster, "Become the Pilot", BECOME_THE_PILOT)
+            .with_subtypes(vec!["Aura"])
+            .with_keyword(Keyword::Enchant(TargetFilter::Typed(TypedFilter::new(
+                TypeFilter::Creature,
+            ))))
+            .with_mana_cost(cost(3, &[ManaCostShard::Blue; 2]))
+            .id();
+
+        let mut state = sc.build().state().clone();
+        state.active_player = caster;
+        state.priority_player = caster;
+        state.waiting_for = WaitingFor::Priority { player: caster };
+
+        let (own, opposing) = if caster == P0 {
+            (p0_creature, p1_creature)
+        } else {
+            (p1_creature, p0_creature)
+        };
+        let cast = cast_action(&state, pilot);
+        assert_always_for(
+            &format!("Become the Pilot cast ({caster:?})"),
+            &state,
+            caster,
+            10,
+            std::slice::from_ref(&cast),
+            &[GameAction::PassPriority],
+        );
+        assert_always_for(
+            &format!("Become the Pilot target ({caster:?})"),
+            &after(&state, &[cast]),
+            caster,
+            10,
+            &[object(opposing)],
+            &[object(own)],
+        );
+    }
 }
 
 /// CR 613.1b. Taking control is a loss for the creature's controller.

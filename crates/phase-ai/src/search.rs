@@ -120,6 +120,62 @@ pub(crate) fn has_large_battlefield(state: &GameState) -> bool {
     state.battlefield.len() >= LARGE_BOARD_FAST_PRIORITY_BATTLEFIELD_OBJECTS
 }
 
+/// Pick a `ChooseTarget` action from an engine-issued domain without depending
+/// on raw `PlayerId` or `ObjectId` seat numbering.
+///
+/// The engine's `AiDecisionContract` orders `ChooseTarget` candidates by
+/// `PlayerId` / `ObjectId`, which systematically places seat 0 and seat 0's
+/// cards ahead of seat 1's. When a target prompt bypasses effect scoring
+/// (wholly unmodeled spell, contextual Aura, or deadline fallback), rank by
+/// relationship to `ai_player` first: optional skip (`None`) is preferred when
+/// offered, opposing targets precede friendly ones, and seat ties break
+/// clockwise from `ai_player` using `state.seat_order` (CR 101.4 / CR 103.1).
+fn seat_neutral_choose_target<'a>(
+    state: &GameState,
+    ai_player: PlayerId,
+    actions: impl IntoIterator<Item = &'a GameAction>,
+) -> Option<GameAction> {
+    let seat_order = &state.seat_order;
+    let len = seat_order.len();
+    let ai_seat = seat_order.iter().position(|&id| id == ai_player);
+    let seat_offset = |seat: PlayerId| match (ai_seat, seat_order.iter().position(|&id| id == seat))
+    {
+        (Some(ai_idx), Some(seat_idx)) if len > 0 => (seat_idx + len - ai_idx) % len,
+        _ => usize::MAX,
+    };
+
+    actions
+        .into_iter()
+        .filter_map(|action| match action {
+            GameAction::ChooseTarget { target } => Some((action, target)),
+            _ => None,
+        })
+        .min_by_key(|(_, target)| match target {
+            None => (0u8, 0u8, 0usize),
+            Some(TargetRef::Player(player_id)) => {
+                let side = if engine::game::players::is_opponent(state, ai_player, *player_id) {
+                    1u8
+                } else {
+                    2u8
+                };
+                (side, 0u8, seat_offset(*player_id))
+            }
+            Some(TargetRef::Object(object_id)) => {
+                let controller = state.objects.get(object_id).map(|object| object.controller);
+                let side = if controller.is_some_and(|controller| {
+                    engine::game::players::is_opponent(state, ai_player, controller)
+                }) {
+                    1u8
+                } else {
+                    2u8
+                };
+                let offset = controller.map_or(usize::MAX, seat_offset);
+                (side, 1u8, offset)
+            }
+        })
+        .map(|(action, _)| action.clone())
+}
+
 /// A target for a wholly unmodeled spell cannot receive an effect-aware tactical
 /// ranking. Select directly from the engine-issued target domain instead of
 /// entering speculative cast/payment scoring, which has no semantic upside and
@@ -556,11 +612,16 @@ fn choose_action_with_session_inner(
     // it: the engine-issued domain already supplies a valid path forward.
     if target_selection_has_no_modeled_effect(state) {
         return direct(
-            issued_domain()
-                .into_iter()
-                .find(|action| matches!(action, GameAction::ChooseTarget { .. }))
-                .or_else(|| fallback_with_deadline(state, config, contract, root_scoring.shared()))
-                .and_then(bind_specialist),
+            seat_neutral_choose_target(
+                state,
+                ai_player,
+                contract
+                    .candidates
+                    .iter()
+                    .map(|candidate| &candidate.action),
+            )
+            .or_else(|| fallback_with_deadline(state, config, contract, root_scoring.shared()))
+            .and_then(bind_specialist),
         );
     }
 
@@ -2280,7 +2341,14 @@ fn fallback_with_deadline(
         state.waiting_for,
         WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. }
     ) {
-        let target = issued(|action| matches!(action, GameAction::ChooseTarget { .. }));
+        let target = seat_neutral_choose_target(
+            state,
+            contract.semantic_owner,
+            contract
+                .candidates
+                .iter()
+                .map(|candidate| &candidate.action),
+        );
         if target.is_some()
             || matches!(state.waiting_for, WaitingFor::TriggerTargetSelection { .. })
         {
@@ -18109,6 +18177,357 @@ mod tests {
         assert!(
             target_selection_has_no_modeled_effect(&state),
             "a contextual Aura must keep the direct reducer-validated fallback"
+        );
+    }
+
+    #[test]
+    fn control_magic_aura_target_selection_keeps_the_normal_scoring_path() {
+        let (mut state, source_id) = unmodeled_aura_target_selection_state(None);
+        state
+            .objects
+            .get_mut(&source_id)
+            .expect("pending Aura source exists")
+            .static_definitions
+            .push(
+                StaticDefinition::continuous()
+                    .modifications(vec![ContinuousModification::ChangeController]),
+            );
+
+        assert_ne!(
+            aura_polarity(&state.objects[&source_id]),
+            EffectPolarity::Contextual,
+            "reach guard: Control Magic's ChangeController must not stay Contextual"
+        );
+        assert_eq!(
+            aura_polarity(&state.objects[&source_id]),
+            EffectPolarity::Harmful,
+            "a gain-control Aura is harmful to the host's current controller"
+        );
+        assert!(
+            !target_selection_has_no_modeled_effect(&state),
+            "a gain-control Aura must retain the normal effect-aware target scorer"
+        );
+    }
+
+    #[test]
+    fn contextual_aura_shortcut_is_seat_neutral() {
+        for (caster, opponent) in [(PlayerId(0), PlayerId(1)), (PlayerId(1), PlayerId(0))] {
+            let mut state = make_state();
+            // Create P0's creature first so P0 strictly has the lower ObjectId.
+            let p0_creature = add_creature(&mut state, PlayerId(0), 2, 2);
+            let p1_creature = add_creature(&mut state, PlayerId(1), 2, 2);
+            assert!(
+                p0_creature < p1_creature,
+                "fixture invariant: seat 0 creature must have the lower ObjectId"
+            );
+            let targets = vec![
+                TargetRef::Object(p0_creature),
+                TargetRef::Object(p1_creature),
+            ];
+            let mut state = spell_target_selection_state(state, targets.clone(), targets, false);
+            state.active_player = caster;
+            state.priority_player = caster;
+            let source_id = {
+                let WaitingFor::TargetSelection {
+                    player,
+                    pending_cast,
+                    ..
+                } = &mut state.waiting_for
+                else {
+                    panic!("target-selection fixture must retain its pending cast");
+                };
+                *player = caster;
+                pending_cast.ability.controller = caster;
+                pending_cast.ability.effect =
+                    Effect::unimplemented("contextual_aura", "Contextual Aura placeholder.");
+                pending_cast.object_id
+            };
+            let source = state
+                .objects
+                .get_mut(&source_id)
+                .expect("pending Aura source exists");
+            source.owner = caster;
+            source.controller = caster;
+            source.card_types.subtypes.push("Aura".to_string());
+
+            assert_eq!(
+                aura_polarity(&state.objects[&source_id]),
+                EffectPolarity::Contextual,
+                "reach guard: fixture Aura must stay Contextual"
+            );
+            assert!(
+                target_selection_has_no_modeled_effect(&state),
+                "reach guard: contextual Aura must take the direct shortcut"
+            );
+
+            let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+            let chosen = choose_action(&state, caster, &config, &mut SmallRng::seed_from_u64(7))
+                .expect("shortcut returns a legal target");
+            let expected = if opponent == PlayerId(1) {
+                p1_creature
+            } else {
+                p0_creature
+            };
+            assert_eq!(
+                chosen,
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(expected))
+                },
+                "caster {caster:?} must pick opposing creature {expected:?}, not lowest ObjectId"
+            );
+        }
+    }
+
+    #[test]
+    fn unmodeled_player_target_shortcut_is_seat_neutral() {
+        for (caster, opponent) in [(PlayerId(0), PlayerId(1)), (PlayerId(1), PlayerId(0))] {
+            let targets = vec![
+                TargetRef::Player(PlayerId(0)),
+                TargetRef::Player(PlayerId(1)),
+            ];
+            let mut state =
+                spell_target_selection_state(make_state(), targets.clone(), targets, false);
+            state.active_player = caster;
+            state.priority_player = caster;
+            let source_id = {
+                let WaitingFor::TargetSelection {
+                    player,
+                    pending_cast,
+                    ..
+                } = &mut state.waiting_for
+                else {
+                    panic!("target-selection fixture must retain its pending cast");
+                };
+                *player = caster;
+                pending_cast.ability.controller = caster;
+                pending_cast.ability.effect =
+                    Effect::unimplemented("unmodeled_player_spell", "Unmodeled spell.");
+                pending_cast.object_id
+            };
+            let source = state.objects.get_mut(&source_id).expect("source exists");
+            source.owner = caster;
+            source.controller = caster;
+
+            assert!(target_selection_has_no_modeled_effect(&state));
+            let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+            let chosen = choose_action(&state, caster, &config, &mut SmallRng::seed_from_u64(7))
+                .expect("shortcut returns a legal target");
+            assert_eq!(
+                chosen,
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(opponent))
+                },
+                "caster {caster:?} must target opponent {opponent:?}, not lowest PlayerId"
+            );
+        }
+    }
+
+    #[test]
+    fn fallback_action_target_selection_and_trigger_are_seat_neutral() {
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        for (actor, opponent) in [(PlayerId(0), PlayerId(1)), (PlayerId(1), PlayerId(0))] {
+            // 1. TargetSelection fallback
+            let mut state = make_state();
+            let p0_creature = add_creature(&mut state, PlayerId(0), 2, 2);
+            let p1_creature = add_creature(&mut state, PlayerId(1), 2, 2);
+            assert!(p0_creature < p1_creature);
+            let targets = vec![
+                TargetRef::Object(p0_creature),
+                TargetRef::Object(p1_creature),
+            ];
+            let mut spell_state =
+                spell_target_selection_state(state, targets.clone(), targets.clone(), false);
+            spell_state.active_player = actor;
+            spell_state.priority_player = actor;
+            let source_id = {
+                let WaitingFor::TargetSelection {
+                    player,
+                    pending_cast,
+                    ..
+                } = &mut spell_state.waiting_for
+                else {
+                    panic!("expected TargetSelection");
+                };
+                *player = actor;
+                pending_cast.ability.controller = actor;
+                pending_cast.object_id
+            };
+            let source = spell_state.objects.get_mut(&source_id).expect("source");
+            source.owner = actor;
+            source.controller = actor;
+
+            let expected = if opponent == PlayerId(1) {
+                p1_creature
+            } else {
+                p0_creature
+            };
+            let contract = AiDecisionContract::issue(&spell_state, actor);
+            assert_eq!(
+                fallback_action(&spell_state, &config, &contract),
+                Some(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(expected))
+                }),
+                "TargetSelection fallback for {actor:?} must pick opposing creature {expected:?}"
+            );
+
+            // 2. TriggerTargetSelection fallback
+            let mut trigger_state = make_state();
+            let tp0 = add_creature(&mut trigger_state, PlayerId(0), 2, 2);
+            let tp1 = add_creature(&mut trigger_state, PlayerId(1), 2, 2);
+            assert!(tp0 < tp1);
+            trigger_state.active_player = actor;
+            trigger_state.priority_player = actor;
+            let trigger_source = if actor == PlayerId(0) { tp0 } else { tp1 };
+            trigger_state.pending_trigger =
+                Some(Box::new(engine::game::triggers::PendingTrigger {
+                    source_id: trigger_source,
+                    controller: actor,
+                    condition: None,
+                    ability: Box::new(ResolvedAbility::new(
+                        Effect::Destroy {
+                            target: TargetFilter::Any,
+                            cant_regenerate: false,
+                        },
+                        Vec::new(),
+                        trigger_source,
+                        actor,
+                    )),
+                    timestamp: 1,
+                    target_constraints: Vec::new(),
+                    distribute: None,
+                    trigger_event: None,
+                    modal: None,
+                    mode_abilities: Vec::new(),
+                    description: None,
+                    may_trigger_origin: None,
+                    subject_match_count: None,
+                    damage_total: None,
+                    die_result: None,
+                    provenance: None,
+                }));
+            trigger_state.waiting_for = WaitingFor::TriggerTargetSelection {
+                player: actor,
+                trigger_controller: Some(actor),
+                trigger_event: None,
+                trigger_events: Vec::new(),
+                target_slots: vec![engine::types::game_state::TargetSelectionSlot {
+                    legal_targets: vec![TargetRef::Object(tp0), TargetRef::Object(tp1)],
+                    optional: false,
+                    chooser: None,
+                    effect_kind: EffectKind::Destroy,
+                    effect_detail: engine::types::game_state::TargetEffectDetail::None,
+                }],
+                mode_labels: Vec::new(),
+                target_constraints: Vec::new(),
+                selection: engine::types::game_state::TargetSelectionProgress {
+                    current_legal_targets: vec![TargetRef::Object(tp0), TargetRef::Object(tp1)],
+                    ..Default::default()
+                },
+                source_id: Some(trigger_source),
+                description: Some("Trigger target".to_string()),
+            };
+            let expected_trigger = if opponent == PlayerId(1) { tp1 } else { tp0 };
+            let trigger_contract = AiDecisionContract::issue(&trigger_state, actor);
+            assert_eq!(
+                fallback_action(&trigger_state, &config, &trigger_contract),
+                Some(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(expected_trigger))
+                }),
+                "TriggerTargetSelection fallback for {actor:?} must pick opposing creature {expected_trigger:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn seat_neutral_choose_target_prefers_optional_skip_over_some_targets() {
+        for caster in [PlayerId(0), PlayerId(1)] {
+            let mut state = make_state();
+            let p0_creature = add_creature(&mut state, PlayerId(0), 2, 2);
+            let p1_creature = add_creature(&mut state, PlayerId(1), 2, 2);
+            let targets = vec![
+                TargetRef::Object(p0_creature),
+                TargetRef::Object(p1_creature),
+            ];
+            let mut state = spell_target_selection_state(state, targets.clone(), targets, true);
+            state.active_player = caster;
+            state.priority_player = caster;
+            let source_id = {
+                let WaitingFor::TargetSelection {
+                    player,
+                    pending_cast,
+                    ..
+                } = &mut state.waiting_for
+                else {
+                    panic!("expected TargetSelection");
+                };
+                *player = caster;
+                pending_cast.ability.controller = caster;
+                pending_cast.ability.effect =
+                    Effect::unimplemented("optional_unmodeled", "Optional unmodeled target.");
+                pending_cast.object_id
+            };
+            let source = state.objects.get_mut(&source_id).expect("source");
+            source.owner = caster;
+            source.controller = caster;
+
+            let contract = AiDecisionContract::issue(&state, caster);
+            assert!(
+                contract
+                    .candidates
+                    .iter()
+                    .any(|c| c.action == GameAction::ChooseTarget { target: None })
+                    && contract
+                        .candidates
+                        .iter()
+                        .any(|c| matches!(c.action, GameAction::ChooseTarget { target: Some(_) })),
+                "reach guard: both None and Some targets must be issued"
+            );
+            let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+            assert_eq!(
+                choose_action(&state, caster, &config, &mut SmallRng::seed_from_u64(7)),
+                Some(GameAction::ChooseTarget { target: None }),
+                "caster {caster:?} must prefer optional skip None when offered on an unmodeled target"
+            );
+        }
+    }
+
+    #[test]
+    fn seat_neutral_choose_target_breaks_ties_clockwise_by_seat_order() {
+        let mut state = GameState::new(engine::types::format::FormatConfig::standard(), 3, 42);
+        // Non-monotonic seat order: P0 -> P2 -> P1 -> P0.
+        state.seat_order = vec![PlayerId(0), PlayerId(2), PlayerId(1)];
+        let actions = [
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(PlayerId(0))),
+            },
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(PlayerId(1))),
+            },
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(PlayerId(2))),
+            },
+        ];
+
+        assert_eq!(
+            seat_neutral_choose_target(&state, PlayerId(0), &actions),
+            Some(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(PlayerId(2))),
+            }),
+            "clockwise next opponent after P0 in [P0, P2, P1] is P2, not lower-id P1"
+        );
+        assert_eq!(
+            seat_neutral_choose_target(&state, PlayerId(2), &actions),
+            Some(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(PlayerId(1))),
+            }),
+            "clockwise next opponent after P2 in [P0, P2, P1] is P1"
+        );
+        assert_eq!(
+            seat_neutral_choose_target(&state, PlayerId(1), &actions),
+            Some(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(PlayerId(0))),
+            }),
+            "clockwise next opponent after P1 in [P0, P2, P1] is P0"
         );
     }
 

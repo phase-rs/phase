@@ -1859,9 +1859,28 @@ fn quantity_weight(
     factor * f64::from(magnitude)
 }
 
+/// CR 613.1b: Whether an Aura's static definitions take control of its host
+/// ("You control enchanted ..."). Control-stealing dominates buff or evasion
+/// riders (e.g. Become the Pilot's `+2/+2` and `CantBeBlocked`, Spirit Away's
+/// `+2/+2` and flying) because those riders enhance the permanent after the
+/// Aura's controller steals it.
+pub(crate) fn aura_takes_control(source: &GameObject) -> bool {
+    source.static_definitions.iter_unchecked().any(|sd| {
+        sd.modifications
+            .contains(&ContinuousModification::ChangeController)
+    })
+}
+
 /// Determines whether an Aura is beneficial or harmful to its target by inspecting
-/// both static modes (CantAttack, CantBeBlocked, etc.) and continuous modifications.
+/// static control changes, static modes (CantAttack, CantBeBlocked, etc.),
+/// continuous modifications, and host-directed triggers.
 pub(crate) fn aura_polarity(source: &GameObject) -> EffectPolarity {
+    // CR 613.1b: An Aura that steals its host is always harmful to the host's
+    // current controller, even when it also carries buff or evasion riders.
+    if aura_takes_control(source) {
+        return EffectPolarity::Harmful;
+    }
+
     // First check static modes — these carry clear polarity independent of modifications.
     for sd in source.static_definitions.iter_unchecked() {
         match static_mode_polarity(&sd.mode) {
@@ -6935,5 +6954,93 @@ mod conjoined_parent_sacrifice_tests {
             );
             assert!(effect_removes_its_own_subject(effect));
         }
+    }
+}
+
+#[cfg(test)]
+mod aura_control_polarity_tests {
+    use super::*;
+    use engine::game::game_object::GameObject;
+    use engine::types::identifiers::{CardId, ObjectId};
+    use engine::types::keywords::Keyword;
+
+    fn aura_from_oracle(name: &str, text: &str) -> GameObject {
+        let parsed = engine::parser::oracle::parse_oracle_text(
+            text,
+            name,
+            &[],
+            &["Enchantment".into()],
+            &["Aura".into()],
+        );
+        let mut obj = GameObject::new(
+            ObjectId(1),
+            CardId(1),
+            PlayerId(0),
+            name.to_string(),
+            Zone::Hand,
+        );
+        obj.card_types.subtypes.push("Aura".to_string());
+        for sd in parsed.statics {
+            obj.static_definitions.push(sd);
+        }
+        obj
+    }
+
+    /// CR 613.1b: Control Magic and gain-control Auras with buff/evasion riders
+    /// (Become the Pilot's `CantBeBlocked` + `+2/+2`) must all classify as
+    /// `Harmful` regardless of static ordering.
+    #[test]
+    fn aura_polarity_change_controller_dominates_riders() {
+        let control_magic = aura_from_oracle(
+            "Control Magic",
+            "Enchant creature
+You control enchanted creature.",
+        );
+        assert!(aura_takes_control(&control_magic));
+        assert_ne!(aura_polarity(&control_magic), EffectPolarity::Contextual);
+        assert_eq!(aura_polarity(&control_magic), EffectPolarity::Harmful);
+
+        let become_the_pilot = aura_from_oracle(
+            "Become the Pilot",
+            "Enchant noncommander creature
+You control enchanted creature.
+Enchanted creature gets +2/+2 and can't be blocked unless it's attacking its owner or a permanent its owner controls.",
+        );
+        assert!(
+            become_the_pilot
+                .static_definitions
+                .iter_unchecked()
+                .any(|sd| sd.mode == StaticMode::CantBeBlocked),
+            "reach guard: Become the Pilot carries a CantBeBlocked static mode"
+        );
+        assert_eq!(aura_polarity(&become_the_pilot), EffectPolarity::Harmful);
+
+        // Order-independence: a beneficial buff listed before ChangeController
+        // must still classify the Aura as Harmful.
+        let mut buff_before_steal = GameObject::new(
+            ObjectId(2),
+            CardId(2),
+            PlayerId(0),
+            "Buff Before Steal".to_string(),
+            Zone::Hand,
+        );
+        buff_before_steal
+            .card_types
+            .subtypes
+            .push("Aura".to_string());
+        buff_before_steal
+            .static_definitions
+            .push(StaticDefinition::continuous().modifications(vec![
+                ContinuousModification::AddPower { value: 2 },
+                ContinuousModification::AddToughness { value: 2 },
+                ContinuousModification::AddKeyword {
+                    keyword: Keyword::Flying,
+                },
+            ]));
+        buff_before_steal.static_definitions.push(
+            StaticDefinition::continuous()
+                .modifications(vec![ContinuousModification::ChangeController]),
+        );
+        assert_eq!(aura_polarity(&buff_before_steal), EffectPolarity::Harmful);
     }
 }
