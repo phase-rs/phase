@@ -296,16 +296,19 @@ describe("chooseBow", () => {
   it("counts a name with a corner right on the stack panel's edge", () => {
     const panel = { left: 200, top: 300, width: 100, height: 200 };
     const halfCovered: Label = { x: 200, y: 400, width: 80, height: 80, turn: Math.PI / 4, ids: ["7"] };
-    const small: Label = { x: 190, y: 400, width: 20, height: 10, turn: 0, ids: ["8"] };
-    // The straight line lies within the half that shows and crosses the small name too.
-    expect(chooseBow({ x: 198, y: 370 }, { x: 198, y: 430 }, [halfCovered, small], [], [], panel)).not.toBe(0);
+    const start = { x: 198, y: 330 };
+    const end = { x: 198, y: 470 };
+    expect(chooseBow(start, end, [], [], [], panel)).toBe(0);
+    expect(chooseBow(start, end, [halfCovered], [], [], panel)).toBeCloseTo(0.6 * fullBow(140));
   });
 
   it("counts a name the straight line runs along from inside, just past the graze", () => {
-    // The name's graze ends exactly at x = 200, and both ends of the line lie on it.
+    // The line straddles the label vertically and runs just inside the graze.
     const along: Label = { x: 207.499999998, y: 350, width: 16, height: 160, turn: 0, ids: ["7"] };
-    const small: Label = { x: 200, y: 350, width: 3, height: 10, turn: 0, ids: ["8"] };
-    expect(chooseBow({ x: 200, y: 300 }, { x: 200, y: 400 }, [along, small], [], [])).not.toBe(0);
+    const start = { x: 200, y: 260 };
+    const end = { x: 200, y: 440 };
+    expect(chooseBow(start, end, [], [], [])).toBe(0);
+    expect(chooseBow(start, end, [along], [], [])).toBeCloseTo(-0.3 * fullBow(180));
   });
 
   it("looks for the screen's edge at the same points of a curve as before", () => {
