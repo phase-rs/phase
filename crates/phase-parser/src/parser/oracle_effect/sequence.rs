@@ -288,7 +288,7 @@ pub(super) enum SearchResultReferent {
     ThoseCards,
 }
 
-fn parse_search_result_referent(input: &str) -> OracleResult<'_, SearchResultReferent> {
+pub(super) fn parse_search_result_referent(input: &str) -> OracleResult<'_, SearchResultReferent> {
     alt((
         value(SearchResultReferent::ThatCard, tag("that card ")),
         value(SearchResultReferent::It, tag("it ")),
@@ -308,14 +308,14 @@ pub(super) fn parse_put_into_your_hand_prefix(
 }
 
 #[derive(Clone, Copy)]
-enum PutAgreement {
+pub(super) enum PutAgreement {
     Bare,
     ThirdPerson,
 }
 
 /// CR 701.23a + CR 608.2c: The common prefix of a search-result Battlefield
 /// delivery, retaining agreement and referent for the continuation's caller.
-fn parse_search_result_put_onto_battlefield_restatement(
+pub(super) fn parse_search_result_put_onto_battlefield_restatement(
     input: &str,
 ) -> OracleResult<'_, (PutAgreement, SearchResultReferent, bool)> {
     let (input, agreement) = alt((
@@ -9988,6 +9988,41 @@ pub(super) fn parse_dig_from_among(
     None
 }
 
+/// CR 614.15 + CR 608.2c: the keep clause of an "instead of <N>" override that
+/// leaves out "from among them" because the instruction it changes named the pile
+/// (See the Unwritten). The caller must check it against that instruction.
+/// Returns count, filter and destination. A tail after the destination ("tapped",
+/// "with a counter on it") is not read, so the clause is refused.
+pub(super) fn parse_dig_keep_without_source(
+    body: &str,
+    ctx: &mut ParseContext,
+) -> Option<(u32, TargetFilter, Zone)> {
+    let (rest, (None, DigKeepVerb::Put)) = parse_dig_keep_lead(body).ok()? else {
+        return None;
+    };
+    let (_, (count, _, (filter_text, destination))) = (
+        nom_primitives::parse_number,
+        tag::<_, _, OracleError<'_>>(" "),
+        all_consuming(alt((
+            (
+                take_until(" onto the battlefield"),
+                value(Zone::Battlefield, tag(" onto the battlefield")),
+            ),
+            (
+                take_until(" into your hand"),
+                value(Zone::Hand, tag(" into your hand")),
+            ),
+        ))),
+    )
+        .parse(rest)
+        .ok()?;
+    let (filter, unread) = parse_dig_from_among_filter(filter_text, ctx);
+    unread
+        .trim()
+        .is_empty()
+        .then_some((count, filter, destination))
+}
+
 fn parse_dig_kept_destination(lower: &str) -> (Option<Zone>, bool, bool) {
     if let Some(parsed) = parse_dig_from_among_destination(lower) {
         return parsed;
@@ -11311,7 +11346,7 @@ pub(super) fn parse_followup_continuation_ast_with_provenance(
     match previous_effect {
         Effect::ChooseAndSacrificeRest { .. } => parse_choose_and_sacrifice_rest_followup(&lower),
         Effect::SearchLibrary { split: Some(_), .. }
-            if super::search::is_zone_pair_search_split_clause(&lower) =>
+            if super::search::is_search_split_destination_clause(&lower) =>
         {
             Some(ContinuationAst::SearchResultClauseHandled)
         }
@@ -22909,6 +22944,40 @@ mod loyalty_symbol_clause_start_tests {
             assert!(
                 !is_search_result_put_destination_rider(rejected),
                 "expected destination rider rejection for: {rejected:?}"
+            );
+        }
+    }
+
+    /// CR 614.15 + CR 608.2c: an override's keep clause without "from among them" is
+    /// read only as count, filter and destination.
+    #[test]
+    fn dig_keep_without_source_reads_both_destinations_and_no_tail() {
+        let mut ctx = ParseContext::default();
+        let creature = TargetFilter::Typed(TypedFilter::creature());
+        for (destination, zone) in [
+            ("onto the battlefield", Zone::Battlefield),
+            ("into your hand", Zone::Hand),
+        ] {
+            assert_eq!(
+                parse_dig_keep_without_source(
+                    &format!("put two creature cards {destination}"),
+                    &mut ctx
+                ),
+                Some((2, creature.clone(), zone))
+            );
+        }
+        for refused in [
+            "put two creature cards onto the battlefield tapped",
+            "put two creature cards onto the battlefield with a +1/+1 counter on it",
+            "put two creature cards into your hand and draw a card",
+            "put two creature cards into your graveyard",
+            "reveal two creature cards into your hand",
+            "you may put two creature cards into your hand",
+        ] {
+            assert_eq!(
+                parse_dig_keep_without_source(refused, &mut ctx),
+                None,
+                "{refused}"
             );
         }
     }

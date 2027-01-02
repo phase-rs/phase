@@ -592,7 +592,7 @@ fn land_subtype_filter(subtype: &str) -> TargetFilter {
     TargetFilter::Typed(TypedFilter::land().subtype(subtype.to_string()))
 }
 
-fn search_filter_region(text: &str) -> &str {
+pub(super) fn search_filter_region(text: &str) -> &str {
     parse_filter_region_terminator(text).unwrap_or(text)
 }
 
@@ -2954,10 +2954,12 @@ fn detect_search_split_destination(lower: &str) -> Option<SearchDestinationSplit
         .map(|(split, _)| split)
 }
 
-/// Whether `lower` is a standalone put-destination clause already handled by a
-/// preceding `SearchLibrary { split: Some(_) }` effect (Final Parting class).
-pub(super) fn is_zone_pair_search_split_clause(lower: &str) -> bool {
-    scan_preceded(lower, "put ", parse_zone_pair_search_split).is_some()
+/// Whether `lower` is a put-destination clause that a preceding
+/// `SearchLibrary { split: Some(_) }` already performs (Final Parting; Nissa's
+/// Pilgrimage). CR 608.2c: a clause already carried by the search is not a second
+/// instruction.
+pub(super) fn is_search_split_destination_clause(lower: &str) -> bool {
+    detect_search_split_destination(lower).is_some()
 }
 
 /// CR 701.23a + CR 608.2c: a search puts its card where the first destination phrase in

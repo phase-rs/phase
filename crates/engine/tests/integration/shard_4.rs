@@ -669,6 +669,7 @@ mod parser_oracle_static;
 mod parser_oracle_trigger;
 mod parser_oracle_vote;
 mod parser_velocity_sprint_1_runtime;
+mod partial_instead_override_alternatives;
 mod partner_family_keyword_remainder;
 mod pass_turn_envelopes;
 mod pass_turn_reaction_gate;
