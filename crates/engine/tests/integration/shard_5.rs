@@ -78,6 +78,7 @@ mod rite_of_the_serpent;
 mod roar_of_jukai;
 mod robber_of_the_rich;
 mod roiling_vortex_upkeep_damage_2891;
+mod role_reversal_shared_type_exchange_13028;
 mod role_token_optional_host;
 mod room_door_lock_unlock;
 mod room_halves_survive_load;

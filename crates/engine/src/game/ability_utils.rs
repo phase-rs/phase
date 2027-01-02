@@ -9502,25 +9502,49 @@ fn collect_target_slot_specs(
         }
     }
 
-    // CR 701.12a: Mirror the paired-subject branch in `collect_target_slots`
-    // so per-slot specs match the surfaced TargetSelectionSlots one-for-one
-    // (context-ref slots — SelfRef, TriggeringSource, Controller — are
-    // auto-resolved and not surfaced; keep in sync with
-    // `collect_target_slots_inner` or the slot-count invariant fires).
+    // CR 701.12a + CR 601.2c + CR 115.3: Mirror the paired-subject branch in
+    // `collect_target_slots` so per-slot specs match the surfaced
+    // TargetSelectionSlots one-for-one (context-ref slots — SelfRef,
+    // TriggeringSource, Controller — are auto-resolved and not surfaced; keep
+    // in sync with `collect_target_slots_inner` or the slot-count invariant
+    // fires). Uniform paired-subject declarations carrying reference-free
+    // `SharesQuality` share one `TargetInstanceId` and enforce the quality as a
+    // group; all other paired declarations keep distinct per-slot instances.
     // CR 608.2k: the `None` superset admission is documented at that mirror.
     if paired_subject_filters(&ability.effect).is_some() {
-        for filter in paired_subject_slot_filters(&ability.effect) {
+        if let Some(shared_filter) = uniform_paired_shared_quality_filter(&ability.effect) {
             let id = TargetInstanceId::Ordinary(*next_instance);
             *next_instance += 1;
-            specs.push(TargetSlotSpec {
-                shared_qualities: Vec::new(),
-                filter: filter.clone(),
-                // CR 115.6: same authority as collect_target_slots_inner's paired arm.
-                optional: ability.targeting_is_optional(),
-                instance: id,
-                group: ability.declares_chosen_group,
-                path: Vec::new(),
-            });
+            let shared_qualities: Vec<_> =
+                super::effects::extract_shares_quality_props(shared_filter)
+                    .into_iter()
+                    .map(|(quality, relation)| (quality.clone(), relation))
+                    .collect();
+            for _ in 0..2 {
+                specs.push(TargetSlotSpec {
+                    shared_qualities: shared_qualities.clone(),
+                    filter: shared_filter.clone(),
+                    // CR 115.6: same authority as collect_target_slots_inner's paired arm.
+                    optional: ability.targeting_is_optional(),
+                    instance: id,
+                    group: ability.declares_chosen_group,
+                    path: Vec::new(),
+                });
+            }
+        } else {
+            for filter in paired_subject_slot_filters(&ability.effect) {
+                let id = TargetInstanceId::Ordinary(*next_instance);
+                *next_instance += 1;
+                specs.push(TargetSlotSpec {
+                    shared_qualities: Vec::new(),
+                    filter: filter.clone(),
+                    // CR 115.6: same authority as collect_target_slots_inner's paired arm.
+                    optional: ability.targeting_is_optional(),
+                    instance: id,
+                    group: ability.declares_chosen_group,
+                    path: Vec::new(),
+                });
+            }
         }
         collect_sub_chain_slot_specs(state, ability, specs, next_instance, pools);
         return;
@@ -13241,10 +13265,31 @@ fn validate_selected_slots_with_specs_known(
     validate_occurrence_constraints(Some(state), &occurrences, constraints, Some(ability))
 }
 
-/// CR 601.2c + CR 115.3: this is the generic multi-target declaration whose
-/// slot specs enforce its reference-free shared qualities as a group.
+/// CR 601.2c + CR 115.3: `"two target ... that share ..."` (and equivalent
+/// uniform paired-subject declarations) is ONE instance of `"target"` whose two
+/// slots must share a `TargetInstanceId` — otherwise `(X, X)` satisfies
+/// `SharesQuality` vacuously and poisons slot-0 pruning. Paired declarations
+/// without reference-free `SharesQuality` keep separate per-slot instances.
+fn uniform_paired_shared_quality_filter(effect: &Effect) -> Option<&TargetFilter> {
+    if paired_subject_filters(effect).is_none() {
+        return None;
+    }
+    let mut slots = paired_subject_slot_filters(effect);
+    let first = slots.next()?;
+    let second = slots.next()?;
+    if slots.next().is_some() {
+        return None;
+    }
+    (first == second && !super::effects::extract_shares_quality_props(first).is_empty())
+        .then_some(first)
+}
+
+/// CR 601.2c + CR 115.3: this is the uniform multi-target or paired-subject
+/// declaration whose slot specs enforce its reference-free shared qualities as
+/// a group.
 fn is_shared_quality_declaration(ability: &ResolvedAbility, filter: &TargetFilter) -> bool {
-    ability.multi_target.is_some()
+    (ability.multi_target.is_some()
+        || uniform_paired_shared_quality_filter(&ability.effect).is_some())
         && !super::effects::extract_shares_quality_props(filter).is_empty()
         && matches!(node_slot_filters(ability), NodeSlotFilters::UniformRun(declared) if declared == *filter)
 }
@@ -14948,7 +14993,8 @@ fn chain_has_target_sink_after_deferred_effect(sub_ability: Option<&ResolvedAbil
 /// SCOPE. Derivable today — every arm whose filter is also its own enumerator:
 ///   * CR 609.7: the source-scoped `PreventDamage` slot, declared FIRST
 ///   * paired-subject nodes -> `paired_subject_slot_filters` (the filters BASE's
-///     `retarget_slot_violation` already enforces at that position)
+///     `retarget_slot_violation` already enforces at that position; uniform
+///     shared-quality pairs emit `UniformRun`)
 ///   * `mana_multi_role` nodes -> `surfaced_filters()` (the same filters the
 ///     entry cascade's mana-role branch unions)
 ///   * the target-creature-quantity slot and the parent-target-combat-relation
@@ -15005,6 +15051,11 @@ fn node_slot_filters(ability: &ResolvedAbility) -> NodeSlotFilters {
         .cloned()
         .collect();
     if !paired.is_empty() {
+        if lead.is_empty() {
+            if let Some(shared_filter) = uniform_paired_shared_quality_filter(&ability.effect) {
+                return NodeSlotFilters::UniformRun(shared_filter.clone());
+            }
+        }
         lead.extend(paired);
         return NodeSlotFilters::PerSlot(lead);
     }
@@ -38291,5 +38342,195 @@ mod tests {
                 "battlefield Aura {kind:?} ({name:?}) must not surface Attach spec, got {bf_specs:?}"
             );
         }
+    }
+
+    /// CR 601.2c + CR 115.3: Uniform paired-subject `ExchangeControl`
+    /// declarations carrying reference-free `SharesQuality` share one
+    /// `TargetInstanceId`, populate `shared_qualities`, satisfy
+    /// `valid_declaration_runs`, and emit `NodeSlotFilters::UniformRun`.
+    /// Asymmetric (`Daring Thief` / synthetic `SelfRef` + `SharesQuality`) and
+    /// non-shared-quality uniform pairs (`ExchangeControl(Creature, Creature)`)
+    /// stay on distinct per-slot instances and `NodeSlotFilters::PerSlot`.
+    #[test]
+    fn uniform_paired_shared_quality_exchange_invariants_and_boundaries() {
+        use crate::types::ability::TypeFilter;
+        use crate::types::card_type::Supertype;
+
+        let shares = |quality: SharedQuality| FilterProp::SharesQuality {
+            quality,
+            reference: None,
+            relation: SharedQualityRelation::Shares,
+        };
+        let make_exchange = |target_a: TargetFilter, target_b: TargetFilter| {
+            ResolvedAbility::new(
+                Effect::ExchangeControl { target_a, target_b },
+                Vec::new(),
+                ObjectId(900),
+                P0,
+            )
+        };
+
+        let permanent_shares_perm_type = TargetFilter::Typed(TypedFilter {
+            type_filters: vec![TypeFilter::Permanent],
+            controller: None,
+            properties: vec![shares(SharedQuality::PermanentType)],
+        });
+        let permanent_shares_card_type = TargetFilter::Typed(TypedFilter {
+            type_filters: vec![TypeFilter::Permanent],
+            controller: None,
+            properties: vec![shares(SharedQuality::CardType)],
+        });
+        let trickster_ii = TargetFilter::Typed(TypedFilter {
+            type_filters: vec![
+                TypeFilter::Permanent,
+                TypeFilter::Non(Box::new(TypeFilter::Creature)),
+            ],
+            controller: None,
+            properties: vec![
+                FilterProp::NotSupertype {
+                    value: Supertype::Basic,
+                },
+                shares(SharedQuality::CardType),
+            ],
+        });
+        let burglars_plot = TargetFilter::Typed(TypedFilter {
+            type_filters: vec![
+                TypeFilter::Permanent,
+                TypeFilter::Non(Box::new(TypeFilter::Land)),
+            ],
+            controller: None,
+            properties: vec![shares(SharedQuality::CardType)],
+        });
+
+        let role_reversal = make_exchange(
+            permanent_shares_perm_type.clone(),
+            permanent_shares_perm_type.clone(),
+        );
+        let shifting_loyalties = make_exchange(
+            permanent_shares_card_type.clone(),
+            permanent_shares_card_type.clone(),
+        );
+        let heist_ch2 = make_exchange(trickster_ii.clone(), trickster_ii.clone());
+        let burglars = make_exchange(burglars_plot.clone(), burglars_plot.clone());
+        // Cliffside Market's chaos trigger shares Shifting Loyalties' filter shape.
+        let cliffside_chaos = make_exchange(
+            permanent_shares_card_type.clone(),
+            permanent_shares_card_type.clone(),
+        );
+
+        for (label, ability, expected_filter) in [
+            ("Role Reversal", &role_reversal, &permanent_shares_perm_type),
+            (
+                "Shifting Loyalties",
+                &shifting_loyalties,
+                &permanent_shares_card_type,
+            ),
+            ("The Trickster-God's Heist II", &heist_ch2, &trickster_ii),
+            ("Burglar's Plot", &burglars, &burglars_plot),
+            (
+                "Cliffside Market chaos",
+                &cliffside_chaos,
+                &permanent_shares_card_type,
+            ),
+        ] {
+            assert_eq!(
+                uniform_paired_shared_quality_filter(&ability.effect),
+                Some(expected_filter),
+                "{label} must enter the uniform paired shared-quality path"
+            );
+            assert!(
+                matches!(
+                    node_slot_filters(ability),
+                    NodeSlotFilters::UniformRun(ref f) if f == expected_filter
+                ),
+                "{label} must emit NodeSlotFilters::UniformRun"
+            );
+            assert!(
+                is_shared_quality_declaration(ability, expected_filter),
+                "{label} must satisfy is_shared_quality_declaration"
+            );
+        }
+
+        // Verify Role Reversal's slot specs share one TargetInstanceId, populate
+        // shared_qualities, and preserve valid_declaration_runs.
+        let state = GameState::new(FormatConfig::standard(), 2, 42);
+        let specs = target_slot_specs(&state, &role_reversal);
+        assert_eq!(specs.len(), 2);
+        assert_eq!(
+            specs[0].instance, specs[1].instance,
+            "CR 601.2c + CR 115.3: uniform paired shared-quality slots share one instance"
+        );
+        assert_eq!(
+            specs[0].shared_qualities,
+            vec![(SharedQuality::PermanentType, SharedQualityRelation::Shares)]
+        );
+        assert_eq!(specs[0].shared_qualities, specs[1].shared_qualities);
+        assert!(
+            valid_declaration_runs(&specs),
+            "Role Reversal slot specs must satisfy valid_declaration_runs"
+        );
+
+        // Negative sibling 1: Daring Thief (`reference: Some(ParentTarget)`).
+        let daring_thief = make_exchange(
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![
+                    TypeFilter::Permanent,
+                    TypeFilter::Non(Box::new(TypeFilter::Land)),
+                ],
+                controller: Some(ControllerRef::You),
+                properties: Vec::new(),
+            }),
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![TypeFilter::Permanent],
+                controller: Some(ControllerRef::Opponent),
+                properties: vec![FilterProp::SharesQuality {
+                    quality: SharedQuality::CardType,
+                    reference: Some(Box::new(TargetFilter::ParentTarget)),
+                    relation: SharedQualityRelation::Shares,
+                }],
+            }),
+        );
+        // Negative sibling 2: synthetic structural fixture (no printed card
+        // exhibits `SelfRef` + reference-free `SharesQuality`; nearest printed
+        // asymmetric card is Daring Thief). Pins the `paired_subject_slot_filters == 2` guard.
+        let self_ref_shared =
+            make_exchange(TargetFilter::SelfRef, permanent_shares_card_type.clone());
+        // Negative sibling 3: plain uniform ExchangeControl without SharesQuality
+        // (keeps distinct instances per #11161 boundary and cross_instance_object_reuse_is_allowed).
+        let plain_creatures = make_exchange(
+            TargetFilter::Typed(TypedFilter::creature()),
+            TargetFilter::Typed(TypedFilter::creature()),
+        );
+
+        for (label, ability) in [
+            ("Daring Thief", &daring_thief),
+            ("synthetic SelfRef+SharesQuality", &self_ref_shared),
+            (
+                "plain ExchangeControl(Creature, Creature)",
+                &plain_creatures,
+            ),
+        ] {
+            assert_eq!(
+                uniform_paired_shared_quality_filter(&ability.effect),
+                None,
+                "{label} must stay out of uniform_paired_shared_quality_filter"
+            );
+            assert!(
+                matches!(node_slot_filters(ability), NodeSlotFilters::PerSlot(_)),
+                "{label} must keep NodeSlotFilters::PerSlot"
+            );
+            assert!(
+                !is_shared_quality_declaration(ability, &permanent_shares_card_type),
+                "{label} must not satisfy is_shared_quality_declaration"
+            );
+        }
+        let plain_specs = target_slot_specs(&state, &plain_creatures);
+        assert_eq!(plain_specs.len(), 2);
+        assert_ne!(
+            plain_specs[0].instance, plain_specs[1].instance,
+            "plain uniform ExchangeControl keeps distinct instances"
+        );
+        assert!(plain_specs[0].shared_qualities.is_empty());
+        assert!(plain_specs[1].shared_qualities.is_empty());
     }
 }
