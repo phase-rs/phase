@@ -27,6 +27,8 @@ const KIRTARS_DESIRE: &str = "Enchant creature\nEnchanted creature can't attack.
 const MIND_STONE: &str = "{T}: Add {C}.\n{1}, {T}, Sacrifice this artifact: Draw a card.";
 const DISENCHANT: &str = "Destroy target artifact or enchantment.";
 const JUMP: &str = "Target creature gains flying until end of turn.";
+const MARCH_OF_THE_MACHINES: &str = "Each noncreature artifact is an artifact creature with power and toughness each equal to its mana value. (Equipment that's a creature can't equip a creature.)";
+const GRANITE_SHARD: &str = "{3}, {T} or {R}, {T}: This artifact deals 1 damage to any target.";
 const ARCANIS: &str = "{T}: Draw three cards.\n{2}{U}{U}: Return Arcanis to its owner's hand.";
 const SKYSHROUD_ELF: &str = "{T}: Add {G}.\n{1}: Add {R} or {W}.";
 
@@ -187,6 +189,38 @@ fn serra_bestiary_splits_non_mana_abilities_by_tap_cost() {
 
     assert!(!may_activate(&runner, host, 0), "{{T}}: Draw is prohibited");
     assert!(may_activate(&runner, host, 1), "the return ability is not");
+}
+
+/// An either-or cost with {T} in both halves ("{3}, {T} or {R}, {T}") still has
+/// {T} in it. The Aura's controller is not the Shard's.
+#[test]
+fn serra_bestiary_stops_an_either_or_cost_that_taps_both_ways() {
+    let mut scenario = scenario();
+    scenario.add_enchantment_from_oracle(P0, "March of the Machines", MARCH_OF_THE_MACHINES);
+    let shards: Vec<ObjectId> = (0..2)
+        .map(|_| {
+            scenario
+                .add_artifact_from_oracle(P1, "Granite Shard", GRANITE_SHARD)
+                .with_mana_cost(ManaCost::generic(3))
+                .id()
+        })
+        .collect();
+    // Pays P1's {R}.
+    scenario.add_basic_land(P1, ManaColor::Red);
+    let bestiary = aura(&mut scenario, "Serra Bestiary", SERRA_BESTIARY);
+    let mut runner = scenario.build();
+
+    enchant(&mut runner, bestiary, shards[0]);
+    runner.act(GameAction::PassPriority).expect("pass to P1");
+
+    assert!(
+        may_activate(&runner, shards[1], 0),
+        "the other Shard is free"
+    );
+    assert!(
+        !may_activate(&runner, shards[0], 0),
+        "the enchanted one is not"
+    );
 }
 
 #[test]

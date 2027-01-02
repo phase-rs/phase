@@ -1684,7 +1684,10 @@ fn cant_activate_abilities_restriction_hits(
     }
     !exemption.exempts(
         super::mana_abilities::is_mana_ability(activating_ability),
-        super::mana_sources::has_tap_component(&activating_ability.cost),
+        activating_ability
+            .cost
+            .as_ref()
+            .is_some_and(requires_untapped),
     )
 }
 
@@ -47751,9 +47754,14 @@ fn cant_be_activated_static_hits(
     }
     // CR 605.1a: Apply the exemption gate. Routes through the single
     // `mana_abilities::is_mana_ability` classifier — no duplicated logic.
+    // `requires_untapped` also reads an either-or cost: "{3}, {T} or {R}, {T}"
+    // (Granite Shard) has {T} in it whichever half is paid.
     !exemption.exempts(
         super::mana_abilities::is_mana_ability(activating_ability),
-        super::mana_sources::has_tap_component(&activating_ability.cost),
+        activating_ability
+            .cost
+            .as_ref()
+            .is_some_and(requires_untapped),
     )
 }
 
@@ -48024,7 +48032,10 @@ fn cant_activate_during_static_hits(
         activator,
         activating_source_id,
         super::mana_abilities::is_mana_ability(activating_ability),
-        super::mana_sources::has_tap_component(&activating_ability.cost),
+        activating_ability
+            .cost
+            .as_ref()
+            .is_some_and(requires_untapped),
         bf_obj,
         def,
     )
