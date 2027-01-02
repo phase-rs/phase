@@ -902,6 +902,8 @@ mod tests {
     use crate::context::AiContext;
     use crate::policies::context::SearchDepth;
     use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
+    use engine::game::scenario::{GameScenario, P0, P1};
+    use engine::game::scenario_db::GameScenarioDbExt;
     use engine::game::zones::create_object;
     use engine::types::ability::{
         AbilityCondition, ChooseOneOfKind, CommanderOwnership, Comparator, ContinuousModification,
@@ -915,6 +917,7 @@ mod tests {
     use engine::types::identifiers::{CardId, ObjectId, TrackedSetId};
     use engine::types::keywords::Keyword;
     use engine::types::mana::{ManaCost, ManaPipId, ManaType, ManaUnit};
+    use engine::types::phase::Phase;
     use engine::types::replacements::ReplacementEvent;
     use engine::types::zones::Zone;
     use std::sync::Arc;
@@ -2056,10 +2059,6 @@ mod tests {
     /// neither is cast while no mana is left for X.
     #[test]
     fn target_player_sweeps_with_no_mana_for_x_are_rejected() {
-        use engine::game::scenario::{GameScenario, P0, P1};
-        use engine::game::scenario_db::GameScenarioDbExt;
-        use engine::types::phase::Phase;
-
         let db = crate::test_support::shared_integration_card_db();
         for (name, colors) in [
             ("Bonfire of the Damned", &[ManaType::Red][..]),

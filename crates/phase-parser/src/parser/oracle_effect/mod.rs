@@ -30109,14 +30109,9 @@ fn is_folded_player_sweep(clause: &ParsedEffectClause) -> bool {
         effect = &node.effect;
         next = node.sub_ability.as_deref();
     }
-    matches!(
-        effect,
-        Effect::DamageAll {
-            player_filter: Some(PlayerFilter::TargetPlayer),
-            damage_source: None,
-            ..
-        }
-    )
+    effect
+        .target_player_sweep()
+        .is_some_and(|sweep| sweep.damage_source.is_none())
 }
 
 /// CR 201.5 + CR 608.2k: whether `text` opens with the ability's own source as the dealer

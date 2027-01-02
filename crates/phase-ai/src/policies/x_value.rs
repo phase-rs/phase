@@ -639,6 +639,7 @@ mod tests {
 
     use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
     use engine::game::scenario::{GameScenario, P0, P1};
+    use engine::game::scenario_db::GameScenarioDbExt;
     use engine::types::ability::{
         ContinuousModification, Effect as AbilityEffect, QuantityExpr, QuantityRef,
         ResolvedAbility, StaticDefinition, TargetFilter,
@@ -647,6 +648,7 @@ mod tests {
     use engine::types::identifiers::{CardId, ObjectId};
     use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
     use engine::types::phase::Phase;
+    use engine::types::zones::Zone;
     use engine::types::CounterType;
     use rand::rngs::SmallRng;
     use rand::SeedableRng;
@@ -1073,9 +1075,6 @@ mod tests {
     /// penalized while more can be paid, unless casting them pays off by itself (Guttersnipe).
     #[test]
     fn target_player_sweeps_avoid_x_zero() {
-        use engine::game::scenario_db::GameScenarioDbExt;
-        use engine::types::zones::Zone;
-
         let db = crate::test_support::shared_integration_card_db();
         let config = crate::config::AiConfig::default();
         let ai_context = crate::context::AiContext::empty(&config.weights);

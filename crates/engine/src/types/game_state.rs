@@ -38157,12 +38157,7 @@ impl StackEntry {
     /// `ResolvedAbility`, and for `CombatDamage`, which is not an ability at
     /// all (CR 113.3b) and carries frozen assignments instead.
     pub fn ability(&self) -> Option<&ResolvedAbility> {
-        match &self.kind {
-            StackEntryKind::Spell { ability, .. } => ability.as_deref(),
-            StackEntryKind::ActivatedAbility { ability, .. } => Some(ability),
-            StackEntryKind::TriggeredAbility { ability, .. } => Some(ability),
-            StackEntryKind::KeywordAction { .. } | StackEntryKind::CombatDamage { .. } => None,
-        }
+        self.kind.ability()
     }
 
     /// The ability and trigger event of a triggered ability's entry.
@@ -38421,6 +38416,17 @@ pub enum StackObjectClass {
 }
 
 impl StackEntryKind {
+    /// See [`StackEntry::ability`].
+    pub fn ability(&self) -> Option<&ResolvedAbility> {
+        match self {
+            Self::Spell { ability, .. } => ability.as_deref(),
+            Self::ActivatedAbility { ability, .. } | Self::TriggeredAbility { ability, .. } => {
+                Some(ability)
+            }
+            Self::KeywordAction { .. } | Self::CombatDamage { .. } => None,
+        }
+    }
+
     /// CR 113.3b / CR 113.3c: which kind of *ability* this stack entry is, or
     /// `None` when the entry is a spell (a spell is not an ability, CR 112.1).
     ///
@@ -40514,6 +40520,11 @@ declare_game_state! {
     /// Transient — never serialized.
     #[serde(skip)]
     pub(crate) replacement_quantity_overflow: Option<ReplacementQuantityOverflow>,
+    /// The resolved-rules journals that turn changes emptied while this is `Some`. Only
+    /// `ReplayPlayer` sets it, for a step whose commands it reads afterwards.
+    /// Transient — never serialized.
+    #[serde(skip)]
+    pub(crate) emptied_journals: Option<Vec<ResolvedRulesJournal>>,
     /// CR 601.2g + CR 605.3b: the row policy of the automatic mana payment that
     /// is executing (see `casting_costs::AutoTapRowPolicy`). Set while a
     /// payment activates its selected sources, and to `AllRows` while a
@@ -53863,7 +53874,10 @@ impl GameState {
     /// card's text overrides that, so retained mana can outlive its producer
     /// record.
     pub(crate) fn reset_resolved_rules_journal(&mut self) {
-        self.resolved_rules_journal = Default::default();
+        let emptied = std::mem::take(&mut self.resolved_rules_journal);
+        if let Some(journals) = &mut self.emptied_journals {
+            journals.push(emptied);
+        }
         self.mark_mana_pools_unverified();
     }
 
@@ -54812,6 +54826,7 @@ impl GameState {
             ingress_life_window: None,
             released_entry_rows: Vec::new(),
             replacement_quantity_overflow: None,
+            emptied_journals: None,
             active_auto_tap_row_policy: None,
             battlefield: im::Vector::new(),
             stack: im::Vector::new(),
@@ -59789,6 +59804,7 @@ impl GameState {
             ingress_life_window: _,
             released_entry_rows: _,
             replacement_quantity_overflow: _,
+            emptied_journals: _,
             active_auto_tap_row_policy: _,
             battlefield: _,
             stack_paid_facts: _,
@@ -61274,6 +61290,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         ingress_life_window: _,
         released_entry_rows: _,
         replacement_quantity_overflow: _,
+        emptied_journals: _,
         active_auto_tap_row_policy: _,
         battlefield: _,
         stack: _,

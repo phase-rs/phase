@@ -10,13 +10,13 @@ use crate::game::ability_utils::{
 use crate::game::functioning_abilities::{active_replacements, replacement_functions_in_zone};
 use crate::game::replacement::{
     find_applicable_replacements, is_stack_exit_exile_replacement, live_floating_replacements,
-    replacement_registry,
+    replacement_registry, DamageForecast,
 };
 use crate::game::{stack, targeting};
 use crate::types::ability::{
     AbilityCondition, AbilityTag, DamageContextSnapshot, Effect, EffectOutcomeSignal, EffectScope,
-    FilterProp, ObjectScope, PlayerFilter, ReplacementDefinition, ResolvedAbility, TapStateChange,
-    TargetFilter, TargetRef, TypedFilter,
+    FilterProp, ObjectScope, ReplacementDefinition, ResolvedAbility, TapStateChange, TargetFilter,
+    TargetRef, TypedFilter,
 };
 use crate::types::counter::CounterType;
 use crate::types::game_state::{GameState, StackEntry, StackEntryKind};
@@ -490,9 +490,9 @@ impl Walk<'_, '_> {
             acted_on.retain(|target| {
                 let hits = proposed_events(board, bound, std::slice::from_ref(target));
                 hits.is_empty()
-                    || !hits
-                        .iter()
-                        .all(|hit| self.replacements.resolution_is_only_prevented(board, hit))
+                    || !hits.iter().all(|hit| {
+                        self.replacements.damage_forecast(board, hit) == DamageForecast::Prevented
+                    })
             });
         }
         match self.gate {
@@ -586,7 +586,7 @@ fn instruction_writes(
         Effect::Pump { .. } => Some(Written::changed()),
         // CR 120.3: damage marks damage, adds or removes counters and changes
         // life totals. A damage node is answered only where
-        // `replacement_may_apply` finds no replacement effect for its damage.
+        // `replacement_may_apply` finds no replacement effect that may change its damage.
         Effect::DealDamage { .. } if !acted_on.is_empty() => Some(Written::changed()),
         // CR 701.19a: regeneration creates a replacement effect for its
         // permanent's next destruction.
@@ -817,7 +817,7 @@ fn replacement_may_apply(
     hidden_move_replaced
         || proposed_events(board, bound, acted_on).iter().any(|event| {
             if matches!(event, ProposedEvent::Damage { .. }) {
-                replacements.resolution_has_replacement(board, event)
+                replacements.damage_forecast(board, event) != DamageForecast::Unchanged
             } else {
                 find_applicable_replacements(board, event, replacement_registry())
                     .into_iter()
@@ -1231,10 +1231,9 @@ fn node_acted_on(
         Effect::DealDamage { .. } => super::deal_damage::damage_recipients(state, bound),
         // CR 608.2f: damage to the ability's target player or planeswalker and to that
         // side's permanents is one event (Flame Wave), so its target is dealt it once.
-        Effect::DamageAll {
-            player_filter: Some(PlayerFilter::TargetPlayer),
-            ..
-        } => super::deal_damage::mass_damage_recipients(state, bound),
+        Effect::DamageAll { .. } if bound.effect.target_player_sweep().is_some() => {
+            super::deal_damage::mass_damage_recipients(state, bound)
+        }
         Effect::Counter { .. } => super::counter::countered_targets(state, bound),
         Effect::Destroy { .. } => super::destroy::destroyed_targets(state, bound),
         Effect::Bounce { target, .. } => targeting::resolved_targets(bound, target, state)

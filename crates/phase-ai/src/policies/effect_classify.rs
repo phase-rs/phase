@@ -30,20 +30,13 @@ use crate::cast_facts::{cast_object_for_action, collect_definition_effects, Cast
 /// preference rather than falling back to the spell's broader polarity.
 pub(crate) const PLAYER_IMPACT_PREFERENCE_BAND: f64 = 0.25;
 
-/// CR 608.2f: the amount of a `DamageAll` that also hits the player its ability targets (Flame
-/// Wave: "4 damage to target player or planeswalker and each creature that player or that
-/// planeswalker's controller controls"). That player is dealt damage as by a targeted
-/// `DealDamage`. `None` for every other sweep and for damage dealt by another object.
+/// The amount of an [`Effect::target_player_sweep`] that the ability's own source deals. The
+/// target player is dealt it as by a targeted `DealDamage`.
 pub(crate) fn target_player_sweep_amount(effect: &Effect) -> Option<&QuantityExpr> {
-    match effect {
-        Effect::DamageAll {
-            amount,
-            player_filter: Some(PlayerFilter::TargetPlayer),
-            damage_source: None,
-            ..
-        } => Some(amount),
-        _ => None,
-    }
+    effect
+        .target_player_sweep()
+        .filter(|sweep| sweep.damage_source.is_none())
+        .map(|sweep| sweep.amount)
 }
 
 /// Whether any instruction of `ability` is such a sweep ([`target_player_sweep_amount`]). It

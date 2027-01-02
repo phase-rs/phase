@@ -20,8 +20,11 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{AutoPassMode, CastPaymentMode, GameState, WaitingFor};
+use engine::types::game_state::{
+    AutoPassMode, CastPaymentMode, GameState, TurnBoundary, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -64,9 +67,8 @@ fn loyalty(state: &GameState, walker: ObjectId) -> Option<u32> {
 }
 
 /// `source` dealt exactly `expected`, all of it in one damage event.
-fn assert_one_event(outcome: &CastOutcome, source: ObjectId, expected: &[(TargetRef, u32)]) {
-    let (hits, batches): (Vec<_>, Vec<_>) = outcome
-        .events()
+fn assert_one_event(events: &[GameEvent], source: ObjectId, expected: &[(TargetRef, u32)]) {
+    let (hits, batches): (Vec<_>, Vec<_>) = events
         .iter()
         .filter_map(|event| match event {
             GameEvent::DamageDealt {
@@ -108,7 +110,7 @@ fn player_and_their_creatures_are_dealt_one_event() {
     let outcome = scenario.build().cast(spell).target_player(P1).resolve();
 
     assert_one_event(
-        &outcome,
+        outcome.events(),
         spell,
         &[
             (TargetRef::Player(P1), 4),
@@ -146,7 +148,7 @@ fn planeswalker_and_its_controllers_creatures_are_dealt_one_event() {
     let outcome = runner.cast(spell).target_object(chandra).resolve();
 
     assert_one_event(
-        &outcome,
+        outcome.events(),
         spell,
         &[(TargetRef::Object(chandra), 4), (TargetRef::Object(hit), 4)],
     );
@@ -176,7 +178,7 @@ fn planeswalkers_new_controller_supplies_the_creatures() {
     let outcome = commit.resolve();
 
     assert_one_event(
-        &outcome,
+        outcome.events(),
         spell,
         &[
             (TargetRef::Object(chandra), 4),
@@ -313,7 +315,7 @@ fn bold_pyromancer_hits_the_player_their_creatures_and_their_planeswalkers() {
         .resolve();
 
     assert_one_event(
-        &outcome,
+        outcome.events(),
         pyromancer,
         &[
             (TargetRef::Player(P1), 10),
@@ -347,7 +349,7 @@ fn chandras_flame_wave_deals_one_event_then_searches() {
     let outcome = runner.cast(spell).target_player(P1).resolve();
 
     assert_one_event(
-        &outcome,
+        outcome.events(),
         spell,
         &[(TargetRef::Player(P1), 2), (TargetRef::Object(hit), 2)],
     );
@@ -372,6 +374,70 @@ fn chandras_flame_wave_deals_one_event_then_searches() {
     runner.advance_until_stack_empty();
     assert_eq!(runner.state().objects[&fury].zone, Zone::Hand);
     assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+}
+
+/// CR 715.2b + CR 715.3a: three spells let Urabrask transform into The Great Work, whose first
+/// chapter targets one of two opponents and deals its damage to that player and their creatures as
+/// one event.
+#[test]
+fn the_great_works_first_chapter_deals_one_event() {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let urabrask = scenario.add_real_card(P0, "Urabrask", Zone::Battlefield, db);
+    let bolts = [(); 3].map(|()| scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db));
+    let [own, other, hit] = [P0, P1, P2].map(|p| scenario.add_vanilla(p, 2, 5));
+    scenario.with_mana_pool(P0, mana(ManaType::Red, 4));
+    let mut runner = scenario.build();
+
+    for bolt in bolts {
+        let cast = cast_action(runner.state(), bolt);
+        runner.act(cast).expect("cast Lightning Bolt");
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            })
+            .expect("aim Lightning Bolt");
+        resolve_aiming_triggers_at(&mut runner, P1);
+    }
+    assert_eq!(runner.state().players[1].life, 8);
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: urabrask,
+            ability_index: 0,
+        })
+        .expect("transform Urabrask");
+    let events = resolve_aiming_triggers_at(&mut runner, P2);
+
+    let state = runner.state();
+    assert_eq!(state.objects[&urabrask].name, "The Great Work");
+    assert_eq!(state.objects[&urabrask].zone, Zone::Battlefield);
+    assert_one_event(
+        &events,
+        urabrask,
+        &[(TargetRef::Player(P2), 3), (TargetRef::Object(hit), 3)],
+    );
+    assert_eq!([state.players[1].life, state.players[2].life], [8, 17]);
+    for creature in [own, other] {
+        assert_eq!(state.objects[&creature].damage_marked(Reader::Outside), 0);
+    }
+}
+
+/// Resolves the stack, choosing `player` for each trigger with a target, and returns the events.
+fn resolve_aiming_triggers_at(runner: &mut GameRunner, player: PlayerId) -> Vec<GameEvent> {
+    let mut events = Vec::new();
+    loop {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::TriggerTargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(player)),
+            },
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return events,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        events.extend(runner.act(action).expect("a legal action").events);
+    }
 }
 
 /// CR 608.2b: with its player illegal, Chandra's Flame Wave deals no damage and searches for nothing.
@@ -415,6 +481,18 @@ fn older_recordings_are_refused_when_flame_wave_goes_onto_the_stack() {
     }
 }
 
+fn header(initial: &GameState) -> ReplayHeader {
+    ReplayHeader {
+        format_config: initial.format_config.clone(),
+        match_config: initial.match_config,
+        player_count: initial.players.len() as u8,
+        first_player: Some(0),
+        seed: initial.rng_seed,
+        deck_data: None,
+        accepted_registrations: None,
+    }
+}
+
 /// Records `first`, then what `next` answers to each state, until it answers nothing. Also returns
 /// the index of the action that gave the first priority with a spell on the stack.
 fn record(
@@ -423,15 +501,7 @@ fn record(
     mut next: impl FnMut(&GameState) -> Option<GameAction>,
 ) -> (ReplayLog, u32) {
     let initial = runner.state();
-    let mut log = ReplayLog::new(ReplayHeader {
-        format_config: initial.format_config.clone(),
-        match_config: initial.match_config,
-        player_count: initial.players.len() as u8,
-        first_player: Some(0),
-        seed: initial.rng_seed,
-        deck_data: None,
-        accepted_registrations: None,
-    });
+    let mut log = ReplayLog::new(header(initial));
     let mut cast_at = None;
     let mut action = first;
     loop {
@@ -525,6 +595,209 @@ fn assert_older_recordings_are_refused(auto_pass: bool) {
             message.contains(&format!("version {TARGET_SWEEP_DAMAGE_FORMAT_VERSION}")),
             "{message}"
         );
+    }
+}
+
+/// Seeks to the end of `log` as if the format `version` had recorded it.
+fn replay_as(
+    version: u32,
+    mut log: ReplayLog,
+    initial: GameState,
+) -> Result<GameState, ReplayError> {
+    log.format_version = Some(version);
+    let mut player = ReplayPlayer::from_test_checkpoint(log, initial);
+    let end = player.len();
+    player.seek(end).cloned()
+}
+
+/// The recording is refused for its sweep, and one from the current format replays.
+fn assert_refused_for_its_sweep(log: ReplayLog, initial: GameState) {
+    match replay_as(
+        STACK_EXIT_EXILE_FORMAT_VERSION,
+        log.clone(),
+        initial.clone(),
+    ) {
+        Err(ReplayError::Desync { message, .. }) => assert!(
+            message.contains(&format!("version {TARGET_SWEEP_DAMAGE_FORMAT_VERSION}")),
+            "{message}"
+        ),
+        other => panic!("expected a refusal, got {:?}", other.map(|_| "a replay")),
+    }
+    replay_as(REPLAY_FORMAT_VERSION, log, initial).expect("a current recording");
+}
+
+/// Everyone passes automatically from here on, `until` the given point.
+fn pass_automatically(runner: &mut GameRunner, until: AutoPassMode) {
+    let state = runner.state_mut();
+    for player in state
+        .players
+        .iter()
+        .map(|player| player.id)
+        .collect::<Vec<_>>()
+    {
+        state.auto_pass.insert(player, until);
+    }
+}
+
+fn until_stack_empty(initial_stack_len: usize) -> AutoPassMode {
+    AutoPassMode::UntilStackEmpty {
+        initial_stack_len,
+        policy: Default::default(),
+    }
+}
+
+/// CR 113.7a + CR 704.5i: Spark Double as Chandra, Pyrogenius pays all its loyalty for the last
+/// ability and is a plain Spark Double in the graveyard when automatic passes resolve it, in the
+/// action that chose the target. The refusal still finds the sweep.
+#[test]
+fn older_recordings_of_a_departed_copys_loyalty_ability_are_refused() {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pyrogenius = scenario.add_real_card(P0, "Chandra, Pyrogenius", Zone::Battlefield, db);
+    let spark = scenario.add_real_card(P0, "Spark Double", Zone::Hand, db);
+    let coating = scenario.add_real_card(P0, "Liquimetal Coating", Zone::Battlefield, db);
+    let karn = scenario.add_real_card(P0, "Karn, Silver Golem", Zone::Battlefield, db);
+    let nalaar = scenario.add_real_card(P1, "Chandra Nalaar", Zone::Battlefield, db);
+    scenario.with_counter(nalaar, CounterType::Loyalty, 1);
+    scenario.with_mana_pool(P0, mana(ManaType::Blue, 5));
+    let mut runner = scenario.build();
+
+    let cast = cast_action(runner.state(), spark);
+    runner.act(cast).expect("cast Spark Double");
+    runner.advance_until_stack_empty();
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("enter as a copy");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(pyrogenius)),
+        })
+        .expect("copy Chandra, Pyrogenius");
+    assert_eq!(loyalty(runner.state(), spark), Some(6));
+    // Two turns of "+2: Chandra deals 2 damage to each opponent."
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&spark)
+        .expect("Spark Double")
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, 10);
+    runner.activate(coating, 0).target_object(nalaar).resolve();
+    runner.activate(karn, 0).target_object(nalaar).resolve();
+    assert_eq!(loyalty(runner.state(), nalaar), Some(7));
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: spark,
+            ability_index: 2,
+        })
+        .expect("activate the last loyalty ability");
+    pass_automatically(&mut runner, until_stack_empty(1));
+    let initial = runner.state().clone();
+    let (log, _) = record(
+        &mut runner,
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(nalaar)),
+        },
+        |_| None,
+    );
+
+    let state = runner.state();
+    assert_eq!(log.actions.len(), 1);
+    assert!(state.stack.is_empty());
+    assert_eq!(state.objects[&spark].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&spark].name, "Spark Double");
+    assert_eq!(loyalty(state, nalaar), Some(1));
+    assert_refused_for_its_sweep(log, initial);
+}
+
+/// CR 707.10a: a Twincast copy of Pyroclasm is made, resolves and ceases to exist in the action
+/// that chose Twincast's target, and an older recording of that replays. A copy of Flame Wave is
+/// refused in the same step.
+#[test]
+fn a_copy_that_comes_and_goes_in_one_action_is_judged_by_its_own_ability() {
+    let db = shared_card_db().expect("integration card fixture");
+    for name in ["Pyroclasm", "Flame Wave"] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let sweep = scenario.add_real_card(P0, name, Zone::Hand, db);
+        let twincast = scenario.add_real_card(P0, "Twincast", Zone::Hand, db);
+        let bear = scenario.add_vanilla(P1, 2, 4);
+        let mut pool = mana(ManaType::Red, 7);
+        pool.extend(mana(ManaType::Blue, 2));
+        scenario.with_mana_pool(P0, pool);
+        let mut runner = scenario.build();
+        let cast = cast_action(runner.state(), sweep);
+        runner.act(cast).expect("cast the sweep");
+        if name == "Flame Wave" {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(P1)),
+                })
+                .expect("aim Flame Wave");
+        }
+        let cast = cast_action(runner.state(), twincast);
+        runner.act(cast).expect("cast Twincast");
+        pass_automatically(&mut runner, until_stack_empty(2));
+        let initial = runner.state().clone();
+        let chosen = GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(sweep)),
+        };
+        let result = runner.act(chosen.clone()).expect("aim Twincast");
+        let mut log = ReplayLog::new(header(&initial));
+        log.push_action_with_events(P0, chosen, &result.events);
+
+        if name == "Flame Wave" {
+            assert_refused_for_its_sweep(log, initial);
+            continue;
+        }
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(runner.state().objects[&bear].zone, Zone::Graveyard);
+        let replayed = replay_as(STACK_EXIT_EXILE_FORMAT_VERSION, log, initial)
+            .expect("no target-player sweep");
+        assert_eq!(replayed.objects[&bear].zone, Zone::Graveyard);
+    }
+}
+
+/// The turn change after Flame Wave empties the journal the refusal reads, in the same action.
+#[test]
+fn a_sweep_before_a_turn_change_in_its_own_action_is_refused() {
+    let db = shared_card_db().expect("integration card fixture");
+    for name in ["Pyroclasm", "Flame Wave"] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let sweep = scenario.add_real_card(P0, name, Zone::Hand, db);
+        for player in [P0, P1] {
+            scenario.with_library_top(player, &["Mountain", "Mountain"]);
+        }
+        scenario.with_mana_pool(P0, mana(ManaType::Red, 7));
+        let mut runner = scenario.build();
+        pass_automatically(
+            &mut runner,
+            AutoPassMode::UntilTurnBoundary {
+                until: TurnBoundary::MyNextTurnStart,
+            },
+        );
+        let initial = runner.state().clone();
+        let cast = cast_action(&initial, sweep);
+        let (log, _) = record(&mut runner, cast, |state| {
+            matches!(state.waiting_for, WaitingFor::TargetSelection { .. }).then_some(
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(P1)),
+                },
+            )
+        });
+        let state = runner.state();
+        assert!(state.turn_number > initial.turn_number);
+        assert_eq!(state.objects[&sweep].zone, Zone::Graveyard);
+
+        if name == "Flame Wave" {
+            assert_eq!(state.players[1].life, 16);
+            assert_refused_for_its_sweep(log, initial);
+        } else {
+            replay_as(STACK_EXIT_EXILE_FORMAT_VERSION, log, initial)
+                .expect("no target-player sweep");
+        }
     }
 }
 
