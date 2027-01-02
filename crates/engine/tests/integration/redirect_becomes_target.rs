@@ -470,7 +470,7 @@ fn a_departed_sources_ability_can_be_given_a_new_target() {
 
 /// Perplexing Chimera gives P1 control of P0's Murder, and P1 moves it to a
 /// Tolarian Terror. Ward and "a spell or ability an opponent controls" ask who
-/// controls Murder now, not who cast it.
+/// controlled Murder as it targeted the Terror, not who cast it.
 #[test]
 fn ward_judges_an_exchanged_spell_by_its_new_controller() {
     for (terrors_controller, ward_triggers) in [(P1, false), (P0, true)] {
@@ -545,5 +545,69 @@ fn ward_judges_an_exchanged_spell_by_its_new_controller() {
         assert_eq!(ward_payers, payers);
         assert_eq!(runner.state().objects[&terror].zone, zone);
         assert_eq!(draws_offered_for_terror, offers);
+    }
+}
+
+/// P0's Murder targets P1's Terror, and P1's Chimera and ward both trigger. Ward
+/// asks "that player", the opponent whose spell targeted the Terror, even when
+/// the Chimera has given P1 control of Murder first.
+#[test]
+fn ward_asks_the_opponent_who_targeted_after_the_spell_changes_hands() {
+    for order in [vec![0, 1], vec![1, 0]] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_creature_from_oracle(P1, "Perplexing Chimera", 3, 3, CHIMERA);
+        let terror = tolarian_terror(&mut scenario, P1);
+        let murder = spell(&mut scenario, "Murder", MURDER);
+        let mut runner = scenario.build();
+        let card_id = runner.state().objects[&murder].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: murder,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("cast Murder");
+
+        let mut ward_payers = Vec::new();
+        let mut ordered = false;
+        for _ in 0..80 {
+            let action = match runner.state().waiting_for.clone() {
+                WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(terror)),
+                },
+                WaitingFor::OrderTriggers { .. } => {
+                    ordered = true;
+                    GameAction::OrderTriggers {
+                        order: order.clone(),
+                    }
+                }
+                WaitingFor::OptionalEffectChoice { .. } => {
+                    GameAction::DecideOptionalEffect { accept: true }
+                }
+                // Keep the Terror as the target.
+                WaitingFor::RetargetChoice {
+                    current_targets, ..
+                } => GameAction::RetargetSpell {
+                    new_targets: vec![None; current_targets.len()],
+                },
+                WaitingFor::UnlessPayment { player, .. } => {
+                    ward_payers.push(player);
+                    GameAction::PayUnlessCost { pay: false }
+                }
+                WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                    GameAction::PassPriority
+                }
+                WaitingFor::Priority { .. } => break,
+                other => panic!("unexpected prompt: {other:?}"),
+            };
+            runner.act(action).expect("drive");
+        }
+
+        assert!(ordered, "both triggers were waiting");
+        assert_eq!(ward_payers, vec![P0], "{order:?}");
+        assert_eq!(runner.state().objects[&terror].zone, Zone::Battlefield);
+        assert_eq!(runner.state().objects[&murder].zone, Zone::Graveyard);
     }
 }

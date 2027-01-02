@@ -820,6 +820,13 @@ impl TriggerCollectionOverlay {
         }
     }
 
+    fn targeting_source_controller(&self, source_id: ObjectId) -> Option<PlayerId> {
+        self.virtual_targeting_source
+            .as_ref()
+            .filter(|source| source.source_id == source_id)
+            .map(|source| source.controller)
+    }
+
     /// Adds an ephemeral activated-ability stack projection to a staged
     /// collection state. Inserting at the front makes the in-flight occurrence
     /// authoritative even if an earlier activation from the same permanent is
@@ -10228,11 +10235,23 @@ fn collect_pending_triggers_with_collection(
             if !ward_costs.is_empty() {
                 if let GameEvent::BecomesTarget {
                     target: TargetRef::Object(targeted_id),
-                    source_controller: targeter_controller,
+                    source_id: targeting_source_id,
+                    source_controller: recorded_controller,
                     ..
                 } = event
                 {
                     if *targeted_id == obj_id {
+                        // CR 702.21a + CR 112.2: "an opponent controls" is asked
+                        // of the spell or ability as it targeted, and "that
+                        // player" stays that opponent. A spell can change
+                        // controllers after it was cast, so the answer is the
+                        // one the event recorded. A prepared activation, which
+                        // has no stack entry yet, answers for itself.
+                        let targeter_controller = session
+                            .overlay
+                            .targeting_source_controller(*targeting_source_id)
+                            .unwrap_or(*recorded_controller);
+
                         // CR 702.21a + CR 611.3 + CR 613.11: An active
                         // `SuppressTriggers { events ∋ BecomesTargeted }` static
                         // whose `source_filter` matches this permanent (Nowhere
@@ -10248,10 +10267,7 @@ fn collect_pending_triggers_with_collection(
                             obj_id,
                             &active_suppress_triggers,
                         );
-                        // CR 702.21a + CR 112.2: "an opponent controls" is asked of
-                        // the spell or ability that targeted, as it did so. A spell
-                        // can have changed controllers since it was cast.
-                        if super::players::is_opponent(state, controller, *targeter_controller)
+                        if super::players::is_opponent(state, controller, targeter_controller)
                             && !ward_suppressed
                         {
                             for ward in &ward_costs {
@@ -10277,7 +10293,9 @@ fn collect_pending_triggers_with_collection(
                                     Some(crate::types::ability::UnlessPayModifier {
                                         kind: crate::types::ability::UnlessPaymentKind::Ward,
                                         cost: unless_cost,
-                                        payer: TargetFilter::TriggeringSpellController,
+                                        payer: TargetFilter::SpecificPlayer {
+                                            id: targeter_controller,
+                                        },
                                     });
                                 pending.push(PendingTriggerContext::single(PendingTrigger {
                                     source_id: obj_id,
