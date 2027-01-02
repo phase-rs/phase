@@ -42,7 +42,9 @@ use super::super::oracle_keyword::parse_granted_keyword_fragment;
 use super::super::oracle_nom::bridge::nom_on_lower;
 use super::super::oracle_nom::condition as nom_condition;
 use super::super::oracle_nom::defender_exception;
-use super::super::oracle_nom::duration::parse_duration;
+use super::super::oracle_nom::duration::{
+    parse_duration, parse_during_object_controllers_next_untap_step,
+};
 use super::super::oracle_nom::error::{oracle_err, OracleResult};
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::quantity as nom_quantity;
@@ -4148,6 +4150,23 @@ fn parse_subject_application_for(
             .is_ok()
         {
             return None;
+        }
+        // CR 608.2c: a second quantifier opens another conjunct of
+        // the subject ("each attacking creature and each blocking creature",
+        // Spore Cloud), so the union reader takes the whole phrase. When it can't
+        // read every conjunct the subject stays unbound rather than half-read.
+        let rest_lower = rest.to_lowercase();
+        if preceded(
+            tag::<_, _, OracleError<'_>>("and "),
+            alt((tag("each "), tag("all "))),
+        )
+        .parse(rest_lower.as_str())
+        .is_ok()
+        {
+            return parse_conjoined_subject_application(
+                TextPair::new(subject, lower.as_str()),
+                ctx,
+            );
         }
         // CR 608.2c: "each creature you control other than the chosen creature"
         // (Loki, Lord of Misrule) leaves out the object the chain already chose.
@@ -9327,10 +9346,9 @@ fn build_restriction_clause(
     // Compound restrictions ("can't attack or block") produce multiple StaticDefinition entries.
     let modes = parse_restriction_modes(&lower)?;
 
-    // CR 502.3: "doesn't untap during its controller's next untap step" —
-    // override duration to UntilControllerNextUntapStep when the predicate
-    // contains "next untap step". Also inject AddStaticMode modification so
-    // the transient continuous effect system can enforce it.
+    // CR 502.3: "doesn't untap during … next untap step": the duration ends
+    // with the untap step the predicate names. Also inject AddStaticMode
+    // modification so the transient continuous effect system can enforce it.
     let has_next_untap = normalized.to_lowercase().contains("next untap step")
         || predicate.to_lowercase().contains("next untap step");
     let affected = static_affected_for_application(&application);
@@ -9340,6 +9358,18 @@ fn build_restriction_clause(
         // player's" names that player, so the untap step is theirs.
         let player = if filter_references_target_player(&affected) {
             PlayerScope::Target
+        } else if !affected.is_context_ref()
+            && nom_primitives::scan_at_word_boundaries(
+                &lower,
+                parse_during_object_controllers_next_untap_step,
+            )
+            .is_some()
+        {
+            // CR 109.4: over a described population ("each attacking creature",
+            // Tangle), "its controller's" is the controller of each creature, not
+            // of the spell. A subject that refers to one object is bound to that
+            // object, whose controller `Controller` already reads.
+            PlayerScope::RecipientController
         } else {
             PlayerScope::Controller
         };
@@ -14101,6 +14131,22 @@ mod tests {
                 "That land doesn't untap during its controller's next untap step.",
                 PlayerScope::Controller,
             ),
+            // Tangle
+            (
+                "Each attacking creature doesn't untap during its controller's next untap step.",
+                PlayerScope::RecipientController,
+            ),
+            // Spore Cloud
+            (
+                "Each attacking creature and each blocking creature doesn't untap during its controller's next untap step.",
+                PlayerScope::RecipientController,
+            ),
+            // Synthetic plural; nearest printed: Icy Blast ("those creatures don't untap during
+            // their controllers' next untap steps").
+            (
+                "Attacking creatures don't untap during their controllers' next untap steps.",
+                PlayerScope::RecipientController,
+            ),
         ] {
             let clause =
                 try_parse_subject_restriction_clause(text, &mut ParseContext::default())
@@ -14122,6 +14168,27 @@ mod tests {
             assert_eq!(static_abilities.len(), 1, "{text}");
             assert_eq!(static_abilities[0].mode, StaticMode::CantUntap, "{text}");
         }
+    }
+
+    /// CR 608.2c: each quantified conjunct is its own leg of the subject.
+    #[test]
+    fn quantified_conjuncts_bind_the_whole_subject() {
+        let affected = |text: &str| {
+            parse_subject_application(text, &mut ParseContext::default())
+                .map(|application| application.affected)
+        };
+        let attacking = affected("each attacking creature").expect("one conjunct");
+        let blocking = affected("each blocking creature").expect("one conjunct");
+        assert_ne!(attacking, blocking);
+        // Spore Cloud
+        assert_eq!(
+            affected("Each attacking creature and each blocking creature"),
+            Some(TargetFilter::Or {
+                filters: vec![attacking, blocking],
+            })
+        );
+        // Synthetic; nearest printed: Spore Cloud. An unreadable conjunct is not dropped.
+        assert_eq!(affected("each attacking creature and each of them"), None);
     }
 
     #[test]

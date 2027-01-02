@@ -7,8 +7,8 @@ use crate::game::quantity::{
 };
 use crate::types::ability::{
     quantity_expr_uses_recipient, ContinuousModification, ControllerRef, Duration, Effect,
-    EffectError, EffectKind, QuantityExpr, QuantityRef, ResolvedAbility, StaticCondition,
-    StaticDefinition, TargetFilter, TargetRef, TypedFilter, UnlessPayScaling,
+    EffectError, EffectKind, PlayerScope, QuantityExpr, QuantityRef, ResolvedAbility,
+    StaticCondition, StaticDefinition, TargetFilter, TargetRef, TypedFilter, UnlessPayScaling,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{EndEffectPermission, GameState, TransientContinuousEffectBindings};
@@ -299,6 +299,22 @@ pub(crate) fn is_live_object_rule_effect(modification: &ContinuousModification) 
 /// `generic_effect_affected_uses_inherited_targets`.
 fn affected_keeps_live_filter(affected: &TargetFilter) -> bool {
     !affected.is_context_ref()
+}
+
+/// CR 109.4 + CR 611.2a: whether the stated duration ends separately for each
+/// affected object. "Its controller's next untap step" (Tangle) names a step
+/// through the object it holds, so the effect is about the objects its subject
+/// describes as it resolves. Tangle's ruling: "The creatures that are not going
+/// to untap are determined at the time this spell resolves." Exhaustion names
+/// one player's step instead, and its ruling includes later permanents.
+fn duration_ends_per_recipient(duration: &Duration) -> bool {
+    matches!(
+        duration,
+        Duration::UntilNextStepOf {
+            step: _,
+            player: PlayerScope::RecipientController,
+        }
+    )
 }
 
 /// CR 116.2c: single install point for this module. Threads the (optional)
@@ -788,9 +804,12 @@ fn bind_transient_effect(
     // its incarnation-binding arm — `EventTarget` (Kashi-Tribe Warriors' "it
     // doesn't untap during its controller's next untap step", CR 608.2k +
     // CR 400.7) and `SelfRef` (Exert) with a `CantUntap` modification included,
-    // so a blinked recipient is not matched by storage id.
+    // so a blinked recipient is not matched by storage id. A deadline read off
+    // each recipient (`duration_ends_per_recipient`) falls through to the
+    // broadcast arm, which binds every current member.
     if let Some(mut affected) = static_def.affected.clone() {
         if affected_keeps_live_filter(&affected)
+            && !duration_ends_per_recipient(duration)
             && modifications.iter().any(is_live_object_rule_effect)
         {
             // CR 608.2h + CR 611.2c: only the object set stays live. The player

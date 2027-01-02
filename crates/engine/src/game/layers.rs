@@ -1166,7 +1166,10 @@ pub fn prune_controller_untap_step_effects(state: &mut GameState, active_player:
             PlayerScope::SpecificPlayer { id } => *id == active_player,
             // The effect applies to specific objects — it ends when the affected
             // object is controlled by the active player (whose untap step is happening).
-            PlayerScope::Controller => match &e.affected {
+            // CR 109.4: `RecipientController` ("its controller's next untap step"
+            // over a population, Tangle) is always bound to one object, and it
+            // follows that object to a new controller.
+            PlayerScope::Controller | PlayerScope::RecipientController => match &e.affected {
                 TargetFilter::SpecificObject { id } => state
                     .objects
                     .get(id)
@@ -1174,13 +1177,12 @@ pub fn prune_controller_untap_step_effects(state: &mut GameState, active_player:
                 // CR 109.5 + CR 611.2a: A filter-scoped restriction such as
                 // "Lands you control don't untap during your next untap step"
                 // expires after the resolving spell controller's next untap.
-                _ => e.controller == active_player,
+                _ => *player == PlayerScope::Controller && e.controller == active_player,
             },
             PlayerScope::ScopedPlayer
             | PlayerScope::Target
             | PlayerScope::Opponent { .. }
             | PlayerScope::AllPlayers { .. }
-            | PlayerScope::RecipientController
             | PlayerScope::DefendingPlayer { .. }
             | PlayerScope::ParentObjectTarget { .. }
             | PlayerScope::SourceChosenPlayer => false,

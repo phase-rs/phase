@@ -442,7 +442,10 @@ enum StepDeadlinePossessor {
 ///   EFFECT's `controller` — which is what "your next end step / upkeep" means.
 /// - `layers::prune_controller_untap_step_effects` (CR 502.3) gates it on the
 ///   AFFECTED OBJECT's controller (it inspects `TargetFilter::SpecificObject`)
-///   — which is what "its controller's next untap step" means.
+///   — which is what "its controller's next untap step" means. An untargeted
+///   population ("each attacking creature", Tangle) spells that player
+///   `PlayerScope::RecipientController`, because its filter-scoped effect would
+///   otherwise read `Controller` as the caster.
 ///
 /// So "until your next untap step" and "until its controller's next end step"
 /// would each be enforced against the wrong player. Rather than install an
@@ -485,18 +488,40 @@ fn parse_next_step_possessor(input: &str) -> OracleResult<'_, StepDeadlinePosses
     .parse(input)
 }
 
-/// "its controller's" / "their controller's". The trailing possessive marker is
-/// its own `alt()` axis so the curly-apostrophe and apostrophe-less spellings
-/// present in the Oracle corpus are covered without enumerating pronoun ×
-/// apostrophe pairs — the same factoring `oracle_casting::parse_opponent_possessive`
-/// uses for "an opponent's".
+/// "its controller's" / "their controller's" / "their controllers'". The
+/// trailing possessive marker is its own `alt()` axis so the plural,
+/// curly-apostrophe and apostrophe-less spellings present in the Oracle corpus
+/// are covered without enumerating pronoun × apostrophe pairs — the same
+/// factoring `oracle_casting::parse_opponent_possessive` uses for "an
+/// opponent's".
 fn parse_object_controller_possessive(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
         (
             alt((tag("its"), tag("their"))),
             tag(" controller"),
-            alt((tag("\u{2019}s"), tag("'s"), tag("s"))),
+            alt((
+                tag("\u{2019}s"),
+                tag("'s"),
+                tag("s\u{2019}"),
+                tag("s'"),
+                tag("s"),
+            )),
+        ),
+    )
+    .parse(input)
+}
+
+/// CR 502.3 + CR 109.4: "during its controller's next untap step", the step a
+/// "doesn't untap" restriction names through each affected object rather than
+/// through a player ("during your next untap step", Bontu's Last Reckoning).
+pub(crate) fn parse_during_object_controllers_next_untap_step(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag("during "),
+            parse_object_controller_possessive,
+            tag(" next untap step"),
         ),
     )
     .parse(input)
