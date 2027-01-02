@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use engine::analysis::resource::ResourceAxis;
 use engine::game::replacement::replacement_choice_waiting_for;
+use engine::game::replay::{ReplayError, ReplayPlayer};
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     EffectKind, QuantityModification, ReplacementDefinition, ReplacementPlayerScope,
@@ -15,7 +16,7 @@ use engine::types::actions::GameAction;
 use engine::types::custom_format::old_school_93_94;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastPaymentMode, StepEndManaScanEntry, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, GameState, StepEndManaScanEntry, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{
     ManaColor, ManaCost, ManaCostShard, ManaExpiry, ManaRestriction, ManaType, ManaUnit,
@@ -25,6 +26,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::proposed_event::{ProposedEvent, ReplacementId};
 use engine::types::replacements::ReplacementEvent;
+use engine::types::replay::{ReplayHeader, ReplayLog, UNSPENT_MANA_CHOICE_FORMAT_VERSION};
 use engine::types::zones::Zone;
 
 const P2: PlayerId = PlayerId(2);
@@ -427,9 +429,16 @@ fn the_losing_players_departure_ends_the_loss() {
     assert!(runner.state().pending_step_end_mana_handlers.is_empty());
 }
 
-/// P1's phase-end board: Horizon Stone, Omnath, Locus of All and Omnath, Locus of Mana with
-/// a green and a red mana floating. P1 controls all three, but `departing` belongs to P2.
+/// P1's phase-end choice on the board of [`retained_green_main_phase`].
 fn retained_green_board(departing: &str) -> GameRunner {
+    let mut runner = retained_green_main_phase(departing);
+    advance_one_phase(&mut runner);
+    runner
+}
+
+/// Horizon Stone, Omnath, Locus of All and Omnath, Locus of Mana in a main phase, with a green
+/// and a red mana floating. P1 controls all three, but `departing` belongs to P2.
+fn retained_green_main_phase(departing: &str) -> GameRunner {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let owner = |name| if name == departing { P2 } else { P1 };
@@ -448,9 +457,7 @@ fn retained_green_board(departing: &str) -> GameRunner {
     scenario.add_creature_from_oracle(P1, "Omnath, Locus of All", 4, 4, OMNATH_LOCUS_OF_ALL);
     scenario.with_mana_pool(P1, mana(ManaType::Green, 1));
     scenario.with_mana_pool(P1, mana(ManaType::Red, 1));
-    let mut runner = scenario.build();
-    advance_one_phase(&mut runner);
-    runner
+    scenario.build()
 }
 
 fn assert_combat_begins(runner: &GameRunner) {
@@ -564,6 +571,114 @@ fn a_choice_saved_with_a_retention_entry_still_keeps_that_mana() {
     concede(&mut runner, P2);
     assert_combat_begins(&runner);
     assert_eq!(pool(&runner, P1), [ManaType::Green, ManaType::Black]);
+}
+
+/// A game recorded from a main phase to its end, where a choice about unspent mana opens.
+struct ManaChoiceRecording {
+    runner: GameRunner,
+    initial: GameState,
+    log: ReplayLog,
+}
+
+impl ManaChoiceRecording {
+    fn new(runner: GameRunner) -> Self {
+        let initial = runner.state().clone();
+        let log = ReplayLog::new(ReplayHeader {
+            format_config: initial.format_config.clone(),
+            match_config: initial.match_config,
+            player_count: initial.players.len().try_into().unwrap(),
+            first_player: Some(0),
+            seed: initial.rng_seed,
+            deck_data: None,
+            accepted_registrations: None,
+        });
+        let mut recording = Self {
+            runner,
+            initial,
+            log,
+        };
+        for _ in 0..recording.initial.players.len() {
+            let holder = recording.runner.state().waiting_for.acting_player();
+            recording.act(holder.expect("a priority holder"), GameAction::PassPriority);
+        }
+        recording
+    }
+
+    /// Records `action` and returns its index.
+    fn act(&mut self, actor: PlayerId, action: GameAction) -> u32 {
+        engine::game::engine::apply(self.runner.state_mut(), actor, action.clone())
+            .expect("a legal action");
+        self.log.push_action(actor, action);
+        self.log.actions.len() as u32 - 1
+    }
+
+    fn player(&self, version: u32) -> ReplayPlayer {
+        let mut log = self.log.clone();
+        log.format_version = Some(version);
+        ReplayPlayer::from_test_checkpoint(log, self.initial.clone())
+    }
+
+    /// A recording in the current format replays to the same pools. An older one replays up to
+    /// `index`, where its choice had other options.
+    fn assert_older_refused_at(&self, index: u32) {
+        let mut current = self.player(UNSPENT_MANA_CHOICE_FORMAT_VERSION);
+        let replayed = current.seek(current.len()).expect("the recording replays");
+        for (replayed, live) in replayed.players.iter().zip(&self.runner.state().players) {
+            assert_eq!(replayed.mana_pool, live.mana_pool);
+        }
+        assert_eq!(replayed.waiting_for, self.runner.state().waiting_for);
+
+        let mut older = self.player(UNSPENT_MANA_CHOICE_FORMAT_VERSION - 1);
+        older.seek(index).expect("the actions before it replay");
+        let error = older.seek(index + 1).expect_err("the options changed");
+        assert!(
+            matches!(&error, ReplayError::Desync { index: at, message }
+                if *at == index
+                    && message.contains(&format!("version {UNSPENT_MANA_CHOICE_FORMAT_VERSION}"))),
+            "{error:?}"
+        );
+    }
+}
+
+/// CR 614.17c: recorded when the green mana's protection was still one of the options, the same
+/// index names another replacement today.
+#[test]
+fn an_older_recording_stops_at_a_choice_that_offered_the_protected_mana() {
+    let mut recording = ManaChoiceRecording::new(retained_green_main_phase("Horizon Stone"));
+    let opened = recording.log.actions.len() as u32 - 1;
+    let index = replacement_index(&recording.runner, P1, "black");
+    recording.act(P1, GameAction::ChooseReplacement { index });
+    assert_eq!(
+        pool(&recording.runner, P1),
+        [ManaType::Green, ManaType::Black]
+    );
+    recording.assert_older_refused_at(opened);
+}
+
+/// CR 800.4a: an older recording kept the replacements of a player who left during the choice.
+/// It replays past a concession that changes no option, and stops at the one that does.
+#[test]
+fn an_older_recording_stops_when_a_departure_changes_the_choice() {
+    let mut scenario = GameScenario::new_n_player(4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_artifact_from_oracle(P2, "Horizon Stone", HORIZON_STONE)
+        .controlled_by(P1);
+    scenario.add_creature_from_oracle(P1, "Omnath, Locus of All", 4, 4, OMNATH_LOCUS_OF_ALL);
+    scenario.add_creature_from_oracle(P1, "Ozai, the Phoenix King", 7, 7, OZAI);
+    scenario.with_mana_pool(P1, mana(ManaType::Blue, 1));
+    let mut recording = ManaChoiceRecording::new(scenario.build());
+    for description in ["colorless", "black", "red"] {
+        replacement_index_of(&recording.runner, P1, 3, description);
+    }
+
+    recording.act(P3, GameAction::Concede { player_id: P3 });
+    replacement_index_of(&recording.runner, P1, 3, "colorless");
+    let changed = recording.act(P2, GameAction::Concede { player_id: P2 });
+    let index = replacement_index(&recording.runner, P1, "red");
+    recording.act(P1, GameAction::ChooseReplacement { index });
+    assert_eq!(pool(&recording.runner, P1), [ManaType::Red]);
+    recording.assert_older_refused_at(changed);
 }
 
 fn pass_priority_to(runner: &mut GameRunner, player: PlayerId) {

@@ -141,7 +141,15 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// and Mages' Contest also require targets (CR 601.2c). Earlier recordings
 /// skipped bidding and cast these spells without targets. `ReplayPlayer`
 /// rejects them at the first changed cast, offer, priority stop, or bid.
-pub const REPLAY_FORMAT_VERSION: u32 = LIFE_AUCTION_FORMAT_VERSION;
+/// Version 25 leaves "you don't lose unspent mana" (Omnath, Locus of Mana) out of the choice
+/// between replacements as a step or phase ends (CR 614.17c), and takes a departed player's
+/// replacements out of it (CR 800.4a). Both move the later options up, so a recorded answer
+/// could name another one. `ReplayPlayer` rejects earlier recordings at such a choice, or at
+/// the concession that changes its options.
+pub const REPLAY_FORMAT_VERSION: u32 = UNSPENT_MANA_CHOICE_FORMAT_VERSION;
+
+/// First format version whose unspent-mana choices hold only replacements that apply.
+pub const UNSPENT_MANA_CHOICE_FORMAT_VERSION: u32 = 25;
 
 /// First format version with life auctions and their targets.
 pub const LIFE_AUCTION_FORMAT_VERSION: u32 = 24;

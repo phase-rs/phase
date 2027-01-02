@@ -32,12 +32,13 @@ use crate::types::events::{
 use crate::types::game_state::{
     ActionResult, AuctionRound, CardIdentityRules, CastOfferKind, CopiedCardData, GameState,
     PendingCounterPostAction, PriorityPassingMode, SolvedTriggerRules, StackEntryKind,
-    StoredFaceCleanupRules, WaitingFor,
+    StepEndManaScanEntry, StoredFaceCleanupRules, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::keywords::Keyword;
+use crate::types::mana::UnitDisposition;
 use crate::types::player::PlayerId;
-use crate::types::proposed_event::ProposedEvent;
+use crate::types::proposed_event::{ManaLossCause, ProposedEvent};
 use crate::types::replacements::ReplacementEvent;
 use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog, AUTO_PASS_EXPIRY_FORMAT_VERSION,
@@ -50,6 +51,7 @@ use crate::types::replay::{
     SOLVED_TRIGGER_FORMAT_VERSION, STACK_EXIT_EXILE_FORMAT_VERSION,
     STICKER_SELECTION_FORMAT_VERSION, STORED_FACE_CLEANUP_FORMAT_VERSION,
     SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION, TARGET_LIFE_CHECK_FORMAT_VERSION,
+    UNSPENT_MANA_CHOICE_FORMAT_VERSION,
 };
 use crate::types::resolution::{PendingCoinFlipKind, ResolutionFrame};
 use crate::types::resolved_commands::{ResolvedFrameTransition, ResolvedRulesCommand};
@@ -464,6 +466,7 @@ impl ReplayPlayer {
                 .map(|entry| entry.id);
             let copies_to_cast_before = concedes_with_card_copies_to_cast(&state, &recorded.action);
             let stack_exit_before = StackExitReplayStep::capture(self.log.format_version, &state);
+            let mana_choice_before = UnspentManaChoice::open(self.log.format_version, &state);
             let replay_action = |before: &mut GameState| {
                 apply_recorded(before, recorded)
                     .ok()
@@ -570,6 +573,12 @@ impl ReplayPlayer {
                 recorded.seq,
             )?;
             reject_pre_life_auction_recording(self.log.format_version, &state, recorded.seq)?;
+            reject_pre_unspent_mana_choice_recording(
+                self.log.format_version,
+                mana_choice_before,
+                &state,
+                recorded,
+            )?;
             reject_pre_stack_exit_exile_recording(
                 stack_exit_before,
                 &state,
@@ -658,6 +667,12 @@ impl ReplayPlayer {
                     recorded.seq,
                 )?;
                 reject_pre_life_auction_recording(self.log.format_version, &state, recorded.seq)?;
+                reject_pre_unspent_mana_choice_recording(
+                    self.log.format_version,
+                    None,
+                    &state,
+                    recorded,
+                )?;
                 reject_pre_stack_exit_exile_recording(
                     stack_exit_before,
                     &state,
@@ -1242,6 +1257,67 @@ fn reject_pre_resolution_loss_timing_choice(
                  {RESOLUTION_LOSS_TIMING_FORMAT_VERSION}: a player whose loss was due left the \
                  game when a resolving spell or ability asked them for a choice, and now makes \
                  that choice first (CR 704.3, CR 704.4)"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// The open choice between the replacements of a player's mana loss as a step or phase ends.
+struct UnspentManaChoice {
+    chooser: PlayerId,
+    /// Some of the mana can't be lost, which earlier formats offered as one more option.
+    protects_mana: bool,
+    options: Vec<StepEndManaScanEntry>,
+}
+
+impl UnspentManaChoice {
+    /// `None` without such a choice, and for a recording that answers the current one.
+    fn open(format_version: Option<u32>, state: &GameState) -> Option<Self> {
+        format_version.filter(|version| *version < UNSPENT_MANA_CHOICE_FORMAT_VERSION)?;
+        let ProposedEvent::EmptyManaPool {
+            player_id,
+            units,
+            cause: ManaLossCause::StepOrPhaseEnd,
+            ..
+        } = &state.pending_replacement.as_ref()?.proposed
+        else {
+            return None;
+        };
+        Some(Self {
+            chooser: *player_id,
+            protects_mana: units
+                .iter()
+                .any(|unit| unit.disposition == UnitDisposition::Keep),
+            options: state.pending_step_end_mana_handlers.clone(),
+        })
+    }
+}
+
+/// CR 614.17c + CR 800.4a: a recording made before `UNSPENT_MANA_CHOICE_FORMAT_VERSION` was
+/// also offered "you don't lose unspent mana", and kept the replacements of a player who
+/// left. The same index can now name another option, or the choice can be gone.
+fn reject_pre_unspent_mana_choice_recording(
+    format_version: Option<u32>,
+    before: Option<UnspentManaChoice>,
+    state: &GameState,
+    recorded: &RecordedAction,
+) -> Result<(), ReplayError> {
+    let offered_protection =
+        UnspentManaChoice::open(format_version, state).is_some_and(|choice| choice.protects_mana);
+    let lost_an_option = before.is_some_and(|choice| {
+        matches!(recorded.action, GameAction::Concede { .. })
+            && crate::game::players::is_alive(state, choice.chooser)
+            && state.game_end.is_none()
+            && state.pending_step_end_mana_handlers != choice.options
+    });
+    if offered_protection || lost_an_option {
+        return Err(ReplayError::Desync {
+            index: recorded.seq,
+            message: format!(
+                "recording predates replay format version {UNSPENT_MANA_CHOICE_FORMAT_VERSION}: \
+                 the choice of what happens to unspent mana had other options when it was \
+                 recorded (CR 614.17c, CR 800.4a)"
             ),
         });
     }
