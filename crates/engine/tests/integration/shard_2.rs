@@ -585,3 +585,4 @@ mod dandan_read_sweep;
 mod danitha_spear_of_agony;
 mod danitha_sword_of_hope;
 mod daretti_emblem_simultaneous_death;
+mod the_master_multiplied_sacrifice_protection;

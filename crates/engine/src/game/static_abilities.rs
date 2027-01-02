@@ -14,7 +14,7 @@ use crate::types::ability::{
     CombatDamageScope, ContinuousModification, ControllerRef, CostCategory, ManaSpendPermission,
     StaticCondition, StaticDefinition, TargetFilter, TypedFilter,
 };
-use crate::types::game_state::{GameState, TransientContinuousEffect};
+use crate::types::game_state::{GameState, TransientContinuousEffect, TriggerSourceContext};
 use crate::types::identifiers::ObjectId;
 use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
@@ -554,19 +554,38 @@ pub fn prohibition_scope_matches_player_anchored(
     }
 }
 
-/// CR 603.2: True when the effect currently resolving was put on the stack as a
-/// triggered ability (including delayed triggers created during resolution).
-fn is_resolving_triggered_ability(state: &GameState) -> bool {
+/// CR 603.2 + CR 118.12a + CR 605.4a: whether the instruction being carried out
+/// belongs to a triggered ability.
+///
+/// - A triggered mana ability resolves without a stack entry, possibly while
+///   another object is resolving, so its own marker answers first.
+/// - An installed resolving entry answers by its kind. This keeps a spell or an
+///   activated ability from reading as a trigger, and covers a delayed trigger
+///   built without a source context (myriad's exile).
+/// - An "unless" payment can outlive its entry (`stack::DetachedUnlessReport`).
+///   The paused instruction then answers with the source context stamped on the
+///   triggered abilities that can ask for one: those read from a trigger
+///   definition, and the delayed ones their text creates. A named choice also
+///   stamps the later instructions of a spell or activated ability; no printed one
+///   then asks for an "unless" payment, so that stamp never answers here.
+fn cause_is_triggered_ability(
+    state: &GameState,
+    trigger_source: Option<&TriggerSourceContext>,
+) -> bool {
     use crate::types::game_state::StackEntryKind;
-    state
-        .resolving_stack_entry
-        .as_ref()
-        .is_some_and(|entry| matches!(entry.kind, StackEntryKind::TriggeredAbility { .. }))
+    if state.active_accepted_triggered_mana_node.is_some() {
+        return true;
+    }
+    match &state.resolving_stack_entry {
+        Some(entry) => matches!(entry.kind, StackEntryKind::TriggeredAbility { .. }),
+        None => trigger_source.is_some(),
+    }
 }
 
-/// CR 603.2 + CR 609.3: Check whether a triggered ability controlled by
-/// `ability.controller` is muzzled from causing `acting_player` to sacrifice or
-/// exile `object_id` by an active `CantCauseSacrificeOrExile` static.
+/// CR 603.2 + CR 609.3 + CR 109.5: Check whether `ability`, a triggered ability,
+/// is muzzled from causing `acting_player` to sacrifice or exile `object_id` by an
+/// active `CantCauseSacrificeOrExile` static. The cause is the ability's
+/// controller, not the seat an instruction is bound to.
 ///
 /// E.g., The Master, Multiplied: "Triggered abilities you control can't cause
 /// you to sacrifice or exile creature tokens you control."
@@ -576,13 +595,26 @@ pub(crate) fn triggered_cause_sacrifice_or_exile_muzzled(
     object_id: crate::types::identifiers::ObjectId,
     acting_player: crate::types::player::PlayerId,
 ) -> bool {
-    use crate::types::statics::StaticMode;
+    triggered_cause_muzzles(
+        state,
+        ability.cause_controller(),
+        ability.trigger_source.as_ref(),
+        object_id,
+        acting_player,
+    )
+}
 
-    if !is_resolving_triggered_ability(state) {
-        return false;
-    }
-    // "cause you to" — only the ability's controller is protected as the actor.
-    if acting_player != ability.controller {
+/// CR 603.2 + CR 609.3 + CR 109.5: [`triggered_cause_sacrifice_or_exile_muzzled`]
+/// for an instruction that resumes with its cause but without its ability.
+pub(crate) fn triggered_cause_muzzles(
+    state: &GameState,
+    cause_controller: PlayerId,
+    trigger_source: Option<&TriggerSourceContext>,
+    object_id: ObjectId,
+    acting_player: PlayerId,
+) -> bool {
+    // "cause you to" — only the cause's controller is protected as the actor.
+    if acting_player != cause_controller || !cause_is_triggered_ability(state, trigger_source) {
         return false;
     }
     // CR 604.1: O(1) presence gate — no CantCauseSacrificeOrExile static means no muzzle.
@@ -594,7 +626,7 @@ pub(crate) fn triggered_cause_sacrifice_or_exile_muzzled(
         let StaticMode::CantCauseSacrificeOrExile { ref cause } = def.mode else {
             continue;
         };
-        if !prohibition_scope_matches_player(cause, ability.controller, bf_obj.id, state) {
+        if !prohibition_scope_matches_player(cause, cause_controller, bf_obj.id, state) {
             continue;
         }
         let Some(affected) = def.affected.as_ref() else {
@@ -3498,8 +3530,11 @@ mod tests {
     use crate::parser::oracle_static::parse_static_line;
     use crate::types::ability::StaticCondition;
     use crate::types::ability::{ControllerRef, StaticDefinition, TargetFilter, TypedFilter};
+    use crate::types::ability::{Effect, FilterProp, ResolvedAbility};
     use crate::types::card_type::CoreType;
+    use crate::types::game_state::{CastingVariant, StackEntry, StackEntryKind};
     use crate::types::identifiers::CardId;
+    use crate::types::resolved_commands::{RulesExecutionNodeRef, SettlementNodeOrdinal};
     use crate::types::statics::StaticMode;
     use crate::types::zones::Zone;
 
@@ -5543,6 +5578,140 @@ mod tests {
             token,
             PlayerId(0),
         ));
+    }
+
+    /// CR 603.2 + CR 605.4a + CR 109.5: what counts as "a triggered ability you
+    /// control" while the cause's stack entry is installed, and once it is gone.
+    #[test]
+    fn triggered_muzzle_reads_the_cause_not_a_stale_stamp_or_a_bound_seat() {
+        #[derive(Debug, Clone, Copy)]
+        enum Entry {
+            Trigger,
+            Spell,
+            Activated,
+            Gone,
+        }
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Cause {
+            Yours,
+            YoursAsAcceptedTriggeredMana,
+            OpponentsBoundToYou,
+        }
+        const YOU: PlayerId = PlayerId(0);
+        const OPPONENT: PlayerId = PlayerId(1);
+        let source = ObjectId(99);
+
+        for (entry, stamped, cause, muzzled) in [
+            (Entry::Trigger, false, Cause::Yours, true),
+            (Entry::Gone, true, Cause::Yours, true),
+            (Entry::Gone, false, Cause::Yours, false),
+            (Entry::Spell, true, Cause::Yours, false),
+            (Entry::Activated, true, Cause::Yours, false),
+            (
+                Entry::Spell,
+                true,
+                Cause::YoursAsAcceptedTriggeredMana,
+                true,
+            ),
+            (Entry::Trigger, true, Cause::OpponentsBoundToYou, false),
+        ] {
+            let mut state = setup();
+            let master = create_object(
+                &mut state,
+                CardId(1),
+                YOU,
+                "The Master, Multiplied".to_string(),
+                Zone::Battlefield,
+            );
+            state
+                .objects
+                .get_mut(&master)
+                .unwrap()
+                .static_definitions
+                .push(
+                    StaticDefinition::new(StaticMode::CantCauseSacrificeOrExile {
+                        cause: ProhibitionScope::Controller,
+                    })
+                    .affected(TargetFilter::Typed(
+                        TypedFilter::creature()
+                            .properties(vec![FilterProp::Token])
+                            .controller(ControllerRef::You),
+                    )),
+                );
+            let token = create_object(
+                &mut state,
+                CardId(2),
+                YOU,
+                "Soldier".to_string(),
+                Zone::Battlefield,
+            );
+            let object = state.objects.get_mut(&token).unwrap();
+            object.is_token = true;
+            object.card_types.core_types.push(CoreType::Creature);
+
+            let controller = if cause == Cause::OpponentsBoundToYou {
+                OPPONENT
+            } else {
+                YOU
+            };
+            let mut ability = ResolvedAbility::new(
+                Effect::Exploit {
+                    target: TargetFilter::Any,
+                },
+                vec![],
+                source,
+                controller,
+            );
+            if stamped {
+                ability.set_test_trigger_source_recursive(0, CardId(3));
+            }
+            let kind = match entry {
+                Entry::Trigger => Some(StackEntryKind::TriggeredAbility {
+                    source_id: source,
+                    ability: Box::new(ability.clone()),
+                    condition: None,
+                    trigger_event: None,
+                    description: None,
+                    source_name: String::new(),
+                    subject_match_count: None,
+                    damage_total: None,
+                    die_result: None,
+                    provenance: None,
+                }),
+                Entry::Spell => Some(StackEntryKind::Spell {
+                    card_id: CardId(3),
+                    ability: Some(Box::new(ability.clone())),
+                    casting_variant: CastingVariant::Normal,
+                    actual_mana_spent: 0,
+                }),
+                Entry::Activated => Some(StackEntryKind::ActivatedAbility {
+                    source_id: source,
+                    ability: Box::new(ability.clone()),
+                }),
+                Entry::Gone => None,
+            };
+            state.resolving_stack_entry = kind.map(|kind| StackEntry {
+                id: ObjectId(1000),
+                controller,
+                source_id: source,
+                kind,
+            });
+            if cause == Cause::YoursAsAcceptedTriggeredMana {
+                state.active_accepted_triggered_mana_node = Some(
+                    RulesExecutionNodeRef::TriggeredMana(SettlementNodeOrdinal(1)),
+                );
+            }
+            if cause == Cause::OpponentsBoundToYou {
+                ability.bind_resolution_actor_recursive(YOU);
+                assert_eq!(ability.controller, YOU);
+            }
+
+            assert_eq!(
+                triggered_cause_sacrifice_or_exile_muzzled(&state, &ability, token, YOU),
+                muzzled,
+                "{entry:?}, stamped: {stamped}, {cause:?}"
+            );
+        }
     }
 
     /// CR 113.10 + CR 613.1f + CR 613.7: a creature that gained "can't be sacrificed" loses it to a

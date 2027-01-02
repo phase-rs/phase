@@ -923,6 +923,15 @@ fn unchosen_sacrifice_selections_for_scope(
                             && !obj.is_emblem
                             && matches_target_filter(state, *id, sacrifice_filter, &filter_ctx)
                     })
+                    // CR 609.3: a permanent this instruction can't make its controller
+                    // sacrifice stays. The cause is the ability's controller, never the
+                    // affected player; the resolving entry says whether it's a trigger.
+                    && super::sacrifice::can_sacrifice_for_cause(
+                        state,
+                        source_controller,
+                        *id,
+                        *player,
+                    )
             })
             .collect();
         if !cards.is_empty() {

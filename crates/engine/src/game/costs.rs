@@ -4587,20 +4587,19 @@ pub(crate) fn resolution_cost_includes_impossible_event(
         // CR 702.24a: `expand_per_counter` resolves this into a concrete cost before the
         // predicate is consulted.
         AbilityCost::PerCounter { .. } => false,
-        // CR 614.17b + CR 701.21a + CR 701.9a: a sacrifice or discard an
-        // opponent's spell or ability asks of a protected payer can't happen
-        // (Tamiyo, Collector of Tales; Sigarda, Host of Herons). A sacrifice
-        // count is a fixed number or a floor the board must meet, never zero in
-        // print, so the cost always includes the event.
-        AbilityCost::Sacrifice(_) => crate::game::static_abilities::forced_action_muzzled(
-            state,
-            ability.cause_controller(),
-            payer,
-            crate::types::ability::CostCategory::SacrificesPermanent,
-        ),
-        // CR 701.9a: a discard moves a card. A count that resolves to zero
-        // (Perplex's "discards their hand" with an empty hand) moves none, so
-        // there is no event to refuse and the payer may still choose to pay.
+        // CR 614.17b + CR 701.21a: a sacrifice `ability` can't cause can't happen.
+        // A fixed count or a floor is never zero in print, so such a cost always
+        // includes the event.
+        AbilityCost::Sacrifice(cost) => {
+            super::effects::sacrifice::resolution_cost_sacrifice_is_impossible(
+                state, ability, payer, cost,
+            )
+        }
+        // CR 614.17b + CR 701.9a: a discard an opponent's spell or ability asks of a
+        // protected payer can't happen (Tamiyo, Collector of Tales). A discard moves a
+        // card. A count that resolves to zero (Perplex's "discards their hand" with an
+        // empty hand) moves none, so there is no event to refuse and the payer may still
+        // choose to pay.
         AbilityCost::Discard { count, .. } => {
             resolved_cost_count(resolve_quantity_with_targets(state, count, ability)) > 0
                 && crate::game::static_abilities::forced_action_muzzled(
@@ -4872,11 +4871,10 @@ fn can_pay_resolution(
             if !matches!(cost.target, TargetFilter::SelfRef)
                 && cost.requirement.fixed_count().is_some() =>
         {
-            let eligible = super::casting::find_eligible_sacrifice_targets(
+            let eligible = super::effects::sacrifice::resolution_cost_sacrifice_candidates(
                 state,
+                ability,
                 payer,
-                ability.source_id,
-                ability.context.granting_object,
                 &cost.target,
             );
             cost.requirement

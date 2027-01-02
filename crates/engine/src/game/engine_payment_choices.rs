@@ -103,7 +103,20 @@ pub(super) fn handle_resolution_optional_payment_choice(
         .find(|option| option.index == index && option.cost == advertised_cost.cost)
         .ok_or_else(|| EngineError::InvalidAction("payment branch is no longer payable".into()))?;
 
-    let granting_object = frame.ability.context.granting_object;
+    let sacrifice = if let AbilityCost::Sacrifice(cost) = &live_cost.cost {
+        let count = cost.requirement.fixed_count().ok_or_else(|| {
+            EngineError::InvalidAction("resolution sacrifice cost is not fixed".into())
+        })? as usize;
+        let choices = effects::sacrifice::resolution_cost_sacrifice_candidates(
+            state,
+            &frame.ability,
+            live_player,
+            &cost.target,
+        );
+        Some((choices, count))
+    } else {
+        None
+    };
     let Effect::PayCost { cost, .. } = &mut frame.ability.effect else {
         return Err(EngineError::InvalidAction(
             "optional payment root is not PayCost".into(),
@@ -113,17 +126,7 @@ pub(super) fn handle_resolution_optional_payment_choice(
     state
         .replace_active_optional_effect_frame(frame)
         .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
-    if let AbilityCost::Sacrifice(cost) = &live_cost.cost {
-        let count = cost.requirement.fixed_count().ok_or_else(|| {
-            EngineError::InvalidAction("resolution sacrifice cost is not fixed".into())
-        })? as usize;
-        let choices = super::casting::find_eligible_sacrifice_targets(
-            state,
-            live_player,
-            advertised_source,
-            granting_object,
-            &cost.target,
-        );
+    if let Some((choices, count)) = sacrifice {
         state.set_waiting_for(WaitingFor::PayCost {
             player: live_player,
             kind: crate::types::game_state::PayCostKind::Sacrifice,
@@ -1533,8 +1536,7 @@ fn handle_player_scope_token_unless_payment(
                 .to_string(),
         ));
     }
-    let eligible =
-        eligible_unless_sacrifice_permanents(state, player, pending_effect.source_id, target);
+    let eligible = eligible_unless_sacrifice_permanents(state, player, &pending_effect, target);
     if eligible.is_empty() {
         return finish_player_scope_token_unless_payment(state, player, false, events);
     }
@@ -4618,7 +4620,7 @@ pub(crate) fn prepare_unless_selection_payment(
                 let eligible = eligible_unless_sacrifice_permanents(
                     state,
                     player,
-                    pending_effect.source_id,
+                    pending_effect,
                     &sac_cost.target,
                 );
                 if eligible.len() < *count as usize {
@@ -4644,7 +4646,7 @@ pub(crate) fn prepare_unless_selection_payment(
                 let eligible = eligible_unless_sacrifice_permanents(
                     state,
                     player,
-                    pending_effect.source_id,
+                    pending_effect,
                     &sac_cost.target,
                 );
                 if !sacrifice_pool_meets_aggregate_constraint(
@@ -4721,13 +4723,16 @@ pub(crate) fn prepare_unless_selection_payment(
     }
 }
 
+/// CR 118.3 + CR 118.12a + CR 614.17b: what `player` can sacrifice for an unless
+/// cost of `ability`, the instruction that asks for it.
 pub(crate) fn eligible_unless_sacrifice_permanents(
     state: &GameState,
     player: PlayerId,
-    sac_source: ObjectId,
+    ability: &ResolvedAbility,
     filter: &TargetFilter,
 ) -> Vec<ObjectId> {
-    let ctx = crate::game::filter::FilterContext::from_source_with_controller(sac_source, player);
+    let ctx =
+        crate::game::filter::FilterContext::from_source_with_controller(ability.source_id, player);
     state
         .battlefield
         .iter()
@@ -4753,8 +4758,10 @@ pub(crate) fn eligible_unless_sacrifice_permanents(
                         // and the payer strands at the Prohibited arm with the
                         // spent permanent unrecoverable. The actor-aware
                         // authority — not the actor-blind graft read — decides.
-                        && !crate::game::static_abilities::object_cant_be_sacrificed_by(
-                            state, player, **id,
+                        // CR 609.3: it also refuses a permanent `ability` can't
+                        // make its payer sacrifice.
+                        && effects::sacrifice::can_sacrifice_for_ability(
+                            state, ability, **id, player,
                         )
                 })
                 .unwrap_or(false)
@@ -4763,7 +4770,7 @@ pub(crate) fn eligible_unless_sacrifice_permanents(
         .collect()
 }
 
-fn sacrifice_pool_meets_aggregate_constraint(
+pub(crate) fn sacrifice_pool_meets_aggregate_constraint(
     state: &GameState,
     eligible: &[ObjectId],
     stat: crate::types::ability::SacrificeAggregateStat,
@@ -4996,8 +5003,11 @@ pub(super) fn resume_ward_sacrifice_payment(
                                 .objects
                                 .get(&id)
                                 .is_some_and(|obj| obj.zone == Zone::Battlefield)
-                            && !crate::game::static_abilities::object_cant_be_sacrificed_by(
-                                state, player, id,
+                            && effects::sacrifice::can_sacrifice_for_ability(
+                                state,
+                                &pending_effect.ability,
+                                id,
+                                player,
                             )
                     })
                     .collect();
@@ -5372,8 +5382,11 @@ pub(super) fn handle_ward_sacrifice_choice(
                     .objects
                     .get(id)
                     .is_some_and(|obj| obj.zone == Zone::Battlefield)
-                    && !crate::game::static_abilities::object_cant_be_sacrificed_by(
-                        state, player, *id,
+                    && effects::sacrifice::can_sacrifice_for_ability(
+                        state,
+                        &pending_effect.ability,
+                        *id,
+                        player,
                     )
             })
             .collect();
@@ -5455,8 +5468,11 @@ pub(super) fn handle_ward_sacrifice_choice(
             .objects
             .get(&chosen[0])
             .is_some_and(|obj| obj.zone == Zone::Battlefield)
-            || crate::game::static_abilities::object_cant_be_sacrificed_by(
-                state, player, chosen[0],
+            || !effects::sacrifice::can_sacrifice_for_ability(
+                state,
+                &pending_effect.ability,
+                chosen[0],
+                player,
             );
         if selection_dead_or_barred {
             let live_count = permanents
@@ -5466,8 +5482,11 @@ pub(super) fn handle_ward_sacrifice_choice(
                         .objects
                         .get(id)
                         .is_some_and(|obj| obj.zone == Zone::Battlefield)
-                        && !crate::game::static_abilities::object_cant_be_sacrificed_by(
-                            state, player, *id,
+                        && effects::sacrifice::can_sacrifice_for_ability(
+                            state,
+                            &pending_effect.ability,
+                            *id,
+                            player,
                         )
                 })
                 .count();
@@ -5504,8 +5523,11 @@ pub(super) fn handle_ward_sacrifice_choice(
                             .objects
                             .get(id)
                             .is_some_and(|obj| obj.zone == Zone::Battlefield)
-                        && !crate::game::static_abilities::object_cant_be_sacrificed_by(
-                            state, player, *id,
+                        && effects::sacrifice::can_sacrifice_for_ability(
+                            state,
+                            &pending_effect.ability,
+                            *id,
+                            player,
                         )
                 })
                 .count();
@@ -5582,8 +5604,11 @@ pub(super) fn handle_ward_sacrifice_choice(
                             .objects
                             .get(&id)
                             .is_some_and(|obj| obj.zone == Zone::Battlefield)
-                        && !crate::game::static_abilities::object_cant_be_sacrificed_by(
-                            state, player, id,
+                        && effects::sacrifice::can_sacrifice_for_ability(
+                            state,
+                            &pending_effect.ability,
+                            id,
+                            player,
                         )
                 })
                 .collect();
