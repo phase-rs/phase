@@ -1,0 +1,90 @@
+Frozen unedited v0.153.0 save. Never regenerate with a newer engine.
+Generating tag and commit: v0.153.0, b0426e07d890f4064c8de2a241d5fec1fa9bf189
+Toolchain: rustc 1.102.0-nightly (65ce8611f 2026-11-18), nightly-2026-11-19.
+
+- second_voracious_dragon_saw_in_half_devour: Cloudshift exiled and returned Raging Goblin
+  (7), then Saw in Half destroyed Voracious Dragon (5) and makes two copies. The first copy
+  (11) devoured 7. P0 is asked what the second one (12) devours and controls one more Raging
+  Goblin (8). The released writer also lists 11, which enters with 12 (CR 614.13a).
+
+GameScenario with public actions and the tag's integration database. No engine changes or
+edits to the serialized state. The writer captures the RNG position and serializes
+PersistedGameState::capture.
+
+Commands (Linux, in a checkout of the tag, with the source below added as
+crates/engine/tests/integration/zz_devour_v0_153_gen.rs and a matching
+`mod zz_devour_v0_153_gen;` line in shard_4.rs)
+  FIXTURE_DIR=<out> cargo test --locked -p phase-parser -p phase-engine \
+    --features phase-engine/test-support --test integration_4 -- generate_devour_v0_153_save
+  gzip -9nc <out>/<name>.json > <name>.json.gz
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0_devour_co_entrant/second_voracious_dragon_saw_in_half_devour.json.gz
+  gzip size: 24297 bytes
+  gzip SHA-256: 4a6f04ab32412f1264df22c1ab94e7c6717f2b3deaff2ae444bca7daeb353456
+  uncompressed JSON: 297400 bytes, SHA-256
+    93b622bb369e753f3458c14fcb950c48727ec87ced45abb1d28f1b26e7ef4ec9
+
+Generator source (the one for this save alone, from PR #13135)
+
+//! A v0.153.0 save written while a devour choice is open.
+use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::actions::GameAction;
+use engine::types::game_state::PersistedGameState;
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+use crate::support::{pass_until_prompt, shared_card_db};
+
+fn board(cards: &[(&str, Zone)]) -> (GameRunner, Vec<ObjectId>) {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mana = [ManaType::Red, ManaType::Black, ManaType::Colorless]
+        .into_iter()
+        .flat_map(|color| vec![ManaUnit::new(color, ObjectId(0), false, vec![]); 4])
+        .collect();
+    scenario.with_mana_pool(P0, mana);
+    scenario.with_library_top(P0, &["Forest"; 4]);
+    let ids = cards
+        .iter()
+        .map(|(name, zone)| scenario.add_real_card(P0, name, *zone, db))
+        .collect();
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+    (runner, ids)
+}
+
+fn write(runner: &mut GameRunner, name: &str) {
+    println!("GEN {name}: {:?}", runner.state().waiting_for);
+    let state = runner.state_mut();
+    state.capture_rng_word_pos();
+    let save = PersistedGameState::capture(state.clone());
+    let dir = std::env::var("FIXTURE_DIR").expect("FIXTURE_DIR set");
+    std::fs::write(
+        format!("{dir}/{name}.json"),
+        serde_json::to_string(&save).expect("serialize"),
+    )
+    .expect("write");
+}
+
+#[test]
+fn generate_devour_v0_153_save_at_the_second_copys_choice() {
+    let (mut runner, ids) = board(&[
+        ("Voracious Dragon", Zone::Battlefield),
+        ("Saw in Half", Zone::Hand),
+        ("Raging Goblin", Zone::Battlefield),
+        ("Raging Goblin", Zone::Battlefield),
+        ("Plains", Zone::Battlefield),
+        ("Cloudshift", Zone::Hand),
+    ]);
+    runner.cast(ids[5]).target_object(ids[2]).resolve();
+    drop(runner.cast(ids[1]).target_object(ids[0]).commit());
+    pass_until_prompt(&mut runner);
+    runner
+        .act(GameAction::SelectCards { cards: vec![ids[2]] })
+        .expect("sacrifice");
+    write(&mut runner, "second_voracious_dragon_saw_in_half_devour");
+}

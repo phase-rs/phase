@@ -1002,7 +1002,10 @@ fn xu_ifit_returned_worldsire_offers_no_devour() {
         assert_eq!(runner.state().objects[&forest].zone, Zone::Battlefield);
     }
     assert_eq!(runner.state().objects[&worldsire].zone, Zone::Graveyard);
-    assert!(runner.state().active_devour_eligible_snapshot().is_none());
+    assert!(runner
+        .state()
+        .active_pre_entry_battlefield_snapshot()
+        .is_none());
 }
 
 /// R12c — control: with Zombify, the Worldsire's devour offers P0 the sacrifice of both Forests.

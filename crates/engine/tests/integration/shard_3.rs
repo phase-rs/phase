@@ -78,6 +78,7 @@ mod deterministic_game_state_serde;
 mod devour_co_entry_regression;
 mod devour_completion_rest_recovery;
 mod devour_intellect_treasure_rider;
+mod devour_simultaneous_entries;
 mod die_result_zero_after_modifier;
 mod dies_journal_threshold;
 mod dig_announced_target_preservation;

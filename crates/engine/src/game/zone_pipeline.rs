@@ -10882,7 +10882,7 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
             }
         }
         if had_snapshot {
-            debug_assert!(state.active_devour_eligible_snapshot().is_some());
+            debug_assert!(state.active_pre_entry_battlefield_snapshot().is_some());
         }
     }
     // CR 614.12: the view the host was judged on goes to delivery's attach, so
@@ -13396,16 +13396,6 @@ fn deliver_replaced_batch_member(
         } else {
             Vec::new()
         };
-
-        // CR 614.12a + CR 614.13a: snapshot the pre-entry eligible pool the instant
-        // before the FIRST co-entering devourer enters; persisted (is_none gate) so all
-        // co-entering devourers share it. Excludes self + every co-arriver.
-        if to == Zone::Battlefield
-            && state.active_devour_eligible_snapshot().is_none()
-            && crate::game::engine_replacement::object_has_devour_replacement(state, object_id)
-        {
-            state.push_devour_change_zone_snapshot(state.battlefield.iter().copied().collect());
-        }
 
         // CR 400.7d + CR 608.3: a permanent spell's resolution turns the spell
         // into the permanent, and an ability of that permanent may reference

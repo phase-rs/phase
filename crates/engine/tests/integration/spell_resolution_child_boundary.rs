@@ -314,8 +314,8 @@ fn devour_entrant_parks_its_resolution_frame_beneath_its_whole_child_stack() {
     // beneath a single child.
     assert!(
         state.resolution_stack.len() >= 3,
-        "the Devour snapshot frame and the counter child must BOTH be resident above \
-         the parent; frames={:?}",
+        "the Devour sacrifice's PostReplacement frame and the counter child must BOTH be \
+         resident above the parent; frames={:?}",
         frame_kinds(state)
     );
     assert!(
@@ -330,12 +330,8 @@ fn devour_entrant_parks_its_resolution_frame_beneath_its_whole_child_stack() {
         frame_kinds(state)
     );
 
-    // This test deliberately STOPS before answering the choice. Answering it
-    // reaches a deferred residual: the counter child retires, the parent is left
-    // buried beneath the still-live CR 614.13a Devour eligibility snapshot, and
-    // the turn wrap panics — the same panic `main` produces, with one fewer
-    // stranded frame and the counter work completed. Do not extend this test
-    // past this point without re-measuring.
+    // Answering the choice, and the devour choice after it, is covered by
+    // `devour_simultaneous_entries::a_counter_question_during_the_entry_keeps_the_devour_choice`.
 }
 
 #[test]

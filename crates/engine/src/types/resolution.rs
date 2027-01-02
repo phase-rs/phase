@@ -14047,7 +14047,9 @@ mod tests {
         let restored: ResolutionStateWire =
             serde_json::from_value(current).expect("current devour sidecar projects for runtime");
         assert_eq!(
-            restored.into_game_state().active_devour_eligible_snapshot(),
+            restored
+                .into_game_state()
+                .active_pre_entry_battlefield_snapshot(),
             Some(&snapshot)
         );
     }
