@@ -46822,7 +46822,7 @@ fn reduce_ability_cost_non_target_gates_admit(
                 return false;
             }
         }
-        // CR 107.5: "with {T} in their costs" is printed only on prohibitions. No
+        // "With {T} in their costs" is printed only on prohibitions. No
         // cost adjustment carries it, so one that did applies to nothing.
         ActivationExemption::NonTapAbilities => return false,
     }

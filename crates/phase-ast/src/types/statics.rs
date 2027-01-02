@@ -215,13 +215,8 @@ impl fmt::Display for HandSizeModification {
     }
 }
 
-/// CR 605.1a: Exemption applied to a `CantBeActivated` prohibition.
-///
-/// Encodes the "unless they're mana abilities" suffix that appears on
-/// activation prohibitions like Pithing Needle. Modeled as a typed enum
-/// (not a bool) so the design space is self-documenting and extensible if
-/// a future card introduces a new exemption kind — do not add variants
-/// until a real card needs them.
+/// CR 602.5: Exceptions to activation prohibitions, such as the mana-ability
+/// exception on Pithing Needle and the tap-symbol qualifier on Serra Bestiary.
 ///
 /// CR 605.1a: A mana ability is an activated ability that has no target, could
 /// add mana to a player's mana pool when it resolves, and is not a loyalty

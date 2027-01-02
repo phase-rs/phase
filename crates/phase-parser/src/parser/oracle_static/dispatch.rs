@@ -3310,7 +3310,7 @@ pub(crate) fn parse_static_line_inner(
             who: ProhibitionScope::AllPlayers,
             source_filter: subject.clone(),
             exemption,
-            // CR 606.2: this form blocks any activated ability.
+            // CR 602.5: this form can prohibit any kind of activated ability.
             kind: None,
         })
         .affected(subject)
