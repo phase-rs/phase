@@ -841,14 +841,12 @@ fn governing_triggers<'a>(
         out.push(enclosing.last().map(|(_, trigger)| *trigger).or(own));
         let nested: Option<(&'a TriggerDefinition, &'a AbilityDefinition)> = match effect {
             Effect::CreateDelayedTrigger {
-                condition, effect, ..
-            } => match condition {
-                DelayedTriggerCondition::WhenNextEvent { trigger, .. }
-                | DelayedTriggerCondition::WheneverEvent { trigger, .. } => {
-                    Some((&**trigger, &**effect))
-                }
-                _ => None,
-            },
+                condition:
+                    DelayedTriggerCondition::WhenNextEvent { trigger, .. }
+                    | DelayedTriggerCondition::WheneverEvent { trigger, .. },
+                effect,
+                ..
+            } => Some((&**trigger, &**effect)),
             Effect::CreateBoon { trigger, .. } => trigger
                 .execute
                 .as_deref()
