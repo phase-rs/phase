@@ -8711,7 +8711,7 @@ pub fn matches_target_filter_on_lki_snapshot(
     ctx: &FilterContext<'_>,
 ) -> bool {
     matches_target_filter_on_lki_snapshot_with_incarnation(
-        state, object_id, lki, filter, ctx, None, None,
+        state, object_id, lki, filter, ctx, None, None, None,
     )
 }
 
@@ -8754,6 +8754,7 @@ pub fn matches_target_filter_on_departed_battlefield_lki(
         ctx,
         None,
         Some(Zone::Battlefield),
+        None,
     )
 }
 
@@ -8988,6 +8989,7 @@ pub(crate) fn matches_target_filter_on_lki_snapshot_for_incarnation(
         ctx,
         Some(incarnation),
         None,
+        None,
     )
 }
 
@@ -8996,7 +8998,9 @@ pub(crate) fn matches_target_filter_on_lki_snapshot_for_incarnation(
 /// record-side identity predicates such as `OtherThanTriggerObject` do not
 /// collapse a later object at the same storage id into the original object.
 /// `departed_from` is the zone the snapshot was taken leaving, when the caller
-/// knows it; `None` keeps the historical record shape.
+/// knows it; `None` keeps the historical record shape. `departed` is the
+/// capture of that same incarnation, when a trigger latched one: it holds what
+/// the snapshot does not, such as the commander designation.
 fn matches_target_filter_on_lki_snapshot_with_incarnation(
     state: &GameState,
     object_id: ObjectId,
@@ -9005,6 +9009,7 @@ fn matches_target_filter_on_lki_snapshot_with_incarnation(
     ctx: &FilterContext<'_>,
     entered_incarnation: Option<u64>,
     departed_from: Option<Zone>,
+    departed: Option<TriggerSourceContext>,
 ) -> bool {
     if !record_threshold_binding_is_supported(filter, ctx) {
         return false;
@@ -9018,7 +9023,7 @@ fn matches_target_filter_on_lki_snapshot_with_incarnation(
         supertypes: lki.supertypes.clone(),
         keywords: lki.keywords.clone(),
         trigger_definitions: Vec::new(),
-        trigger_source_context: None,
+        trigger_source_context: departed,
         departure_copy: None,
         pile_hand_controller: None,
         power: (lki.power.read(Reader::Bookkeeping)).into(),
@@ -9342,6 +9347,7 @@ pub fn matches_zone_change_event_object_filter(
                 ctx,
                 record.entered_incarnation,
                 origin,
+                None,
             )
         } else {
             // No exit LKI cached (defensive — a battlefield exit always caches
@@ -12711,7 +12717,8 @@ fn source_is_current_object(
 
 /// CR 109.1 + CR 400.7: whether the live `object` is the source itself, which
 /// "another" excludes. An activated ability's source is the incarnation that was
-/// announced; the object it became after it left and returned is another one.
+/// announced; the object it became after it left and returned is another one,
+/// unless the ability still finds it.
 fn object_is_asking_source(
     state: &GameState,
     source: &SourceContext<'_>,
@@ -12720,8 +12727,9 @@ fn object_is_asking_source(
 ) -> bool {
     source_is_current_object(state, source, object_id)
         && (source.trigger_source.is_some()
-            || announced_source_incarnation(source)
-                .is_none_or(|announced| announced == object.incarnation))
+            || announced_source_incarnation(source).is_none_or(|announced| {
+                announced == object.incarnation || asking_ability_finds_source(state, source)
+            }))
 }
 
 /// CR 602.2a + CR 400.7: the incarnation the asking activated ability was
@@ -12731,6 +12739,15 @@ fn announced_source_incarnation(source: &SourceContext<'_>) -> Option<u64> {
         .ability
         .filter(|ability| ability.source_id == source.id)?
         .announced_source_incarnation
+}
+
+/// CR 400.7j: whether the object now at the source's id is the one the asking
+/// ability calls "this", because its own cost or effect put it there: Calim's
+/// Breath discards Calim, and then "other cards" excludes that card.
+fn asking_ability_finds_source(state: &GameState, source: &SourceContext<'_>) -> bool {
+    source
+        .ability
+        .is_some_and(|ability| ability.source_id == source.id && ability.source_is_current(state))
 }
 
 /// CR 109.1 + CR 400.7: whether `record` describes the source itself, which
@@ -13224,37 +13241,42 @@ pub(crate) fn stack_ability_source_matches(
     let Some(source) = stack_ability_source(state, entry) else {
         return false;
     };
-    let matches_lki = |pin: ObjectIncarnationRef, lki: &LKISnapshot| {
-        matches_target_filter_on_lki_snapshot_for_incarnation(
+    let latched = entry
+        .ability()
+        .and_then(|ability| ability.trigger_source.as_ref());
+    let matches_lki = |lki: &LKISnapshot| {
+        // CR 603.10a: what the trigger latched about its source, as that source.
+        let departed = latched.map(|context| {
+            let mut context = context.clone();
+            context.identity.reference = source;
+            context.moved_ability_source = None;
+            context
+        });
+        matches_target_filter_on_lki_snapshot_with_incarnation(
             state,
-            pin.object_id,
+            source.object_id,
             lki,
             filter,
             context,
-            pin.incarnation,
+            Some(source.incarnation),
+            None,
+            departed,
         )
     };
     // CR 608.2h: the exact incarnation while it exists, else its exit record.
-    let read = |pin: ObjectIncarnationRef| {
-        if pin.is_current(state) {
-            // CR 702.26d: a phased-out source is still in its zone.
-            return Some(matches_target_filter_including_phased_out(
-                state,
-                pin.object_id,
-                filter,
-                context,
-            ));
-        }
-        exit_lki_for_incarnation(state, pin.object_id, pin.incarnation)
-            .map(|lki| matches_lki(pin, lki))
-    };
-    read(source)
-        // CR 113.7a: the exit record has rolled; the trigger latched its own.
-        .or_else(|| {
-            let latched = entry.ability()?.trigger_source.as_ref()?;
-            Some(matches_lki(source, &latched.lki))
-        })
-        .unwrap_or(false)
+    if source.is_current(state) {
+        // CR 702.26d: a phased-out source is still in its zone.
+        return matches_target_filter_including_phased_out(
+            state,
+            source.object_id,
+            filter,
+            context,
+        );
+    }
+    exit_lki_for_incarnation(state, source.object_id, source.incarnation)
+        // CR 113.7a: no exit record survives; the trigger latched its own.
+        .or_else(|| latched.map(|context| &context.lki))
+        .is_some_and(matches_lki)
 }
 
 /// CR 400.7 + CR 603.7c + CR 608.2i: the incarnation the object target at
@@ -30862,6 +30884,7 @@ mod tests {
                 &ctx,
                 Some(3),
                 None,
+                None,
             ),
             "the original triggering incarnation is not another object"
         );
@@ -30873,6 +30896,7 @@ mod tests {
                 &filter,
                 &ctx,
                 Some(4),
+                None,
                 None,
             ),
             "a later incarnation at the same storage id is another object"

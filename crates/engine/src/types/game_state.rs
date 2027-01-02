@@ -57646,10 +57646,15 @@ impl GameState {
         let readable_records: HashSet<ObjectIncarnationRef> = own_copy_sources
             .iter()
             .copied()
-            .chain(self.delayed_triggers.iter().filter_map(|delayed| {
-                let source = delayed.ability.trigger_source.as_ref()?;
-                Some(source.identity.reference)
-            }))
+            .chain(
+                self.delayed_triggers
+                    .iter()
+                    .flat_map(|delayed| {
+                        let source = delayed.ability.trigger_source.as_ref();
+                        source.map(|source| [source.identity.reference, source.ability_source()])
+                    })
+                    .flatten(),
+            )
             .collect();
         self.lki_by_incarnation = retain_named_incarnations(
             std::mem::take(&mut self.lki_by_incarnation),

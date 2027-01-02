@@ -81,6 +81,11 @@ const PRIDE_OF_THE_CLOUDS: &str = "Flying\nThis creature gets +1/+1 for each oth
 const FUNERAL_CHARM: &str = "Choose one —\n• Target player discards a card.\n• Target creature gets +2/-1 until end of turn.\n• Target creature gains swampwalk until end of turn. (It can't be blocked as long as defending player controls a Swamp.)";
 const SCRAPWORK_MUTT: &str = "When this creature enters, you may discard a card. If you do, draw a card.\nUnearth {1}{R} ({1}{R}: Return this card from your graveyard to the battlefield. It gains haste. Exile it at the beginning of the next end step or if it would leave the battlefield. Unearth only as a sorcery.)";
 const BROKKOS: &str = "Mutate {2}{U/B}{G}{G} (If you cast this spell for its mutate cost, put it over or under target non-Human creature you own. They mutate into the creature on top plus all abilities from under it.)\nTrample\nYou may cast this card from your graveyard using its mutate ability.";
+const DREGSCAPE_ZOMBIE: &str = "Unearth {B} ({B}: Return this card from your graveyard to the battlefield. It gains haste. Exile it at the beginning of the next end step or if it would leave the battlefield. Unearth only as a sorcery.)";
+const ENCHANTED_EVENING: &str = "All permanents are enchantments in addition to their other types.";
+const LEYLINE_OF_THE_GUILDPACT: &str = "If this card is in your opening hand, you may begin the game with it on the battlefield.\nEach nonland permanent you control is all colors.\nLands you control are every basic land type in addition to their other types.";
+const CALIM: &str = "Flying, Ward {2}\nCalim's Breath — {1}{U}, Discard this card: Tap up to one target nonland permanent. Draw a card. Then you may exile two other cards named Calim, Djinn Emperor from your graveyard. When you do, return this card from your graveyard to the battlefield tapped.\nWhen you discard this card, conjure a card named Calim, Djinn Emperor into your library seventh from the top.";
+const OBZEDAT: &str = "When Obzedat enters, target opponent loses 2 life and you gain 2 life.\nAt the beginning of your end step, you may exile Obzedat. If you do, return it to the battlefield under its owner's control at the beginning of your next upkeep. It gains haste.";
 const TIDEBINDER: &str = "Flash\nWhen this creature enters, counter up to one target activated or triggered ability. If an ability of an artifact, creature, or planeswalker is countered this way, that permanent loses all abilities for as long as this creature remains on the battlefield. (Mana abilities can't be targeted.)";
 
 // ---- Boards ---------------------------------------------------------------
@@ -159,6 +164,18 @@ fn reveka(s: &mut GameScenario) -> ObjectId {
         .with_subtypes(vec!["Dwarf", "Wizard"])
         .with_color(vec![ManaColor::Blue])
         .id()
+}
+
+fn brokkos_in_hand(s: &mut GameScenario, commander: bool) -> ObjectId {
+    let mut card =
+        s.add_creature_to_hand_from_oracle(P0, "Brokkos, Apex of Forever", 6, 6, BROKKOS);
+    card.as_legendary()
+        .with_subtypes(vec!["Nightmare", "Beast", "Elemental"])
+        .with_color(vec![ManaColor::Black, ManaColor::Green, ManaColor::Blue]);
+    if commander {
+        card.commander();
+    }
+    card.id()
 }
 
 /// A free instant in hand: the rows are about targets, not mana.
@@ -310,6 +327,21 @@ fn activate(
 fn cast(runner: &mut GameRunner, spell: ObjectId, targets: &[TargetRef]) -> ObjectId {
     let action = casting(runner, spell);
     announce(runner, action, targets)
+}
+
+/// Casts `spell` for its mutate cost and merges it with `onto`.
+fn mutate(runner: &mut GameRunner, spell: ObjectId, onto: ObjectId, side: MergeSide) {
+    fund(runner);
+    runner
+        .cast(spell)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .casting_variant(CastingVariant::Mutate)
+        .target_object(onto)
+        .resolve();
+    runner
+        .act(GameAction::ChooseMutateMergeSide { side })
+        .expect("mutate");
+    assert_eq!(runner.state().objects[&onto].merged_components.len(), 2);
 }
 
 fn cycle(runner: &mut GameRunner, card: ObjectId) -> ObjectId {
@@ -1468,6 +1500,46 @@ fn another_source_is_told_apart_by_incarnation() {
     }
 }
 
+/// CR 400.7j: an ability that discards its own card still finds it, so "other
+/// cards" in that ability's text excludes it.
+#[test]
+fn a_card_discarded_for_its_own_ability_is_no_other_card() {
+    let mut s = board(Phase::PreCombatMain);
+    let calim = |card: &mut CardBuilder<'_>| {
+        card.from_oracle_text_with_keywords(&["Flying", "Ward"], CALIM)
+            .as_legendary()
+            .with_subtypes(vec!["Djinn", "Noble"])
+            .with_color(vec![ManaColor::Blue])
+            .id()
+    };
+    let name = "Calim, Djinn Emperor";
+    let source = calim(&mut s.add_creature_to_hand(P0, name, 5, 6));
+    let others = [(); 2].map(|()| calim(&mut s.add_creature_to_graveyard(P0, name, 5, 6)));
+    let mut r = start(s, P0);
+
+    fund(&mut r);
+    let action = activation(&r, source, 0);
+    r.act(action).expect("activate");
+    let breath = r.state().stack[0].id;
+    assert_eq!(zone(&r, source), Zone::Graveyard, "reach: discarded");
+    while on_stack(&r, breath) {
+        step(&mut r);
+    }
+    step(&mut r);
+    let WaitingFor::EffectZoneChoice { cards, .. } = &r.state().waiting_for else {
+        panic!("{:?}", r.state().waiting_for);
+    };
+    assert_eq!(cards, &others);
+
+    r.act(GameAction::SelectCards {
+        cards: vec![others[0]],
+    })
+    .expect("exile the other Calim");
+    resolve_all(&mut r);
+    assert_eq!(zone(&r, others[0]), Zone::Exile);
+    assert_eq!(zone(&r, source), Zone::Battlefield);
+}
+
 // ---- V19: unearth ---------------------------------------------------------
 
 /// CR 603.7e + CR 400.7j: the exile trigger is from the graveyard card whose
@@ -1523,6 +1595,54 @@ fn green_slime_spares_the_permanent_unearth_returned() {
     }
 }
 
+/// CR 113.7a + CR 603.7e: the graveyard card that was unearthed keeps its own
+/// characteristics. What changes only permanents does not reach it, also not once
+/// the step has changed.
+#[test]
+fn an_unearth_trigger_is_not_judged_as_the_returned_permanent() {
+    for evening in [true, false] {
+        let mut s = board(Phase::PostCombatMain);
+        let weaver = weaver(&mut s);
+        let echo = echo(&mut s);
+        if evening {
+            s.add_enchantment_from_oracle(P0, "Enchanted Evening", ENCHANTED_EVENING);
+        }
+        let zombie = s
+            .add_creature_to_graveyard(P0, "Dregscape Zombie", 2, 1)
+            .from_oracle_text_with_keywords(&["Unearth"], DREGSCAPE_ZOMBIE)
+            .with_color(vec![ManaColor::Black])
+            .id();
+        let mut r = start(s, P0);
+        let unearth = activate(&mut r, zombie, 0, &[]);
+        assert_eq!(offers(&r, weaver), set(&[]));
+        resolve(&mut r, unearth);
+        assert_eq!(has_type(&r, zombie, CoreType::Enchantment), evening);
+        r.advance_to_phase(Phase::End);
+        let exile = top(&r);
+        assert_eq!(offers(&r, echo), set(&[exile]));
+        assert_eq!(offers(&r, weaver), set(&[]), "evening={evening}");
+    }
+
+    let mut s = board(Phase::PostCombatMain);
+    let archaic = s
+        .add_creature_from_oracle(P0, "Abstruse Archaic", 3, 4, ABSTRUSE_ARCHAIC)
+        .id();
+    s.add_enchantment_from_oracle(P0, "Leyline of the Guildpact", LEYLINE_OF_THE_GUILDPACT);
+    let mutt = s
+        .add_creature_to_graveyard(P0, "Scrapwork Mutt", 2, 1)
+        .as_artifact_creature()
+        .from_oracle_text_with_keywords(&["Unearth"], SCRAPWORK_MUTT)
+        .id();
+    let mut r = start(s, P0);
+    let unearth = activate(&mut r, mutt, 0, &[]);
+    resolve(&mut r, unearth);
+    resolve_all(&mut r);
+    assert_eq!(r.state().objects[&mutt].color.len(), 5, "reach");
+    r.advance_to_phase(Phase::End);
+    let exile = top(&r);
+    assert_eq!(offers(&r, archaic), set(&[exile]));
+}
+
 /// CR 113.7 + CR 603.7e: a creator that stayed where it was is still the source,
 /// so the counter's rider destroys it.
 #[test]
@@ -1563,36 +1683,20 @@ fn a_merged_permanent_with_a_commander_is_a_commander() {
         (true, MergeSide::Bottom),
         (true, MergeSide::Top),
         (false, MergeSide::Bottom),
+        (false, MergeSide::Top),
     ] {
         let mut s = commander_board(Phase::PreCombatMain);
         let dynamo = dynamo(&mut s);
         let echo = echo(&mut s);
         let reveka = reveka(&mut s);
-        let brokkos = {
-            let mut card =
-                s.add_creature_to_hand_from_oracle(P0, "Brokkos, Apex of Forever", 6, 6, BROKKOS);
-            card.as_legendary()
-                .with_subtypes(vec!["Nightmare", "Beast", "Elemental"])
-                .with_color(vec![ManaColor::Black, ManaColor::Green, ManaColor::Blue]);
-            if commander {
-                card.commander();
-            }
-            card.id()
-        };
+        let brokkos = brokkos_in_hand(&mut s, commander);
         s.add_creature_from_oracle(P1, "Sauron, Lord of the Rings", 9, 9, SAURON)
             .as_legendary();
         let murder = instant(&mut s, P1, "Murder", MURDER);
         let mut r = start(s, P0);
         assert!(!controls_any_commander(r.state(), P0));
 
-        fund(&mut r);
-        r.cast(brokkos)
-            .alternative_cast(AlternativeCastDecision::Alternative)
-            .casting_variant(CastingVariant::Mutate)
-            .target_object(reveka)
-            .resolve();
-        r.act(GameAction::ChooseMutateMergeSide { side })
-            .expect("mutate");
+        mutate(&mut r, brokkos, reveka, side);
         assert_eq!(r.state().objects[&reveka].merged_components.len(), 2);
         assert_eq!(controls_any_commander(r.state(), P0), commander);
         assert_eq!(controls_own_commander(r.state(), P0), commander);
@@ -1620,6 +1724,44 @@ fn a_merged_permanent_with_a_commander_is_a_commander() {
         assert!(!is_commander(reveka));
         assert_eq!(is_commander(brokkos), commander);
         assert!(!controls_any_commander(r.state(), P0));
+    }
+}
+
+/// CR 903.3c + CR 113.7a: the source was a commander when it left, also for a
+/// trigger that fires two turns later.
+#[test]
+fn a_departed_merged_commander_is_one_on_a_later_turn() {
+    for commander in [true, false] {
+        let mut s = commander_board(Phase::PostCombatMain);
+        let dynamo = dynamo(&mut s);
+        let echo = echo(&mut s);
+        let obzedat = s
+            .add_creature_from_oracle(P0, "Obzedat, Ghost Council", 5, 5, OBZEDAT)
+            .as_legendary()
+            .with_subtypes(vec!["Spirit", "Advisor"])
+            .with_color(vec![ManaColor::White, ManaColor::Black])
+            .id();
+        let brokkos = brokkos_in_hand(&mut s, commander);
+        let mut r = start(s, P0);
+        mutate(&mut r, brokkos, obzedat, MergeSide::Bottom);
+
+        r.advance_to_phase(Phase::End);
+        let exile = top(&r);
+        resolve(&mut r, exile);
+        assert_eq!(zone(&r, obzedat), Zone::Exile, "reach: exiled");
+        let turn = r.state().turn_number;
+        while r.state().turn_number < turn + 2 {
+            step(&mut r);
+        }
+        let returning = top(&r);
+        assert_eq!(r.state().stack.back().unwrap().source_id, obzedat);
+        assert_eq!(offers(&r, echo), set(&[returning]));
+        let expected = if commander {
+            set(&[])
+        } else {
+            set(&[returning])
+        };
+        assert_eq!(offers(&r, dynamo), expected, "commander={commander}");
     }
 }
 
