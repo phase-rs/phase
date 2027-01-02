@@ -4646,6 +4646,9 @@ export type GameEvent =
   // CR 701.42a: a meld pair entered the battlefield as one melded permanent.
   // `object_id` is the melded permanent; `partner_id` is the pair's other card.
   | { type: "Melded"; data: { object_id: ObjectId; partner_id: ObjectId; controller: PlayerId } }
+  // CR 702.140c + CR 731.2: a mutating creature merged into the survivor.
+  // `merged_id` keeps its ObjectId; `merging_id` became a component of it.
+  | { type: "Mutated"; data: { merged_id: ObjectId; merging_id: ObjectId; controller: PlayerId } }
   // CR 701.3a: an Aura, Equipment or Fortification became attached.
   | { type: "Attached"; data: { attachment_id: ObjectId; target: TargetRef } }
   // CR 701.3d: it came off; a move to another host reports both.
