@@ -10,11 +10,11 @@ use engine::game::engine::apply;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
-use engine::types::actions::GameAction;
+use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -42,6 +42,8 @@ const ENERGY_FIELD: &str = "Prevent all damage that would be dealt to you by sou
 const CAPTURED_BY_THE_CONSULATE: &str = "Enchant creature you don't control\nEnchanted creature can't attack.\nWhenever an opponent casts a spell, if it has a single target, change the target to enchanted creature if able.";
 const SEATOWER_IMPRISONMENT: &str = "Enchant creature or planeswalker you don't control\nWhen this Aura enters, conjure a card named Soldiers of the Watch onto the battlefield.\nEnchanted permanent can't attack or block, and its activated abilities can't be activated.";
 const RAY_OF_COMMAND: &str = "Untap target creature an opponent controls and gain control of it until end of turn. That creature gains haste until end of turn. When you lose control of the creature, tap it.";
+const NIMBLE_OBSTRUCTIONIST: &str = "Flash\nFlying\nCycling {2}{U} ({2}{U}, Discard this card: Draw a card.)\nWhen you cycle this card, counter target activated or triggered ability you don't control.";
+const PRODIGAL_SORCERER: &str = "{T}: This creature deals 1 damage to any target.";
 const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
 const MURDER: &str = "Destroy target creature.";
 
@@ -323,6 +325,56 @@ fn a_fight_whose_source_left_hurts_nobody() {
     assert_eq!(damage(&runner, t.teammates), 0);
 }
 
+/// Nimble Obstructionist reaches a teammate's ability on the stack but not your own, both
+/// when the target is chosen and when it is checked again (CR 608.2b).
+#[test]
+fn nimble_obstructionist_counters_a_teammates_ability() {
+    let mut t = table();
+    let pingers = [P0, P1].map(|player| {
+        t.sc.add_creature_from_oracle(player, "Prodigal Sorcerer", 1, 1, PRODIGAL_SORCERER)
+            .id()
+    });
+    let obstructionist = t
+        .sc
+        .add_creature_to_hand_from_oracle(P0, "Nimble Obstructionist", 3, 1, NIMBLE_OBSTRUCTIONIST)
+        .id();
+    t.sc.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 3],
+    );
+    t.sc.with_library_top(P0, &["Forest"]);
+    let mut runner = t.sc.build();
+    let activate = |runner: &mut GameRunner, player, source_id| {
+        apply(
+            runner.state_mut(),
+            player,
+            GameAction::ActivateAbility {
+                source_id,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            },
+        )
+        .expect("the ability is activated");
+    };
+    for (player, pinger, victim) in [(P0, pingers[0], t.theirs[0]), (P1, pingers[1], t.theirs[1])] {
+        activate(&mut runner, player, pinger);
+        apply(
+            runner.state_mut(),
+            player,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(victim)),
+            },
+        )
+        .expect("the pinger's target is legal");
+    }
+    let teammates_ability = runner.state().stack.back().expect("the ability").id;
+    activate(&mut runner, P0, obstructionist);
+    choose_if_asked(&mut runner, teammates_ability);
+    settle(&mut runner);
+    assert_eq!(damage(&runner, t.theirs[0]), 1);
+    assert_eq!(damage(&runner, t.theirs[1]), 0);
+}
+
 /// Warbriar Blessing and Thorn Mammoth: the same phrase on a triggered ability.
 #[test]
 fn fight_triggers_reach_a_teammates_creature() {
@@ -467,6 +519,89 @@ fn counterflux_targets_a_teammates_spell() {
         damage(&runner, t.theirs[0]),
         3,
         "only the teammate's Lightning Bolt was countered"
+    );
+}
+
+/// CR 702.96b: overloaded, Counterflux has no target and counters every spell but yours.
+#[test]
+fn overloaded_counterflux_counters_every_spell_you_dont_control() {
+    let mut t = table();
+    let [my_bolt, teammates_bolt, p2s_bolt] = [P0, P1, P2].map(|player| {
+        t.sc.add_spell_to_hand_from_oracle(player, "Lightning Bolt", true, LIGHTNING_BOLT)
+            .id()
+    });
+    let flux =
+        t.sc.add_spell_to_hand(P0, "Counterflux", true)
+            .from_oracle_text_with_keywords(&["Overload"], COUNTERFLUX)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+    let overload = [ManaType::Blue, ManaType::Blue, ManaType::Red, ManaType::Red]
+        .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]));
+    t.sc.with_mana_pool(P0, overload.to_vec());
+    let mut runner = t.sc.build();
+    for (bolt, victim) in [(my_bolt, t.theirs[0]), (teammates_bolt, t.theirs[1])] {
+        cast(&mut runner, bolt);
+        choose(&mut runner, victim);
+    }
+    runner.pass_holding_team().expect("P0's team passes");
+    cast(&mut runner, p2s_bolt);
+    choose(&mut runner, t.mine);
+    runner.pass_holding_team().expect("P2's team passes");
+    cast(&mut runner, flux);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::AlternativeCastChoice { .. }
+    ));
+    runner
+        .act(GameAction::ChooseAlternativeCast {
+            choice: AlternativeCastDecision::Alternative,
+        })
+        .expect("the overload cost is paid");
+    settle(&mut runner);
+    assert_eq!(runner.state().objects[&flux].zone, Zone::Graveyard);
+    assert_eq!(damage(&runner, t.theirs[0]), 3, "your own resolves");
+    assert_eq!(
+        damage(&runner, t.theirs[1]),
+        0,
+        "the teammate's is countered"
+    );
+    assert_eq!(damage(&runner, t.mine), 0, "the opponent's is countered");
+}
+
+/// CR 608.2h: Energy Field judges a source that left by who last controlled it. You did,
+/// so its damage isn't prevented, though the card is in its owner P2's graveyard.
+#[test]
+fn energy_field_reads_the_last_controller_of_a_dead_source() {
+    let mut t = table();
+    t.sc.add_enchantment_from_oracle(P0, "Energy Field", ENERGY_FIELD);
+    let pinger =
+        t.sc.add_creature_from_oracle(P2, "Prodigal Sorcerer", 1, 1, PRODIGAL_SORCERER)
+            .controlled_by(P0)
+            .id();
+    let murder =
+        t.sc.add_spell_to_hand_from_oracle(P1, "Murder", true, MURDER)
+            .id();
+    let mut runner = t.sc.build();
+    let before = engine::game::players::team_life_total(runner.state(), P0);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: pinger,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the ability is activated");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        })
+        .expect("you are a legal target");
+    cast(&mut runner, murder);
+    choose(&mut runner, pinger);
+    settle(&mut runner);
+    assert_eq!(runner.state().objects[&pinger].zone, Zone::Graveyard);
+    assert_eq!(
+        engine::game::players::team_life_total(runner.state(), P0),
+        before - 1
     );
 }
 

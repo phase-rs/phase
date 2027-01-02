@@ -4333,6 +4333,18 @@ mod create_boon_polarity_tests {
         }
     }
 
+    /// A population or a granted body's target you don't control is the enemy's side, not
+    /// one the holder chooses freely.
+    #[test]
+    fn you_dont_control_is_the_enemys_side() {
+        let theirs = TargetFilter::Typed(TypedFilter::creature().not_controlled_by_you());
+        assert_eq!(
+            population_side(&theirs, BoonTargetSide::Holder),
+            Some(BoonTargetSide::Enemy)
+        );
+        assert_eq!(boon_filter_side(&theirs), BoonTargetSide::Enemy);
+    }
+
     #[test]
     fn boon_opponent_aimed_harm_reads_beneficial_to_hold() {
         // A weapon aimed at the holder's enemies is a benefit to RECEIVE: the

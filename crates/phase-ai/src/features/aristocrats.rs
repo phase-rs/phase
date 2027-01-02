@@ -841,6 +841,13 @@ mod tests {
     }
 
     #[test]
+    fn a_creature_you_dont_control_is_no_sacrifice_fodder() {
+        let reads = |typed| filter_references_creature_you_control(&TargetFilter::Typed(typed));
+        assert!(reads(TypedFilter::creature()));
+        assert!(!reads(TypedFilter::creature().not_controlled_by_you()));
+    }
+
+    #[test]
     fn opponent_dies_trigger_ignored() {
         for trigger in [
             dies_trigger_opponent(),

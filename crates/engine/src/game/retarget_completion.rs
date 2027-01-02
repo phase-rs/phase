@@ -1388,6 +1388,13 @@ mod attached_set_retarget_tests {
         assert!(AttachmentReferent::DeclaredTarget { slot: 0 }.reads_declared_slot());
     }
 
+    /// CR 109.5: "you don't control" reads no target, so its slot is completed on its own.
+    #[test]
+    fn you_dont_control_reads_no_other_target() {
+        let prop = FilterProp::not_controlled_by_you();
+        assert_eq!(filter_prop_deps(&prop), RetargetDeps::Independent);
+    }
+
     /// CR 115.7e: a target subject reads the final target set, in either form, and
     /// a `Source` subject reads none of it. No board reaches the `AnaphoricTarget`
     /// row: the arm runs only for a slot's filter, and a slot filter with this

@@ -3071,6 +3071,9 @@ mod tests {
         assert!(!filterprop_reads_only_candidate_fp(&FilterProp::Not {
             prop: Box::new(FilterProp::AttackedThisTurn { defender: None })
         }));
+        assert!(filterprop_reads_only_candidate_fp(
+            &FilterProp::not_controlled_by_you()
+        ));
         assert!(!filterprop_reads_only_candidate_fp(&FilterProp::AnyOf {
             props: vec![
                 FilterProp::Tapped,

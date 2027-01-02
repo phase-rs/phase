@@ -21119,6 +21119,20 @@ mod tests {
              fizzling the counter"
         );
 
+        // CR 109.5: an ability has no object, so "you don't control" is answered from
+        // the entry's controller.
+        let not_yours = TargetFilter::Typed(TypedFilter::default().not_controlled_by_you());
+        for (you, legal) in [(PlayerId(0), false), (PlayerId(1), true)] {
+            let ctx = FilterContext::from_source_with_controller(source, you);
+            for entry in [activated, triggered, equip] {
+                assert_eq!(
+                    matches_stack_target_filter(&state, entry, &not_yours, &ctx),
+                    legal,
+                    "you are {you:?}"
+                );
+            }
+        }
+
         // CR 113.7a: a tag-required filter still rejects the keyword action —
         // it carries a typed payload, not a `ResolvedAbility` with an
         // `AbilityTag`, so widening the kind axis did not widen the tag axis.
@@ -28828,6 +28842,41 @@ mod tests {
         ));
     }
 
+    /// Shape-only: no printed card asks this of a spell being cast or already cast. The
+    /// caster decides, and a record of a spell you cast is never one you don't control.
+    #[test]
+    fn a_spell_you_dont_control_is_judged_by_its_caster() {
+        let mut state = GameState::new_two_player(42);
+        let [source, card] = [PlayerId(0), PlayerId(0)]
+            .map(|owner| create_object(&mut state, CardId(1), owner, "Card".into(), Zone::Hand));
+        let theirs = TargetFilter::Typed(TypedFilter::default().not_controlled_by_you());
+        for (caster, matches) in [(PlayerId(0), false), (PlayerId(1), true)] {
+            let spell = &state.objects[&card];
+            assert_eq!(
+                spell_object_matches_filter_from_state(
+                    &state,
+                    spell,
+                    Zone::Hand,
+                    caster,
+                    &theirs,
+                    source,
+                    &[],
+                ),
+                matches,
+                "cast by {caster:?}"
+            );
+        }
+        let record = SpellCastRecord::default();
+        let any = TargetFilter::Typed(TypedFilter::default());
+        assert!(spell_record_matches_filter(&record, &any, PlayerId(0), &[]));
+        assert!(!spell_record_matches_filter(
+            &record,
+            &theirs,
+            PlayerId(0),
+            &[]
+        ));
+    }
+
     // Shape-only: nearest printed card is Savvy Trader. "Anywhere other than
     // your hand" is the negation of "in hand AND owned by the controller" (De Morgan:
     // AnyOf[Not(InZone(Hand)), Not(Owned(You))]). Keep the same caster for
@@ -34004,6 +34053,15 @@ mod characteristic_read_classification_tests {
                  lets layer 2 rewrite — it must report a CONTROLLER read"
             );
         }
+    }
+
+    /// CR 613.1b: "you don't control" depends on layer 2 alone, not on every layer.
+    #[test]
+    fn you_dont_control_reads_only_the_controller_kind() {
+        assert_eq!(
+            target_filter_characteristic_reads(&only(FilterProp::not_controlled_by_you())),
+            CharacteristicKinds::CONTROLLER
+        );
     }
 
     /// CR 108.3 fixes the owner, but `Owned` is a two-operand relation and only

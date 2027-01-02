@@ -33798,6 +33798,14 @@ mod swallow_provenance_tests {
     }
 
     #[test]
+    fn you_dont_control_label_keeps_the_printed_words() {
+        let filter = crate::types::ability::TypedFilter::creature().not_controlled_by_you();
+        let label = super::fmt_typed_filter(&filter);
+        assert!(label.contains("you don't control"), "got {label}");
+        assert!(!label.contains("not"), "got {label}");
+    }
+
+    #[test]
     fn card_type_count_label_uses_generic_fallback() {
         let label = super::fmt_typed_filter(&crate::types::ability::TypedFilter {
             type_filters: vec![crate::types::ability::TypeFilter::Card],

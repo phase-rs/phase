@@ -394,10 +394,16 @@ fn a_skipped_boost_still_supplies_the_damage_subject() {
     }
 }
 
-/// CR 115.6: with the boost skipped and no recipient chosen for "up to one",
-/// Burrog Barrage deals no damage, least of all to the creature dealing it.
+/// CR 115.6: with no recipient chosen for "up to one", Burrog Barrage deals no damage,
+/// least of all to the creature dealing it, whether or not the boost is skipped.
 #[test]
-fn a_skipped_boost_with_no_recipient_deals_no_damage() {
+fn burrog_barrage_with_no_recipient_deals_no_damage() {
+    for boosted in [false, true] {
+        burrog_barrage_with_no_recipient(boosted);
+    }
+}
+
+fn burrog_barrage_with_no_recipient(boosted: bool) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let spell = scenario
@@ -405,7 +411,18 @@ fn a_skipped_boost_with_no_recipient_deals_no_damage() {
         .id();
     let subject = scenario.add_creature(P0, "Ogre", 1, 5).id();
     let bystander = scenario.add_creature(P1, "Bear", 4, 6).id();
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Lightning Bolt",
+            true,
+            "Lightning Bolt deals 3 damage to any target.",
+        )
+        .id();
     let mut runner = scenario.build();
+    if boosted {
+        runner.cast(bolt).target_player(P1).resolve();
+    }
     let card_id = runner.state().objects[&spell].card_id;
     runner
         .act(GameAction::CastSpell {
@@ -423,6 +440,8 @@ fn a_skipped_boost_with_no_recipient_deals_no_damage() {
     assert_eq!(runner.state().stack.len(), 1);
     runner.advance_until_stack_empty();
     assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    let power = runner.state().objects[&subject].power(Reader::Outside);
+    assert_eq!(power, Some(if boosted { 2 } else { 1 }));
     for creature in [subject, bystander] {
         assert_eq!(
             runner.state().objects[&creature].damage_marked(Reader::Outside),

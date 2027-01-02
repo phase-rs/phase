@@ -4087,6 +4087,7 @@ mod tests {
             },
             FilterProp::SaddledSource,
             FilterProp::HasNoAbilities,
+            FilterProp::not_controlled_by_you(),
         ] {
             let f = TargetFilter::Typed(TypedFilter {
                 type_filters: vec![TypeFilter::Creature],

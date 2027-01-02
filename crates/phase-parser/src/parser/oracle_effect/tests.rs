@@ -44254,7 +44254,7 @@ fn choose_creature_you_dont_control_routes_to_target() {
         assert!(
             !not_yours_filter(&parse_effect(unconsumed)),
             "{unconsumed:?} is not consumable by parse_target and must not \
-                 route to an Opponent target (restriction would be lost), got {:?}",
+                 route to a target (restriction would be lost), got {:?}",
             parse_effect(unconsumed)
         );
     }
