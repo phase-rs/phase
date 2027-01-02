@@ -364,7 +364,7 @@ fn a_skipped_boost_still_supplies_the_damage_subject() {
     for (name, instant, oracle) in [
         ("Wolf Strike", true, WOLF_STRIKE_ORACLE),
         ("Burrog Barrage", true, BURROG_BARRAGE_ORACLE),
-        ("Sylvan Smite", false, SYLVAN_SMITE_ORACLE),
+        ("Sylvan Smite", true, SYLVAN_SMITE_ORACLE),
     ] {
         for (dies_in_response, expected) in [(false, 1), (true, 0)] {
             let mut scenario = GameScenario::new();

@@ -6,6 +6,7 @@
 //! built from its printed Oracle text; the other creatures are textless, with
 //! chosen power and toughness, so damage shows who was hit.
 
+use engine::game::engine::apply;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
@@ -40,6 +41,7 @@ const COUNTERFLUX: &str = "This spell can't be countered.\nCounter target spell 
 const ENERGY_FIELD: &str = "Prevent all damage that would be dealt to you by sources you don't control.\nWhen a card is put into your graveyard from anywhere, sacrifice this enchantment.";
 const CAPTURED_BY_THE_CONSULATE: &str = "Enchant creature you don't control\nEnchanted creature can't attack.\nWhenever an opponent casts a spell, if it has a single target, change the target to enchanted creature if able.";
 const SEATOWER_IMPRISONMENT: &str = "Enchant creature or planeswalker you don't control\nWhen this Aura enters, conjure a card named Soldiers of the Watch onto the battlefield.\nEnchanted permanent can't attack or block, and its activated abilities can't be activated.";
+const RAY_OF_COMMAND: &str = "Untap target creature an opponent controls and gain control of it until end of turn. That creature gains haste until end of turn. When you lose control of the creature, tap it.";
 const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
 const MURDER: &str = "Destroy target creature.";
 
@@ -72,16 +74,23 @@ fn aura_in_hand(sc: &mut GameScenario, name: &str, oracle: &str) -> ObjectId {
         .id()
 }
 
+/// The spell's owner casts it. CR 805.5a: a teammate of the player with priority may.
 fn cast(runner: &mut GameRunner, spell: ObjectId) {
-    let card_id = runner.state().objects[&spell].card_id;
-    runner
-        .act(GameAction::CastSpell {
+    let (caster, card_id) = {
+        let card = &runner.state().objects[&spell];
+        (card.owner, card.card_id)
+    };
+    apply(
+        runner.state_mut(),
+        caster,
+        GameAction::CastSpell {
             object_id: spell,
             card_id,
             targets: vec![],
             payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("the spell is cast");
+        },
+    )
+    .expect("the spell is cast");
 }
 
 /// The legal objects for the target slot now being filled.
@@ -155,18 +164,18 @@ fn damage(runner: &GameRunner, id: ObjectId) -> u32 {
 /// or damage reaches it.
 #[test]
 fn fight_and_bite_spells_reach_a_teammates_creature() {
-    for (name, oracle, fights) in [
-        ("Smell Fear", SMELL_FEAR, true),
-        ("Stump Stomp", STUMP_STOMP, false),
-        ("Aggressive Instinct", AGGRESSIVE_INSTINCT, false),
-        ("Titanic Brawl", TITANIC_BRAWL, true),
-        ("Joust", JOUST, true),
+    for (name, instant, oracle, fights) in [
+        ("Smell Fear", false, SMELL_FEAR, true),
+        ("Stump Stomp", false, STUMP_STOMP, false),
+        ("Aggressive Instinct", false, AGGRESSIVE_INSTINCT, false),
+        ("Titanic Brawl", true, TITANIC_BRAWL, true),
+        ("Joust", false, JOUST, true),
         // P0 is the starting player, so there is no counter and the power stays 2.
-        ("Sylvan Smite", SYLVAN_SMITE, false),
+        ("Sylvan Smite", true, SYLVAN_SMITE, false),
     ] {
         let mut t = table();
         let spell =
-            t.sc.add_spell_to_hand_from_oracle(P0, name, false, oracle)
+            t.sc.add_spell_to_hand_from_oracle(P0, name, instant, oracle)
                 .id();
         let mut runner = t.sc.build();
         cast(&mut runner, spell);
@@ -206,7 +215,7 @@ fn paired_targets_reach_a_teammates_permanent() {
             (t.mine, t.teammates, t.theirs)
         };
         let spell =
-            t.sc.add_spell_to_hand_from_oracle(P0, name, true, oracle)
+            t.sc.add_spell_to_hand_from_oracle(P0, name, !lands, oracle)
                 .id();
         let mut runner = t.sc.build();
         cast(&mut runner, spell);
@@ -236,6 +245,82 @@ fn an_opponent_controls_leaves_the_teammate_out() {
     cast(&mut runner, spell);
     choose(&mut runner, t.mine);
     assert_eq!(offered(&runner), sorted(t.theirs.to_vec()));
+}
+
+/// Control decides, not ownership: your creature under the teammate's control is one
+/// you don't control, and theirs under your control is not.
+#[test]
+fn control_decides_and_not_ownership() {
+    let mut t = table();
+    let borrowed =
+        t.sc.add_creature(P1, "Borrowed", 4, 9)
+            .controlled_by(P0)
+            .id();
+    let lent = t.sc.add_creature(P0, "Lent", 5, 9).controlled_by(P1).id();
+    let spell =
+        t.sc.add_spell_to_hand_from_oracle(P0, "Stump Stomp", false, STUMP_STOMP)
+            .id();
+    let mut runner = t.sc.build();
+    cast(&mut runner, spell);
+    assert_eq!(offered(&runner), sorted(vec![t.mine, borrowed]));
+    choose(&mut runner, borrowed);
+    assert_eq!(
+        offered(&runner),
+        sorted(vec![t.teammates, t.theirs[0], t.theirs[1], lent])
+    );
+    choose(&mut runner, lent);
+    settle(&mut runner);
+    assert_eq!(damage(&runner, lent), 4);
+}
+
+/// CR 608.2b: the target is checked again on resolution. An opponent's creature that the
+/// teammate took over in response is still one you don't control; one you took over isn't.
+#[test]
+fn a_target_that_changes_control_in_response_is_checked_again() {
+    for (thief, dealt) in [(P1, 2), (P0, 0)] {
+        let mut t = table();
+        let stomp =
+            t.sc.add_spell_to_hand_from_oracle(P0, "Stump Stomp", false, STUMP_STOMP)
+                .id();
+        let ray =
+            t.sc.add_spell_to_hand_from_oracle(thief, "Ray of Command", true, RAY_OF_COMMAND)
+                .id();
+        let mut runner = t.sc.build();
+        cast(&mut runner, stomp);
+        choose(&mut runner, t.mine);
+        choose(&mut runner, t.theirs[0]);
+        cast(&mut runner, ray);
+        choose(&mut runner, t.theirs[0]);
+        settle(&mut runner);
+        assert_eq!(runner.state().objects[&t.theirs[0]].controller, thief);
+        assert_eq!(
+            damage(&runner, t.theirs[0]),
+            dealt,
+            "taken over by {thief:?}"
+        );
+    }
+}
+
+/// CR 701.14b: no fight happens once Thorn Mammoth has left, and the teammate's creature,
+/// a legal target all along, is unhurt.
+#[test]
+fn a_fight_whose_source_left_hurts_nobody() {
+    let mut t = table();
+    let mammoth =
+        t.sc.add_creature_to_hand_from_oracle(P0, "Thorn Mammoth", 6, 6, THORN_MAMMOTH)
+            .id();
+    let murder =
+        t.sc.add_spell_to_hand_from_oracle(P0, "Murder", true, MURDER)
+            .id();
+    let mut runner = t.sc.build();
+    cast(&mut runner, mammoth);
+    settle(&mut runner);
+    choose(&mut runner, t.teammates);
+    cast(&mut runner, murder);
+    choose(&mut runner, mammoth);
+    settle(&mut runner);
+    assert_eq!(runner.state().objects[&mammoth].zone, Zone::Graveyard);
+    assert_eq!(damage(&runner, t.teammates), 0);
 }
 
 /// Warbriar Blessing and Thorn Mammoth: the same phrase on a triggered ability.
@@ -329,17 +414,22 @@ fn plague_wind_destroys_everyone_elses_creatures() {
 /// Grave Betrayal: "dies" looks back at who controlled the creature (CR 603.10a).
 #[test]
 fn grave_betrayal_watches_creatures_you_dont_control() {
-    for (victim_of, triggers) in [(P0, false), (P1, true), (P2, true)] {
+    for (owner, controller, triggers) in [
+        (P0, P0, false),
+        (P1, P1, true),
+        (P2, P2, true),
+        (P0, P1, true),
+        (P1, P0, false),
+    ] {
         let mut t = table();
         t.sc.add_enchantment_from_oracle(P0, "Grave Betrayal", GRAVE_BETRAYAL);
         let spell =
             t.sc.add_spell_to_hand_from_oracle(P0, "Murder", true, MURDER)
                 .id();
-        let victim = match victim_of {
-            P0 => t.mine,
-            P1 => t.teammates,
-            _ => t.theirs[0],
-        };
+        let victim =
+            t.sc.add_creature(owner, "Bear", 2, 2)
+                .controlled_by(controller)
+                .id();
         let mut runner = t.sc.build();
         cast(&mut runner, spell);
         choose(&mut runner, victim);
@@ -348,7 +438,7 @@ fn grave_betrayal_watches_creatures_you_dont_control() {
         assert_eq!(
             runner.state().delayed_triggers.len(),
             usize::from(triggers),
-            "{victim_of:?}'s creature died"
+            "{owner:?}'s creature died under {controller:?}'s control"
         );
     }
 }
@@ -366,14 +456,10 @@ fn counterflux_targets_a_teammates_spell() {
         t.sc.add_spell_to_hand_from_oracle(P0, "Counterflux", true, COUNTERFLUX)
             .id();
     let mut runner = t.sc.build();
-    for (player, bolt) in [P0, P1].into_iter().zip(bolts) {
-        runner.state_mut().priority_player = player;
-        runner.state_mut().waiting_for = WaitingFor::Priority { player };
+    for bolt in bolts {
         cast(&mut runner, bolt);
         choose(&mut runner, t.theirs[0]);
     }
-    runner.state_mut().priority_player = P0;
-    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
     cast(&mut runner, flux);
     choose_if_asked(&mut runner, bolts[1]);
     settle(&mut runner);
@@ -393,10 +479,17 @@ fn energy_field_prevents_a_teammates_damage() {
         let bolt =
             t.sc.add_spell_to_hand_from_oracle(caster, "Lightning Bolt", true, LIGHTNING_BOLT)
                 .id();
+        let murder =
+            t.sc.add_spell_to_hand_from_oracle(P0, "Murder", true, MURDER)
+                .id();
         let mut runner = t.sc.build();
         let before = engine::game::players::team_life_total(runner.state(), P0);
-        runner.state_mut().priority_player = caster;
-        runner.state_mut().waiting_for = WaitingFor::Priority { player: caster };
+        if caster == P2 {
+            // The other team gets priority to respond to a spell.
+            cast(&mut runner, murder);
+            choose(&mut runner, t.theirs[1]);
+            runner.pass_holding_team().expect("P0's team passes");
+        }
         cast(&mut runner, bolt);
         runner
             .act(GameAction::ChooseTarget {
