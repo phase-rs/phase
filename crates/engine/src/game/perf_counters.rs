@@ -133,6 +133,30 @@ pub fn reset_grown_member_read_checks() {
     GROWN_MEMBER_READ_CHECKS.with(|count| count.set(0));
 }
 
+// Standalone for the same reason as the landwalk counter: kept out of the
+// `PerfCounterSnapshot` baseline.
+#[cfg(feature = "test-support")]
+thread_local! {
+    static MANA_TAIL_REPLACEMENT_WALKS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Recorded once per walk over the replacement effects in the game that asks whether one
+/// could make a mana ability stop for a question after its mana.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_mana_tail_replacement_walk() {
+    MANA_TAIL_REPLACEMENT_WALKS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(feature = "test-support")]
+pub fn mana_tail_replacement_walks() -> u64 {
+    MANA_TAIL_REPLACEMENT_WALKS.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub fn reset_mana_tail_replacement_walks() {
+    MANA_TAIL_REPLACEMENT_WALKS.with(|count| count.set(0));
+}
+
 #[cfg(feature = "test-support")]
 thread_local! {
     static BLOCKER_REQUIREMENT_SEARCH_NODES: Cell<u64> = const { Cell::new(0) };

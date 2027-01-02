@@ -65,8 +65,8 @@ use engine::types::format::{
     validate_starting_life_bounds, DeckCopyLimit, DeckSupply, FormatConfig, GameFormat,
 };
 use engine::types::game_state::{
-    ActionResult, PersistedGameState, PersistedRestoreFinalization, PreparedPersistedGameState,
-    TrustedGameStateEnvelope, WaitingFor,
+    is_incompatible_save_refusal, ActionResult, PersistedGameState, PersistedRestoreFinalization,
+    PreparedPersistedGameState, TrustedGameStateEnvelope, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
@@ -5915,6 +5915,28 @@ fn legacy_ready_state() -> GameState {
     state
 }
 
+/// The `code` on the `Error` a restore entry point throws for a save the engine
+/// refuses as incompatible. `client/src/adapter/restore-refusal.ts` reads it.
+const INCOMPATIBLE_SAVE_ERROR_CODE: &str = "RESTORE_INCOMPATIBLE";
+
+/// The code a restore failure crosses the bridge with, if it has one.
+fn restore_failure_code(message: &str) -> Option<&'static str> {
+    is_incompatible_save_refusal(message).then_some(INCOMPATIBLE_SAVE_ERROR_CODE)
+}
+
+/// The value a restore entry point throws. An incompatible save is an `Error`
+/// with a `code`, so the client never classifies the message; every other
+/// failure stays the bare message string.
+fn restore_failure_to_js(message: String) -> JsValue {
+    let Some(code) = restore_failure_code(&message) else {
+        return JsValue::from_str(&message);
+    };
+    let error = JsValue::from(js_sys::Error::new(&message));
+    js_sys::Reflect::set(&error, &JsValue::from_str("code"), &JsValue::from_str(code))
+        .expect("a new Error accepts properties");
+    error
+}
+
 /// Restore the game state from a JSON string.
 /// Uses serde_json which handles string-keyed maps (from localStorage round-trip)
 /// correctly deserializing into HashMap<ObjectId, V>.
@@ -5924,14 +5946,14 @@ fn legacy_ready_state() -> GameState {
 /// game on the wire. Undo is a single-player affordance only.
 #[wasm_bindgen]
 pub fn restore_game_state(json_str: &str) -> Result<(), JsValue> {
-    restore_game_state_inner(json_str).map_err(|error| JsValue::from_str(&error))
+    restore_game_state_inner(json_str).map_err(restore_failure_to_js)
 }
 
 /// Restore user-provided saved state after checking retained printing finishes.
 #[wasm_bindgen]
 pub fn import_game_state(json_str: &str) -> Result<(), JsValue> {
     restore_local_game_state(json_str, validate_saved_state_finish_bounds)
-        .map_err(|error| JsValue::from_str(&error))
+        .map_err(restore_failure_to_js)
 }
 
 // The saved contest clock is obsolete. Settlement can spend ordinals after
@@ -6030,7 +6052,7 @@ enum UndoOutcome {
 pub fn undo_to_checkpoint(json_str: &str, expected_scope: &str) -> Result<JsValue, JsValue> {
     undo_to_checkpoint_inner(json_str, expected_scope)
         .map(|outcome| to_js(&outcome))
-        .map_err(|error| JsValue::from_str(&error))
+        .map_err(restore_failure_to_js)
 }
 
 const STALE_GAME_CHECKPOINT: &str =
@@ -6156,7 +6178,7 @@ fn resume_loaded_stack_automation(
 pub fn resume_multiplayer_host_state(json_str: &str) -> Result<JsValue, JsValue> {
     resume_multiplayer_host_state_inner(json_str)
         .map(|presentation| to_js(&presentation))
-        .map_err(|error| JsValue::from_str(&error))
+        .map_err(restore_failure_to_js)
 }
 
 /// The natively-callable body of [`resume_multiplayer_host_state`].
@@ -6421,6 +6443,12 @@ mod restored_card_db_requirements_tests {
             error.contains("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY"),
             "{error}"
         );
+        assert_eq!(
+            restore_failure_code(&error),
+            Some(INCOMPATIBLE_SAVE_ERROR_CODE)
+        );
+        let damaged = restore_game_state_inner("{}").unwrap_err();
+        assert_eq!(restore_failure_code(&damaged), None, "{damaged}");
         assert!(GAME_STATE.with(|cell| cell.replace(None).is_none()));
 
         let mut state = booster::after_cleanup(&db);
@@ -11489,6 +11517,280 @@ mod legacy_pending_shortcut_take_restore_tests {
     }
 }
 
+/// `QuantityRef::SinglePlayerCounter` reads in an imported save: an unsupported
+/// player scope is refused, and legacy and current reads resolve.
+#[cfg(test)]
+mod single_player_counter_restore_tests {
+    use super::*;
+    use engine::game::object_reads::Reader;
+    use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+    use engine::types::ability::{AggregateFunction, PlayerScope};
+    use engine::types::game_state::CastPaymentMode;
+    use engine::types::mana::{ManaColor, ManaCostShard};
+    use engine::types::phase::Phase;
+    use engine::types::zones::Zone;
+    use serde_json::{json, Value};
+
+    const CORRUPTED_RESOLVE: &str = "Counter target spell if its controller is poisoned.";
+    const PHYRESIS_OUTBREAK: &str = "Each opponent gets a poison counter. Then each creature your opponents control gets -1/-1 until end of turn for each poison counter its controller has.";
+
+    /// More priority passes than any stack in these tests needs.
+    const MAX_PASSES: usize = 8;
+
+    fn reset_engine() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+    }
+
+    /// The native body of `import_game_state`.
+    fn import(save: &str) -> Result<(), String> {
+        restore_local_game_state(save, validate_saved_state_finish_bounds)
+    }
+
+    fn imported_game(save: &str) -> GameRunner {
+        import(save).expect("the save imports");
+        GameRunner::from_state(with_installed_state(Clone::clone).expect("a game is installed"))
+    }
+
+    fn save_game(runner: &mut GameRunner) -> String {
+        serialize_trusted_game_state(runner.state_mut()).expect("the game saves")
+    }
+
+    fn set_poison(runner: &mut GameRunner, player: PlayerId, count: u32) {
+        runner.state_mut().players[player.0 as usize].poison_counters = count;
+    }
+
+    fn poison(runner: &GameRunner, player: PlayerId) -> u32 {
+        runner.state().players[player.0 as usize].poison_counters
+    }
+
+    fn pt(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
+        let object = &runner.state().objects[&id];
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside),
+        )
+    }
+
+    /// Casts `spell` and leaves it on the stack.
+    fn cast(runner: &mut GameRunner, spell: ObjectId) {
+        let card_id = runner.state().objects[&spell].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("the spell is cast");
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "the cast is complete, got {:?}",
+            runner.state().waiting_for
+        );
+    }
+
+    /// Passes priority until the stack is empty.
+    fn resolve_stack(runner: &mut GameRunner) {
+        for _ in 0..MAX_PASSES {
+            assert!(
+                matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+                "unexpected prompt {:?}",
+                runner.state().waiting_for
+            );
+            if runner.state().stack.is_empty() {
+                return;
+            }
+            runner.act(GameAction::PassPriority).expect("pass priority");
+        }
+        panic!("the stack did not empty: {:?}", runner.state().stack);
+    }
+
+    /// JSON pointers to every single-player counter read below `value`.
+    fn counter_read_paths(value: &Value, path: &str) -> Vec<String> {
+        match value {
+            Value::Object(fields) => {
+                let is_read =
+                    fields.get("type").and_then(Value::as_str) == Some("SinglePlayerCounter");
+                let own = is_read.then(|| path.to_string());
+                own.into_iter()
+                    .chain(fields.iter().flat_map(|(key, child)| {
+                        let key = key.replace('~', "~0").replace('/', "~1");
+                        counter_read_paths(child, &format!("{path}/{key}"))
+                    }))
+                    .collect()
+            }
+            Value::Array(items) => items
+                .iter()
+                .enumerate()
+                .flat_map(|(index, child)| counter_read_paths(child, &format!("{path}/{index}")))
+                .collect(),
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Vec::new(),
+        }
+    }
+
+    /// Applies `rewrite` to every single-player counter read in `save`, at
+    /// least one of which belongs to an object on the stack.
+    fn rewrite_counter_reads(save: &str, rewrite: impl Fn(&mut Value)) -> String {
+        let mut saved: Value = serde_json::from_str(save).expect("the save is JSON");
+        let paths = counter_read_paths(&saved, "");
+        assert!(
+            paths.iter().any(|path| path.starts_with("/state/stack/")),
+            "no counter read on the saved stack: {paths:?}"
+        );
+        for path in &paths {
+            rewrite(saved.pointer_mut(path).expect("the read is in the save"));
+        }
+        saved.to_string()
+    }
+
+    /// P0's Grizzly Bears on the stack with P1's Corrupted Resolve targeting it.
+    /// Returns the save and the Bears.
+    fn corrupted_resolve_save(p0_poison: u32) -> (String, ObjectId) {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bears = scenario
+            .add_creature_to_hand(P0, "Grizzly Bears", 2, 2)
+            .with_mana_cost(ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Green],
+            })
+            .id();
+        let resolve = scenario
+            .add_spell_to_hand_from_oracle(P1, "Corrupted Resolve", true, CORRUPTED_RESOLVE)
+            .with_mana_cost(ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Blue],
+            })
+            .id();
+        for _ in 0..2 {
+            scenario.add_basic_land(P0, ManaColor::Green);
+            scenario.add_basic_land(P1, ManaColor::Blue);
+        }
+        let mut runner = scenario.build();
+        set_poison(&mut runner, P0, p0_poison);
+
+        cast(&mut runner, bears);
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P0 passes priority");
+        cast(&mut runner, resolve);
+        assert_eq!(runner.state().stack.len(), 2);
+        (save_game(&mut runner), bears)
+    }
+
+    #[test]
+    fn import_refuses_a_counter_read_with_an_unsupported_player_scope() {
+        reset_engine();
+        let (save, _) = corrupted_resolve_save(1);
+        install_game_state(Some(GameState::new_two_player(17)));
+        let before = export_game_state_json().unwrap();
+
+        for player in [
+            PlayerScope::Target,
+            PlayerScope::Controller,
+            PlayerScope::ScopedPlayer,
+            PlayerScope::SourceChosenPlayer,
+            PlayerScope::Opponent {
+                aggregate: AggregateFunction::Max,
+            },
+            PlayerScope::AllPlayers {
+                aggregate: AggregateFunction::Sum,
+                exclude: None,
+            },
+            PlayerScope::AnyTurn,
+            PlayerScope::SpecificPlayer { id: P1 },
+        ] {
+            let scope = serde_json::to_value(&player).unwrap();
+            let edited = rewrite_counter_reads(&save, |read| read["player"] = scope.clone());
+            let error = import(&edited).expect_err("an unsupported scope is refused");
+            assert!(
+                error.contains(&format!(
+                    "SinglePlayerCounter does not support the player scope {player:?}"
+                )),
+                "{error}"
+            );
+            assert_eq!(
+                export_game_state_json().unwrap(),
+                before,
+                "the installed game is unchanged"
+            );
+        }
+
+        import(&save).expect("the save imports without the edit");
+        clear_game_state();
+    }
+
+    /// CR 122.1f + CR 109.4: Corrupted Resolve counters the Bears only if their
+    /// controller, P0, has a poison counter. The legacy tag reads the same player.
+    #[test]
+    fn import_restores_legacy_and_current_target_controller_counter_reads() {
+        reset_engine();
+        for (p0_poison, expected) in [(1, Zone::Graveyard), (0, Zone::Battlefield)] {
+            let (current, bears) = corrupted_resolve_save(p0_poison);
+            let legacy = rewrite_counter_reads(&current, |read| {
+                assert_eq!(read["kind"], "Poison");
+                *read = json!({"type": "TargetControllerCounter", "kind": "Poison"});
+            });
+            for (form, save) in [("current", &current), ("legacy", &legacy)] {
+                let mut runner = imported_game(save);
+                assert_eq!(runner.state().stack.len(), 2);
+                assert_eq!(poison(&runner, P0), p0_poison);
+                resolve_stack(&mut runner);
+                assert_eq!(
+                    runner.state().objects[&bears].zone,
+                    expected,
+                    "{form} read, P0 has {p0_poison} poison"
+                );
+            }
+        }
+        clear_game_state();
+    }
+
+    /// CR 608.2c + CR 109.4: P1 gets a third poison counter, then P1's creature
+    /// gets -1/-1 for each of them. P0's creature is not affected.
+    #[test]
+    fn import_restores_a_recipient_controller_counter_read() {
+        reset_engine();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let outbreak = scenario
+            .add_spell_to_hand_from_oracle(P0, "Phyresis Outbreak", false, PHYRESIS_OUTBREAK)
+            .with_mana_cost(ManaCost::Cost {
+                generic: 2,
+                shards: vec![ManaCostShard::Black],
+            })
+            .id();
+        for _ in 0..3 {
+            scenario.add_basic_land(P0, ManaColor::Black);
+        }
+        let p0_bronto = scenario.add_creature(P0, "Ancient Brontodon", 9, 9).id();
+        let p1_bronto = scenario.add_creature(P1, "Ancient Brontodon", 9, 9).id();
+        let mut runner = scenario.build();
+        set_poison(&mut runner, P0, 1);
+        set_poison(&mut runner, P1, 2);
+        cast(&mut runner, outbreak);
+        let save = save_game(&mut runner);
+
+        let mut runner = imported_game(&save);
+        assert_eq!(runner.state().objects[&outbreak].zone, Zone::Stack);
+        assert_eq!(pt(&runner, p1_bronto), (Some(9), Some(9)));
+        resolve_stack(&mut runner);
+
+        assert_eq!(poison(&runner, P1), 3);
+        assert_eq!(poison(&runner, P0), 1);
+        assert_eq!(pt(&runner, p1_bronto), (Some(6), Some(6)));
+        assert_eq!(
+            pt(&runner, p0_bronto),
+            (Some(9), Some(9)),
+            "a leak would read P0's 1 poison and give 8/8"
+        );
+        clear_game_state();
+    }
+}
+
 #[cfg(test)]
 mod legacy_pending_cast_timing_restore_tests {
     use engine::game::object_reads::Reader;
@@ -12597,7 +12899,7 @@ mod exact_attack_authority_restore_tests {
                 .remove("attacked_permanents");
             let error = decode_restored_game_state(&value.to_string())
                 .expect_err("unproven authority is refused");
-            assert!(error.contains("exact attack authority"));
+            assert!(error.contains("RESTORE_INCOMPATIBLE_ATTACK_AUTHORITY"));
             assert!(
                 decode_restored_game_state(&wire(&state, trusted)).is_ok(),
                 "populated positive uses the same ingress/prompt"
@@ -14136,7 +14438,6 @@ mod tests {
         ContinuousModification, Duration, Effect, QuantityExpr, QuantityRef, ResolvedAbility,
         TargetFilter, TargetRef,
     };
-    use engine::types::actions::ResolveAllConsentDecision;
     use engine::types::card::CardFace;
     use engine::types::card_type::{CardType, CoreType};
     use engine::types::counter::{CounterMatch, CounterType};
@@ -14152,6 +14453,15 @@ mod tests {
     use engine::types::player::PlayerId;
 
     use engine::types::zones::Zone;
+
+    fn deal_damage_to_any(amount: i32) -> Effect {
+        Effect::DealDamage {
+            amount: QuantityExpr::Fixed { value: amount },
+            target: TargetFilter::Any,
+            damage_source: None,
+            excess: None,
+        }
+    }
 
     fn proposal_outcome(token: &str, actor: PlayerId, action: &GameAction) -> serde_json::Value {
         serde_wasm_bindgen::from_value(submit_ai_action_proposal(token, actor.0, to_js(action)))
@@ -14672,13 +14982,7 @@ mod tests {
             &mut target_state,
             player,
             3,
-            vec![loyalty_ability(
-                -1,
-                Effect::DealDamage {
-                    amount: QuantityExpr::Fixed { value: 1 },
-                    target: TargetFilter::Any,
-                },
-            )],
+            vec![loyalty_ability(-1, deal_damage_to_any(1))],
         );
         engine::game::engine::apply_as_current(
             &mut target_state,
@@ -15139,13 +15443,7 @@ mod tests {
             &mut state,
             player,
             2,
-            vec![loyalty_ability(
-                -1,
-                Effect::DealDamage {
-                    amount: QuantityExpr::Fixed { value: 1 },
-                    target: TargetFilter::Any,
-                },
-            )],
+            vec![loyalty_ability(-1, deal_damage_to_any(1))],
         );
         engine::game::engine::apply_as_current(
             &mut state,
@@ -15225,13 +15523,7 @@ mod tests {
                         target: TargetFilter::Controller,
                     },
                 ),
-                loyalty_ability(
-                    -2,
-                    Effect::DealDamage {
-                        amount: QuantityExpr::Fixed { value: 1 },
-                        target: TargetFilter::Any,
-                    },
-                ),
+                loyalty_ability(-2, deal_damage_to_any(1)),
             ],
         );
 
@@ -15264,13 +15556,7 @@ mod tests {
             &mut minus_state,
             player,
             2,
-            vec![loyalty_ability(
-                -2,
-                Effect::DealDamage {
-                    amount: QuantityExpr::Fixed { value: 1 },
-                    target: TargetFilter::Any,
-                },
-            )],
+            vec![loyalty_ability(-2, deal_damage_to_any(1))],
         );
         let minus_contract = install_issued_contract(minus_state.clone(), player);
         let minus = minus_contract
@@ -15339,34 +15625,14 @@ mod tests {
             },
             power: Some(engine::types::ability::PtValue::Fixed(2)),
             toughness: Some(engine::types::ability::PtValue::Fixed(2)),
-            loyalty: None,
-            defense: None,
-            oracle_text: None,
-            non_ability_text: None,
-            flavor_name: None,
             keywords: vec![keyword],
             abilities: vec![AbilityDefinition::new(
                 AbilityKind::Spell,
-                Effect::DealDamage {
-                    amount: QuantityExpr::Fixed { value: 3 },
-                    target: TargetFilter::Any,
-                },
+                deal_damage_to_any(3),
             )],
-            triggers: vec![],
-            static_abilities: vec![],
-            replacements: vec![],
             color_override: Some(vec![ManaColor::Green]),
             scryfall_oracle_id: Some(oracle_id.to_string()),
-            modal: None,
-            additional_cost: None,
-            casting_restrictions: vec![],
-            casting_options: vec![],
-            solve_condition: None,
-            strive_cost: None,
-            brawl_commander: false,
-            is_commander: false,
-            deck_copy_limit: None,
-            metadata: Default::default(),
+            ..Default::default()
         }
     }
 
@@ -15613,8 +15879,8 @@ mod tests {
             }],
             None,
         );
-        evaluate_layers(&mut state);
-        derive_display_state(&mut state);
+        engine::game::layers::evaluate_layers(&mut state);
+        engine::game::derived::derive_display_state(&mut state);
 
         let json = serde_json::to_string(&state).unwrap();
         restore_game_state(&json).unwrap();
@@ -15748,7 +16014,7 @@ mod tests {
                 Zone::Hand,
             ),
         );
-        state.players[0].hand.push(object_id);
+        state.players[0].hand.push_back(object_id);
 
         let json = serde_json::to_string(&state).unwrap();
         restore_game_state(&json).unwrap();

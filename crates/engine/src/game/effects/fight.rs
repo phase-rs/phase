@@ -1,14 +1,124 @@
 use crate::game::effects::deal_damage::{run_object_damage_batch, DamageContext, DamageTail};
-use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::game_object::{AttachTarget, ObjectIncarnationRefExt};
 use crate::game::object_reads::Reader;
 use crate::types::ability::{
-    DamageBatchSchedule, Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter, TargetRef,
+    AbilityCondition, CostPaidObjectSnapshot, DamageBatchSchedule, Effect, EffectError, EffectKind,
+    ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::zones::Zone;
+
+/// CR 603.12: only a direct reflexive starts a new target list. Ordinary
+/// sequential fights still read their parent's declared slots.
+pub(super) fn inherits_fighter(child: &ResolvedAbility) -> bool {
+    matches!(child.condition, Some(AbilityCondition::WhenYouDo))
+        && matches!(
+            child.effect,
+            Effect::Fight {
+                subject: TargetFilter::ParentTarget,
+                ..
+            }
+        )
+}
+
+/// CR 400.7j + CR 603.7c: the subject identifies the untargeted fighter.
+/// Its own context snapshot supplies the incarnation, never its fighting power.
+fn bind_fighter(state: &GameState, child: &mut ResolvedAbility, pin: ObjectIncarnationRef) {
+    let Effect::Fight { subject, .. } = &mut child.effect else {
+        return;
+    };
+    *subject = TargetFilter::SpecificObject { id: pin.object_id };
+    child.effect_context_object = state
+        .objects
+        .get(&pin.object_id)
+        .filter(|object| object.zone == Zone::Battlefield && pin.is_current(state))
+        .map(|object| {
+            CostPaidObjectSnapshot::capture(object, object.snapshot_public_characteristics())
+        });
+}
+
+/// CR 115.1a + CR 303.4i: the creature a token was told to enter attached to was
+/// pinned at announcement, before token replacement. It identifies the candidate,
+/// not proof of attachment.
+pub(super) fn bind_token_host_candidate(
+    state: &GameState,
+    parent: &ResolvedAbility,
+    child: &mut ResolvedAbility,
+) {
+    let Effect::Token {
+        name,
+        attach_to: Some(filter),
+        ..
+    } = &parent.effect
+    else {
+        return;
+    };
+    if inherits_fighter(child)
+        && crate::types::ability::attach_host_filter_needs_target_slot(filter)
+        && parent.targets.len() == 1
+    {
+        if let Some(host) = parent.target_pin_at(0) {
+            bind_fighter(state, child, host);
+            child.context.instructed_token_name = Some(name.as_str().into());
+        }
+    }
+}
+
+fn current_fighter(state: &GameState, ability: &ResolvedAbility, id: ObjectId) -> bool {
+    ability
+        .effect_context_object
+        .as_ref()
+        .is_some_and(|snapshot| snapshot.object_id == id && snapshot.is_current(state))
+}
+
+/// CR 603.2g + CR 603.12: establish the event once, before consuming the
+/// gate. Both a resumed head and an inline head reach this same boundary.
+pub(super) fn settle_inherited_fighter(state: &GameState, child: &mut ResolvedAbility) -> bool {
+    match child.effect {
+        Effect::Fight {
+            subject: TargetFilter::ParentTarget,
+            ..
+        } => {
+            // CR 400.7j: the selected arrival, never the graveyard occurrence.
+            let [arrival] = super::battlefield_arrivals(child) else {
+                return false;
+            };
+            let pin = arrival.object;
+            bind_fighter(state, child, pin);
+            child.context.forwarded_result_context = None;
+            if !current_fighter(state, child, pin.object_id) {
+                return false;
+            }
+        }
+        Effect::Fight {
+            subject: TargetFilter::SpecificObject { id },
+            ..
+        } => {
+            // CR 111.10k + CR 111.10m + CR 707.2: a copy qualifies only if
+            // it entered attached to this host as the instructed Role (CR 303.4i).
+            let Some(name) = child.context.instructed_token_name.take() else {
+                return false;
+            };
+            if !current_fighter(state, child, id)
+                || !state.battlefield_entry_zone_changes().any(|record| {
+                    record.from_zone.is_none()
+                        && record.is_token
+                        && record.name == name.as_ref()
+                        && record.attached_to == Some(AttachTarget::Object(id))
+                        && state.last_created_token_ids.contains(&record.object_id)
+                })
+            {
+                return false;
+            }
+        }
+        _ => return false,
+    }
+    child.context.optional_effect_performed = true;
+    true
+}
 
 /// CR 701.14a: Resolve the subject creature for a fight effect.
 /// - `SelfRef` → the ability's source object (default: "~ fights").
@@ -90,6 +200,18 @@ pub(crate) fn resolve_fight_fighters(
     // another instruction's targets as the fighters.
     if !ability.illegal_local_target_slots.is_empty() {
         return Ok(None);
+    }
+    // CR 603.7c + CR 701.14b: a reflexive fighter is not a target. Never
+    // recover a stale binding or a declined opponent from the source or root.
+    if let Effect::Fight {
+        subject: TargetFilter::SpecificObject { id },
+        ..
+    } = ability.effect
+    {
+        let [TargetRef::Object(opponent)] = ability.targets.as_slice() else {
+            return Ok(None);
+        };
+        return Ok(current_fighter(state, ability, id).then_some((id, *opponent)));
     }
     // CR 701.14a + CR 608.2c: "those creatures fight each other" — a two-fighter
     // chain (Malamet/Longstalk/Duel) whose declared fighters live in the two

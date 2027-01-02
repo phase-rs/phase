@@ -72,6 +72,13 @@ fn fill_runtime_fields(
     restriction: &mut GameRestriction,
     ability: &ResolvedAbility,
 ) -> bool {
+    // CR 611.2a: no restriction expiry can name an added combat.
+    if matches!(
+        ability.duration,
+        Some(crate::types::ability::Duration::UntilEndOfAddedCombat { .. })
+    ) {
+        return false;
+    }
     // CR 109.5: "you" in a triggered ability remains the controller when it
     // triggered, even if the source later changes controller or leaves play.
     let original_controller = ability.original_controller.unwrap_or(ability.controller);

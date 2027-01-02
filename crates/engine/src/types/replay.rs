@@ -130,20 +130,33 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// the casting of copies for a player who has left the game (CR 800.4b, CR 800.4d);
 /// `ReplayPlayer` rejects an older recording at such a concession, or at the step that offered
 /// them a copy later (Wildfire Devils).
-/// Version 22 applies stack-exit exile through replacement ordering and
+/// Version 22 lets a Case's "Solved" triggered ability trigger only while the Case is solved
+/// (CR 702.169c; Case of the Crimson Pulse). Earlier formats let it trigger from the moment the
+/// Case entered; they replay with the rules they were made with (see `SolvedTriggerRules`).
+/// Version 23 applies stack-exit exile through replacement ordering and
 /// treats Hinder's unsupported redirect as a parse gap. `ReplayPlayer` rejects
-/// earlier recordings when a new choice or a changed destination can affect play.
-/// Version 23 resolves separately scoped recipient actions such as wheel draws
+/// earlier recordings at new stack-exit choices and affected moves, and
+/// conservatively rejects casts from another player's graveyard or library.
+/// Version 24 asks for life bids during resolution (CR 608.2d). Illicit Auction
+/// and Mages' Contest also require targets (CR 601.2c). Earlier recordings
+/// skipped bidding and cast these spells without targets. `ReplayPlayer`
+/// rejects them at the first changed cast, offer, priority stop, or bid.
+/// Version 25 resolves separately scoped recipient actions such as wheel draws
 /// in their own rounds (CR 608.2e). Earlier recordings keep those continuations
 /// within each seat's iteration.
 pub const REPLAY_FORMAT_VERSION: u32 = PLAYER_ACTION_ORDER_FORMAT_VERSION;
 
 /// First format version with separately scoped actions resolved in rounds.
-pub const PLAYER_ACTION_ORDER_FORMAT_VERSION: u32 = 23;
+pub const PLAYER_ACTION_ORDER_FORMAT_VERSION: u32 = 25;
 
-/// First format version with shared stack-exit replacements and ownership-aware
-/// graveyard and library cast origins.
-pub const STACK_EXIT_EXILE_FORMAT_VERSION: u32 = 22;
+/// First format version with life auctions and their targets.
+pub const LIFE_AUCTION_FORMAT_VERSION: u32 = 24;
+
+/// First format version with stack-exit exile handled by replacement ordering.
+pub const STACK_EXIT_EXILE_FORMAT_VERSION: u32 = 23;
+
+/// First format version in which a "Solved" triggered ability needs its Case to be solved.
+pub const SOLVED_TRIGGER_FORMAT_VERSION: u32 = 22;
 
 /// First format version in which "if target player has exactly N life" targets that player.
 pub const TARGET_LIFE_CHECK_FORMAT_VERSION: u32 = 21;

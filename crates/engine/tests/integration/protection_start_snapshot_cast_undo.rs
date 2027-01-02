@@ -3,7 +3,7 @@
 //! snapshot it had. The snapshot is fixed "when the protection effect starts
 //! to apply", not when the cancellation rebuilds layers.
 //!
-//! The board, every card printed and loaded from the card data:
+//! Underworld Breach grants Thrill escape from the graveyard.
 //! - Painter's Servant ("As this creature enters, choose a color. All cards
 //!   that aren't on the battlefield, spells, and permanents are the chosen
 //!   color in addition to their other colors.") names white.
@@ -16,10 +16,10 @@
 //! - Lightning Bolt ("Lightning Bolt deals 3 damage to any target.") kills the
 //!   Servant, so Bonesplitter is colorless again.
 //! - Thrill of Possibility ("As an additional cost to cast this spell, discard
-//!   a card. Draw two cards.") is cast and its discard paid. At its mana
+//!   a card. Draw two cards.") is announced. At its mana
 //!   payment the Bears are sacrificed to Ashnod's Altar ("Sacrifice a
 //!   creature: Add {C}{C}."), which ends Blessing's effect on them and drops
-//!   its snapshot. The game stops there.
+//!   its snapshot. Thrill then pays the discard and pauses at escape’s exile payment.
 //!
 //! Canceling Thrill returns the Bears, and with them Blessing's snapshot. A
 //! second Painter's Servant then names white: Bonesplitter is white again, and
@@ -106,7 +106,7 @@ fn find(state: &GameState, name: &str, zone: Zone) -> ObjectId {
     object.id
 }
 
-/// Play the board to Thrill of Possibility's mana payment, with its discard
+/// Play the board to Thrill of Possibility's exile payment, with its discard
 /// paid and the Bears sacrificed to Ashnod's Altar.
 fn play_to_the_payment_window() -> GameRunner {
     let db = shared_card_db().expect("integration card fixture must load");
@@ -118,7 +118,8 @@ fn play_to_the_payment_window() -> GameRunner {
     let painter = scenario.add_real_card(P0, "Painter's Servant", Zone::Hand, db);
     let blessing = scenario.add_real_card(P0, "Benevolent Blessing", Zone::Hand, db);
     let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
-    let thrill = scenario.add_real_card(P0, "Thrill of Possibility", Zone::Hand, db);
+    crate::support::add_breach(&mut scenario);
+    let thrill = scenario.add_real_card(P0, "Thrill of Possibility", Zone::Graveyard, db);
     let discarded = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
     scenario.add_real_card(P0, "Painter's Servant", Zone::Hand, db);
     // Two untapped Mountains can pay Thrill, so its announcement is legal.
@@ -157,6 +158,10 @@ fn play_to_the_payment_window() -> GameRunner {
     state.active_player = P0;
     state.priority_player = P0;
     state.waiting_for = WaitingFor::Priority { player: P0 };
+    runner
+        .state_mut()
+        .add_mana_to_pool(P0, ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+        .unwrap();
     let card_id = runner.state().objects[&thrill].card_id;
     runner
         .act(GameAction::CastSpell {
@@ -166,23 +171,11 @@ fn play_to_the_payment_window() -> GameRunner {
             payment_mode: CastPaymentMode::Manual,
         })
         .expect("Thrill of Possibility is announced");
-    for step in 0.. {
-        assert!(step < 8, "the cast reaches its mana payment");
-        let action = match runner.state().waiting_for.clone() {
-            WaitingFor::ManaPayment { .. } => break,
-            WaitingFor::PayCost { .. } => GameAction::SelectCards {
-                cards: vec![discarded],
-            },
-            other => panic!("unexpected step while casting Thrill of Possibility: {other:?}"),
-        };
-        runner.act(action).expect("the casting step is accepted");
-    }
-    assert_eq!(
-        runner.state().objects[&discarded].zone,
-        Zone::Graveyard,
-        "reach guard: the discard is paid before the mana payment"
-    );
-
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+    assert_eq!(runner.state().objects[&discarded].zone, Zone::Hand);
     runner
         .act(GameAction::ActivateAbility {
             source_id: altar,
@@ -204,6 +197,16 @@ fn play_to_the_payment_window() -> GameRunner {
         runner.state().waiting_for
     );
     assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("spend the mana");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![discarded],
+        })
+        .expect("pay the discard");
+    assert_eq!(runner.state().objects[&discarded].zone, Zone::Graveyard);
+    crate::support::assert_exile_payment(runner.state());
     runner
 }
 
@@ -308,7 +311,7 @@ fn canceling_a_cast_keeps_the_start_snapshot() {
     cancel_then_repaint(play_to_the_payment_window(), None);
 }
 
-/// The game is saved at the mana payment by this build and restored first.
+/// This build saves after the discard and restores before cancellation.
 #[test]
 fn canceling_a_restored_cast_keeps_the_start_snapshot() {
     let runner = play_to_the_payment_window();

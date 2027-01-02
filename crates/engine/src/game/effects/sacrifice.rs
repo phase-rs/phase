@@ -445,7 +445,9 @@ pub(crate) fn optional_sacrifice_is_infeasible(
     }
     // CR 115.1: `resolve` takes its targeted path whenever the chain still
     // carries a live object target on the battlefield; that path sacrifices the
-    // inherited object directly and never consults the pool.
+    // inherited object directly and never consults the pool. `SelfRef` is the
+    // exception: `resolve` always reads the pool for it. No printed optional
+    // "sacrifice this" follows a clause with such a target.
     for target in ability.live_object_targets(state) {
         let TargetRef::Object(id) = target else {
             continue;
@@ -694,6 +696,15 @@ pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
+) -> Result<Option<EffectResolutionResult>, EffectError> {
+    resolve_with_occurrence(state, ability, events, &mut None)
+}
+
+pub(super) fn resolve_with_occurrence(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    events: &mut Vec<GameEvent>,
+    occurrence: &mut Option<super::SacrificeOccurrence>,
 ) -> Result<Option<EffectResolutionResult>, EffectError> {
     let completed_result = |count| {
         Some(EffectResolutionResult {
@@ -962,6 +973,10 @@ pub fn resolve(
     {
         // A pool that player chooses from, not one bound object.
         Vec::new()
+    } else if matches!(filter, TargetFilter::SelfRef) {
+        // CR 700.7 + CR 608.2c: "sacrifice this" names the source. Any object target
+        // here came from an earlier instruction. The pool below finds the source.
+        Vec::new()
     } else if ability.targets.is_empty()
         && (crate::game::targeting::is_pure_event_context_filter(object_ref)
             || matches!(
@@ -1067,6 +1082,18 @@ pub fn resolve(
         });
     }
 
+    let mut finish = |outcome| match outcome {
+        super::PlayerScopeSacrificePerformOutcome::Completed {
+            sacrificed_count,
+            occurrence: completed,
+            ..
+        } => {
+            *occurrence = completed;
+            completed_result(sacrificed_count)
+        }
+        super::PlayerScopeSacrificePerformOutcome::PausedForReplacement => None,
+    };
+
     if let Some((count, up_to)) = counted.filter(|_| targeted_objects.is_empty()) {
         // CR 701.21a: Derive the player(s) whose permanents are in scope from
         // the target filter's ControllerRef. Defaults to `[ability.controller]`
@@ -1129,21 +1156,14 @@ pub fn resolve(
                 propagate_parent_context: state.active_ability_continuation().is_some(),
                 ..Default::default()
             };
-            let outcome = super::perform_collected_player_scope_sacrifices_with_completion(
+            let outcome = super::perform_player_scope_sacrifices(
                 state,
-                ability.source_id,
-                ability.controller,
+                ability,
                 vec![(chooser, eligible)],
-                completion,
+                Some(completion),
                 events,
             )?;
-            return Ok(match outcome {
-                super::PendingPlayerScopeSacrificeOutcome::Completed {
-                    sacrificed_count, ..
-                } => completed_result(sacrificed_count),
-                super::PendingPlayerScopeSacrificeOutcome::WaitingForNextChoice
-                | super::PendingPlayerScopeSacrificeOutcome::PausedForReplacement => None,
-            });
+            return Ok(finish(outcome));
         }
 
         // CR 701.21a: "Sacrifice N permanents" — the affected player picks
@@ -1243,7 +1263,7 @@ pub fn resolve(
         //    - If no scoped player is present (e.g. Animate Dead's leaves-battlefield delayed trigger:
         //      "that creature's controller sacrifices it"), the permanent's current controller is instructed.
         // 3. For implicit "you" instructions and all other filters (e.g. Breath of Fury's
-        //    TriggeringSource, SelfRef, CostPaidObject), CR 109.5 binds the instruction to
+        //    TriggeringSource, CostPaidObject), CR 109.5 binds the instruction to
         //    ability.controller regardless of any event-context scoped player (e.g. a damaged player
         //    from a combat damage trigger). If the object is not controlled by ability.controller,
         //    it cannot be sacrificed.
@@ -1287,22 +1307,15 @@ pub fn resolve(
         effect_kind: Some(EffectKind::from(&ability.effect)),
         ..Default::default()
     };
-    let outcome = super::perform_collected_player_scope_sacrifices_with_completion(
+    let outcome = super::perform_player_scope_sacrifices(
         state,
-        ability.source_id,
-        ability.controller,
+        ability,
         selections,
-        completion,
+        Some(completion),
         events,
     )?;
 
-    Ok(match outcome {
-        super::PendingPlayerScopeSacrificeOutcome::Completed {
-            sacrificed_count, ..
-        } => completed_result(sacrificed_count),
-        super::PendingPlayerScopeSacrificeOutcome::WaitingForNextChoice
-        | super::PendingPlayerScopeSacrificeOutcome::PausedForReplacement => None,
-    })
+    Ok(finish(outcome))
 }
 
 #[cfg(test)]
@@ -2909,6 +2922,7 @@ mod tests {
         // emits for Dark Depths' Marit Lage rider.
         let mut rider = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Test Token".to_string(),
                 power: PtValue::Fixed(1),
@@ -2987,6 +3001,7 @@ mod tests {
             }
             let mut rider = ResolvedAbility::new(
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Test Token".to_string(),
                     power: PtValue::Fixed(1),

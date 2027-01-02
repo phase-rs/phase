@@ -3303,13 +3303,15 @@ pub(crate) fn parse_static_line_inner(
             );
         } else {
             // CR 101.2 + CR 604.1: a leading "if <cond>," gates the whole static
-            // (Dragonlord's Prerogative, Banefire). A typed condition is attached
-            // through the single gate authority. A condition the static grammar
-            // does not type, or a line with text beyond "<subject> can't be
-            // countered" (Banefire's "and the damage can't be prevented"), keeps the
-            // static but gates it on the always-inert, coverage-visible marker, so
-            // the card reads as an unsupported gap instead of an unconditional
-            // "can't be countered".
+            // (Exquisite Firecraft). A typed condition is attached through the
+            // single gate authority. A condition the static grammar does not type
+            // (Dragonlord's Prerogative), or a line with text beyond "<subject>
+            // can't be countered", keeps the static but gates it on the
+            // always-inert, coverage-visible marker, so the card reads as an
+            // unsupported gap instead of an unconditional "can't be countered".
+            // Banefire's "and the damage can't be prevented" is such a tail here:
+            // this path returns one definition, and the two-clause line is owned by
+            // `parse_self_spell_uncounterable_unpreventable_statics` on the multi path.
             let (gate_text, body) = split_leading_if_gate(&tp);
             let mut def = StaticDefinition::new(StaticMode::CantBeCountered)
                 .affected(parse_cant_be_countered_subject(&body))
@@ -4328,36 +4330,27 @@ pub(crate) fn parse_static_line_inner(
     // CR 509.1c + CR 611.3a: an extra-blocker grant may carry a trailing "as long
     // as <cond>" / "if <cond>" gate (Entourage of Trest: "This creature can block
     // an additional creature each combat as long as you're the monarch"). The bare
-    // form is parsed directly; a trailing gate is peeled via the shared gate
-    // authority (`split_trailing_gate_condition_with_body`, which owns the
-    // `as long as` > last-valid-`if` > `as if`-exclusion rules) so the
-    // condition-free body reaches `parse_extra_blockers_static`, then the parsed
-    // condition attaches. CR 611.3a: fail CLOSED — an unrecognized condition leaves
-    // the whole line unsupported (`parse_static_condition` returns `None` → `?`)
-    // rather than enforcing the extra-block grant unconditionally (an `Unrecognized`
-    // gate evaluates as always-true in the layer system).
-    if let Some(def) = parse_extra_blockers_static(&text) {
-        return Some(def);
-    }
-    if let Some((body, condition_text)) = split_trailing_gate_condition_with_body(&tp) {
-        if let Some(mut def) = parse_extra_blockers_static(body) {
-            // CR 118.12a: same fail-closed acceptance bar as the `CantPlayLand`
-            // arm above — a gate this mode's enforcement point can never satisfy
-            // declines the line rather than granting the extra block behind an
-            // always-true marker.
-            let condition = parse_static_condition(condition_text)?;
-            def.condition = Some(accept_enforceable_condition(&def.mode, condition)?);
-            return Some(def);
-        }
+    // form is parsed directly; a trailing gate goes through the shared gate
+    // reader. CR 611.3a: fail CLOSED — an unrecognized condition leaves the whole
+    // line unsupported rather than enforcing the extra-block grant
+    // unconditionally (an `Unrecognized` gate evaluates as always-true in the
+    // layer system).
+    match parse_optionally_gated_static(&tp, parse_extra_blockers_static) {
+        OptionallyGatedStatic::Parsed(def) => return Some(*def),
+        OptionallyGatedStatic::UnreadableGate => return None,
+        OptionallyGatedStatic::NotThisStatic => {}
     }
 
-    // --- CR 509.1c: "All creatures able to block <self/enchanted creature> do so"
-    // — printed permanent forced-block ("lure") static (Ochran Assassin, Breaker
-    // of Armies, Prized Unicorn, Lure). The one-shot "… target creature this turn
+    // --- CR 509.1c: "All creatures able to block <self/enchanted creature> do so
+    // [as long as|if <cond>]" — printed permanent forced-block ("lure") static
+    // (Ochran Assassin, Breaker of Armies, Prized Unicorn, Lure; gated: Seton's
+    // Desire, Stone-Tongue Basilisk). The one-shot "… target creature this turn
     // do so" spell form is left to `try_parse_mass_forced_block` in the effect
     // parser. ---
-    if let Some(def) = parse_forced_block_static(&text) {
-        return Some(def);
+    match parse_optionally_gated_static(&tp, parse_forced_block_static) {
+        OptionallyGatedStatic::Parsed(def) => return Some(*def),
+        OptionallyGatedStatic::UnreadableGate => return None,
+        OptionallyGatedStatic::NotThisStatic => {}
     }
 
     // --- "play any number of lands" / counted additional land-drop grants ---
