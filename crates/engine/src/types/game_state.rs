@@ -31607,17 +31607,19 @@ impl PersistedGameState {
             Self::Trusted(envelope) => envelope.state.refuse_exhausted_rules_journal()?,
         }
         let mut state = self.into_game_state_unchecked();
+        let live_legacy_grant_usage_keys =
+            crate::game::restrictions::has_legacy_unstamped_transient_grant(&mut state);
+        let checkpoint_legacy_grant_usage_keys = state
+            .payment_transaction
+            .as_deref_mut()
+            .and_then(|transaction| transaction.recovered.as_deref_mut())
+            .is_some_and(|checkpoint| {
+                crate::game::restrictions::has_legacy_unstamped_transient_grant(
+                    &mut checkpoint.state,
+                )
+            });
         let legacy_grant_usage_keys =
-            crate::game::restrictions::has_legacy_unstamped_transient_grant(&state)
-                || state
-                    .payment_transaction
-                    .as_deref()
-                    .and_then(|transaction| transaction.recovered.as_deref())
-                    .is_some_and(|checkpoint| {
-                        crate::game::restrictions::has_legacy_unstamped_transient_grant(
-                            &checkpoint.state,
-                        )
-                    });
+            live_legacy_grant_usage_keys || checkpoint_legacy_grant_usage_keys;
         crate::game::costs::refuse_legacy_graveyard_cost_choice(&state)?;
         state.validate_persisted_staged_copy_ids()?;
         if let Some(checkpoint) = state
@@ -60958,6 +60960,41 @@ impl GameState {
         for trigger in self.delayed_triggers.iter_mut() {
             f(trigger.source_id, &mut trigger.ability);
         }
+    }
+
+    /// CR 602.2a + CR 602.5c: every persisted activation usage key a released
+    /// save can carry — ledger entries plus announced keys on stack, trigger,
+    /// cost, waiting, and paused resolution carriers. Used to recognize legacy
+    /// grant budgets when the installed grant is temporarily suppressed by a
+    /// layer effect such as Dress Down.
+    pub(crate) fn persisted_usage_key_evidence(&mut self) -> BTreeSet<AbilityUsageKey> {
+        let mut keys = BTreeSet::new();
+        keys.extend(self.activated_abilities_this_turn.keys().cloned());
+        keys.extend(self.activated_abilities_this_game.keys().cloned());
+        keys.extend(
+            self.departed_activated_abilities_this_turn
+                .keys()
+                .map(|(key, _)| key.clone()),
+        );
+        keys.extend(
+            self.departed_activated_abilities_this_game
+                .keys()
+                .map(|(key, _)| key.clone()),
+        );
+        keys.extend(
+            self.ability_resolutions_this_turn
+                .keys()
+                .filter_map(|key| match key {
+                    AbilityResolutionKey::Activated(usage) => Some(usage.as_ref().clone()),
+                    _ => None,
+                }),
+        );
+        self.remap_persisted_announced_usage_keys(&mut |key| {
+            keys.insert(key.clone());
+            Ok(None)
+        })
+        .expect("recording persisted announced keys never remaps them");
+        keys
     }
 
     /// CR 602.2a + CR 602.5c: rewrite persisted announced activation usage

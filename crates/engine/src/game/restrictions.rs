@@ -1568,43 +1568,118 @@ pub fn ability_usage_key_for_definition(
     }
 }
 
+fn transient_grant_recipients(
+    state: &crate::types::game_state::GameState,
+    effect: &crate::types::game_state::TransientContinuousEffect,
+) -> Vec<ObjectIncarnationRef> {
+    let mut recipients = Vec::new();
+    if let Some(recipient) = effect.affected_recipient {
+        if recipient.is_current(state) {
+            recipients.push(recipient);
+        }
+        return recipients;
+    }
+    if let Some(fixed) = &effect.fixed_affected_set {
+        recipients.extend(
+            fixed
+                .iter()
+                .copied()
+                .filter(|recipient| recipient.is_current(state)),
+        );
+        recipients.sort();
+        recipients.dedup();
+        return recipients;
+    }
+    let object_id = match &effect.affected {
+        TargetFilter::SpecificObject { id } => Some(*id),
+        TargetFilter::SelfRef => Some(effect.source_id),
+        _ => None,
+    };
+    if let Some(id) = object_id {
+        if let Some(object) = state.objects.get(&id) {
+            recipients.push(ObjectIncarnationRef::of(object.id, object.incarnation));
+        }
+    }
+    recipients
+}
+
+fn installed_transient_grant_definition(
+    state: &crate::types::game_state::GameState,
+    effect: &crate::types::game_state::TransientContinuousEffect,
+    mod_index: usize,
+    recipient: ObjectIncarnationRef,
+    definition: &AbilityDefinition,
+) -> AbilityDefinition {
+    let mut installed =
+        crate::game::layers::stamped_transient_grant_definition(state, effect, definition);
+    crate::game::layers::stamp_transient_activated_grant(
+        &mut installed,
+        Some(effect.id),
+        mod_index,
+        recipient,
+        effect.controller,
+    );
+    installed
+}
+
+/// CR 609.4b + CR 113.2c: the definition a released writer installed for a
+/// transient grant before every activated grant carried occurrence identity.
+fn released_transient_grant_definition(
+    stamped: &AbilityDefinition,
+    effect_id: u64,
+    mod_index: usize,
+    recipient: ObjectIncarnationRef,
+    beneficiary: PlayerId,
+) -> AbilityDefinition {
+    let mut granted = stamped.clone();
+    if granted.kind == crate::types::ability::AbilityKind::Activated {
+        if granted.activated_ability_grant.take().is_some() {
+            granted.activation_mana_spend_concession = None;
+        }
+        if granted.activation_mana_spend_concession.is_some() {
+            granted.activated_ability_grant = Some(crate::types::ability::ActivatedAbilityGrant {
+                transient_id: effect_id,
+                mod_index,
+                recipient,
+                beneficiary,
+            });
+        }
+    }
+    granted
+}
+
 /// CR 607.5 + CR 613.1f: whether the decoded save still holds a transient
 /// `GrantAbility` installed before the writer stamped transient grant identity
-/// on plain grants. Current writers stamp the installed copy, so only a
-/// released-writer payload has an installed ability exactly equal to its
-/// unstamped transient grant definition.
+/// on plain grants. Current writers stamp the installed copy, so a released
+/// payload either has an installed ability exactly equal to its unstamped
+/// transient grant definition or — when a layer effect such as Dress Down
+/// suppresses the installed copy — still records the grant's bare usage key in
+/// a persisted ledger or announced-key carrier.
 pub(crate) fn has_legacy_unstamped_transient_grant(
-    state: &crate::types::game_state::GameState,
+    state: &mut crate::types::game_state::GameState,
 ) -> bool {
+    let evidence = state.persisted_usage_key_evidence();
     for effect in &state.transient_continuous_effects {
-        let recipient_ids: Vec<ObjectId> = if let Some(recipient) = effect.affected_recipient {
-            vec![recipient.object_id]
-        } else if let Some(fixed) = &effect.fixed_affected_set {
-            fixed.iter().map(|recipient| recipient.object_id).collect()
-        } else {
-            match &effect.affected {
-                TargetFilter::SpecificObject { id } => vec![*id],
-                TargetFilter::SelfRef => vec![effect.source_id],
-                _ => Vec::new(),
-            }
-        };
+        if !crate::game::layers::transient_effect_is_live(state, effect) {
+            continue;
+        }
+        let recipients = transient_grant_recipients(state, effect);
         for (mod_index, modification) in effect.modifications.iter().enumerate() {
             let crate::types::ability::ContinuousModification::GrantAbility { definition } =
                 modification
             else {
                 continue;
             };
-            for recipient_id in &recipient_ids {
-                let Some(object) = state.objects.get(recipient_id) else {
+            for recipient in &recipients {
+                let Some(object) = state.objects.get(&recipient.object_id) else {
                     continue;
                 };
-                let creator = crate::types::identifiers::ObjectIncarnationRef::of(
-                    object.id,
-                    object.incarnation,
-                );
+                if object.incarnation != recipient.incarnation {
+                    continue;
+                }
                 let already_stamped = object.abilities.iter().any(|ability| {
                     ability.activated_ability_grant.is_some_and(|grant| {
-                        grant.recipient == creator
+                        grant.recipient == *recipient
                             && grant.transient_id == effect.id
                             && grant.mod_index == mod_index
                     })
@@ -1615,6 +1690,29 @@ pub(crate) fn has_legacy_unstamped_transient_grant(
                 if object.abilities.iter().any(|ability| {
                     ability.activated_ability_grant.is_none() && ability == definition.as_ref()
                 }) {
+                    return true;
+                }
+                let installed = installed_transient_grant_definition(
+                    state, effect, mod_index, *recipient, definition,
+                );
+                let current_key = ability_usage_key_for_definition(recipient.object_id, &installed);
+                if evidence.contains(&current_key) {
+                    continue;
+                }
+                let stamped = crate::game::layers::stamped_transient_grant_definition(
+                    state, effect, definition,
+                );
+                let released = released_transient_grant_definition(
+                    &stamped,
+                    effect.id,
+                    mod_index,
+                    *recipient,
+                    effect.controller,
+                );
+                let released_key = ability_usage_key_for_definition(recipient.object_id, &released);
+                let mut bare_key = current_key.clone();
+                bare_key.fingerprint = ability_text_fingerprint(&installed);
+                if evidence.contains(&released_key) || evidence.contains(&bare_key) {
                     return true;
                 }
             }
@@ -1658,6 +1756,61 @@ pub(crate) fn migrate_restored_activation_usage_keys(
                     .entry(old)
                     .or_default()
                     .insert(current.clone());
+            }
+        }
+    }
+    // A layer effect such as Dress Down can suppress the installed copy while
+    // the transient grant and its spent usage key remain in the save. Register
+    // the layer-stamped key the grant regains when that suppression ends, and
+    // the bare key a released writer recorded.
+    for effect in &state.transient_continuous_effects {
+        if !crate::game::layers::transient_effect_is_live(state, effect) {
+            continue;
+        }
+        let recipients = transient_grant_recipients(state, effect);
+        for (mod_index, modification) in effect.modifications.iter().enumerate() {
+            let crate::types::ability::ContinuousModification::GrantAbility { definition } =
+                modification
+            else {
+                continue;
+            };
+            for recipient in &recipients {
+                let Some(object) = state.objects.get(&recipient.object_id) else {
+                    continue;
+                };
+                if object.incarnation != recipient.incarnation {
+                    continue;
+                }
+                let installed = installed_transient_grant_definition(
+                    state, effect, mod_index, *recipient, definition,
+                );
+                let current = ability_usage_key_for_definition(recipient.object_id, &installed);
+                current_keys.insert(current.clone());
+                let stamped = crate::game::layers::stamped_transient_grant_definition(
+                    state, effect, definition,
+                );
+                let released = released_transient_grant_definition(
+                    &stamped,
+                    effect.id,
+                    mod_index,
+                    *recipient,
+                    effect.controller,
+                );
+                let released_key = ability_usage_key_for_definition(recipient.object_id, &released);
+                for old in [
+                    released_key,
+                    AbilityUsageKey {
+                        fingerprint: ability_text_fingerprint(&installed),
+                        ..current.clone()
+                    },
+                ] {
+                    if old != current {
+                        legacy_candidates
+                            .entry(old)
+                            .or_default()
+                            .insert(current.clone());
+                    }
+                }
             }
         }
     }

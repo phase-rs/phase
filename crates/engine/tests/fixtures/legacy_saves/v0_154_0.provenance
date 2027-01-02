@@ -121,26 +121,67 @@ Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/kraj_touch_untap_pen
   Observed: waiting_for=Priority { player: PlayerId(0) }, stack_len=1,
   kraj=ObjectId(9) untap=1.
 
-Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/quicksilver_granted_untap_targeting.json.gz
-  gzip size: 7170 bytes
-  gzip SHA-256: 6fcb1fb3e1a641e9c75188a2fb6e55792f2bcd7e71aeee6b899878457fe8d539
-  uncompressed JSON: 75412 bytes, SHA-256
-    b51dc6a9411f1f047245c288a3d10477b463157d4158ff4062718445a18c8810
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/kraj_touch_untap_dress_down.json.gz
+  gzip size: 14765 bytes
+  gzip SHA-256: 759183c1b9b776071d3518bf8110314b6036415ddbe4c1c1fb5da57a4f8c8489
+  uncompressed JSON: 205893 bytes, SHA-256
+    e72b41369705b187a420a8ebfa40bf7ea8802cf619e34c05be1f8c03b9ff0622
   compressed with `gzip -9nc` (deterministic header: mtime omitted, no original name).
   Two generator runs wrote byte-identical JSON.
 
-  P0 controls Quicksilver Elemental, a custom Oracle creature "Target Untapper"
-  with "{0}: Untap target creature. Activate only once.", and Grizzly Bears. With
-  one blue mana, Quicksilver activates its printed gain ability targeting the
-  donor and resolves. P0 then announces the granted target-bearing untap ability
-  with `GameAction::ActivateAbility` (CastPaymentMode::Auto) and the save is taken
-  at `WaitingFor::TargetSelection` before a target is chosen. The released writer
-  stores the bare-text `announced_usage_key` in `pending_cast.ability` (and its
-  activation trigger overlay); no ledger entry exists yet.
-  Observed: waiting_for=TargetSelection, quicksilver=ObjectId(9),
-  donor=ObjectId(10), target=ObjectId(11), untap=1.
-  Generator differences from export_154.rs: add `add_real_card` for Quicksilver
-  and Grizzly Bears, add the oracle donor above, activate Quicksilver's printed
-  gain ability targeting the donor, then call `runner.act(GameAction::ActivateAbility
-  { source_id: quicksilver, ability_index: untap, payment_mode: CastPaymentMode::Auto })`
-  and save without choosing the target.
+  P0 controls Experiment Kraj and has Touch of Vitae and Dress Down in hand.
+  With four green and two blue mana available, P0 casts Touch of Vitae
+  targeting Kraj and resolves it; Kraj activates the granted "{0}: Untap this
+  creature. Activate only once." and resolves it; Kraj activates its printed
+  "{T}: Put a +1/+1 counter on target creature." targeting itself and resolves
+  it, leaving Kraj tapped; P0 then casts Dress Down and resolves it. The save is
+  taken in PreCombatMain while Dress Down is on the battlefield, before its end
+  step sacrifice trigger. CR 613.1f/613.7: Dress Down removes all of Kraj's
+  abilities from the saved object, while Touch of Vitae's transient grant (id 1,
+  mod_index 0) and the bare-text spent usage ledger entry remain in the save.
+  After Dress Down leaves, the granted untap returns with a current stamped key.
+  Observed on both runs:
+    phase=PreCombatMain, waiting_for=Priority, kraj=ObjectId(9) tapped=true,
+    touch=ObjectId(10), dress=ObjectId(11), Kraj abilities=[],
+    ledger fingerprint for the untap is bare ability text (no @1:0 suffix).
+  Generator differences from export_154.rs: mana pool is four green and two
+  blue; add Dress Down to P0's hand; after the granted untap resolves, activate
+  Kraj's PutCounter ability targeting Kraj; cast Dress Down and resolve it;
+  assert Kraj is on the battlefield with no untap ability; save as
+  `kraj_touch_untap_dress_down.json`.
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/quicksilver_duggan_targeting.json.gz
+  gzip size: 8892 bytes
+  gzip SHA-256: 1ad8cd4df60c409133abd9f82fa0824bf6046110face9427efcb35582e53f643
+  uncompressed JSON: 93027 bytes, SHA-256
+    c972a313721caca47ee5df6935f7e629fdd59c355ed495fa73a5815bd03ef85f
+  compressed with `gzip -9nc` (deterministic header: mtime omitted, no original name).
+  Two generator runs wrote byte-identical JSON.
+
+  Printed-witness replacement for the earlier synthetic Target Untapper fixture.
+  Real printed witness: Duggan, Private Detective's third ability, verbatim
+  Oracle text from MTGJSON:
+    "The Most Important Punch in History — {1}{G}, {T}: Duggan deals damage
+     equal to twice its power to another target creature. Activate only once."
+  P0 controls Quicksilver Elemental, Duggan, Private Detective, and Grizzly
+  Bears on the battlefield, with two Grizzly Bears cards in hand (so Duggan's
+  * power is 2) and one blue plus two green mana. With "{U}: Quicksilver
+  Elemental gains all activated abilities of target creature until end of turn."
+  Quicksilver targets Duggan and resolves. P0 then announces the copied printed
+  punch with GameAction::ActivateAbility (CastPaymentMode::Auto) and the save is
+  taken at WaitingFor::TargetSelection before choosing a target. The released
+  writer stores the bare-text announced_usage_key in pending_cast.ability and
+  its activation trigger overlay; no ledger entry exists for the punch yet.
+  Observed on both runs:
+    waiting_for=TargetSelection, phase=PreCombatMain,
+    quicksilver=ObjectId(9), duggan=ObjectId(10), bear=ObjectId(11),
+    gain=0, punch=1, legal targets={Object(10), Object(11)},
+    P0 hand size=2, punch ledger count=0 before target completion.
+  Generator differences from export_154.rs: mana pool is one blue and two green;
+  add real cards Quicksilver Elemental, Duggan, Private Detective, and Grizzly
+  Bears on the battlefield; add two Grizzly Bears cards to P0's hand; activate
+  Quicksilver's printed GainActivatedAbilitiesOfTarget ability targeting Duggan
+  and resolve; find Quicksilver's copied DealDamage ability; call
+  `runner.act(GameAction::ActivateAbility { source_id: quicksilver,
+  ability_index: punch, payment_mode: CastPaymentMode::Auto })` and save without
+  choosing the target.

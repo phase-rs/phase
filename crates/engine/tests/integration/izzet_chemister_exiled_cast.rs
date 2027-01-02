@@ -26,7 +26,7 @@ use engine::game::restrictions::ability_usage_key;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityProvenance, Effect, TargetFilter, TargetRef,
+    AbilityCost, AbilityDefinition, AbilityProvenance, Effect, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::game_state::{
@@ -1283,6 +1283,13 @@ fn released_v0_154_save_preserves_spent_kraj_touch_untap_limit() {
     );
 }
 
+/// The synthetic "Printed Untapper" is necessary here because no printed card
+/// carries the standalone ability `{0}: Untap this creature. Activate only
+/// once.`; Touch of Vitae is the only printed source and only grants that text
+/// to another creature. The nearest standalone printed self-untap is Horseshoe
+/// Crab's `{U}: Untap this creature.` This test needs an identically worded
+/// native printed ability and transient grant on one object so the legacy-key
+/// detector cannot confuse a current stamp with a released plain grant.
 #[test]
 fn current_save_with_printed_and_granted_identical_untap_restores() {
     const UNTAP: &str = "{0}: Untap this creature. Activate only once.";
@@ -1450,17 +1457,99 @@ fn released_v0_154_pending_activation_migrates_announced_usage_keys() {
     );
 }
 
+/// Released v0.154.0 save with Kraj's spent Touch of Vitae grant hidden by
+/// Dress Down (see `fixtures/legacy_saves/v0_154_0.provenance`). Dress Down
+/// removes the installed grant from Kraj in layer 6 while the transient grant
+/// remains; after Dress Down is sacrificed at the beginning of the end step,
+/// the grant returns with a stamped key. Restore must carry the spent bare
+/// usage budget onto that key.
+#[test]
+fn released_v0_154_hidden_grant_preserves_spent_kind_after_dress_down_leaves() {
+    const SAVE: &[u8] =
+        include_bytes!("../fixtures/legacy_saves/v0_154_0/kraj_touch_untap_dress_down.json.gz");
+    let mut runner = restore_released_save(SAVE);
+    let kraj = runner
+        .state()
+        .objects
+        .values()
+        .find(|object| object.name == "Experiment Kraj")
+        .expect("Experiment Kraj exists in the save")
+        .id;
+    let dress_down = runner
+        .state()
+        .objects
+        .values()
+        .find(|object| object.name == "Dress Down")
+        .expect("Dress Down exists in the save")
+        .id;
+    assert!(
+        runner.state().objects[&kraj].abilities.is_empty(),
+        "precondition: Dress Down suppresses every Kraj ability in the released save"
+    );
+    assert!(runner.state().objects[&kraj].tapped);
+
+    for _ in 0..16 {
+        if runner.state().phase == Phase::End {
+            break;
+        }
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).unwrap();
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner.declare_attackers(&[]).unwrap();
+            }
+            other => panic!("unexpected prompt on the way to the end step: {other:?}"),
+        }
+    }
+    assert_eq!(runner.state().phase, Phase::End);
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        zone_of(&runner, dress_down),
+        Zone::Graveyard,
+        "CR 514.2: Dress Down is sacrificed at the beginning of the end step"
+    );
+    let untap = ability_index_by_definition(&runner, kraj, |definition| {
+        matches!(
+            &*definition.effect,
+            Effect::SetTapState {
+                state: engine::types::ability::TapStateChange::Untap,
+                ..
+            }
+        )
+    });
+    let key = ability_usage_key(runner.state(), kraj, untap)
+        .expect("the restored grant has a usage key after Dress Down leaves");
+    assert_eq!(
+        runner.state().activated_abilities_this_game.get(&key),
+        Some(&1),
+        "the spent activation under the bare released key must migrate to the returned stamped grant key"
+    );
+    let result = runner.act(GameAction::ActivateAbility {
+        source_id: kraj,
+        ability_index: untap,
+        payment_mode: CastPaymentMode::Auto,
+    });
+    assert!(
+        matches!(
+            result,
+            Err(engine::game::engine::EngineError::ActionNotAllowed(ref message))
+                if message.contains("OnlyOnce")
+        ),
+        "CR 602.5c: Dress Down leaving must not reopen the spent OnlyOnce grant, got {result:?}"
+    );
+}
+
 /// Released v0.154.0 save at `WaitingFor::TargetSelection` for a target-bearing
-/// granted old-style `OnlyOnce` ability (see
-/// `fixtures/legacy_saves/v0_154_0.provenance`). Its bare announced usage key
-/// lives only on `pending_cast.ability` (and the activation trigger overlay),
-/// with no ledger entry yet; restore must migrate it before target completion
-/// records the activation.
+/// printed old-style `OnlyOnce` ability borrowed from Duggan, Private Detective
+/// by Quicksilver Elemental (see `fixtures/legacy_saves/v0_154_0.provenance`).
+/// Its bare announced usage key lives only on `pending_cast.ability` (and the
+/// activation trigger overlay), with no ledger entry yet; restore must migrate
+/// it before target completion records the activation.
 #[test]
 fn released_v0_154_target_selection_migrates_granted_announced_usage_key() {
-    const SAVE: &[u8] = include_bytes!(
-        "../fixtures/legacy_saves/v0_154_0/quicksilver_granted_untap_targeting.json.gz"
-    );
+    const SAVE: &[u8] =
+        include_bytes!("../fixtures/legacy_saves/v0_154_0/quicksilver_duggan_targeting.json.gz");
     let mut runner = restore_released_save(SAVE);
     let quicksilver = runner
         .state()
@@ -1473,21 +1562,14 @@ fn released_v0_154_target_selection_migrates_granted_announced_usage_key() {
         .state()
         .objects
         .values()
-        .find(|object| object.name == "Grizzly Bears")
-        .expect("Grizzly Bears exists in the save")
+        .find(|object| object.name == "Grizzly Bears" && object.zone == Zone::Battlefield)
+        .expect("Grizzly Bears exists on the battlefield in the save")
         .id;
-    let untap = ability_index_by_definition(&runner, quicksilver, |definition| {
-        matches!(
-            &*definition.effect,
-            Effect::SetTapState {
-                state: engine::types::ability::TapStateChange::Untap,
-                target,
-                ..
-            } if !matches!(target, TargetFilter::SelfRef)
-        )
+    let punch = ability_index_by_definition(&runner, quicksilver, |definition| {
+        matches!(&*definition.effect, Effect::DealDamage { .. })
     });
-    let key = ability_usage_key(runner.state(), quicksilver, untap)
-        .expect("the restored granted untap has a usage key");
+    let key = ability_usage_key(runner.state(), quicksilver, punch)
+        .expect("the restored copied punch has a usage key");
     let WaitingFor::TargetSelection { pending_cast, .. } = &runner.state().waiting_for else {
         panic!(
             "precondition: the released save is at TargetSelection, got {:?}",
@@ -1497,19 +1579,19 @@ fn released_v0_154_target_selection_migrates_granted_announced_usage_key() {
     assert_eq!(
         pending_cast.ability.announced_usage_key.as_deref(),
         Some(&key),
-        "the persisted TargetSelection announced usage key must migrate to the restored grant key"
+        "the persisted TargetSelection announced usage key must migrate to the restored printed-ability grant key"
     );
 
     runner
         .act(GameAction::ChooseTarget {
             target: Some(TargetRef::Object(grizzly_bears)),
         })
-        .expect("choose the bearer target");
+        .expect("choose the other creature target");
     runner.advance_until_stack_empty();
     assert_eq!(
         zone_of(&runner, grizzly_bears),
-        Zone::Battlefield,
-        "reach: the granted untap resolved on the chosen target"
+        Zone::Graveyard,
+        "reach: Duggan's copied punch resolved for lethal damage on the chosen target"
     );
     assert_eq!(
         runner.state().activated_abilities_this_game.get(&key),
@@ -1518,7 +1600,7 @@ fn released_v0_154_target_selection_migrates_granted_announced_usage_key() {
     );
     let result = runner.act(GameAction::ActivateAbility {
         source_id: quicksilver,
-        ability_index: untap,
+        ability_index: punch,
         payment_mode: CastPaymentMode::Auto,
     });
     assert!(
