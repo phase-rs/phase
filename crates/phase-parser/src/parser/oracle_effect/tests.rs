@@ -12004,9 +12004,47 @@ fn effect_counter_unless_rejects_unparsed_dynamic_x_tail() {
     );
 }
 
+/// CR 118.12a + CR 201.2a: Cephalid Shrine's {X} counts the graveyard cards that
+/// share a name with the triggering spell.
+#[test]
+fn effect_counter_unless_that_player_pays_x_same_name_graveyard_count() {
+    let text = "counter that spell unless that player pays {X}, where X is the number of cards in all graveyards with the same name as the spell";
+    let def = parse_effect_chain(text, AbilityKind::Spell);
+    assert!(
+        matches!(def.effect.as_ref(), Effect::Counter { .. }),
+        "expected a counter, got {:?}",
+        def.effect
+    );
+    let unless_pay = def.unless_pay.expect("should attach unless_pay");
+    assert_eq!(unless_pay.payer, TargetFilter::ParentTargetController);
+    assert_eq!(
+        unless_pay.cost,
+        AbilityCost::ManaDynamic {
+            printed: None,
+            quantity: QuantityExpr::Ref {
+                qty: QuantityRef::ZoneCardCount {
+                    zone: ZoneRef::Graveyard,
+                    card_types: vec![],
+                    scope: CountScope::All,
+                    filter: Some(TargetFilter::Typed(TypedFilter::default().properties(
+                        vec![FilterProp::SharesQuality {
+                            quality: SharedQuality::Name,
+                            reference: Some(Box::new(TargetFilter::TriggeringSource)),
+                            relation: SharedQualityRelation::Shares,
+                        }]
+                    ))),
+                },
+            },
+        }
+    );
+}
+
+/// Synthetic: no printed card joins "that player pays {X}" to a tail that does
+/// not parse. The nearest printed cards are Busted! (this tail, "its controller
+/// pays {X}") and In the Eye of Chaos (this payer, a tail that parses).
 #[test]
 fn effect_counter_unless_rejects_that_player_unparsed_dynamic_x_tail() {
-    let text = "counter that spell unless that player pays {X}, where X is the number of cards in all graveyards with the same name as the spell";
+    let text = "counter that spell unless that player pays {X}, where X is the number of words in the name with the most words among permanents you control";
     let def = parse_effect_chain(text, AbilityKind::Spell);
     let Effect::Unimplemented { name, .. } = def.effect.as_ref() else {
         panic!(

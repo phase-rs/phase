@@ -113,6 +113,7 @@ mod sages_reverie;
 mod sakashima_of_a_thousand_faces_retains_other_abilities;
 mod same_is_true_type_statics;
 mod same_name_as_exiled_card;
+mod same_name_as_triggering_spell_count;
 mod same_name_mass_exile_that_player_controls;
 mod same_name_nameless_10213;
 mod sanctum_lurker;

@@ -28,6 +28,7 @@ use super::target::{
     parse_controller_phrase, parse_type_filter_word, ControllerForm, ControllerSubject,
     ControllerTense, PlayerAnaphor,
 };
+use crate::parser::oracle_effect::parse_search_name_reference_suffix;
 use crate::parser::oracle_ir::ast::AnaphorNumber;
 use crate::parser::oracle_ir::context::{
     bind_controller_phrase, bind_player_anaphor, BareCardAggregateBinding, BlockItSubject,
@@ -3887,6 +3888,27 @@ fn parse_zone_card_count_mana_value_suffix(input: &str) -> OracleResult<'_, Opti
     }
 }
 
+/// CR 201.2a + CR 608.2k: accept the shared same-name grammar's trigger-source
+/// binding and reject other bindings so the count cannot widen to every card in
+/// the zone. The printed Shrine abilities bind the spell that triggered them.
+fn parse_zone_card_count_name_suffix(input: &str) -> OracleResult<'_, Option<FilterProp>> {
+    let (rest, head) =
+        opt(terminated(tag(" "), peek(tag("with the same name as ")))).parse(input)?;
+    let Some(_) = head else {
+        return Ok((rest, None));
+    };
+    let (rest, property) = parse_search_name_reference_suffix(rest, None)?;
+    if matches!(
+        &property,
+        FilterProp::SharesQuality { reference: Some(reference), .. }
+            if **reference == TargetFilter::TriggeringSource
+    ) {
+        Ok((rest, Some(property)))
+    } else {
+        Err(oracle_err(input))
+    }
+}
+
 fn add_zone_card_count_property(
     filter: Option<TargetFilter>,
     property: FilterProp,
@@ -4175,10 +4197,13 @@ fn parse_zone_card_population<'a>(
         (card_types, base_filter)
     };
     let (rest, mana_value_filter) = parse_zone_card_count_mana_value_suffix(rest)?;
-    let filter = match mana_value_filter {
-        Some(property) => Some(add_zone_card_count_property(filter, property)),
-        None => filter,
-    };
+    let (rest, name_filter) = parse_zone_card_count_name_suffix(rest)?;
+    let filter = [mana_value_filter, name_filter]
+        .into_iter()
+        .flatten()
+        .fold(filter, |filter, property| {
+            Some(add_zone_card_count_property(filter, property))
+        });
     Ok((
         rest,
         Ok(QuantityRef::ZoneCardCount {
@@ -14333,6 +14358,75 @@ mod tests {
             parse_quantity_ref("cards in your hand with mana value 4 or blue").is_err(),
             "a present but malformed mana-value head must not fall back to an unfiltered count"
         );
+    }
+
+    /// CR 201.2a + CR 608.2k: the Shrine cycle's (Aven Shrine, Cephalid Shrine)
+    /// same-name qualifier filters the counted cards by the triggering spell.
+    #[test]
+    fn parse_zone_card_count_same_name_filter() {
+        let same_name = || {
+            Some(TargetFilter::Typed(TypedFilter::default().properties(
+                vec![FilterProp::SharesQuality {
+                    quality: SharedQuality::Name,
+                    reference: Some(Box::new(TargetFilter::TriggeringSource)),
+                    relation: SharedQualityRelation::Shares,
+                }],
+            )))
+        };
+        for (phrase, card_types, scope, filter) in [
+            (
+                "cards in all graveyards with the same name as that spell",
+                vec![],
+                CountScope::All,
+                same_name(),
+            ),
+            (
+                "cards in all graveyards with the same name as the spell",
+                vec![],
+                CountScope::All,
+                same_name(),
+            ),
+            // Synthetic: no printed card counts cards of one card type, or cards in
+            // one player's zone, with the qualifier after the zone. The nearest
+            // printed cards are Aven Shrine (this count over all graveyards), Locket
+            // of Yesterdays (a count of one graveyard, qualifier first: "card with
+            // the same name as that spell in your graveyard") and Teferi's
+            // Contingency (one player's zones, qualifier last, but not a count).
+            (
+                "creature cards in your graveyard with the same name as that spell",
+                vec![TypeFilter::Creature],
+                CountScope::Controller,
+                same_name(),
+            ),
+            ("cards in all graveyards", vec![], CountScope::All, None),
+        ] {
+            let (rest, qty) = parse_quantity_ref(phrase).unwrap();
+            assert_eq!(rest, "", "{phrase}");
+            assert_eq!(
+                qty,
+                QuantityRef::ZoneCardCount {
+                    zone: ZoneRef::Graveyard,
+                    card_types,
+                    scope,
+                    filter,
+                },
+                "{phrase}"
+            );
+        }
+
+        // Synthetic: no printed card names these referents on a zone-card count; the
+        // nearest printed card is Cephalid Shrine ("as the spell").
+        for unread in [
+            "cards in all graveyards with the same name as that blue",
+            "cards in all graveyards with the same name as that spell's target",
+            "cards in all graveyards with the same name as that spell\u{2019}s target",
+            "cards in all graveyards with the same name as the spells",
+        ] {
+            assert!(
+                parse_quantity_ref(unread).is_err(),
+                "an unread name referent must not fall back to an unfiltered count: {unread}"
+            );
+        }
     }
 
     #[test]
