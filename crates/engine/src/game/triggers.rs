@@ -26351,8 +26351,9 @@ enum TriggerConditionTiming {
 
 /// CR 608.2h + CR 400.7: `source` with its `lki` snapshot (tap status,
 /// counters, characteristics) replaced by the one recorded as it left the
-/// battlefield. The snapshot's controller stays the trigger-time one, which is
-/// who "you" means for the ability (CR 603.3a), and the context's other fields
+/// battlefield. Keep the captured source controller, which controls the
+/// original trigger (CR 603.3a). A copied ability has its own stack controller
+/// and retains the same source (CR 707.10, CR 707.10b). Other context fields
 /// (face, transform, designations, combat status) keep their trigger-time
 /// values. `None` while the source is still there, when it was observed
 /// elsewhere, or when no exit record survives.
