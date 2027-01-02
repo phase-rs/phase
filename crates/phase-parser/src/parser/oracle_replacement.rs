@@ -447,7 +447,13 @@ fn parse_replacement_line_inner(
     // E.g., "If another creature would die, exile it instead." (Void Maw)
     //       "If a nontoken creature an opponent controls would die, exile it instead." (Valentin)
     //       "If a creature an opponent controls would die, exile it instead." (Vren)
-    if let Some(def) = parse_creature_die_exile_replacement(&norm_lower, &normalized) {
+    //
+    // CR 604.2 + CR 611.2a: a definition that states a window was created by a
+    // resolving spell or ability, so it is declined here and installed by
+    // `parse_windowed_graveyard_redirect_install`.
+    if let Some(def) = parse_creature_die_exile_replacement(&norm_lower, &normalized)
+        .filter(|def| def.value.expiry.is_none())
+    {
         *history = def.history;
         return Some(def.value);
     }
@@ -8541,6 +8547,11 @@ fn parse_external_enters_tapped(
 /// suffix grammar). Compound effects whose verb isn't a bare exile-anaphor
 /// (e.g., "exile that card with an ice counter on it instead", "return it
 /// to its owner's hand instead") fall through to the generic chain parser.
+///
+/// CR 611.2a + CR 514.2: a stated window ("would die this turn") is stamped onto
+/// `expiry`, which is what tells the two callers apart: the printed-static arm
+/// takes only unwindowed definitions and
+/// [`parse_windowed_graveyard_redirect_install`] only windowed ones.
 fn parse_creature_die_exile_replacement(
     norm_lower: &str,
     original_text: &str,
@@ -8565,10 +8576,11 @@ fn parse_creature_die_exile_replacement(
 
     let (subject_filter_text, replacement_condition) =
         split_dealt_damage_subject_condition(subject_start).unwrap_or((subject_start, None));
-    let subject_filter_text = nom_primitives::parse_article
-        .parse(subject_filter_text)
-        .map_or(subject_filter_text, |(rest, _)| rest)
-        .trim();
+    let (subject_filter_text, has_article) =
+        match nom_primitives::parse_article.parse(subject_filter_text) {
+            Ok((rest, _)) => (rest.trim(), true),
+            Err(_) => (subject_filter_text.trim(), false),
+        };
 
     // Skip self-reference subjects — handled by the earlier "~ would die" check.
     if subject_filter_text.contains('~') {
@@ -8592,8 +8604,11 @@ fn parse_creature_die_exile_replacement(
     //   prefix form: "instead exile it [and <continuation>] [.]"  (Darkness Crystal,
     //                Kalitas, Ravenloft Adventurer, Ravenous Slime, Doctor's Tomb)
     let after_would_die = &norm_lower[would_die_pos + "would die".len()..];
-    let (effect_lower, _) = preceded(nom_primitives::ws, tag::<_, _, OracleError<'_>>(", "))
+    let (after_window, window) = opt(preceded(tag::<_, _, OracleError<'_>>(" "), parse_duration))
         .parse(after_would_die)
+        .ok()?;
+    let (effect_lower, _) = preceded(nom_primitives::ws, tag::<_, _, OracleError<'_>>(", "))
+        .parse(after_window)
         .ok()?;
 
     // Original-case slice covering the same bytes as effect_lower for chain parsing.
@@ -8612,6 +8627,21 @@ fn parse_creature_die_exile_replacement(
     // branch). Compound suffix tails ("and you gain 2 life") are routed
     // through `parse_effect_chain` as sub-abilities.
     let anaphor = parse_exile_anaphor_clause(effect_pair);
+
+    // CR 608.2c: without "a"/"an" the subject ("the creature ...", "that
+    // creature") names an object chosen earlier, not every creature. The install
+    // door also carries no provenance history, so a windowed clause is limited to
+    // the exile itself (with any counters it states) and no further instruction;
+    // anything else keeps its gap.
+    let is_windowed = window.is_some();
+    if is_windowed
+        && !(has_article
+            && replacement_condition.is_none()
+            && anaphor.matched
+            && anaphor.continuation.original.trim().is_empty())
+    {
+        return None;
+    }
 
     let execute = if anaphor.matched {
         // CR 614.1a: The anaphoric "it" / "that card" / "that creature" refers
@@ -8690,6 +8720,12 @@ fn parse_creature_die_exile_replacement(
         .description(original_text.to_string());
     if let Some(cond) = replacement_condition {
         def = def.condition(cond);
+    }
+    let def = stamp_stated_window(def, window)?;
+    // An event- or condition-bound window leaves `expiry` unset, and neither
+    // caller may host such a definition as unwindowed.
+    if is_windowed && def.expiry.is_none() {
+        return None;
     }
     Some(Lowered {
         value: def,
@@ -9318,13 +9354,19 @@ fn parse_graveyard_exile_replacement(
 /// CR 611.2a + CR 614.1a + CR 614.6: the RESOLUTION-INSTALL front door for the
 /// same family — the mirror image of [`parse_graveyard_exile_replacement`].
 ///
-/// Accepts exactly the definitions that one declines (a stated window) and wraps
+/// Accepts exactly the definitions that one, or the printed-static caller of
+/// [`parse_creature_die_exile_replacement`], declines (a stated window) and wraps
 /// them in `Effect::AddTargetReplacement` with a `TargetFilter::None` operand, the
 /// engine's existing "install this self-contained definition globally" slot
 /// (`game/effects/add_target_replacement.rs`). The resolver anchors
 /// `source_controller` to the resolving ability's controller, so a
 /// controller-relative `valid_card` ("a permanent you control") follows the
 /// caster rather than the card.
+///
+/// CR 700.4: "would die <window>" is another wording of "would be put into a
+/// graveyard from the battlefield <window>" (Malicious Malfunction). Its subject
+/// is a live filter, so it also covers creatures that enter, and permanents that
+/// become creatures, after the install (CR 611.2c).
 ///
 /// Takes the WHOLE printed line rather than a single clause: the consequent
 /// sentence ("Return it to the battlefield … at the beginning of the next end
@@ -9338,7 +9380,9 @@ pub(crate) fn parse_windowed_graveyard_redirect_install(text: &str) -> Option<Ef
     // serves as both the offset source and the printed description.
     let stripped = strip_reminder_text(text);
     let lower = stripped.to_lowercase();
-    let def = parse_graveyard_redirect_replacement(&lower, &stripped, &stripped)?;
+    let def = parse_graveyard_redirect_replacement(&lower, &stripped, &stripped).or_else(|| {
+        parse_creature_die_exile_replacement(&lower, &stripped).map(|lowered| lowered.value)
+    })?;
     def.expiry.as_ref()?;
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(def),
@@ -9364,7 +9408,6 @@ fn parse_graveyard_redirect_replacement(
     normalized: &str,
     original_text: &str,
 ) -> Option<ReplacementDefinition> {
-    use crate::types::ability::RestrictionExpiry;
     use nom::sequence::preceded;
 
     // Scope of the subject's destination graveyard. Valid-card filter is keyed
@@ -9760,6 +9803,17 @@ fn parse_graveyard_redirect_replacement(
         // default functioning zones. The origin is already applied to the affected-
         // card filter via `constrain_filter_to_origin_zone` above.
     }
+
+    stamp_stated_window(def, window)
+}
+
+/// Stamp an antecedent's stated window ("... this turn, ...") onto the
+/// definition's `expiry`; `None` declines a window no expiry can represent.
+fn stamp_stated_window(
+    mut def: ReplacementDefinition,
+    window: Option<Duration>,
+) -> Option<ReplacementDefinition> {
+    use crate::types::ability::RestrictionExpiry;
 
     // CR 514.2 + CR 611.2a + CR 604.2: stamp the stated antecedent window onto
     // `expiry`, the SINGLE AUTHORITY for when a replacement ends —
@@ -28221,6 +28275,138 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
                 }));
             }
             other => panic!("Expected Typed filter, got {other:?}"),
+        }
+    }
+
+    /// The definition of "if a creature <controller> would die, exile it instead"
+    /// (CR 700.4 + CR 614.1a), whatever its window.
+    fn assert_die_exile(def: &ReplacementDefinition, controller: Option<ControllerRef>) {
+        assert_eq!(def.event, ReplacementEvent::Moved);
+        assert_eq!(def.destination_zone, Some(Zone::Graveyard));
+        let mut subject = TypedFilter::creature().properties(vec![FilterProp::InZone {
+            zone: Zone::Battlefield,
+        }]);
+        subject.controller = controller;
+        assert_eq!(def.valid_card, Some(TargetFilter::Typed(subject)));
+        let execute = def.execute.as_ref().unwrap();
+        assert!(matches!(
+            *execute.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ));
+        assert!(execute.sub_ability.is_none());
+        assert!(!def.consume_on_apply);
+        assert_eq!(def.condition, None);
+    }
+
+    /// The definition "if a creature <controller> would die this turn, exile it
+    /// instead" installs (CR 700.4 + CR 614.1a + CR 514.2).
+    fn assert_windowed_die_exile(def: &ReplacementDefinition, controller: Option<ControllerRef>) {
+        assert_die_exile(def, controller);
+        assert_eq!(def.expiry, Some(RestrictionExpiry::EndOfTurn));
+    }
+
+    /// CR 611.2a: a windowed die-exile clause belongs to the install door, and
+    /// only when its subject is not bound to an earlier object (CR 608.2c). A
+    /// clause with no window is a static ability's (CR 604.2) and stays with the
+    /// static parser.
+    #[test]
+    fn windowed_die_exile_uses_the_install_door_only() {
+        let line = "If a creature would die this turn, exile it instead.";
+        let Some(Effect::AddTargetReplacement {
+            replacement,
+            target: crate::types::ability::ReplacementRecipient::Filter(TargetFilter::None),
+        }) = parse_windowed_graveyard_redirect_install(line)
+        else {
+            panic!("the windowed clause must install a floating replacement");
+        };
+        assert_windowed_die_exile(&replacement, None);
+        assert!(parse_replacement_line(line, "Malicious Malfunction").is_none());
+
+        for declined in [
+            "If that creature would die this turn, exile it instead.",
+            "If the creature an opponent controls would die this turn, exile it instead.",
+            "If a creature dealt damage this way would die this turn, exile it instead.",
+        ] {
+            assert_eq!(
+                parse_windowed_graveyard_redirect_install(declined),
+                None,
+                "{declined}"
+            );
+        }
+
+        // Vren, the Relentless.
+        let printed_static = "If a creature an opponent controls would die, exile it instead.";
+        let def = parse_replacement_line(printed_static, "Vren, the Relentless")
+            .expect("the static parser reads the printed clause");
+        assert_die_exile(&def, Some(ControllerRef::Opponent));
+        assert_eq!(def.expiry, None);
+        assert_eq!(
+            parse_windowed_graveyard_redirect_install(printed_static),
+            None
+        );
+    }
+
+    #[test]
+    fn turn_long_die_exile_sweepers_parse_without_gaps() {
+        for (name, keywords, text, controller) in [
+            (
+                "Malicious Malfunction",
+                vec![],
+                "All creatures get -2/-2 until end of turn. If a creature would die this turn, exile it instead.",
+                None,
+            ),
+            (
+                "Flaying Tendrils",
+                vec!["Devoid".to_string()],
+                "Devoid (This card has no color.)\nAll creatures get -2/-2 until end of turn. If a creature would die this turn, exile it instead.",
+                None,
+            ),
+            (
+                "Cry of the Carnarium",
+                vec![],
+                "All creatures get -2/-2 until end of turn. Exile all creature cards in all graveyards that were put there from the battlefield this turn. If a creature would die this turn, exile it instead.",
+                None,
+            ),
+            (
+                "Malicious Eclipse",
+                vec![],
+                "All creatures get -2/-2 until end of turn. If a creature an opponent controls would die this turn, exile it instead.",
+                Some(ControllerRef::Opponent),
+            ),
+        ] {
+            let parsed = parse_oracle_text(text, name, &keywords, &["Sorcery".to_string()], &[]);
+            assert!(parsed.replacements.is_empty(), "{name}: {parsed:?}");
+            let effects: Vec<&Effect> = parsed
+                .abilities
+                .iter()
+                .flat_map(|ability| {
+                    std::iter::successors(Some(ability), |a| a.sub_ability.as_deref())
+                })
+                .map(|ability| &*ability.effect)
+                .collect();
+            assert!(
+                !effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::Unimplemented { .. })),
+                "{name}: {effects:?}"
+            );
+            let installs: Vec<_> = effects
+                .iter()
+                .filter_map(|effect| match effect {
+                    Effect::AddTargetReplacement {
+                        replacement,
+                        target:
+                            crate::types::ability::ReplacementRecipient::Filter(TargetFilter::None),
+                    } => Some(replacement),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(installs.len(), 1, "{name}: {effects:?}");
+            assert_windowed_die_exile(installs[0], controller);
         }
     }
 
