@@ -1441,7 +1441,6 @@ face = [
   { key = "serra inquisitors", class = "dropped_qualifier", clauses = ["Whenever this creature blocks or becomes blocked by one or more black creatures, this creature gets +2/+0 until end of turn."] },
   { key = "sewers of estark", class = "wrong_object", clauses = ["If it's blocking, prevent all combat damage that would be dealt this combat by it and each creature it's blocking."] },
   { key = "shadow of the enemy", class = "target_wrong", clauses = ["Exile all creature cards from target player's graveyard.", "You may cast spells from among those cards for as long as they remain exiled,"] },
-  { key = "shadow of the goblin", class = "dropped_qualifier", clauses = ["Undying Vengeance — Whenever you play a land or cast a spell from anywhere other than your hand, this enchantment deals 1 damage to each opponent."] },
   { key = "shadow of the grave", class = "dropped_qualifier", clauses = ["Return to your hand all cards in your graveyard that you cycled or discarded this turn."] },
   { key = "shadow the hedgehog", class = "dropped_qualifier", clauses = ["Chaos Control — Each spell you cast has split second if mana from an artifact was spent to cast it."] },
   { key = "shakedown heavy", class = "wrong_object", clauses = ["If they do, untap this creature and remove it from combat."] },
