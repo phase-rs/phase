@@ -16,6 +16,7 @@ import type { ObjectId } from "../../adapter/types.ts";
 import { isAnswerPending } from "../../game/answerPending.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { usePanelEntrance } from "../../uiStyle/usePanelEntrance.ts";
 import { FocusScope } from "../ui/FocusScope.tsx";
 import { pressesOverHelp } from "../help/helpPresses.ts";
 import { useOptionalDialogPeek, PromptDialogCtx } from "./dialogPeekContext.ts";
@@ -97,7 +98,7 @@ const SIZE_CLASS: Record<NonNullable<DialogShellProps["size"]>, string> = {
 // it has nothing to scroll. In game, the viewport lock keeps the board still
 // regardless.
 const CARD_CLASS = [
-  "relative z-10 flex w-full flex-col overflow-y-auto overflow-x-hidden overscroll-contain thin-scrollbar",
+  "ui-panel relative z-10 flex w-full flex-col overflow-y-auto overflow-x-hidden overscroll-contain thin-scrollbar",
   "rounded-[16px] lg:rounded-[24px] border border-white/10 bg-[#0b1020]/96",
   "shadow-[0_28px_80px_rgba(0,0,0,0.42)] backdrop-blur-md",
   "max-h-[calc(100dvh_-_1rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))]",
@@ -145,6 +146,7 @@ export function DialogShell({
   // Paces both the entrance and the exit: a hardcoded exit duration would let
   // the dialog animate out even with reduced motion or a zero pacing multiplier.
   const motionDuration = reduceMotion ? 0 : 0.2 * effectPace;
+  const styleEntrance = usePanelEntrance(motionDuration);
   const inspectHoverProps = useInspectHoverProps();
   const resolvedEyebrow = eyebrow ?? t("dialogShell.eyebrow");
   const cardHoverProps =
@@ -287,8 +289,8 @@ export function DialogShell({
         // before the new tween starts. The `dragX`/`dragY` layout effect
         // above jumps the explicit motion values straight to 0 the instant
         // `isPresent` returns, so that first frame is already centred.
-        initial={motionDuration > 0 ? { scale: 0.95, opacity: 0, x: 0, y: 10 } : false}
-        animate={{ scale: 1, opacity: 1, x: 0, y: 0, transition: { duration: motionDuration, ease: "easeOut" } }}
+        initial={motionDuration > 0 ? { scale: 0.95, opacity: 0, x: 0, y: 10, ...styleEntrance.initial } : false}
+        animate={{ scale: 1, opacity: 1, x: 0, y: 0, ...styleEntrance.animate, transition: { duration: motionDuration, ease: "easeOut", ...styleEntrance.transition } }}
         exit={{ scale: 0.95, opacity: 0, x: 0, y: 10 }}
         transition={{ duration: motionDuration, ease: "easeOut" }}
         style={{ x: dragX, y: dragY }}

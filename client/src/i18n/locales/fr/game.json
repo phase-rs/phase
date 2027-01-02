@@ -3755,5 +3755,8 @@
     "status": {
       "openingHands": "Mains de départ"
     }
+  },
+  "encounterSplash": {
+    "versus": "VS"
   }
 }

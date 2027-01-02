@@ -227,7 +227,7 @@ function preventedHit(hit: StepEffect, prevented: number): StepEffect {
 
 const flurry = effectFor({
   type: "GroupedDamageFlurry",
-  data: { player_id: 1, source_ids: [X], total_damage: 9, hit_count: 3 },
+  data: { player_id: 1, source_ids: [X], total_damage: 9, hit_count: 3, damaging_hit_count: 3 },
 });
 
 type ShockScenario = "shock_heal" | "shock_mending_hands";

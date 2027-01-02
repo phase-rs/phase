@@ -85,6 +85,15 @@
     }
   },
   "visual": {
+    "uiStyle": "Interface Style",
+    "uiStyleHint": "Changes the look and motion of every screen. Animations follow your VFX quality, animation speed and reduced motion settings.",
+    "uiStyleOptions": {
+      "classic": "Default",
+      "versus": "Versus",
+      "empress": "Empress",
+      "dungeon": "Dungeon",
+      "crimson": "Crimson"
+    },
     "title": "Visual",
     "vfxQuality": "VFX Quality",
     "cardAnimationStyle": "Card Animations",

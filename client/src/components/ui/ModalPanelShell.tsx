@@ -3,6 +3,8 @@ import { useId, useRef, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
+import { usePreferencesStore } from "../../stores/preferencesStore";
+import { usePanelEntrance } from "../../uiStyle/usePanelEntrance";
 import { FocusScope } from "./FocusScope";
 
 interface ModalPanelShellProps {
@@ -41,6 +43,9 @@ export function ModalPanelShell({
   const overlayRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const resolvedEyebrow = eyebrow ?? t("modal.defaultEyebrow");
+  const styleEntrance = usePanelEntrance(
+    usePreferencesStore((s) => 0.2 * s.animationSpeedMultiplier * s.pacingMultipliers.effects),
+  );
   return (
     <FocusScope
       active={open}
@@ -78,11 +83,11 @@ export function ModalPanelShell({
                   aria-modal="true"
                   aria-labelledby={titleId}
                   tabIndex={-1}
-                  className={`card-scale-reset relative z-10 flex h-full w-full flex-col overflow-hidden border-white/10 bg-[#0b1020] pt-[env(safe-area-inset-top)] shadow-[0_18px_48px_rgba(0,0,0,0.48)] lg:h-auto lg:max-h-[calc(100vh_-_3rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))] lg:rounded-[12px] lg:border lg:pt-0 ${maxWidthClassName}`}
-                  initial={{ scale: 0.97, opacity: 0, y: 10 }}
-                  animate={{ scale: 1, opacity: 1, y: 0 }}
+                  className={`ui-panel card-scale-reset relative z-10 flex h-full w-full flex-col overflow-hidden border-white/10 bg-[#0b1020] pt-[env(safe-area-inset-top)] shadow-[0_18px_48px_rgba(0,0,0,0.48)] lg:h-auto lg:max-h-[calc(100vh_-_3rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom))] lg:rounded-[12px] lg:border lg:pt-0 ${maxWidthClassName}`}
+                  initial={{ scale: 0.97, opacity: 0, y: 10, ...styleEntrance.initial }}
+                  animate={{ scale: 1, opacity: 1, y: 0, ...styleEntrance.animate }}
                   exit={{ scale: 0.97, opacity: 0, y: 10 }}
-                  transition={{ duration: 0.2, ease: "easeOut" }}
+                  transition={{ duration: 0.2, ease: "easeOut", ...styleEntrance.transition }}
                   onClick={(e) => e.stopPropagation()}
                 >
                   <div className="flex items-start justify-between gap-3 border-b border-white/10 px-4 py-4 lg:gap-4 lg:px-6 lg:py-5">

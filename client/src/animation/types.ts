@@ -67,7 +67,10 @@ export type GroupedDamageFlurryEvent = {
     player_id: number;
     source_ids: number[];
     total_damage: number;
+    /** Every attacker's hit, those prevented in full included. */
     hit_count: number;
+    /** The hits that dealt damage. */
+    damaging_hit_count: number;
   };
 };
 

@@ -106,7 +106,7 @@ export function SceneParticles() {
   return (
     <canvas
       ref={canvasRef}
-      className="pointer-events-none fixed inset-0"
+      className="scene-motes pointer-events-none fixed inset-0"
       aria-hidden="true"
     />
   );

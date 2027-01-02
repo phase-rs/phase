@@ -85,6 +85,15 @@
     }
   },
   "visual": {
+    "uiStyle": "画面スタイル",
+    "uiStyleHint": "すべての画面の見た目と動きを変更します。アニメーションは視覚効果の品質、速度、視差効果を減らす設定に従います。",
+    "uiStyleOptions": {
+      "classic": "標準",
+      "versus": "Versus",
+      "empress": "Empress",
+      "dungeon": "Dungeon",
+      "crimson": "Crimson"
+    },
     "title": "表示",
     "vfxQuality": "視覚効果の品質",
     "cardAnimationStyle": "カードアニメーション",

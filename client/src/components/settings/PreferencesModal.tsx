@@ -57,6 +57,7 @@ import { LanguageFlag } from "../ui/LanguageFlag.tsx";
 import { BATTLEFIELDS } from "../board/battlefields.ts";
 import { PLAIN_BACKGROUNDS } from "../board/plainBackgrounds.ts";
 import { CardAnimationStylePicker } from "./CardAnimationStylePicker.tsx";
+import { UiStylePicker } from "./UiStylePicker.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { ModalPanelShell } from "../ui/ModalPanelShell";
 import { MenuSelect } from "../ui/MenuSelect";
@@ -233,6 +234,8 @@ export function PreferencesModal({
   const customBackgroundUrl = usePreferencesStore((s) => s.customBackgroundUrl);
   const setCustomBackgroundUrl = usePreferencesStore((s) => s.setCustomBackgroundUrl);
   const setVfxQuality = usePreferencesStore((s) => s.setVfxQuality);
+  const uiStyle = usePreferencesStore((s) => s.uiStyle);
+  const setUiStyle = usePreferencesStore((s) => s.setUiStyle);
   const setCardAnimationStyle = usePreferencesStore((s) => s.setCardAnimationStyle);
   const setPacingMultiplier = usePreferencesStore((s) => s.setPacingMultiplier);
   const resetPacing = usePreferencesStore((s) => s.resetPacing);
@@ -627,6 +630,10 @@ export function PreferencesModal({
 
               {activeTab === "visual" && (
                 <SettingsSection title={t("visual.title")}>
+                  <SettingGroup label={t("visual.uiStyle")}>
+                    <UiStylePicker value={uiStyle} onChange={setUiStyle} />
+                  </SettingGroup>
+
                   <SettingGroup label={t("visual.vfxQuality")}>
                     <SegmentedControl
                       options={VFX_QUALITIES}

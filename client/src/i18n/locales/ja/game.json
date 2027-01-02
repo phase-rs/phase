@@ -3755,5 +3755,8 @@
     "status": {
       "openingHands": "初手"
     }
+  },
+  "encounterSplash": {
+    "versus": "VS"
   }
 }

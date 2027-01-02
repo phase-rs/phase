@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router";
 
@@ -7,6 +7,8 @@ import {
   RANDOM_DECK_SELECTION,
   STORAGE_KEY_PREFIX,
 } from "../../../../constants/storage";
+import { usePreferencesStore } from "../../../../stores/preferencesStore";
+import { useActiveUiStyle } from "../../../../uiStyle/applyUiStyle";
 import { HomeDashboard } from "../HomeDashboard";
 
 const { useCardImage } = vi.hoisted(() => {
@@ -100,5 +102,28 @@ describe("HomeDashboard visual packs", () => {
       size: "art_crop",
       sourcePrinting: undefined,
     });
+  });
+});
+
+describe("HomeDashboard interface style", () => {
+  beforeEach(() => {
+    useCardImage.mockReturnValue({ src: null, isLoading: false });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 404 })));
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    usePreferencesStore.setState({ uiStyle: "classic" });
+    useActiveUiStyle.setState({ style: "classic" });
+  });
+
+  it("keeps the default tiles until the chosen style is in place, then shows its menu", async () => {
+    usePreferencesStore.setState({ uiStyle: "versus" });
+    const { container } = renderDashboard();
+    expect(container.querySelectorAll(".action-tile")).toHaveLength(3);
+
+    act(() => useActiveUiStyle.setState({ style: "versus" }));
+    await waitFor(() => expect(container.querySelector(".home-menu--versus")).not.toBeNull());
+    expect(container.querySelector(".action-tile")).toBeNull();
   });
 });

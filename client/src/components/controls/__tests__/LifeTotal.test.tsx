@@ -55,7 +55,7 @@ function groupedDamageStep(playerId: number, lifeAmount?: number, lifePlayerId =
       {
         event: {
           type: "GroupedDamageFlurry",
-          data: { player_id: playerId, source_ids: [1, 2, 3], total_damage: 3, hit_count: 3 },
+          data: { player_id: playerId, source_ids: [1, 2, 3], total_damage: 3, hit_count: 3, damaging_hit_count: 3 },
         },
         duration: 900,
       },

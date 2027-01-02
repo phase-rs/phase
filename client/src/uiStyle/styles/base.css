@@ -1,0 +1,183 @@
+/*
+ * What every optional interface style shares. Nothing here applies to the
+ * default look: every rule is keyed off `html[data-ui-style]`, and the file loads
+ * only with a style. Tailwind's utilities read the tokens redefined here, so one
+ * palette reaches every screen; the rules below cover the values written by hand.
+ *
+ * Styles set `--st-*`; motion is keyed off `html[data-ui-motion]`, which follows
+ * the player's reduced-motion, VFX-quality and animation-speed settings.
+ */
+html[data-ui-style] {
+  /* Tells applyUiStyle.ts that this file loaded; `--st-accent` does for each style. */
+  --st-shared: 1;
+  /* The animation speed preference, set on the page by applyUiStyle.ts while a style may move. */
+  --st-pace: 1;
+  --font-sans: var(--st-body);
+  --default-font-family: var(--st-body);
+  --font-display: var(--st-display);
+  --radius-xs: var(--st-r);
+  --radius-sm: var(--st-r);
+  --radius-md: var(--st-r);
+  --radius-lg: var(--st-r);
+  --radius-xl: var(--st-r);
+  --radius-2xl: var(--st-r);
+  --radius-3xl: var(--st-r);
+  --radius-card: var(--st-r);
+  --radius-panel: var(--st-r);
+  --radius-row: var(--st-r);
+  --radius-chip: var(--st-r);
+  --radius-tile: var(--st-r);
+  --radius-badge: var(--st-r);
+  --color-fg-muted: var(--color-slate-300);
+  --color-fg-meta: var(--color-slate-400);
+  --color-fg-faint: var(--color-slate-500);
+  --color-fg-dim: var(--color-slate-400);
+  --color-fg-card-body: var(--color-slate-200);
+  --color-surface-modal: var(--st-panel);
+  --surface-card: linear-gradient(var(--st-panel), var(--st-panel));
+  scrollbar-color: var(--st-accent) var(--color-slate-950);
+}
+html[data-ui-style] body { background: var(--color-slate-950); font-family: var(--st-body); }
+
+/* Corner sizes written as pixels. Percentages are card corners and stay. */
+html[data-ui-style] [class*="rounded-["][class*="px]"]:not([class*="%]"]):not([class*="rounded-full"]) { border-radius: var(--st-r); }
+
+/* Panels whose fill is written as a hex value. */
+html[data-ui-style] [class*="bg-[#0b1020]"],
+html[data-ui-style] [class*="bg-[#0a0f1b]"],
+html[data-ui-style] [class*="bg-[rgba(6,10,22,"] { background-color: var(--st-panel); }
+
+html[data-ui-style] :is(.menu-display, .font-display, h1, h2) {
+  font-family: var(--st-display);
+  font-weight: var(--st-display-weight, 400);
+  letter-spacing: var(--st-display-spacing, 0);
+}
+/* The body face is matched to the app's usual letter height; display faces keep their own. */
+html[data-ui-style] :is(.menu-display, .font-display, h1, h2, .home-menu, .rt, .enc, .fx, .turn-banner, .game-over-title) { font-size-adjust: none; }
+
+/* Slanted and tall display letters reach past their line box, and a shortened
+   line's box would shave them. Let the ink out by a sliver; the line still ends
+   in its ellipsis at the same place. A clipped box, unlike a hidden one, counts
+   its full text as its least width, so that is set back to none. */
+html[data-ui-style] .truncate { overflow: clip; overflow-clip-margin: 0.3em; }
+html[data-ui-style] .truncate:not([class*="min-w-"]) { min-width: 0; }
+
+/* ---- Scene: one backdrop per style in place of the moon, sigils and motes. */
+html[data-ui-style] .menu-scene:not(.shell-content *) { background: var(--st-scene); }
+html[data-ui-style] :is(.menu-scene__sigil, .menu-scene__haze, .scene-motes) { display: none; }
+html[data-ui-style] .menu-scene:not(.shell-content *)::before,
+html[data-ui-style] .menu-scene:not(.shell-content *)::after {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  box-shadow: none;
+  filter: none;
+  opacity: 1;
+  transform: none;
+  animation: none;
+  background: none;
+}
+
+/* ---- Navigation */
+html[data-ui-style] :is(.shell-rail, .shell-tabbar) { background: var(--st-rail); }
+html[data-ui-style] :is(.shell-rail, .shell-tabbar) a { font-family: var(--st-label, var(--st-body)); }
+html[data-ui-style] :is(.shell-rail, .shell-tabbar) a[aria-current="page"] {
+  background: var(--st-accent);
+  border-color: var(--st-accent);
+  color: var(--st-accent-ink);
+  box-shadow: none;
+}
+html[data-ui-style] :is(.shell-rail, .shell-tabbar) a[aria-current="page"] :is(svg, img) { filter: var(--st-icon-on, none); opacity: 1; }
+
+/* ---- Buttons: the tones map to the style's own paints. */
+html[data-ui-style] .ui-btn { border-radius: var(--st-r); font-weight: 700; }
+html[data-ui-style] .ui-btn.ui-toned { background: var(--b-bg); color: var(--b-fg); border-color: var(--b-line, transparent); text-shadow: none; }
+html[data-ui-style] .ui-btn.ui-toned:hover { filter: brightness(1.18); }
+html[data-ui-style] .ui-btn:active { filter: brightness(1.4); }
+/* A seat's colour is fixed and can sit close to a tone's paint: ground it in the dark. */
+html[data-ui-style] .ui-toned .ui-seat-name { padding: 0.1em 0.4em; background: var(--color-slate-950); }
+html[data-ui-motion] .ui-btn { transition: translate calc(0.14s * var(--st-pace)), filter calc(0.08s * var(--st-pace)); }
+html[data-ui-motion] .ui-btn:active { translate: 0 2px; }
+
+/* ---- Home menu skeleton */
+.home-menu { position: relative; min-height: 440px; }
+.home-menu__stage:empty { display: none; }
+.home-menu__list { list-style: none; margin: 0; padding: 0; }
+.home-menu button { cursor: pointer; }
+.home-menu button:disabled { cursor: not-allowed; filter: grayscale(0.8) brightness(0.6); }
+.home-menu button:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+@media (max-width: 760px) { .home-menu { min-height: 380px; } }
+
+/* ---- Overlay layers. Below dialogs and notices for match effects, above
+        everything for a screen change or a press. */
+.fx-layer { position: fixed; inset: 0; overflow: clip; pointer-events: none; contain: layout style; }
+.fx-layer--match { z-index: 44; }
+.fx-layer--select { z-index: 70; }
+.fx { position: absolute; inset: 0; pointer-events: none; }
+.fx i, .rt i { display: block; position: absolute; }
+/* Effects that play at a point hang off a zero-size box there. */
+.fx:is(.fx-select, .fx-hit, .fx-strike, .fx-ko, .fx-heal) { inset: auto; left: var(--x); top: var(--y); width: 0; height: 0; }
+.fx-cast b, .fx-combo b { position: absolute; white-space: nowrap; font-weight: 400; }
+.rt { position: fixed; inset: 0; z-index: 65; overflow: clip; pointer-events: none; }
+.rt b { position: absolute; inset: 0; display: grid; place-content: center; font: 400 clamp(56px, 13vw, 170px) / 1 var(--st-display); }
+.enc { position: fixed; inset: 0; z-index: 68; overflow: clip; cursor: pointer; color: #fff; }
+.enc__bg { position: absolute; inset: 0; }
+.enc__seats { position: absolute; inset: 0; margin: 0; padding: 0 5vw; list-style: none; display: grid; align-items: center; }
+.enc__seats li { display: flex; align-items: center; gap: 16px; min-width: 0; font: 400 clamp(28px, 5vw, 68px) / 1.1 var(--st-display); }
+.enc__seats span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0.1em 0.3em 0.15em 0.12em; }
+.enc__seats em { flex: none; display: grid; place-content: center; width: 1.7em; height: 1.7em; font-style: normal; }
+.enc__seats small { flex: none; padding: 0.2em 0.5em; border: 2px solid; font: 700 max(12px, 0.36em)/1.2 var(--st-body); text-shadow: none; }
+/* Two players face off, the viewer above on the left, clear of the "VS" between them. */
+.enc[data-layout="duel"] .enc__seats { padding-block: 14vh; align-content: space-between; }
+.enc[data-layout="duel"] li { max-width: 100%; justify-self: start; }
+.enc[data-layout="duel"] li[data-near="true"] { order: -1; }
+.enc[data-layout="duel"] li[data-near="false"] { justify-self: end; flex-direction: row-reverse; }
+/* More are a list of seats in turn order. Nothing groups them: each may be on its own. */
+.enc[data-layout="roster"] .enc__seats { align-content: center; justify-content: center; grid-template-columns: fit-content(100%); gap: clamp(8px, 2vh, 20px); }
+.enc[data-layout="roster"] li { font-size: clamp(20px, min(5vw, 8vh), 60px); }
+.enc__vs { position: absolute; inset: 0; display: grid; place-content: center; font: 400 clamp(90px, 20vw, 260px) / 1 var(--st-display); }
+
+/* ---- Results and turn banner: the title's face; each style adds its own ground. */
+html[data-ui-style] .game-over-screen { background: var(--st-over, rgb(0 0 0 / 0.9)) !important; }
+html[data-ui-style] .game-over-screen::before,
+html[data-ui-style] .game-over-screen::after { content: ""; position: absolute; inset: 0; pointer-events: none; }
+html[data-ui-style] .game-over-title { font-family: var(--st-display); font-weight: 400; font-size: clamp(64px, 13vw, 170px); line-height: 1; letter-spacing: 0; }
+html[data-ui-style] :is(.turn-banner__title, .turn-banner__number) { font-family: var(--st-display); font-weight: 400; letter-spacing: 0.04em; }
+html[data-ui-style] :is(.turn-banner__diamond, .turn-banner__glow, .turn-banner__rays) { display: none; }
+
+/* ---- Match chrome: face and paint only, never a size. The player bar and the
+        corner buttons fit themselves to measured widths. */
+html[data-ui-style] :is([data-hud-plate], .corner-action-button) { font-family: var(--st-body); }
+html[data-ui-style] :is(.life-bar, .life-bar > i, .two-mains-step, .two-mains-avatar, [data-hud-plate], [data-player-hud]) { border-radius: 0; }
+/* The plate's border and inline tint say whose turn it is and what can be
+   targeted, so the style adds its frame outside them. */
+html[data-ui-style] [data-hud-plate]:not([data-player-bar-layout]) { background-image: var(--st-plate); box-shadow: var(--st-plate-frame); }
+html[data-ui-style] [data-hud-plate][data-turn-active]:not([data-player-bar-layout]) { box-shadow: var(--st-plate-frame), 0 0 18px var(--st-accent) !important; }
+/* Texture over the bar's own colour, which carries the life tier. */
+html[data-ui-style] :is(.life-bar-now, .life-bar-under, .life-bar-over) { background-image: var(--st-lifebar); }
+
+/* Words arrive once the panel that carries them has opened, so its moving edge never cuts them. */
+@keyframes st-words { from, 45% { opacity: 0; } to { opacity: 1; } }
+@keyframes st-fade { from { opacity: 1; } to { opacity: 0; } }
+
+/* ---- A blow on a player. `flash` covers their life total, the rest bursts from
+        it. `--dir` is the way the blow travels: `ray` fans out all round, and
+        `bit` sprays back off it and falls. Longhand `translate` carries the fall,
+        so it adds to the spray in `transform`. */
+.fx-strike { --t: calc(1s * var(--fx-pace)); }
+.fx-strike i { left: 0; top: 0; }
+.fx-strike .flash { left: calc(var(--w) / -2 - 14px); top: calc(var(--h) / -2 - 8px); width: calc(var(--w) + 28px); height: calc(var(--h) + 16px); }
+.fx-strike .bit { --back: calc(var(--dir) + 180deg + (var(--r) - 0.5) * 170deg); --far: calc((90px + var(--q) * 190px) * var(--power)); }
+.fx-strike:not([data-weight="heavy"]) .slash { display: none; }
+.fx-strike[data-weight="light"] .bit:nth-of-type(even) { display: none; }
+@media (max-width: 760px) { .fx-strike { scale: 0.66; } }
+@keyframes st-spray { from { transform: rotate(var(--back)) translateX(10px) rotate(calc(-1 * var(--back))) rotate(0deg); } 72% { opacity: 1; } to { transform: rotate(var(--back)) translateX(var(--far)) rotate(calc(-1 * var(--back))) rotate(calc(200deg + var(--q) * 420deg)); opacity: 0; } }
+@keyframes st-drop { to { translate: 0 190px; } }
+/* The amount lost punches in beside the life total, clear of the burst. */
+html[data-ui-style] .life-pop { z-index: 5; right: auto; left: calc(100% + 10px); top: 50%; translate: 0 -50%; white-space: nowrap; font: 400 40px/1 var(--st-display); }
+html[data-ui-motion] .life-pop { animation: st-amount calc(0.95s * var(--st-pace)) both; }
+@keyframes st-amount { from { transform: scale(2.6); opacity: 0; } 12% { transform: scale(0.86); opacity: 1; } 20%, 76% { transform: none; opacity: 1; } to { transform: translateY(8px); opacity: 0; } }
+@keyframes st-rise { from { translate: 0 30px; opacity: 1; } to { translate: 0 -60px; opacity: 0; } }

@@ -16,8 +16,10 @@ interface GameButtonOptions {
   className?: string;
 }
 
+// `ui-btn`, `ui-toned` and `ui-tone-*` carry no styles of their own: the optional
+// interface styles (src/uiStyle) hook onto them.
 const BASE_CLASSES =
-  "min-h-9 border border-solid font-semibold transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/35 inline-flex items-center justify-center shadow-[0_1px_0_rgba(255,255,255,0.06)]";
+  "ui-btn min-h-9 border border-solid font-semibold transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/35 inline-flex items-center justify-center shadow-[0_1px_0_rgba(255,255,255,0.06)]";
 
 const SIZE_CLASSES: Record<GameButtonSize, string> = {
   xs: "px-2.5 py-1 text-xs rounded-[7px]",
@@ -47,7 +49,7 @@ export function gameButtonClass({
   disabled = false,
   className = "",
 }: GameButtonOptions): string {
-  const parts = [BASE_CLASSES, SIZE_CLASSES[size], TONE_CLASSES[tone]];
+  const parts = [BASE_CLASSES, SIZE_CLASSES[size], `ui-toned ui-tone-${tone}`, TONE_CLASSES[tone]];
 
   if (disabled) {
     parts.push("opacity-40 pointer-events-none");
