@@ -282,7 +282,6 @@ face = [
   { key = "conspicuous snoop", class = "missing_effect", clauses = ["As long as the top card of your library is a Goblin card, this creature has all activated abilities of that card."] },
   { key = "consulate surveillance", class = "dropped_qualifier", clauses = ["Pay {E}{E}: Prevent all damage that would be dealt to you this turn by a source of your choice."] },
   { key = "consuming oni", class = "wrong_count", clauses = ["At the beginning of your end step, a random nonland card in your hand perpetually gains \"When you cast this spell, you lose 3 life.\""] },
-  { key = "contaminant grafter", class = "trigger_wrong", clauses = ["Whenever one or more creatures you control deal combat damage to one or more players, proliferate."] },
   { key = "convulsing licid", class = "missing_effect", clauses = ["{R}, {T}: This creature loses this ability and becomes an Aura enchantment with enchant creature."] },
   { key = "coralhelm chronicler", class = "dropped_qualifier", clauses = ["When this creature enters, look at the top five cards of your library. You may reveal a card with a kicker ability from among them and put it into your hand."] },
   { key = "corpse traders", class = "missing_effect", clauses = ["You choose a card from it.", "That player discards that card."] },

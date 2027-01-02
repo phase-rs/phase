@@ -34,7 +34,9 @@ use crate::types::ability::{
     PerpetualModification, PileSource, PossessionAxis, QuantityModification, RepeatContinuation,
     RuntimeHandler, SeatDirection, TurnJournalKind, VoteTally, VoteVisibility, VoterScope,
 };
-use crate::types::ability::{DamageChannel, NumberQuality, UnlessPayScaling};
+use crate::types::ability::{
+    DamageChannel, DamageKindFilter, DamageReceivedGrouping, NumberQuality, UnlessPayScaling,
+};
 use crate::types::ability_visit::{nodes, DefinitionNode};
 use crate::types::card_type::{CoreType, SubtypeSet};
 use crate::types::mana::{CouldProduceMeasure, ManaCost, ManaCostShard, ManaType};
@@ -111838,13 +111840,15 @@ fn singular_attack_head_binds_those_players_to_the_event_attackers() {
     assert!(execute.sub_ability.is_none(), "{execute:#?}");
 }
 
-/// P-4. Preservation: the plural damage heads keep their base parse — one
-/// batched `DamageDone` trigger on creatures you control, with no player set on
-/// any link. Contaminant Grafter's body is `Proliferate`. The Destined Thief's
-/// body is not asserted: its "instead" branch is a pre-existing suspicion this
-/// change does not touch.
+/// P-4. CR 510.2 + CR 603.2c + CR 120.1: the printed plural-players damage
+/// heads lower to one controller-batched `DamageDoneOnceByController` trigger
+/// on creatures you control — combat damage only, player recipients only, one
+/// occurrence for the whole combat damage step — with no player set on any
+/// link. Contaminant Grafter's body is `Proliferate`. The Destined Thief's body
+/// (draw, then discard, or three draws with a full party) is covered at runtime
+/// by `one_or_more_players_combat_damage_trigger.rs`.
 #[test]
-fn plural_damage_heads_keep_their_parse() {
+fn plural_player_damage_heads_trigger_once_for_the_whole_batch() {
     for (text, body_is_proliferate) in [
         (
             "Whenever one or more creatures you control deal combat damage to one or more players, proliferate.",
@@ -111856,8 +111860,19 @@ fn plural_damage_heads_keep_their_parse() {
         ),
     ] {
         let trigger = only_trigger(text);
-        assert_eq!(trigger.mode, TriggerMode::DamageDone, "{text:?}");
+        assert_eq!(
+            trigger.mode,
+            TriggerMode::DamageDoneOnceByController,
+            "{text:?}"
+        );
         assert!(trigger.batched, "{text:?}");
+        assert_eq!(trigger.valid_target, Some(TargetFilter::Player), "{text:?}");
+        assert_eq!(
+            trigger.damage_received_grouping,
+            DamageReceivedGrouping::WholeBatch,
+            "{text:?}"
+        );
+        assert_eq!(trigger.damage_kind, DamageKindFilter::CombatOnly, "{text:?}");
         assert_eq!(
             trigger.valid_source,
             Some(TargetFilter::Typed(

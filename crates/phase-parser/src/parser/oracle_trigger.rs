@@ -23872,7 +23872,11 @@ fn try_parse_one_or_more_combat_damage_to_player(
             (TargetFilter::Player, DamageReceivedGrouping::PerEvent)
         }
         Recipient::Other(filter, grouping) => (filter, grouping),
-        Recipient::OneOrMorePlayers => return None,
+        // CR 510.2 + CR 603.2c: a step's combat damage is dealt simultaneously, so
+        // "to one or more players" is one occurrence per combat damage step,
+        // however many players were dealt damage. CR 120.1: only players are
+        // recipients here; damage to creatures, planeswalkers and battles is not.
+        Recipient::OneOrMorePlayers => (TargetFilter::Player, DamageReceivedGrouping::WholeBatch),
     };
     let mut def = make_base();
     def.mode = TriggerMode::DamageDoneOnceByController;
