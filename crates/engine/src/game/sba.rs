@@ -16,6 +16,7 @@ use crate::types::game_state::{
     CommanderDamageEntry, GameState, WaitingFor, ZoneChangeAnnouncement,
 };
 use crate::types::identifiers::ObjectId;
+use crate::types::keywords::Keyword;
 use crate::types::match_config::MatchPhase;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
@@ -437,6 +438,21 @@ fn run_state_based_action_iterations(
                 return (DepartureResume::Settled, performed || any_performed);
             }
 
+            // CR 702.158b: while no space sculptor is live, every sector
+            // designation is lost. Runs right after the legend rule so a
+            // sculptor that left this pass is already gone. No exemptions
+            // param: no wipe-exemption effects exist.
+            check_sector_designation_wipe(
+                state,
+                events,
+                &mut any_performed,
+                &battlefield_snapshot,
+                waiting,
+            );
+            if mid_resolution_entry_pauses_sba(state) {
+                return (DepartureResume::Settled, performed || any_performed);
+            }
+
             // CR 704.5m: If an Aura is attached to an illegal object or player, it is put into
             // its owner's graveyard.
             check_unattached_auras(state, events, &mut any_performed, &battlefield_snapshot);
@@ -508,6 +524,21 @@ fn run_state_based_action_iterations(
             // CR 704.5x + CR 310.11: Battle with no (or illegal) protector —
             // controller chooses an appropriate protector; graveyard if none can be chosen.
             check_battle_protector(state, events, &mut any_performed, &battlefield_snapshot);
+            if mid_resolution_entry_pauses_sba(state) {
+                return (DepartureResume::Settled, performed || any_performed);
+            }
+
+            // CR 704.5u: If a creature isn't assigned to a sector, its
+            // controller assigns it to one — opponents assign first. Last
+            // prompting position: last-park-wins makes this the visible
+            // prompt when co-pending with legend/battle prompts (M1 pins it).
+            check_sector_assignment(
+                state,
+                events,
+                &mut any_performed,
+                &battlefield_snapshot,
+                waiting,
+            );
             if mid_resolution_entry_pauses_sba(state) {
                 return (DepartureResume::Settled, performed || any_performed);
             }
@@ -1998,6 +2029,175 @@ fn check_legend_rule_pre_m14(
     SbaPassControl::Continue
 }
 
+/// CR 702.158b + CR 113.7a + CR 400.7: whether ability source `id` has space
+/// sculptor. The source incarnation's last-known characteristics answer
+/// first: a departed copy (Clever Impersonator as Space Beleren, bounced to
+/// hand while its sector-counter loyalty ability is still controlled) reverts
+/// to its printed face on the live record, but its battlefield epoch kept
+/// Space Sculptor — and the pending ability needs that epoch's designations
+/// to survive. The live object record answers next in any zone (keywords
+/// persist on the object across zone changes, so a departed source still
+/// answers here), and the ability exists independently of its source.
+fn source_has_space_sculptor(state: &GameState, id: ObjectId, incarnation: Option<u64>) -> bool {
+    use crate::types::keywords::Keyword;
+
+    if let Some(inc) = incarnation {
+        if let Some(lki) = state
+            .lki_by_incarnation
+            .get(&id)
+            .and_then(|by_inc| by_inc.get(&inc))
+        {
+            if lki
+                .keywords
+                .iter()
+                .any(|k| matches!(k, Keyword::SpaceSculptor))
+            {
+                return true;
+            }
+        }
+    }
+    if let Some(obj) = state.objects.get(&id) {
+        return obj.has_keyword(&Keyword::SpaceSculptor);
+    }
+    // CR 111.7: a token that left the battlefield ceases to exist and its
+    // object record is purged; its last known keywords answer instead. No
+    // third step exists: without the object record there is no card identity
+    // left to consult, and the printed face would be the wrong authority
+    // anyway (it cannot see genuine ability loss).
+    state.lki_cache.get(&id).is_some_and(|lki| {
+        lki.keywords
+            .iter()
+            .any(|k| matches!(k, Keyword::SpaceSculptor))
+    })
+}
+
+/// CR 704.5u assignment precondition: a phased-in battlefield permanent with
+/// space sculptor. Assignment needs a permanent — an ability on the stack
+/// keeps existing designations (see below) but assigns no new ones, so the
+/// assignment check reads only this half.
+fn space_sculptor_permanent_live(state: &GameState) -> bool {
+    use crate::types::keywords::Keyword;
+
+    // CR 702.26b: a phased-out permanent is treated as though it does not
+    // exist, so `battlefield_phased_in_ids` is the population.
+    state.battlefield_phased_in_ids().iter().any(|id| {
+        state
+            .objects
+            .get(id)
+            .is_some_and(|obj| obj.has_keyword(&Keyword::SpaceSculptor))
+    })
+}
+
+/// CR 702.158b keep-condition: sector designations survive while any player
+/// controls a permanent with space sculptor OR an ability whose source has
+/// space sculptor. Evaluated per check by [`check_sector_designation_wipe`];
+/// the assignment check instead reads [`space_sculptor_permanent_live`].
+fn space_sculptor_is_live(
+    state: &GameState,
+    waiting: &[crate::game::triggers::PendingTriggerContext],
+) -> bool {
+    use crate::types::ability::KeywordAction;
+    use crate::types::game_state::StackEntryKind;
+
+    if space_sculptor_permanent_live(state) {
+        return true;
+    }
+
+    // Ability half (CR 113.7a): an ability on the stack, in the resolving
+    // slot, or waiting to be put on the stack whose source has space
+    // sculptor. Each source rides with the incarnation it had when the
+    // ability was put on the stack, so a departed copy answers from its
+    // battlefield epoch (CR 400.7).
+    let ability_source = |kind: &StackEntryKind| -> Option<(ObjectId, Option<u64>)> {
+        match kind {
+            StackEntryKind::ActivatedAbility { source_id, ability } => {
+                Some((*source_id, ability.source_incarnation))
+            }
+            StackEntryKind::TriggeredAbility {
+                source_id, ability, ..
+            } => Some((*source_id, ability.source_incarnation)),
+            StackEntryKind::KeywordAction { action } => Some(match action {
+                KeywordAction::Equip { equipment, .. } => {
+                    (equipment.object_id, Some(equipment.incarnation))
+                }
+                KeywordAction::Crew { source, .. }
+                | KeywordAction::Saddle { source, .. }
+                | KeywordAction::Station { source, .. } => {
+                    (source.object_id, Some(source.incarnation))
+                }
+            }),
+            // CR 112.1: a spell is a card on the stack, not an ability.
+            StackEntryKind::Spell { .. } => None,
+            // Combat damage on the stack is neither a spell nor an ability.
+            StackEntryKind::CombatDamage { .. } => None,
+        }
+    };
+    state
+        .stack
+        .iter()
+        .map(|entry| &entry.kind)
+        .chain(state.resolving_stack_entry.iter().map(|entry| &entry.kind))
+        .filter_map(ability_source)
+        .any(|(source, incarnation)| source_has_space_sculptor(state, source, incarnation))
+        || waiting
+            .iter()
+            .chain(state.deferred_triggers.iter())
+            .any(|ctx| {
+                source_has_space_sculptor(
+                    state,
+                    ctx.pending.source_id,
+                    ctx.pending.ability.source_incarnation,
+                )
+            })
+}
+
+/// CR 702.158b: while no space sculptor is live, every sector designation is
+/// lost. The wipe emits no event: designation loss is derived state with no
+/// phase-1 consumer. The creatures-only assignment prompt half (CR 704.5u)
+/// lands in phase 2.
+fn check_sector_designation_wipe(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    any_performed: &mut bool,
+    battlefield_snapshot: &[ObjectId],
+    waiting: &[crate::game::triggers::PendingTriggerContext],
+) {
+    let _ = events;
+    // Fast path (F4g, wipe half only): with no designation on any permanent
+    // in the snapshot, the wipe loop below clears nothing whatever liveness
+    // says, so skip the liveness scan. `any_performed` stays untouched.
+    let any_designated = battlefield_snapshot
+        .iter()
+        .any(|id| live_battlefield_object(state, id).is_some_and(|obj| obj.sector.is_some()));
+    if !any_designated {
+        return;
+    }
+    // Per-check evaluation: liveness is evaluated inside this check (an
+    // earlier SBA in the same pass, e.g. CR 704.5i zero loyalty removing the
+    // last sculptor, can flip live→dead mid-pass), threading the pass's
+    // waiting batch straight through (never `&[]`).
+    if space_sculptor_is_live(state, waiting) {
+        return;
+    }
+    // Wipe scope: every permanent in the phased-in snapshot, creatures and
+    // noncreatures alike (CR 702.158b designations live on permanents).
+    // Phased-out permanents keep theirs (CR 702.26b "does not exist");
+    // re-exposed on phase-in, they wipe on the next pass if sculptor is
+    // still not live.
+    let mut cleared = false;
+    for id in battlefield_snapshot.iter() {
+        let Some(obj) = live_battlefield_object_mut(state, id) else {
+            continue;
+        };
+        if obj.sector.take().is_some() {
+            cleared = true;
+        }
+    }
+    if cleared {
+        *any_performed = true;
+    }
+}
+
 /// CR 704.5m: An Aura attached to an illegal object or player, or that is no
 /// longer attached to anything legal, is put into its owner's graveyard.
 /// CR 303.4c: An enchanted object that no longer exists, or an enchanted player
@@ -2415,20 +2615,40 @@ fn check_world_rule(
         return;
     }
 
-    // CR 613.7a: survivor = shortest time held = highest acquisition timestamp.
-    // Safe: len >= 2. `newest`/`tied` are Copy and borrow `worlds` here, so the
-    // borrow ends before the `into_iter()` consume below.
-    #[expect(clippy::disallowed_methods, reason = "timestamp order")]
-    let newest = worlds.iter().map(|(_, ts)| *ts).max().unwrap();
-    // CR 704.5k: on a tie for newest (shortest time held), all of them die.
-    let tied = worlds.iter().filter(|(_, ts)| *ts == newest).count() > 1;
-
     // If tied, every world permanent is doomed; otherwise the unique newest survives.
-    let mut doomed: Vec<ObjectId> = worlds
-        .into_iter()
-        .filter(|(_, ts)| tied || *ts != newest)
-        .map(|(id, _)| id)
-        .collect();
+    // CR 801.12: under a limited range of influence, the world rule applies to
+    // a permanent only if other world permanents are within its controller's
+    // range of influence.
+    let mut doomed: Vec<ObjectId> = match state.range_snapshot.as_ref() {
+        None => {
+            // CR 613.7a: survivor = shortest time held = highest acquisition timestamp.
+            // Safe: len >= 2. `newest`/`tied` are Copy and borrow `worlds` here, so the
+            // borrow ends before the `into_iter()` consume below.
+            #[expect(clippy::disallowed_methods, reason = "timestamp order")]
+            let newest = worlds.iter().map(|(_, ts)| *ts).max().unwrap();
+            // CR 704.5k: on a tie for newest (shortest time held), all of them die.
+            let tied = worlds.iter().filter(|(_, ts)| *ts == newest).count() > 1;
+            worlds
+                .into_iter()
+                .filter(|(_, ts)| tied || *ts != newest)
+                .map(|(id, _)| id)
+                .collect()
+        }
+        Some(snapshot) => worlds
+            .iter()
+            .filter_map(|(id, ts)| {
+                let controller = live_battlefield_object(state, id)?.controller;
+                let has_newer_or_tied = worlds.iter().any(|(other_id, other_ts)| {
+                    other_id != id
+                        && crate::game::range::object_in_range(
+                            state, snapshot, controller, *other_id,
+                        )
+                        && *other_ts >= *ts
+                });
+                has_newer_or_tied.then_some(*id)
+            })
+            .collect(),
+    };
     // Deterministic order (mirror check_role_uniqueness's stable iteration).
     doomed.sort_by_key(|id| id.0);
 
@@ -2847,6 +3067,115 @@ fn check_battle_protector(
                 });
                 return;
             }
+        }
+    }
+}
+
+/// CR 704.5u + native transport: the most creatures one sector-assignment
+/// prompt may offer. A thousands-strong mandatory choice answered in a single
+/// submission exceeds the native 64 KiB inbound frame ceiling, so the prompt
+/// chunks to this size and the SBA fixpoint re-parks the remainder on Priority
+/// resumption until every unassigned creature is assigned. Sized so the
+/// largest representable full-cap submission (20-digit storage ids, `Alpha`)
+/// still fits: 1,024 × ~53 B ≈ 54 KiB.
+pub const MAX_SECTOR_PROMPT_CREATURES: usize = 1024;
+
+/// CR 704.5u: If a creature isn't assigned to a sector, its controller assigns
+/// it to one. Opponents assign first: non-sculptor-controllers, then sculptor
+/// controllers, APNAP within each group (CR 101.4). One player per pass — the
+/// SBA fixpoint re-runs for the next player, or re-prompts if new unassigned
+/// creatures appeared (tokens, late entry).
+///
+/// Group key (pinned): controls a phased-in battlefield permanent with space
+/// sculptor — the permanent half of liveness. Stack/waiting ability sources
+/// do not move players between groups.
+///
+/// Last prompting position in the pass (wired after the battle-protector
+/// check): when co-pending with legend/battle prompts this is the VISIBLE
+/// prompt — last-park-wins (`set_waiting_for` overwrites unconditionally and
+/// parking sets nothing, so the loop exits with the last park showing).
+/// Sector prompts drain first (one player per fixpoint round), then
+/// legend/battle re-park.
+///
+/// Emits no event (derived-state write; the wipe half likewise emits none),
+/// and a park leaves `any_performed` untouched (legend/battle pattern).
+fn check_sector_assignment(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    any_performed: &mut bool,
+    battlefield_snapshot: &[ObjectId],
+    waiting: &[crate::game::triggers::PendingTriggerContext],
+) {
+    let _ = events;
+    let _ = any_performed;
+    // Assignment needs a battlefield permanent (CR 704.5u): an ability on the
+    // stack keeps existing designations but assigns no new ones, so unlike
+    // the wipe this check reads the permanent half only. (`waiting` stays in
+    // the shared check signature, never `&[]` at call sites.)
+    let _ = waiting;
+    if !space_sculptor_permanent_live(state) {
+        return;
+    }
+    // Unassigned battlefield creatures in ascending id order — the parked
+    // payload order. No singleton-choice fast path: a 3-way choice is never
+    // vacuous (unlike battle's, deliberately not mirrored).
+    let mut unassigned: Vec<ObjectId> = battlefield_snapshot
+        .iter()
+        .copied()
+        .filter(|id| {
+            live_battlefield_object(state, id).is_some_and(|obj| {
+                obj.card_types.core_types.contains(&CoreType::Creature) && obj.sector.is_none()
+            })
+        })
+        .collect();
+    if unassigned.is_empty() {
+        return;
+    }
+    unassigned.sort();
+    // Sculptor-controller set: controls a phased-in battlefield permanent
+    // with space sculptor (mirrors the permanent half of liveness).
+    let sculptor_controllers: HashSet<PlayerId> = battlefield_snapshot
+        .iter()
+        .filter_map(|id| live_battlefield_object(state, id))
+        .filter(|obj| obj.has_keyword(&Keyword::SpaceSculptor))
+        .map(|obj| obj.controller)
+        .collect();
+    // CR 101.4 APNAP from the active player via `next_player_in_turn_order`
+    // (Reversed-honoring, skips eliminated). The visited guard also covers
+    // an eliminated active seat, which the walker never returns to.
+    let mut apnap = vec![state.active_player];
+    let mut next = crate::game::players::next_player_in_turn_order(state, state.active_player);
+    while next != state.active_player && !apnap.contains(&next) {
+        apnap.push(next);
+        next = crate::game::players::next_player_in_turn_order(state, next);
+    }
+    // Two groups — non-sculptor-controllers first, then sculptor
+    // controllers — skipping eliminated players and players with no
+    // unassigned creatures. One player per pass: park and bare-return.
+    for group_sculptor in [false, true] {
+        for player in apnap.iter().copied() {
+            if !crate::game::players::is_alive(state, player) {
+                continue;
+            }
+            if sculptor_controllers.contains(&player) != group_sculptor {
+                continue;
+            }
+            // Chunked (see `MAX_SECTOR_PROMPT_CREATURES`): the remainder
+            // re-parks through the fixpoint once this chunk is answered, so
+            // a thousands-strong mandatory choice still completes.
+            let creatures: Vec<ObjectId> = unassigned
+                .iter()
+                .copied()
+                .filter(|id| {
+                    live_battlefield_object(state, id).is_some_and(|obj| obj.controller == player)
+                })
+                .take(MAX_SECTOR_PROMPT_CREATURES)
+                .collect();
+            if creatures.is_empty() {
+                continue;
+            }
+            state.set_waiting_for(WaitingFor::SectorAssignment { player, creatures });
+            return;
         }
     }
 }
@@ -3292,6 +3621,179 @@ mod tests {
                 0,
             ),
         )]
+    }
+
+    /// CR 702.158b keep-condition, waiting-batch half: an ability waiting to
+    /// be put on the stack whose source has space sculptor keeps designations
+    /// live. Pins the batch threading: the pass's `waiting` must reach
+    /// liveness (never `&[]`).
+    #[test]
+    fn space_sculptor_liveness_reads_waiting_batch_sources() {
+        use crate::types::keywords::Keyword;
+
+        let mut state = setup();
+        // Departed sculptor source: nothing on the battlefield, so only the
+        // batch can keep liveness.
+        let sculptor = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Space Beleren".to_string(),
+            Zone::Graveyard,
+        );
+        state
+            .objects
+            .get_mut(&sculptor)
+            .unwrap()
+            .keywords
+            .push(Keyword::SpaceSculptor);
+        let plain = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Plain".to_string(),
+            Zone::Graveyard,
+        );
+
+        let batch = waiting_batch_for(sculptor, PlayerId(0));
+        assert!(
+            space_sculptor_is_live(&state, &batch),
+            "a waiting trigger from a sculptor source keeps designations live"
+        );
+        let plain_batch = waiting_batch_for(plain, PlayerId(0));
+        assert!(
+            !space_sculptor_is_live(&state, &plain_batch),
+            "a waiting trigger from a non-sculptor source keeps nothing live"
+        );
+        let empty: Vec<crate::game::triggers::PendingTriggerContext> = Vec::new();
+        assert!(
+            !space_sculptor_is_live(&state, &empty),
+            "no batch, no stack, no battlefield sculptor: not live"
+        );
+    }
+
+    /// CR 702.158b + CR 113.7a: the resolving stack entry's source counts
+    /// toward liveness. Through the public pass this state pauses SBAs, so
+    /// only a direct call can pin the resolving slot.
+    #[test]
+    fn space_sculptor_liveness_reads_resolving_stack_entry() {
+        use crate::types::keywords::Keyword;
+
+        let mut state = setup();
+        let sculptor = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Space Beleren".to_string(),
+            Zone::Graveyard,
+        );
+        state
+            .objects
+            .get_mut(&sculptor)
+            .unwrap()
+            .keywords
+            .push(Keyword::SpaceSculptor);
+
+        let ability = ResolvedAbility::new(
+            Effect::unimplemented("loyalty", "this sculptor's own ability"),
+            vec![],
+            sculptor,
+            PlayerId(0),
+        );
+        state.resolving_stack_entry = Some(StackEntry {
+            id: ObjectId(901),
+            source_id: sculptor,
+            controller: PlayerId(0),
+            kind: StackEntryKind::ActivatedAbility {
+                source_id: sculptor,
+                ability: Box::new(ability),
+            },
+        });
+        assert!(
+            space_sculptor_is_live(&state, &[]),
+            "a resolving ability from a sculptor source keeps designations live"
+        );
+
+        // CR 112.1: a resolving spell is a card on the stack, not an ability.
+        state.resolving_stack_entry = Some(StackEntry {
+            id: ObjectId(902),
+            source_id: sculptor,
+            controller: PlayerId(0),
+            kind: StackEntryKind::Spell {
+                card_id: CardId(1),
+                ability: None,
+                casting_variant: CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        });
+        assert!(
+            !space_sculptor_is_live(&state, &[]),
+            "a resolving spell keeps nothing live even from a sculptor card"
+        );
+    }
+
+    /// CR 702.158b wipe bookkeeping (F4g): `any_performed` flips iff the wipe
+    /// cleared >= 1 designation. A pass with no designations anywhere is a
+    /// silent no-op (the fast path skips the liveness scan); a pass that
+    /// clears a designation reports performed.
+    #[test]
+    fn sector_wipe_any_performed_iff_designation_cleared() {
+        use crate::types::sector::Sector;
+
+        let empty_batch: Vec<crate::game::triggers::PendingTriggerContext> = Vec::new();
+
+        // No designations anywhere: silent no-op, `any_performed` untouched.
+        let mut state = setup();
+        let plain = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Plain".to_string(),
+            Zone::Battlefield,
+        );
+        let snapshot = vec![plain];
+        let mut events = Vec::new();
+        let mut any_performed = false;
+        check_sector_designation_wipe(
+            &mut state,
+            &mut events,
+            &mut any_performed,
+            &snapshot,
+            &empty_batch,
+        );
+        assert!(
+            !any_performed,
+            "a wipe that clears nothing must leave any_performed untouched"
+        );
+
+        // One designation, no live sculptor: cleared and reported.
+        let mut state = setup();
+        let sectored = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Sectoid".to_string(),
+            Zone::Battlefield,
+        );
+        state.objects.get_mut(&sectored).unwrap().sector = Some(Sector::Alpha);
+        let snapshot = vec![sectored];
+        let mut events = Vec::new();
+        let mut any_performed = false;
+        check_sector_designation_wipe(
+            &mut state,
+            &mut events,
+            &mut any_performed,
+            &snapshot,
+            &empty_batch,
+        );
+        assert!(
+            any_performed,
+            "a wipe that clears a designation must set any_performed"
+        );
+        assert!(
+            state.objects.get(&sectored).unwrap().sector.is_none(),
+            "guard: the designation was really cleared"
+        );
     }
 
     /// CR 704.5v: a Siege with defense 0 is spared while its own victory

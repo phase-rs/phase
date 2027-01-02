@@ -170,8 +170,28 @@ fn resolve_guesser(
         }
         ControllerRef::SourceChosenPlayer => ability.chosen_players.first().copied(),
         ControllerRef::Opponent => {
-            let mut opponents = crate::game::players::opponents(state, ability.controller);
-            (opponents.len() == 1).then(|| opponents.remove(0))
+            let range_snap = crate::game::range::snapshot_for_source(state, ability.source_id);
+            let mut opponents = if range_snap.is_none() {
+                crate::game::players::opponents_unlimited(state, ability.controller)
+            } else {
+                crate::game::players::opponents(state, ability.controller)
+            };
+            if opponents.len() == 1 {
+                Some(opponents.remove(0))
+            } else if opponents.is_empty() && range_snap.is_some() {
+                // CR 801.5c (C15): no in-range opponent under an active
+                // snapshot — the fallback guesses. `>= 2` keeps `None` (no
+                // designation authority on this arm — multiplayer designation
+                // is the parser wrap's job, C14); unlimited boards keep the
+                // existing `len() == 1` gate exactly.
+                crate::game::players::closest_chooser_left(
+                    state,
+                    ability.controller,
+                    crate::types::ability::PlayerRelation::Opponent,
+                )
+            } else {
+                None
+            }
         }
         _ => None,
     }

@@ -4,12 +4,14 @@ use rand::Rng;
 use crate::game::game_object::LinkedColor;
 use crate::game::players;
 use crate::types::ability::{
-    ChoiceType, ChoiceValue, ChosenAttribute, ChosenSubtypeKind, Effect, EffectError, EffectKind,
-    PlayerChoiceDistinctness, ResolvedAbility, SeatDirection, TargetSelectionMode,
+    ChoiceType, ChoiceValue, ChosenAttribute, ChosenSubtypeKind, ControllerRef, Effect,
+    EffectError, EffectKind, PlayerChoiceDistinctness, PlayerRelation, ResolvedAbility,
+    SeatDirection, TargetSelectionMode,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    GameState, NamedChoiceSource, NamedChoiceSourceBinding, TriggerSourceContext, WaitingFor,
+    GameState, NamedChoiceSource, NamedChoiceSourceBinding, PendingContinuation,
+    TriggerSourceContext, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::ManaColor;
@@ -114,7 +116,7 @@ pub fn resolve(
     // ability controller — the historic behavior. A targeted chooser
     // (`TargetPlayer` / `TargetOpponent`) reads the announced target via the
     // shared `controller_ref_player` authority (same read as the filter twin).
-    let Some(choosing_player) = crate::game::filter::controller_ref_player(
+    let Some(designated) = crate::game::filter::controller_ref_player(
         state,
         ability.source_id,
         Some(ability.controller),
@@ -136,10 +138,48 @@ pub fn resolve(
         return Ok(());
     };
 
+    // CR 801.5c (C2): a designated chooser outside the controller's range
+    // cannot make the choice — the closest appropriate player to the
+    // controller's left makes it instead (no prompt for the substitution).
+    // Opponent-flavored designations keep the opponent relation (team-aware);
+    // every other designation walks the living ring. A controller-designation
+    // never reaches the fallback (CR 801.2b: the controller is always in
+    // their own range), so no special case is needed. Fallback `None` (no
+    // living appropriate seat at all) keeps the no-eligible-chooser no-op
+    // above — the same fail-closed shape.
+    let range_snap = crate::game::range::snapshot_for_source(state, ability.source_id);
+    let choosing_player = if range_snap.is_some()
+        && !crate::game::range::player_in_range_opt(range_snap, ability.controller, designated)
+    {
+        let relation = if matches!(
+            chooser_ref,
+            ControllerRef::Opponent | ControllerRef::TargetOpponent
+        ) {
+            PlayerRelation::Opponent
+        } else {
+            PlayerRelation::All
+        };
+        match players::closest_chooser_left(state, ability.controller, relation) {
+            Some(fallback) => fallback,
+            None => {
+                state.cost_payment_failed_flag = true;
+                events.push(GameEvent::EffectResolved {
+                    kind: EffectKind::from(&ability.effect),
+                    source_id: ability.source_id,
+                    subject: None,
+                });
+                return Ok(());
+            }
+        }
+    } else {
+        designated
+    };
+
     let options = compute_options(
         state,
         &choice_type,
         choosing_player,
+        ability.controller,
         ability.source_id,
         ability.trigger_source.as_ref(),
         ability.source_incarnation,
@@ -162,6 +202,74 @@ pub fn resolve(
     // `Word` / `Artist` are a separate known frontend gap — see
     // `options_supplied_by_player`).
     if !named_choice_is_possible(&choice_type, &options) {
+        // CR 801.5c (C14): guesser-designation fallback. Both "an opponent
+        // guesses" producers wrap the guess in `Choose{Opponent}` + sub
+        // `OpponentGuess{ChosenPlayer{0}}`; when range gates the designate set
+        // to empty, the guesser designation — not the choice — falls back to
+        // the closest opponent left of the controller. Fire conditions, in
+        // this order (sub-shape FIRST): (d) the immediate sub is an
+        // unconditioned `OpponentGuess` with guesser `ChosenPlayer{0}`; (a) a
+        // range snapshot is active; (b) this choice designates an opponent;
+        // (c) the chooser is the controller (C2-designated variants keep the
+        // existing path). Anything else — including a conditioned Guess or a
+        // non-guess Choose-Opponent — falls through to the 609.3 no-op below.
+        let guess_sub = ability.sub_ability.as_deref().filter(|sub| {
+            sub.condition.is_none()
+                && matches!(
+                    &sub.effect,
+                    Effect::OpponentGuess {
+                        guesser: ControllerRef::ChosenPlayer { index: 0 },
+                        ..
+                    }
+                )
+        });
+        if let Some(sub) = guess_sub {
+            if crate::game::range::snapshot_for_source(state, ability.source_id).is_some()
+                && matches!(choice_type, ChoiceType::Opponent { .. })
+                && choosing_player == ability.controller
+            {
+                if let Some(fallback) = players::closest_chooser_left(
+                    state,
+                    ability.controller,
+                    PlayerRelation::Opponent,
+                ) {
+                    // Silent park + record: mirror the driver pause path
+                    // (`effects/mod.rs` `progress.is_pending()` arm) line-for-line
+                    // — clone, propagate targets, apply (empty parent) context —
+                    // then park the stamped Guess so the driver skips the sub
+                    // advance (`continuation_installed_by_this_effect`) and the
+                    // Guess re-drains from the parked frame. Do NOT pre-stamp the
+                    // seat (CORR-1): the single record below is the only write.
+                    let mut sub_clone = sub.clone();
+                    if super::should_propagate_parent_targets(ability, &sub_clone) {
+                        sub_clone.replace_target_occurrences(super::inherited_parent_occurrences(
+                            ability, sub,
+                        ));
+                    }
+                    super::apply_parent_chain_context(&mut sub_clone, ability, None, state);
+                    state.park_ability_continuation(PendingContinuation::new(
+                        Box::new(sub_clone),
+                        state,
+                    ));
+                    // Replicate the answer path's slot write (`bind_named_choice`):
+                    // the prompt path holds `Player(pid)` during the Guess drain,
+                    // so the fallback path must hold it too (F1/CORR-3).
+                    state.last_named_choice = Some(ChoiceValue::Player(fallback));
+                    // The LITERAL same write fn the `NamedChoice` answer handler
+                    // uses, with literally identical args (parser `persist: false`
+                    // + Opponent needs-context false ⇒ source `None`).
+                    crate::game::engine_resolution_choices::record_own_player_choice(
+                        state, None, fallback,
+                    );
+                    events.push(GameEvent::EffectResolved {
+                        kind: EffectKind::from(&ability.effect),
+                        source_id: ability.source_id,
+                        subject: None,
+                    });
+                    return Ok(());
+                }
+            }
+        }
         state.cost_payment_failed_flag = true;
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::from(&ability.effect),
@@ -187,6 +295,8 @@ pub fn resolve(
                         (ChoiceType::CreatureType { .. }, ChosenAttribute::CreatureType(name)) => {
                             Some(name.clone())
                         }
+                        // NOTE: no Sector arm — a sector choice is not a
+                        // table-quality choice, so no prior answer echoes here.
                         _ => None,
                     }
                 })?;
@@ -265,6 +375,7 @@ pub(crate) fn resolve_random_in_chain(
     let options = compute_options(
         state,
         &choice_type,
+        ability.controller,
         ability.controller,
         ability.source_id,
         ability.trigger_source.as_ref(),
@@ -545,6 +656,8 @@ pub(crate) fn bind_named_choice(
                 // creature type, card type, color, etc.) can gate
                 // source-dependent continuous or rule effects. Layer evaluation
                 // may have run before the choice was made — re-run.
+                // NOTE: no Sector arm — a sector choice gates no static, so
+                // layers never re-run for it.
                 if matches!(
                     choice_type,
                     ChoiceType::CardName { .. }
@@ -861,6 +974,8 @@ pub(crate) fn per_player_quality_choice(ability: &ResolvedAbility) -> Option<&Ch
     };
     let consumer = ability.sub_ability.as_deref()?;
     let target = crate::types::ability::mass_all_target_filter(&consumer.effect)?;
+    // NOTE: no (Sector, IsChosenSector) pair — sector has no by-axis, so it
+    // can never be a per-player quality shape.
     crate::types::ability::filter_contains_filter_prop(target, &|property| {
         matches!(
             (choice_type, property),
@@ -906,7 +1021,10 @@ pub(crate) fn clear_player_quality_choices(state: &mut GameState, choice: Option
                 | ChosenAttribute::Counter(_)
                 | ChosenAttribute::Direction(_)
                 | ChosenAttribute::CopiableSnapshot(_)
-                | ChosenAttribute::NotedManaSpent(_) => true,
+                | ChosenAttribute::NotedManaSpent(_)
+                // A sector choice is never per-player quality, so a
+                // quality-clear always keeps it.
+                | ChosenAttribute::Sector(_) => true,
             });
     }
 }
@@ -918,6 +1036,7 @@ pub(crate) fn record_player_quality_choice(
     choice_type: &ChoiceType,
     answer: &str,
 ) {
+    // NOTE: no Sector arm — sector choices are never per-player quality.
     if !matches!(
         choice_type,
         ChoiceType::Color { .. } | ChoiceType::CreatureType { .. }
@@ -1133,6 +1252,8 @@ const FALLBACK_CREATURE_TYPES: &[&str] = &[
 const ODD_OR_EVEN: &[&str] = &["Odd", "Even"];
 
 const BASIC_LAND_TYPES: &[&str] = &["Plains", "Island", "Swamp", "Mountain", "Forest"];
+/// CR 702.158b: the three sector designations, in printed order.
+const SECTOR_DESIGNATIONS: &[&str] = &["Alpha", "Beta", "Gamma"];
 
 /// CR 205.3i: All land subtypes. Derived from `is_land_subtype()` in `types/card_type.rs`.
 const LAND_TYPES: &[&str] = &[
@@ -1172,7 +1293,16 @@ pub(crate) fn as_enters_choice_options(
     controller: PlayerId,
     source_id: crate::types::identifiers::ObjectId,
 ) -> Option<Vec<String>> {
-    let options = compute_options(state, choice_type, controller, source_id, None, None, &[]);
+    let options = compute_options(
+        state,
+        choice_type,
+        controller,
+        controller,
+        source_id,
+        None,
+        None,
+        &[],
+    );
     named_choice_is_possible(choice_type, &options).then_some(options)
 }
 
@@ -1199,10 +1329,18 @@ pub(crate) fn as_enters_choice_options(
 /// the chooser-relative arms (`Opponent`, restricted `Player`) read it; every
 /// other arm is perspective-free. Callers with a controller-only choice pass
 /// `ability.controller` unchanged.
+/// CR 801.5a + CR 801.4/801.10: `controller` is the resolving ability's
+/// controller — the offer's second observer. The `Opponent`/`Player` arms
+/// offer chooser-range ∩ controller-range (dual-range); every other arm is
+/// 801.5b-exempt and ignores both observers.
+// The C1 dual-range observer is an 8th parameter; bundling would churn every
+// call site for no behavior gain.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_options(
     state: &GameState,
     choice_type: &ChoiceType,
     choosing_player: PlayerId,
+    controller: PlayerId,
     source_id: crate::types::identifiers::ObjectId,
     trigger_source: Option<&crate::types::game_state::TriggerSourceContext>,
     source_incarnation: Option<u64>,
@@ -1232,6 +1370,8 @@ pub(crate) fn compute_options(
             .filter(|color| !excluded.contains(color))
             .map(|color| color_name(*color).to_string())
             .collect(),
+        // CR 702.158b: a sector choice is one of the three designations.
+        ChoiceType::Sector => to_strings(SECTOR_DESIGNATIONS),
         ChoiceType::OddOrEven => to_strings(ODD_OR_EVEN),
         // CR 305.6: The basic land types are Plains, Island, Swamp, Mountain, and Forest.
         ChoiceType::BasicLandType => to_strings(BASIC_LAND_TYPES),
@@ -1350,22 +1490,37 @@ pub(crate) fn compute_options(
         // CR 608.2d: "The player can't choose an option that's illegal or impossible" —
         // a CHOICE, not a target (CR 115.10a), so the option list is the CHOOSABLE
         // opponents. The distinctness and restriction filters below are untouched.
+        // CR 801.5a + CR 801.4/801.10 (dual-range): `choosable_opponents` is the
+        // chooser half (P2-gated, chooser-relative); the controller half is the
+        // retain below. The restriction stays SCOPE (chooser-relative), never
+        // legality — range narrows candidacy, never re-scopes it.
         ChoiceType::Opponent {
             restriction,
             distinctness,
-        } => players::choosable_opponents(state, choosing_player)
-            .iter()
-            .filter(|id| {
-                *distinctness != PlayerChoiceDistinctness::DistinctFromPriorChoices
-                    || !prior_choices.contains(id)
-            })
-            .filter(|id| {
-                restriction.as_ref().is_none_or(|filter| {
-                    super::matches_player_scope(state, **id, filter, choosing_player, source_id)
+        } => {
+            let range_snap = crate::game::range::snapshot_for_source(state, source_id);
+            let base: Vec<PlayerId> = if range_snap.is_none() {
+                players::opponents_unlimited(state, choosing_player)
+                    .into_iter()
+                    .filter(|&id| players::player_exists_for_choice(state, id))
+                    .collect()
+            } else {
+                players::choosable_opponents(state, choosing_player)
+            };
+            base.iter()
+                .filter(|id| crate::game::range::player_in_range_opt(range_snap, controller, **id))
+                .filter(|id| {
+                    *distinctness != PlayerChoiceDistinctness::DistinctFromPriorChoices
+                        || !prior_choices.contains(id)
                 })
-            })
-            .map(|id| id.0.to_string())
-            .collect(),
+                .filter(|id| {
+                    restriction.as_ref().is_none_or(|filter| {
+                        super::matches_player_scope(state, **id, filter, choosing_player, source_id)
+                    })
+                })
+                .map(|id| id.0.to_string())
+                .collect()
+        }
         // CR 102.1: A player is one of the people in the game — so a seat that has LEFT
         // the game (CR 800.4) is not one of the people to choose among, and neither is a
         // phased-out seat (per the CR 702.26b MIRROR). CR 608.2d: the player can't choose
@@ -1376,10 +1531,26 @@ pub(crate) fn compute_options(
         // CR 608.2c: `DistinctFromPriorChoices` (Gluntch's "choose a
         // second/third player") excludes players already chosen earlier in
         // this resolution; the default `Independent` does not.
+        // CR 801.5a + CR 801.4/801.10 (dual-range): existence first, then the
+        // chooser half and the controller half; distinctness subtracts last.
         ChoiceType::Player { distinctness } => state
             .seat_order
             .iter()
             .filter(|&&id| players::player_exists_for_choice(state, id))
+            .filter(|&&id| {
+                crate::game::range::player_in_range_opt(
+                    crate::game::range::snapshot_for_source(state, source_id),
+                    choosing_player,
+                    id,
+                )
+            })
+            .filter(|&&id| {
+                crate::game::range::player_in_range_opt(
+                    crate::game::range::snapshot_for_source(state, source_id),
+                    controller,
+                    id,
+                )
+            })
             .filter(|id| {
                 *distinctness != PlayerChoiceDistinctness::DistinctFromPriorChoices
                     || !prior_choices.contains(id)
@@ -2144,7 +2315,16 @@ mod tests {
             distinctness: crate::types::ability::NumberDistinctness::DistinctFromSourceHistory,
         };
         assert_eq!(
-            compute_options(&state, &distinct, PlayerId(0), source_id, None, None, &[]),
+            compute_options(
+                &state,
+                &distinct,
+                PlayerId(0),
+                PlayerId(0),
+                source_id,
+                None,
+                None,
+                &[]
+            ),
             vec!["1", "3", "5"],
             "committed 2 and 4 are excluded"
         );
@@ -2156,9 +2336,38 @@ mod tests {
             distinctness: crate::types::ability::NumberDistinctness::Repeatable,
         };
         assert_eq!(
-            compute_options(&state, &repeatable, PlayerId(0), source_id, None, None, &[]),
+            compute_options(
+                &state,
+                &repeatable,
+                PlayerId(0),
+                PlayerId(0),
+                source_id,
+                None,
+                None,
+                &[]
+            ),
             vec!["1", "2", "3", "4", "5"],
             "Repeatable ignores source history"
+        );
+    }
+
+    #[test]
+    fn compute_options_sector_offers_the_three_designations() {
+        // CR 702.158b: a sector choice offers exactly Alpha/Beta/Gamma in
+        // printed order, regardless of source state.
+        let state = GameState::new_two_player(42);
+        assert_eq!(
+            compute_options(
+                &state,
+                &ChoiceType::sector(),
+                PlayerId(0),
+                PlayerId(0),
+                ObjectId(100),
+                None,
+                None,
+                &[]
+            ),
+            vec!["Alpha", "Beta", "Gamma"],
         );
     }
 

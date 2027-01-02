@@ -1530,6 +1530,7 @@ const PARTITION_FIXTURES: Record<
   ChooseLegend: NO_TARGET_REF_LEGAL_SET,
   CommanderZoneChoice: NO_TARGET_REF_LEGAL_SET,
   BattleProtectorChoice: NO_TARGET_REF_LEGAL_SET,
+  SectorAssignment: NO_TARGET_REF_LEGAL_SET,
   TributeChoice: NO_TARGET_REF_LEGAL_SET,
   CombatTaxPayment: NO_TARGET_REF_LEGAL_SET,
   UntapChoice: NO_TARGET_REF_LEGAL_SET,

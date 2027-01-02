@@ -1,0 +1,6 @@
+{
+  "surfaces": [
+    "lobby"
+  ],
+  "reason": "GameFormat gains Star, ThreeHeadedGiant, and FourHeadedGiant; lobby frames naming them hard-error on older builds"
+}

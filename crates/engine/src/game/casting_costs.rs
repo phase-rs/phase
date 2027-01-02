@@ -7306,9 +7306,17 @@ pub(super) fn continue_deferred_target_selection(
         let departed_owed = has_departed_target_announcer(state, &slots, &selection);
         let replacement = match candidates.as_slice() {
             [only] => Some(*only),
+            // CR 801.5c (C5): no in-range opponent under an active snapshot —
+            // the fallback is the unambiguous replacement (the singleton
+            // restamp path below stamps it with no prompt).
+            [] if state.range_snapshot.is_some() => super::players::closest_chooser_left(
+                state,
+                player,
+                crate::types::ability::PlayerRelation::Opponent,
+            ),
             _ => None,
         };
-        let restamped = !candidates.is_empty()
+        let restamped = (!candidates.is_empty() || replacement.is_some())
             && (departed_owed
                 || (replacement.is_some()
                     && next_announcing_opponent_choice(&pending.ability).is_some()))
@@ -30281,10 +30289,21 @@ pub(super) fn assist_offer_params(
     // (CR 115.10a), so the seat is judged by `player_exists_for_choice` and NOT by the
     // targeting-only exclusions. `p.id != player` stays: that is "another player" SCOPE,
     // not legality.
+    // CR 801.5a (C11): the caster (chooser == would-be controller, single
+    // range — costs have no separate controller) chooses a helper within
+    // their range. 801.5c is N/A.
     let candidates: Vec<PlayerId> = state
         .players
         .iter()
-        .filter(|p| p.id != player && crate::game::players::player_exists_for_choice(state, p.id))
+        .filter(|p| {
+            p.id != player
+                && crate::game::players::player_exists_for_choice(state, p.id)
+                && crate::game::range::player_in_range_opt(
+                    state.range_snapshot.as_ref(),
+                    player,
+                    p.id,
+                )
+        })
         .map(|p| p.id)
         .collect();
     if candidates.is_empty() {

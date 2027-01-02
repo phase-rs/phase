@@ -121,6 +121,7 @@ use crate::analysis::resource::ResourceAxis;
 use crate::game::bracket_estimate::CommanderBracketTier;
 use crate::game::combat::{AttackTarget, BlockHistoryPair, CombatState};
 use crate::game::deck_loading::DeckEntry;
+use crate::game::range::RangeSnapshot;
 use crate::game::target_occurrences::{
     legacy_keyed_pins_to_positional, pins_align_with, TargetPinAlignmentError,
 };
@@ -34570,6 +34571,15 @@ pub enum WaitingFor {
         battle_id: ObjectId,
         candidates: Vec<PlayerId>,
     },
+    /// CR 704.5u: A creature that isn't assigned to a sector is assigned to one
+    /// by its controller. Opponents of the sculptor's controller assign first,
+    /// then sculptor controllers, APNAP within each group (CR 101.4). Parked
+    /// one player per SBA pass; the fixpoint re-runs for the next player.
+    /// Answered by `GameAction::AssignSectors`.
+    SectorAssignment {
+        player: PlayerId,
+        creatures: Vec<ObjectId>,
+    },
     /// CR 701.34a: Player chooses any number of permanents and/or players that have
     /// counters on them, then adds one counter of each kind already there.
     ProliferateChoice {
@@ -36093,6 +36103,7 @@ impl WaitingFor {
             WaitingFor::ChooseLegend { .. } => "ChooseLegend",
             WaitingFor::CommanderZoneChoice { .. } => "CommanderZoneChoice",
             WaitingFor::BattleProtectorChoice { .. } => "BattleProtectorChoice",
+            WaitingFor::SectorAssignment { .. } => "SectorAssignment",
             WaitingFor::ProliferateChoice { .. } => "ProliferateChoice",
             WaitingFor::TimeTravelChoice { .. } => "TimeTravelChoice",
             WaitingFor::AssistChoosePlayer { .. } => "AssistChoosePlayer",
@@ -36257,6 +36268,7 @@ impl WaitingFor {
             | WaitingFor::CompanionReveal { player, .. }
             | WaitingFor::ChooseLegend { player, .. }
             | WaitingFor::BattleProtectorChoice { player, .. }
+            | WaitingFor::SectorAssignment { player, .. }
             | WaitingFor::ProliferateChoice { player, .. }
             | WaitingFor::TimeTravelChoice { player, .. }
             | WaitingFor::AssistChoosePlayer { player, .. }
@@ -36560,6 +36572,7 @@ impl WaitingFor {
             | WaitingFor::ChooseLegend { .. }
             | WaitingFor::CommanderZoneChoice { .. }
             | WaitingFor::BattleProtectorChoice { .. }
+            | WaitingFor::SectorAssignment { .. }
             | WaitingFor::ProliferateChoice { .. }
             | WaitingFor::TimeTravelChoice { .. }
             | WaitingFor::ChooseObjectsSelection { .. }
@@ -36851,6 +36864,7 @@ impl WaitingFor {
             | WaitingFor::ChooseLegend { .. }
             | WaitingFor::CommanderZoneChoice { .. }
             | WaitingFor::BattleProtectorChoice { .. }
+            | WaitingFor::SectorAssignment { .. }
             | WaitingFor::ProliferateChoice { .. }
             | WaitingFor::TimeTravelChoice { .. }
             | WaitingFor::ChooseObjectsSelection { .. }
@@ -37078,6 +37092,7 @@ impl WaitingFor {
             | WaitingFor::ChooseLegend { .. }
             | WaitingFor::CommanderZoneChoice { .. }
             | WaitingFor::BattleProtectorChoice { .. }
+            | WaitingFor::SectorAssignment { .. }
             | WaitingFor::ProliferateChoice { .. }
             | WaitingFor::TimeTravelChoice { .. }
             | WaitingFor::ChooseObjectsSelection { .. }
@@ -41337,8 +41352,22 @@ declare_game_state! {
     // N-player support
     #[serde(default)]
     pub seat_order: Vec<PlayerId>,
+    /// Star (Pentagram) deck colour per seat: the wheel-seating input recorded
+    /// at load time (WUBRG-first, `None` for a fully colourless deck). Empty
+    /// means unknown — a pre-Star save or a seat that submitted no deck — and
+    /// the start-of-game reorder treats it as a fail-open no-op.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub star_seat_colors: BTreeMap<PlayerId, Option<ManaColor>>,
     #[serde(default = "FormatConfig::standard")]
     pub format_config: FormatConfig,
+    /// CR 801.2c: the per-observer in-range player sets, determined as each
+    /// turn begins. `None` ⟺ unlimited (no limited range configured); `Some`
+    /// is overwritten wholesale at every turn begin and never mutated
+    /// mid-turn. Compared by `impl PartialEq for GameState`: latched rules
+    /// state, constant within a turn, so comparing it can never suppress a
+    /// legitimate loop's detection.
+    #[serde(default)]
+    pub range_snapshot: Option<RangeSnapshot>,
     /// Nonzero remainder included in the original fixed-team deal. Absence
     /// preserves an even deal or a historical floor deal, never current life.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45871,6 +45900,7 @@ fn visit_waiting_for_chains<'a>(
         | WaitingFor::ChooseLegend { .. }
         | WaitingFor::CommanderZoneChoice { .. }
         | WaitingFor::BattleProtectorChoice { .. }
+        | WaitingFor::SectorAssignment { .. }
         | WaitingFor::ProliferateChoice { .. }
         | WaitingFor::TimeTravelChoice { .. }
         | WaitingFor::ChooseObjectsSelection { .. }
@@ -54928,8 +54958,10 @@ impl GameState {
             current_combat_attacker_restriction: None,
             current_combat_attacker_restriction_source: None,
             seat_order,
+            star_seat_colors: BTreeMap::new(),
             fixed_team_seed_remainder: config.fixed_team_seed_remainder(),
             format_config: config,
+            range_snapshot: None,
             eliminated_players: Vec::new(),
             commander_damage: Vec::new(),
             priority_passes: BTreeSet::new(),
@@ -58745,7 +58777,8 @@ impl GameState {
                     | ChosenAttribute::Counter(_)
                     | ChosenAttribute::Direction(_)
                     | ChosenAttribute::CopiableSnapshot(_)
-                    | ChosenAttribute::NotedManaSpent(_) => {}
+                    | ChosenAttribute::NotedManaSpent(_)
+                    | ChosenAttribute::Sector(_) => {}
                 }
             }
         }
@@ -59893,7 +59926,9 @@ impl GameState {
             current_combat_attacker_restriction: _,
             current_combat_attacker_restriction_source: _,
             seat_order: _,
+            star_seat_colors: _,
             format_config: _,
+            range_snapshot: _,
             fixed_team_seed_remainder: _,
             eliminated_players: _,
             commander_damage: _,
@@ -61148,6 +61183,10 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         && x.class_level == y.class_level // CR 717.3 level-up accumulator
         && x.contraption_sprocket == y.contraption_sprocket
         && x.is_suspected == y.is_suspected // CR 701.60a designation
+        // CR 702.158b: sector designation — the SBA wipe moves it on a
+        // stable battlefield object without changing zone or objects.len();
+        // a re-designatable designation, not a one-way latch like monstrous.
+        && x.sector == y.sector
         && x.prepared == y.prepared // SOS prepare/unprepare toggle
         && x.prepared_copy_source == y.prepared_copy_source // CR 723.3c linked exile copy
         && x.room_unlocks == y.room_unlocks // CR 709.5c door lock/unlock
@@ -61416,7 +61455,17 @@ fn _gamestate_partition_is_total(s: &GameState) {
         current_combat_attacker_restriction: _,
         current_combat_attacker_restriction_source: _,
         seat_order: _,
+        star_seat_colors: _,
         format_config: _,
+        // COMPARED (`impl PartialEq for GameState` conjunct): the CR 801.2c
+        // turn-begin range snapshot is latched rules state, not an
+        // accumulator — overwritten wholesale at each turn begin, constant
+        // within a turn, and a deterministic function of compared inputs
+        // (`format_config` radii, `seat_order`, `players` liveness).
+        // Within-turn loop frames share it; cross-turn frames already differ
+        // on `turn_number`; unlimited games hold `None`. Comparing it can
+        // never suppress a legitimate loop's detection.
+        range_snapshot: _,
         fixed_team_seed_remainder: _,
         eliminated_players: _,
         commander_damage: _,
@@ -62205,7 +62254,9 @@ impl PartialEq for GameState {
             && self.current_combat_attacker_restriction_source
                 == other.current_combat_attacker_restriction_source
             && self.seat_order == other.seat_order
+            && self.star_seat_colors == other.star_seat_colors
             && self.format_config == other.format_config
+            && self.range_snapshot == other.range_snapshot
             && self.fixed_team_seed_remainder == other.fixed_team_seed_remainder
             && self.eliminated_players == other.eliminated_players
             && self.commander_damage == other.commander_damage

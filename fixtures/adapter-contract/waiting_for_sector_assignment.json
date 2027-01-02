@@ -1,0 +1,7 @@
+{
+  "type": "SectorAssignment",
+  "data": {
+    "player": 1,
+    "creatures": [10, 11]
+  }
+}

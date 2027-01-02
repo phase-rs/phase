@@ -159,9 +159,25 @@ describe("shared adapter contract fixtures", () => {
     const gameAction = readFixture<GameAction>("game_action.json");
     const waitingFor = readFixture<WaitingFor>("waiting_for.json");
     const categoryChoice = readFixture<WaitingFor>("waiting_for_category_choice.json");
+    const sectorAssignment = readFixture<WaitingFor>("waiting_for_sector_assignment.json");
+    const assignSectors = readFixture<GameAction>("game_action_assign_sectors.json");
     const gameObject = readFixture<GameObject>("game_object.json");
 
     expect(gameAction.type).toBe("ChooseLegend");
+    // `readFixture` is an unchecked cast — assert `type` + every field so the
+    // sector literals pin the wire contract on this end too.
+    expect(sectorAssignment.type).toBe("SectorAssignment");
+    if (sectorAssignment.type === "SectorAssignment") {
+      expect(sectorAssignment.data.player).toBe(1);
+      expect(sectorAssignment.data.creatures).toEqual([10, 11]);
+    }
+    expect(assignSectors.type).toBe("AssignSectors");
+    if (assignSectors.type === "AssignSectors") {
+      expect(assignSectors.data.assignments).toEqual([
+        { creature: 10, sector: "Alpha" },
+        { creature: 11, sector: "Beta" },
+      ]);
+    }
     expect(waitingFor.type).toBe("EffectZoneChoice");
     expect(categoryChoice.type).toBe("CategoryChoice");
     if (categoryChoice.type === "CategoryChoice") {

@@ -1730,7 +1730,8 @@
       "subtitleSneak": "选择要移回的攻击者（奇袭费用）",
       "unlockHalf": "解锁{{name}}",
       "unlockHalfWithCost": "解锁{{name}}（{{cost}}）",
-      "unlockThisDoor": "解锁这扇门"
+      "unlockThisDoor": "解锁这扇门",
+      "deployCreature": "部署给玩家 {{player}}"
     },
     "actions": {
       "concedeGame": "认输",
@@ -2392,7 +2393,8 @@
       "oddOrEven": "选择奇数或偶数",
       "opponent": "选择对手",
       "player": "选择牌手",
-      "twoColors": "选择两种颜色"
+      "twoColors": "选择两种颜色",
+      "sector": "选择一个扇区"
     }
   },
   "nextUp": {
@@ -2431,7 +2433,9 @@
     "targetPlayer": "以{{name}}为目标",
     "underAttack": "{{name}}正受到攻击",
     "viewBoard": "查看{{name}}的战场",
-    "viewBoardThenTarget": "查看{{name}}的战场（再次点击以{{name}}为目标）"
+    "viewBoardThenTarget": "查看{{name}}的战场（再次点击以{{name}}为目标）",
+    "enemy": "敌人",
+    "emperor": "皇帝"
   },
   "optionalCost": {
     "choose": "选择费用",
@@ -3755,5 +3759,15 @@
     "status": {
       "openingHands": "起手牌"
     }
+  },
+  "sectorAssignment": {
+    "title": "分配扇区",
+    "subtitle": "将每个生物分配到阿尔法、贝塔或伽马扇区。",
+    "assignAll": "全部设为：",
+    "alpha": "阿尔法",
+    "beta": "贝塔",
+    "gamma": "伽马",
+    "creatureFallback": "生物",
+    "confirm": "确认"
   }
 }

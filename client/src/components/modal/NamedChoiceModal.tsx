@@ -42,6 +42,7 @@ const CHOICE_TYPE_TITLE_KEYS: ReadonlyMap<string, ParseKeys<"game">> = new Map([
   ["CardPredicateGuess", "namedChoice.title.cardPredicateGuess"],
   ["Keyword", "namedChoice.title.keyword"],
   ["CounterKind", "namedChoice.title.counterKind"],
+  ["Sector", "namedChoice.title.sector"],
 ]);
 
 /** Extract the string key from a ChoiceType value.

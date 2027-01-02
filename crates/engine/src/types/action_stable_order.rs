@@ -12,7 +12,10 @@
 use std::cmp::Ordering;
 
 use super::ability::LibraryPosition;
-use super::actions::{DebugAction, DebugTokenRequest, GameAction, GameActionKind};
+use super::actions::{
+    DebugAction, DebugTokenRequest, GameAction, GameActionKind, SectorAssignment,
+};
+use super::sector::Sector;
 
 /// Total order over `GameAction`, allocation-free for generated gameplay actions:
 /// variant discriminant first
@@ -27,6 +30,30 @@ pub fn cmp_game_actions(a: &GameAction, b: &GameAction) -> Ordering {
 /// and tuples because each such type is `Ord` when its elements are.
 fn cmp_val<T: Ord>(a: &T, b: &T) -> Ordering {
     a.cmp(b)
+}
+
+/// CR 704.5u: `Sector` deliberately has no `Ord` (declaration order is not a
+/// rules order), so rank designations locally for stable action sorting.
+fn sector_rank(sector: Sector) -> u8 {
+    match sector {
+        Sector::Alpha => 0,
+        Sector::Beta => 1,
+        Sector::Gamma => 2,
+    }
+}
+
+/// CR 704.5u: lexicographic order over sector-assignment submissions by
+/// (creature, sector-rank), then length — the `Vec` order `cmp_val` would
+/// give if `Sector` were `Ord`.
+fn cmp_assign_sectors(a: &[SectorAssignment], b: &[SectorAssignment]) -> Ordering {
+    for (x, y) in a.iter().zip(b.iter()) {
+        let ord = cmp_val(&x.creature, &y.creature)
+            .then_with(|| cmp_val(&sector_rank(x.sector), &sector_rank(y.sector)));
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    cmp_val(&a.len(), &b.len())
 }
 
 /// Compares payloads of two actions with the same discriminant. The outer match
@@ -1033,6 +1060,25 @@ fn cmp_payload(a: &GameAction, b: &GameAction) -> Ordering {
                 unreachable!("cmp_payload: same-variant invariant");
             };
             cmp_val(a0, b0)
+        }
+        GameAction::AssignSectors { assignments: a0 } => {
+            let GameAction::AssignSectors { assignments: b0 } = b else {
+                unreachable!("cmp_payload: same-variant invariant");
+            };
+            cmp_assign_sectors(a0, b0)
+        }
+        GameAction::DeployCreature {
+            creature: a0,
+            recipient: a1,
+        } => {
+            let GameAction::DeployCreature {
+                creature: b0,
+                recipient: b1,
+            } = b
+            else {
+                unreachable!("cmp_payload: same-variant invariant");
+            };
+            cmp_val(a0, b0).then_with(|| cmp_val(a1, b1))
         }
         GameAction::SetAutoPass { mode: a0 } => {
             let GameAction::SetAutoPass { mode: b0 } = b else {

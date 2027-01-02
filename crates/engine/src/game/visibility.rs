@@ -307,6 +307,7 @@ fn redact_paid_cast_cleanup_authority(waiting_for: &mut WaitingFor) {
         | WaitingFor::ChooseLegend { .. }
         | WaitingFor::CommanderZoneChoice { .. }
         | WaitingFor::BattleProtectorChoice { .. }
+        | WaitingFor::SectorAssignment { .. }
         | WaitingFor::ProliferateChoice { .. }
         | WaitingFor::TimeTravelChoice { .. }
         | WaitingFor::ChooseObjectsSelection { .. }
@@ -2062,6 +2063,8 @@ pub(super) fn begin_foreign_library_look_boundary(
         | GameAction::CipherEncode { .. }
         | GameAction::ChooseLegend { .. }
         | GameAction::ChooseBattleProtector { .. }
+        | GameAction::AssignSectors { .. }
+        | GameAction::DeployCreature { .. }
         | GameAction::SetAutoPass { .. }
         | GameAction::CancelAutoPass
         | GameAction::SetPhaseStops { .. }

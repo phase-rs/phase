@@ -452,13 +452,44 @@ pub fn evaluate_features(state: &GameState, player: PlayerId) -> Result<EvalFeat
     // Check for game over
     if let WaitingFor::GameOver { winner } = &state.waiting_for {
         return Err(match winner {
+            // A draw scores 0.0 in every format — ahead of the Star branch,
+            // because a Star draw recomputes to an empty winning set and a
+            // bare winners-contains check would score it LOSS.
+            None => 0.0, // draw
+            // Star: several seats can win together while allies stay living,
+            // so the win reads the recomputed winning set, not the
+            // single-seat record. Scoped to the Star win rule — team formats
+            // keep today's record comparison.
+            Some(_)
+                if state.format_config.format.win_rule()
+                    == engine::types::format::WinRule::StarEnemies =>
+            {
+                if engine::game::elimination::game_winners(state).contains(&player) {
+                    WIN_SCORE
+                } else {
+                    LOSS_SCORE
+                }
+            }
             Some(w) if *w == player => WIN_SCORE,
             Some(_) => LOSS_SCORE,
-            None => 0.0, // draw
         });
     }
 
     let opponents = players::opponents(state, player);
+    // Star: threat aggregation weighs the living enemies only — allies are
+    // attackable but never the win condition, so their boards must not move
+    // the score. Every other read below (lethal checks, `all_opponents_dead`,
+    // the branch condition, `opp_count`, the ≤1-opponent path) stays over the
+    // full opponent list. The empty-pool fallback preserves today's math and
+    // is reachable when a seat's enemies are all dead while the game continues
+    // (in real games only a dead seat, since a living seat whose enemies all
+    // died has won).
+    let tactical = players::tactical_targets(state, player);
+    let tactical_pool: &[PlayerId] = if tactical.is_empty() {
+        &opponents
+    } else {
+        &tactical
+    };
     let p = &state.players[player.0 as usize];
 
     // Check for lethal life totals
@@ -486,8 +517,9 @@ pub fn evaluate_features(state: &GameState, player: PlayerId) -> Result<EvalFeat
 
     // For multiplayer (3+), use threat-weighted opponent scoring
     if opponents.len() >= 2 {
-        // Compute threat levels and use them as weights
-        let threats: Vec<(PlayerId, f64)> = opponents
+        // Compute threat levels and use them as weights — over the tactical
+        // pool (living enemies in Star, all opponents elsewhere).
+        let threats: Vec<(PlayerId, f64)> = tactical_pool
             .iter()
             .map(|&opp| (opp, threat_level(state, player, opp)))
             .collect();
@@ -2846,6 +2878,173 @@ mod tests {
             opponent_battlefield_creature_threat_value(&state, PlayerId(0), live_enemy)
                 .is_some_and(|value| value > 0.0),
             "reach-guard: a living opponent's battlefield creature must remain a valid consumer"
+        );
+    }
+
+    /// Star: threat aggregation weighs the living enemies only. Pumping an
+    /// ally leaves P0's score bit-identical (allies are outside the tactical
+    /// pool), while the same pump on an enemy scores strictly worse.
+    #[test]
+    fn star_threat_aggregation_ignores_allies() {
+        use engine::types::format::FormatConfig;
+
+        let weights = EvalWeights::default();
+        let baseline = GameState::new(FormatConfig::star(), 5, 42);
+        let base_score = evaluate_state(&baseline, PlayerId(0), &weights);
+
+        // P1 is P0's ally (neighbour); P2 is P0's enemy (across the ring).
+        let mut ally_pumped = baseline.clone();
+        add_creature(&mut ally_pumped, PlayerId(1), 10, 10, vec![]);
+        let mut enemy_pumped = baseline.clone();
+        add_creature(&mut enemy_pumped, PlayerId(2), 10, 10, vec![]);
+
+        let ally_score = evaluate_state(&ally_pumped, PlayerId(0), &weights);
+        let enemy_score = evaluate_state(&enemy_pumped, PlayerId(0), &weights);
+
+        assert_eq!(
+            ally_score, base_score,
+            "an ally's board must not move a Star evaluation"
+        );
+        assert!(
+            enemy_score < base_score,
+            "an enemy's board must weigh on a Star evaluation: {enemy_score} vs {base_score}"
+        );
+        assert!(
+            enemy_score < ally_score,
+            "a pumped enemy scores worse than a pumped ally: {enemy_score} vs {ally_score}"
+        );
+    }
+
+    /// Star: `all_opponents_dead` and the lethal checks stay over the full
+    /// opponent list. Enemies dead + allies alive + a continuing game is not
+    /// a win (the empty tactical pool falls back to today's math); killing
+    /// the allies too is.
+    #[test]
+    fn star_all_opponents_dead_stays_global() {
+        use engine::types::format::FormatConfig;
+
+        let weights = EvalWeights::default();
+        let mut state = GameState::new(FormatConfig::star(), 5, 42);
+        // P0's enemies across the ring are gone; the game continues.
+        for enemy in [2u8, 3u8] {
+            state.players[enemy as usize].life = 0;
+            state.players[enemy as usize].is_eliminated = true;
+            state.eliminated_players.push(PlayerId(enemy));
+        }
+        let continuing = evaluate_state(&state, PlayerId(0), &weights);
+        assert!(
+            continuing != WIN_SCORE,
+            "dead enemies with living allies must not read as a Star win"
+        );
+        assert!(
+            continuing != LOSS_SCORE,
+            "reach-guard: the continuing position must stay non-terminal"
+        );
+
+        // The global lethal read still fires once every opponent is dead.
+        state.players[1].life = 0;
+        state.players[4].life = 0;
+        assert_eq!(
+            evaluate_state(&state, PlayerId(0), &weights),
+            WIN_SCORE,
+            "all opponents dead must still read as a win in Star"
+        );
+    }
+
+    /// Star GameOver reads the recomputed winning set: the recorded winner
+    /// wins, a living non-winner loses (allies stay living at a Star
+    /// GameOver), and a co-winner the single-seat record cannot name wins.
+    #[test]
+    fn star_game_over_reads_the_winning_set() {
+        use engine::types::format::FormatConfig;
+
+        let weights = EvalWeights::default();
+        let mut ended = GameState::new(FormatConfig::star(), 5, 42);
+        for enemy in [2u8, 3u8] {
+            ended.players[enemy as usize].life = 0;
+            ended.players[enemy as usize].is_eliminated = true;
+            ended.eliminated_players.push(PlayerId(enemy));
+        }
+        ended.waiting_for = WaitingFor::GameOver {
+            winner: Some(PlayerId(0)),
+        };
+        assert_eq!(
+            evaluate_state(&ended, PlayerId(0), &weights),
+            WIN_SCORE,
+            "the recorded Star winner wins"
+        );
+        assert_eq!(
+            evaluate_state(&ended, PlayerId(1), &weights),
+            LOSS_SCORE,
+            "a living Star non-winner loses"
+        );
+
+        // P4 falls too: P1's enemies (P3, P4) are now all dead, so P1
+        // co-wins beside P0 even though the record names P0 alone.
+        ended.players[4].life = 0;
+        ended.players[4].is_eliminated = true;
+        ended.eliminated_players.push(PlayerId(4));
+        assert_eq!(
+            evaluate_state(&ended, PlayerId(1), &weights),
+            WIN_SCORE,
+            "a Star co-winner wins despite the single-seat record"
+        );
+    }
+
+    /// A Star draw scores 0.0 — the empty winning set must not read as LOSS.
+    #[test]
+    fn star_draw_scores_zero() {
+        use engine::types::format::FormatConfig;
+
+        let weights = EvalWeights::default();
+        let mut drawn = GameState::new(FormatConfig::star(), 5, 42);
+        drawn.waiting_for = WaitingFor::GameOver { winner: None };
+        assert_eq!(
+            evaluate_state(&drawn, PlayerId(0), &weights),
+            0.0,
+            "a Star draw must score 0.0, not LOSS"
+        );
+    }
+
+    /// Pre-existing-behavior pins the Star GameOver arm must not disturb: a
+    /// 2HG teammate's recorded win still scores LOSS for you (record
+    /// comparison, not winners-contains), and non-Star multiplayer keeps the
+    /// winner==player read.
+    #[test]
+    fn non_star_game_over_keeps_the_record_comparison() {
+        use engine::types::format::FormatConfig;
+
+        let weights = EvalWeights::default();
+        let mut teams = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        teams.waiting_for = WaitingFor::GameOver {
+            winner: Some(PlayerId(1)),
+        };
+        assert_eq!(
+            evaluate_state(&teams, PlayerId(1), &weights),
+            WIN_SCORE,
+            "reach-guard: the recorded winner still wins in 2HG"
+        );
+        assert_eq!(
+            evaluate_state(&teams, PlayerId(0), &weights),
+            LOSS_SCORE,
+            "a teammate's 2HG win still scores LOSS for the other head"
+        );
+
+        let mut free_for_all = GameState::new(FormatConfig::free_for_all(), 3, 42);
+        free_for_all.waiting_for = WaitingFor::GameOver {
+            winner: Some(PlayerId(0)),
+        };
+        assert_eq!(
+            evaluate_state(&free_for_all, PlayerId(0), &weights),
+            WIN_SCORE
+        );
+        assert_eq!(
+            evaluate_state(&free_for_all, PlayerId(1), &weights),
+            LOSS_SCORE
+        );
+        assert_eq!(
+            evaluate_state(&free_for_all, PlayerId(2), &weights),
+            LOSS_SCORE
         );
     }
 }

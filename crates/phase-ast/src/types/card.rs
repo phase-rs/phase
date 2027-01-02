@@ -110,6 +110,17 @@ pub struct CardMetadata {
     /// Curated support classification only; never projected onto a game object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed_misparse: Option<MisparseClass>,
+    /// Star (Pentagram) seating: the shared-oracle-id OTHER face's Star colours
+    /// (`star_face_colors` of the face `get_other_face_by_printed_ref` finds),
+    /// stamped by `DeckEntry::from_resolved_face` where the `CardDatabase` is
+    /// available. Load-time recording is db-free, and the existing caches carry
+    /// the wrong semantics for the pair-union (`off_stack_front_face_of` is
+    /// `None` when the face IS the front, `off_stack_mana_costs` are costs not
+    /// colours, `off_stack_colors_for_face` is front-only per CR 712.8a) — so
+    /// this stamp is the only sound channel. Empty for single-faced cards and
+    /// whenever the other face contributes no colour.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_oracle_other_face_colors: Vec<ManaColor>,
 }
 
 impl CardMetadata {
@@ -127,6 +138,7 @@ impl CardMetadata {
             && self.off_stack_face.is_none()
             && self.off_stack_names.is_empty()
             && self.confirmed_misparse.is_none()
+            && self.shared_oracle_other_face_colors.is_empty()
     }
 }
 

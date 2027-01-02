@@ -14,21 +14,24 @@ use super::planechase::{
 use super::triggers::process_triggers;
 use crate::database::synthesis::synthesize_planechase;
 use crate::game::object_reads::Reader;
+use crate::game::range;
 use crate::types::ability::{
-    AbilityDefinition, AbilityKind, Duration, Effect, PlayerScope, QuantityExpr, ResolvedAbility,
-    RestrictionExpiry, StaticDefinition, TargetFilter, TriggerDefinition,
+    AbilityDefinition, AbilityKind, Duration, Effect, LibraryPosition, PlayerScope, QuantityExpr,
+    ResolvedAbility, RestrictionExpiry, StaticDefinition, TargetFilter, TargetRef,
+    TriggerDefinition,
 };
 use crate::types::card::CardFace;
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
-use crate::types::format::FormatConfig;
-use crate::types::game_state::{GameState, StackEntry, StackEntryKind};
+use crate::types::format::{FormatConfig, RangeOfInfluenceConfig};
+use crate::types::game_state::{GameState, StackEntry, StackEntryKind, WaitingFor};
 use crate::types::identifiers::{CardId, ObjectId};
 use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
 use crate::types::statics::StaticMode;
 use crate::types::triggers::{PlaneswalkRole, TriggerMode};
 use crate::types::zones::Zone;
+use std::collections::BTreeMap;
 use std::str::FromStr;
 
 /// Build a `CardFace` for a plane/phenomenon carrying the given triggers and
@@ -1650,4 +1653,75 @@ fn planar_controller_concession_collects_the_handoff_planeswalk_once() {
         queued, 1,
         "the planeswalk-to trigger from {arriving_id:?} is collected exactly once"
     );
+}
+
+/// F3: CR 801.18 — a plane's chaos ability ignores range of influence, so its
+/// target menu offers every seat. Four-player Planechase with range one: P0
+/// rolls chaos on a Lethe-Lake-shaped plane ("target player mills ten cards")
+/// while P0 reaches only P1 and P3. The across-table seat P2 must be offered.
+#[test]
+fn chaos_mill_trigger_offers_across_table_seat_under_range_one() {
+    let mut config = FormatConfig::planechase();
+    config.range_of_influence = Some(Box::new(RangeOfInfluenceConfig {
+        default_range: 1,
+        player_overrides: BTreeMap::new(),
+    }));
+    let mut state = GameState::new(config, 4, 4242);
+    state.range_snapshot = range::snapshot(&state);
+    let p0 = PlayerId(0);
+    state.active_player = p0;
+    // Reach guard: range one really does exclude the across-table seat here.
+    assert!(
+        !crate::game::range::player_in_range_opt(state.range_snapshot.as_ref(), p0, PlayerId(2)),
+        "the fixture needs P2 outside P0's raw range"
+    );
+    let mill_chaos = TriggerDefinition::new(TriggerMode::ChaosEnsues)
+        .valid_card(TargetFilter::SelfRef)
+        .valid_target(TargetFilter::Player)
+        .execute(AbilityDefinition::new(
+            AbilityKind::Database,
+            Effect::Mill {
+                count: QuantityExpr::Fixed { value: 10 },
+                target: TargetFilter::Player,
+                destination: Zone::Graveyard,
+                position: LibraryPosition::Top,
+            },
+        ));
+    let plane = synthesized_planar_face(CoreType::Plane, vec![mill_chaos], vec![]);
+    let (_plane_id, _) = setup_planechase(&mut state, p0, ("Lethe Lake", &plane), &[]);
+
+    let mut events = Vec::new();
+    chaos_ensues(&mut state, &mut events);
+    process_triggers(&mut state, &events);
+    // The dispatch pushes the entry first and leaves construction pending;
+    // the pipeline prompt step below is what opens the target menu.
+    assert!(
+        state.pending_trigger.is_some(),
+        "the chaos trigger must be mid-construction after dispatch"
+    );
+    let mut prompt_events = Vec::new();
+    let prompt =
+        crate::game::engine::begin_pending_trigger_target_selection(&mut state, &mut prompt_events)
+            .expect("target prompt construction succeeds");
+
+    match prompt {
+        Some(WaitingFor::TriggerTargetSelection { target_slots, .. }) => {
+            let mut offered: Vec<PlayerId> = target_slots
+                .iter()
+                .flat_map(|slot| slot.legal_targets.iter())
+                .filter_map(|target| match target {
+                    TargetRef::Player(player) => Some(*player),
+                    _ => None,
+                })
+                .collect();
+            offered.sort();
+            offered.dedup();
+            assert_eq!(
+                offered,
+                vec![PlayerId(0), PlayerId(1), PlayerId(2), PlayerId(3)],
+                "CR 801.18: the plane chaos menu offers every seat including across-table P2"
+            );
+        }
+        other => panic!("the chaos trigger must open a target prompt, got {other:?}"),
+    }
 }

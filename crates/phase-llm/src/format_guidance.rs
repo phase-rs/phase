@@ -166,6 +166,22 @@ const TWO_HEADED_GIANT: &str = "Two-Headed Giant: you and your teammate share on
      win or lose together. Damage and life gain apply to the team's total, so coordinate with \
      your partner, protect the shared life total, and pressure the opposing team's.";
 
+// CR 810.11: Three-Headed Giant seats two teams of three sharing life, poison, and turns.
+const THREE_HEADED_GIANT: &str = "Three-Headed Giant: your team of three shares one life total \
+     (45), one poison threshold (20), and shared turns. Coordinate plays across all three hands \
+     and focus pressure against the opposing team's shared resources.";
+
+// CR 810.11: Four-Headed Giant seats two teams of four sharing life, poison, and turns.
+const FOUR_HEADED_GIANT: &str = "Four-Headed Giant: your team of four shares one life total \
+     (60), one poison threshold (25), and shared turns. Synchronize threats and interaction across \
+     all four seats to swing wide boards and break the opposing team's defenses.";
+
+// CR 809: two teams of three protect their center emperor with unshared resources.
+const EMPEROR: &str = "Emperor: two teams of three play on individual turns with unshared \
+     resources, trying to defeat the opposing team's center emperor. Generals may only attack \
+     adjacent opponents and can deploy creatures to their emperor; protect your emperor while \
+     pressuring the opposing general beside you.";
+
 // CR 904.1: one archenemy, strengthened by scheme cards, faces a team.
 const ARCHENEMY: &str = "Archenemy: one archenemy strengthened by scheme cards faces a team of \
      heroes. The heroes should coordinate against the archenemy and its schemes; the archenemy \
@@ -179,6 +195,14 @@ const HORDE: &str = "Horde: a survivor team sharing one life total faces a self-
      deck that reveals and casts a wave each turn. Survivors should coordinate, use their setup \
      turns to build a board, and push damage — every point mills the Horde toward an empty \
      library. Do not waste removal on individual Horde tokens; answer the wave as a whole.";
+
+// Star (Pentagram): a casual five- or six-player format where every seat
+// plays for itself but wins by defeating its enemies, the seats not
+// directly beside it — not by being the last player standing.
+const STAR: &str = "Star: five or six players each play for themselves, but you win by \
+     defeating your enemies, the seats not directly beside you, not by being the last player \
+     standing. Spend attacks and removal on your enemies ahead of your neighbours, and avoid \
+     becoming the biggest threat while your enemies fight each other.";
 
 // CR 901.1: Planechase adds plane and phenomenon cards to a normal game.
 const PLANECHASE: &str = "Planechase: plane cards and the planar die add chaos to a normal game. \
@@ -216,13 +240,19 @@ fn format_strategy(format: GameFormat) -> Option<&'static [&'static str]> {
         GameFormat::Brawl | GameFormat::HistoricBrawl => &[BRAWL],
         GameFormat::FreeForAll => &[FREE_FOR_ALL],
         GameFormat::TwoHeadedGiant => &[TWO_HEADED_GIANT],
+        GameFormat::ThreeHeadedGiant => &[THREE_HEADED_GIANT],
+        GameFormat::FourHeadedGiant => &[FOUR_HEADED_GIANT],
+        GameFormat::Emperor => &[EMPEROR],
         GameFormat::Archenemy => &[ARCHENEMY],
         GameFormat::Planechase => &[PLANECHASE],
         GameFormat::TwoHeadedGiantCommander => &[TWO_HEADED_GIANT, COMMANDER],
         GameFormat::ArchenemyCommander => &[ARCHENEMY, COMMANDER],
         GameFormat::PlanechaseCommander => &[PLANECHASE, COMMANDER],
+        GameFormat::StarCommander => &[STAR, COMMANDER],
+        GameFormat::EmperorCommander => &[EMPEROR, COMMANDER],
         GameFormat::Momir => &[MOMIR],
         GameFormat::Horde => &[HORDE],
+        GameFormat::Star => &[STAR],
         // No format-specific approach to teach; configured facts still apply.
         GameFormat::Freeform
         | GameFormat::FreeformCommander
@@ -679,5 +709,28 @@ mod tests {
                 assert!(!brief.contains(UNTRUSTED_DATA_END), "{brief}");
             }
         }
+    }
+
+    /// Star teaches its enemies-only objective plus multiplayer politics, and
+    /// the lowest difficulty gets facts only.
+    #[test]
+    fn star_teaches_the_enemies_only_objective_and_politics() {
+        let medium = brief(FormatConfig::star(), AiDifficulty::Medium);
+        assert!(medium.contains(STAR), "{medium}");
+        assert!(medium.contains("win by defeating your enemies"), "{medium}");
+        assert!(
+            medium.contains("avoid becoming the biggest threat"),
+            "{medium}"
+        );
+        assert!(!medium.contains(GENERIC_STRATEGY), "{medium}");
+
+        let very_easy = brief(FormatConfig::star(), AiDifficulty::VeryEasy);
+        assert!(very_easy.contains("Star"), "{very_easy}");
+        assert!(!very_easy.contains(STAR), "{very_easy}");
+        assert!(!very_easy.contains(UNIVERSAL_PRINCIPLES), "{very_easy}");
+
+        // Reach guard: the neighbouring casual brief is unchanged.
+        let free_for_all = brief(FormatConfig::free_for_all(), AiDifficulty::Medium);
+        assert!(free_for_all.contains(FREE_FOR_ALL), "{free_for_all}");
     }
 }

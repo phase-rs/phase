@@ -58,6 +58,7 @@ use super::companion;
 use super::crew_payment;
 use super::derived_views::AutoPassRefusal;
 use super::effects;
+use super::emperor;
 use super::end_continuous_effect;
 use super::engine_casting;
 use super::engine_combat;
@@ -260,10 +261,11 @@ pub(in crate::game) enum PriorityReducerFamily {
     CompanionToHand,
     EndContinuousEffect,
     CastPreparedCopy,
+    DeployCreature,
 }
 
 impl PriorityReducerFamily {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 24] = [
         Self::PlayLand,
         Self::TapLandForMana,
         Self::ActivateManaSource,
@@ -287,6 +289,7 @@ impl PriorityReducerFamily {
         Self::CompanionToHand,
         Self::EndContinuousEffect,
         Self::CastPreparedCopy,
+        Self::DeployCreature,
     ];
 }
 
@@ -357,6 +360,7 @@ enum PriorityAnnouncement {
     CompanionToHand(companion::PriorityCompanionAnnouncement),
     EndContinuousEffect(end_continuous_effect::PriorityEndContinuousEffectAnnouncement),
     CastPreparedCopy(effects::prepare::PriorityPreparedCopyAnnouncement),
+    DeployCreature(emperor::PriorityDeployCreatureAnnouncement),
 }
 
 impl PriorityAnnouncement {
@@ -385,6 +389,7 @@ impl PriorityAnnouncement {
             Self::CompanionToHand(_) => PriorityReducerFamily::CompanionToHand,
             Self::EndContinuousEffect(_) => PriorityReducerFamily::EndContinuousEffect,
             Self::CastPreparedCopy(_) => PriorityReducerFamily::CastPreparedCopy,
+            Self::DeployCreature(_) => PriorityReducerFamily::DeployCreature,
         }
     }
 }
@@ -495,6 +500,10 @@ fn priority_announcement_to_action(announcement: PriorityAnnouncement) -> GameAc
         }
         PriorityAnnouncement::CastPreparedCopy(announcement) => GameAction::CastPreparedCopy {
             source: announcement.source_id(&_access),
+        },
+        PriorityAnnouncement::DeployCreature(announcement) => GameAction::DeployCreature {
+            creature: announcement.creature(&_access),
+            recipient: announcement.recipient(&_access),
         },
     }
 }
@@ -713,6 +722,12 @@ fn priority_preflight_candidates(
             PriorityAnnouncement::RollPlanarDie(announcement),
         ));
     }
+    candidates.extend(
+        emperor::priority_deploy_creature_announcements(state, principal)
+            .into_iter()
+            .map(PriorityAnnouncement::DeployCreature)
+            .map(PriorityPreflightCandidate::Announcement),
+    );
     candidates
 }
 
@@ -720,7 +735,7 @@ fn priority_preflight_candidates(
 /// boundary on an isolated clone. A reducer rejection is not interpreted as a
 /// pass: it remains an indeterminate mandatory-transition block.
 pub(in crate::game) fn preflight_priority_window(state: &GameState) -> PriorityPreflight {
-    debug_assert_eq!(PriorityReducerFamily::ALL.len(), 23);
+    debug_assert_eq!(PriorityReducerFamily::ALL.len(), 24);
     let principal = match priority_principal_for_preflight(state) {
         Ok(principal) => principal,
         Err(PriorityPreflightIndeterminate::NotPriority) => {
@@ -13472,17 +13487,19 @@ fn run_auto_pass_loop_with_event_limit(
                                     )
                                     .is_forced()
                             }) {
-                                // CR 104.4b + CR 733.4: a mandatory action
-                                // repeated a prior state with no way to stop — a
-                                // draw. CR 801.16: limited-range partial draw N/A
-                                // while format_config.range_of_influence is None.
-                                super::elimination::end_game(
+                                // CR 104.4b + CR 733.4 + CR 801.16: a mandatory
+                                // action repeated a prior state with no way to
+                                // stop — draw the whole game when unlimited, or
+                                // each involved controller plus their range
+                                // under limited range of influence.
+                                let involved: Vec<PlayerId> = if state.stack.is_empty() {
+                                    vec![state.active_player]
+                                } else {
+                                    state.stack.iter().map(|entry| entry.controller).collect()
+                                };
+                                super::elimination::mandatory_loop_draw(
                                     state,
-                                    crate::types::game_state::GameEnd {
-                                        winner: None,
-                                        cause:
-                                            crate::types::game_state::GameEndCause::MandatoryLoop,
-                                    },
+                                    &involved,
                                     &mut result.events,
                                 );
                                 result.waiting_for = state.waiting_for.clone();
@@ -15144,6 +15161,10 @@ fn team_priority_action_owner(
         | GameAction::TurnFaceUp { object_id, .. }
         | GameAction::UntapLandForMana { object_id }
         | GameAction::UnlockRoomDoor { object_id, .. }
+        | GameAction::DeployCreature {
+            creature: object_id,
+            ..
+        }
         | GameAction::Transform { object_id } => member_for_object(state, members, *object_id),
         GameAction::ActivateAbility { source_id, .. }
         | GameAction::Equip {
@@ -15849,6 +15870,7 @@ fn apply_action(
         | GameAction::CastSpellAsMadness { .. }
         | GameAction::CancelCast
         | GameAction::UnlockRoomDoor { .. }
+        | GameAction::DeployCreature { .. }
         | GameAction::RollPlanarDie
         | GameAction::PayUnlessCost { .. }
         | GameAction::PayCombatTax { .. } => {
@@ -16088,6 +16110,7 @@ fn ordinary_priority_actor(
             | GameAction::PlayFaceDown { .. }
             | GameAction::TurnFaceUp { .. }
             | GameAction::UnlockRoomDoor { .. }
+            | GameAction::DeployCreature { .. }
             | GameAction::CompanionToHand
             | GameAction::EndContinuousEffect { .. }
             | GameAction::RollPlanarDie
@@ -16732,6 +16755,26 @@ fn dispatch_remaining_action(
                 team_priority_acting,
                 object_id,
                 door,
+                &mut events,
+            )?
+        }
+        (
+            WaitingFor::Priority { player },
+            GameAction::DeployCreature {
+                creature,
+                recipient,
+            },
+        ) => {
+            if state.priority_player
+                != turn_control::authorized_submitter_for_player(state, *player)
+            {
+                return Err(EngineError::NotYourPriority);
+            }
+            super::emperor::handle_deploy_creature(
+                state,
+                team_priority_acting,
+                creature,
+                recipient,
                 &mut events,
             )?
         }
@@ -25739,6 +25782,7 @@ fn build_contest_rounds(
 /// are not about it use `start_game_winner_plays_first`.
 pub fn start_game(state: &mut GameState) -> ActionResult {
     let before = state.clone();
+    super::star::order_star_seats_by_deck_color(state);
     if state.seat_order.is_empty() {
         return start_game_with_starting_player(state, PlayerId(0));
     }
@@ -25759,6 +25803,13 @@ pub fn start_game(state: &mut GameState) -> ActionResult {
         } else {
             archenemy
         };
+        return start_game_with_starting_player(state, first);
+    }
+
+    if super::emperor::is_emperor_format(state) {
+        // CR 809.4: Randomly determine which emperor goes first.
+        // Turn order goes to the players' left.
+        let first = super::emperor::pick_starting_emperor(state);
         return start_game_with_starting_player(state, first);
     }
 
@@ -25852,6 +25903,7 @@ pub fn start_game_with_starting_player(
     let before = state.clone();
     let mut events = Vec::new();
     state.outside_game_cards_brought_in.clear();
+    super::star::order_star_seats_by_deck_color(state);
     // CR 904.6: default Archenemy forces the archenemy to take the first turn,
     // overriding any passed starter. Horde reuses the OneVsMany topology but the
     // survivors go first, so it must honor the passed starting player (a survivor)
@@ -25891,6 +25943,10 @@ pub fn start_game_with_starting_player(
     // CR 103.8 + CR 500.1: the first turn begins in its untap step, which game
     // setup places directly rather than through the turn machine's step entry.
     turns::record_step_begin(state, Phase::Untap);
+    // CR 801.2c: turn 1 bypasses `turns::start_next_turn` (see the
+    // `turns_taken` comment above), so its range determination is seeded
+    // here, after the seat rotation, before the turn is announced.
+    state.range_snapshot = super::range::snapshot(state);
 
     events.push(GameEvent::TurnStarted {
         player_id: starting_player,
@@ -25927,6 +25983,7 @@ pub fn start_game_skip_mulligan(state: &mut GameState) -> ActionResult {
     let before = state.clone();
     let mut events = Vec::new();
     state.outside_game_cards_brought_in.clear();
+    super::star::order_star_seats_by_deck_color(state);
     let starting_player = super::topology::archenemy(state).unwrap_or(PlayerId(0));
 
     events.push(GameEvent::GameStarted);
@@ -25943,6 +26000,10 @@ pub fn start_game_skip_mulligan(state: &mut GameState) -> ActionResult {
     // CR 103.8 + CR 500.1: the first turn begins in its untap step, which game
     // setup places directly rather than through the turn machine's step entry.
     turns::record_step_begin(state, Phase::Untap);
+    // CR 801.2c: turn 1 bypasses `turns::start_next_turn` (see the
+    // `turns_taken` comment above), so its range determination is seeded
+    // here, before the turn is announced.
+    state.range_snapshot = super::range::snapshot(state);
 
     events.push(GameEvent::TurnStarted {
         player_id: starting_player,
@@ -26595,6 +26656,7 @@ mod priority_reducer_census_tests {
             "CastSpellForFree",
             "CompanionToHand",
             "CrewVehicle",
+            "DeployCreature",
             "EndContinuousEffect",
             "Equip",
             "Foretell",

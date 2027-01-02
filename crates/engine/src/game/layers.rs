@@ -3205,7 +3205,16 @@ fn evaluate_condition_inner(
         StaticCondition::AnyPlayerAttackedYouLastTurn {
             scope: AttackedYouScope::AnyPlayer,
         } => state.players.iter().any(|p| {
-            p.id != controller && state.player_attacked_player_last_turn(p.id, controller)
+            p.id != controller
+                && state.player_attacked_player_last_turn(p.id, controller)
+                // CR 801.11: a static ability gets information only from
+                // within its controller's range of influence. `None` ⟺
+                // unlimited (transparent inside the helper).
+                && super::range::player_in_range_opt(
+                    super::range::snapshot_for_source(state, source_id),
+                    controller,
+                    p.id,
+                )
         }),
         // CR 508.6: retrospective this-turn player-pair attack test.
         // Endpoints resolve through the shared `controller_ref_player`
@@ -3582,7 +3591,18 @@ fn evaluate_condition_inner(
         // CR 702.195b: True when the controller has the enduring story designation.
         StaticCondition::HasEnduringStory => eval_has_enduring_story(state, controller),
         StaticCondition::OpponentPoisonAtLeast { count } => {
-            any_opponent_has_poison_at_least(state, controller, *count)
+            // CR 801.11 (P2): a static ability gets information only from within
+            // its controller's range of influence — a conjunct on the original
+            // team-aware `opponents()` + shared-team-totals read (teammates never
+            // count, 2HG shares totals). `None` snapshot ⟺ unlimited (transparent).
+            // CR 801.18 (P3b): source-scoped snapshot (planar sources exempt).
+            let snapshot = super::range::snapshot_for_source(state, source_id);
+            crate::game::players::opponents(state, controller)
+                .into_iter()
+                .filter(|opponent| {
+                    super::range::player_in_range_opt(snapshot, controller, *opponent)
+                })
+                .any(|opponent| crate::game::players::team_poison_total(state, opponent) >= *count)
         }
         // CR 118.12a: "unless pays" conditions evaluate as false (restriction active).
         // This is a conservative but rules-correct default for cards like Ghostly
@@ -6170,6 +6190,7 @@ fn filter_prop_reads_player_state(
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -11969,6 +11990,7 @@ impl<'a> FilterTypeLineReads<'a> {
             | FilterProp::MostPrevalentCreatureTypeIn { .. }
             | FilterProp::IsChosenColor { .. }
             | FilterProp::IsChosenCardType
+            | FilterProp::IsChosenSector
             | FilterProp::MatchesLastChosenCardPredicate
             | FilterProp::HasSingleTarget
             | FilterProp::Modal

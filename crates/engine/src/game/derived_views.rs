@@ -3449,6 +3449,14 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub teammates: BTreeMap<PlayerId, Vec<PlayerId>>,
 
+    /// Star brief rule 2: enemy membership per seat — the seats across the
+    /// ring the seat must defeat (`star::star_enemies`), in `seat_order`
+    /// iteration order. Departed seats stay listed (the ring never prunes);
+    /// seats with no enemies are omitted, so non-Star formats omit the field
+    /// entirely. Computed for every snapshot, viewer-independent.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub enemies: BTreeMap<PlayerId, Vec<PlayerId>>,
+
     /// CR 104.2c + CR 810.8a: every player who won the ended game
     /// (`elimination::game_winners`), in side order — the whole winning team in a
     /// game between teams, including members who left earlier; the winner alone in
@@ -3627,6 +3635,7 @@ fn private_library_pile_display(
         | WaitingFor::ChooseLegend { .. }
         | WaitingFor::CommanderZoneChoice { .. }
         | WaitingFor::BattleProtectorChoice { .. }
+        | WaitingFor::SectorAssignment { .. }
         | WaitingFor::ProliferateChoice { .. }
         | WaitingFor::TimeTravelChoice { .. }
         | WaitingFor::ChooseObjectsSelection { .. }
@@ -5091,6 +5100,7 @@ fn derive_views_with_authority(
             _ => None,
         },
         teammates: teammate_seats(state),
+        enemies: enemy_seats(state),
         game_winners: crate::game::elimination::game_winners(authority),
         game_record: authority.game_record.get().clone(),
         shown_result: crate::game::game_record::result_on_board(authority),
@@ -6064,6 +6074,21 @@ fn teammate_seats(state: &GameState) -> BTreeMap<PlayerId, Vec<PlayerId>> {
     teammates
 }
 
+/// Star brief rule 2: per-seat enemy lists from the positional ring relation.
+/// Reads `star::star_enemies` per seat — never re-derived — over every
+/// `seat_order` seat including departed ones. Empty lists are omitted so
+/// non-Star formats carry no entries.
+fn enemy_seats(state: &GameState) -> BTreeMap<PlayerId, Vec<PlayerId>> {
+    let mut enemies = BTreeMap::new();
+    for &seat in &state.seat_order {
+        let foes = super::star::star_enemies(state, seat);
+        if !foes.is_empty() {
+            enemies.insert(seat, foes);
+        }
+    }
+    enemies
+}
+
 fn debug_library_cards(state: &GameState, viewer: Option<PlayerId>) -> Vec<DebugLibraryCardView> {
     let Some(viewer) = viewer else {
         return Vec::new();
@@ -6889,6 +6914,7 @@ fn choice_source(state: &GameState, filtered: &GameState) -> Option<ChoiceSource
         | WaitingFor::ChooseLegend { .. }
         | WaitingFor::CommanderZoneChoice { .. }
         | WaitingFor::BattleProtectorChoice { .. }
+        | WaitingFor::SectorAssignment { .. }
         | WaitingFor::ProliferateChoice { .. }
         | WaitingFor::TimeTravelChoice { .. }
         | WaitingFor::ChooseObjectsSelection { .. }
@@ -15178,6 +15204,126 @@ mod tests {
         // Legacy snapshots predate the field: `#[serde(default)]` keeps them
         // deserializing. Compares against `default()` rather than naming the
         // field so this row compiles both before and after the projection lands.
+        let legacy: DerivedViews = serde_json::from_str("{}").expect("deserialize legacy");
+        assert_eq!(legacy, DerivedViews::default());
+    }
+
+    // ---------------------------------------------------------------------
+    // `enemies` — the engine-projected Star enemy membership.
+    //
+    // Same contract as `teammates` above: every test asserts through
+    // `derive_views` / `derive_filtered_views` / `ClientGameStateRef::wrap`,
+    // never through the private projector, so each one also covers the
+    // projection wiring.
+    // ---------------------------------------------------------------------
+
+    /// Star brief rule 2: on a 5-seat ring each seat's enemies are the two
+    /// seats across from it (offsets 2 and 3) — exact per-seat tables.
+    #[test]
+    fn enemies_pair_five_seat_star_offsets_two_and_three() {
+        let state = GameState::new(FormatConfig::star(), 5, 42);
+        let expected: BTreeMap<PlayerId, Vec<PlayerId>> = [
+            (PlayerId(0), vec![PlayerId(2), PlayerId(3)]),
+            (PlayerId(1), vec![PlayerId(3), PlayerId(4)]),
+            (PlayerId(2), vec![PlayerId(0), PlayerId(4)]),
+            (PlayerId(3), vec![PlayerId(0), PlayerId(1)]),
+            (PlayerId(4), vec![PlayerId(1), PlayerId(2)]),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(derive_views(&state, None).enemies, expected);
+    }
+
+    /// Star brief rule 2: on a 6-seat ring each seat's enemies are the three
+    /// seats across from it (offsets 2, 3 and 4) — exact per-seat tables.
+    #[test]
+    fn enemies_pair_six_seat_star_offsets_two_three_and_four() {
+        let state = GameState::new(FormatConfig::star(), 6, 42);
+        let expected: BTreeMap<PlayerId, Vec<PlayerId>> = [
+            (PlayerId(0), vec![PlayerId(2), PlayerId(3), PlayerId(4)]),
+            (PlayerId(1), vec![PlayerId(3), PlayerId(4), PlayerId(5)]),
+            (PlayerId(2), vec![PlayerId(0), PlayerId(4), PlayerId(5)]),
+            (PlayerId(3), vec![PlayerId(0), PlayerId(1), PlayerId(5)]),
+            (PlayerId(4), vec![PlayerId(0), PlayerId(1), PlayerId(2)]),
+            (PlayerId(5), vec![PlayerId(1), PlayerId(2), PlayerId(3)]),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(derive_views(&state, None).enemies, expected);
+    }
+
+    /// Omission rule: non-Star formats carry no `enemies` entry on the wire —
+    /// the projector reads the Star-gated relation, so the field is
+    /// structurally empty (never a stale Star projection on another format).
+    #[test]
+    fn enemies_omitted_for_non_star_formats() {
+        for format in [
+            FormatConfig::free_for_all(),
+            FormatConfig::two_headed_giant(),
+            FormatConfig::commander(),
+        ] {
+            let seats = if format.team_based { 4 } else { 5 };
+            let state = GameState::new(format, seats, 42);
+            let json =
+                serde_json::to_string(&ClientGameStateRef::wrap(&state, None)).expect("serialize");
+            assert!(
+                !json.contains("enemies"),
+                "non-Star formats must omit enemies from the wire payload"
+            );
+        }
+    }
+
+    /// Ring-stability: a departed seat stays listed as its enemies' foe — the
+    /// projector reads the positional ring, not the living set. Both
+    /// directions: the departed seat keeps its own list, and its enemies keep
+    /// naming it.
+    #[test]
+    fn enemies_keep_a_departed_seat_listed() {
+        let mut state = GameState::new(FormatConfig::star(), 5, 42);
+        state.players[0].is_eliminated = true;
+        state.eliminated_players.push(PlayerId(0));
+        let enemies = derive_views(&state, None).enemies;
+        assert_eq!(
+            enemies.get(&PlayerId(0)),
+            Some(&vec![PlayerId(2), PlayerId(3)])
+        );
+        assert_eq!(
+            enemies.get(&PlayerId(2)),
+            Some(&vec![PlayerId(0), PlayerId(4)])
+        );
+        assert_eq!(
+            enemies.get(&PlayerId(3)),
+            Some(&vec![PlayerId(0), PlayerId(1)])
+        );
+    }
+
+    /// Membership is public seat information: every viewer receives the same
+    /// projection.
+    #[test]
+    fn enemies_are_identical_for_every_viewer() {
+        let state = GameState::new(FormatConfig::star(), 5, 42);
+        let expected = derive_views(&state, None).enemies;
+        assert!(!expected.is_empty(), "reach: the Star board projects foes");
+        for viewer in [None, Some(PlayerId(0)), Some(PlayerId(2))] {
+            assert_eq!(
+                derive_filtered_views(&state, &state, viewer).enemies,
+                expected,
+                "filtered views agree for viewer {viewer:?}"
+            );
+        }
+    }
+
+    /// The envelope carries the projection to the client, and snapshots that
+    /// predate the field still deserialize.
+    #[test]
+    fn enemies_survive_the_client_envelope() {
+        let state = GameState::new(FormatConfig::star(), 5, 42);
+        let wire = serde_json::to_value(ClientGameStateRef::wrap(&state, None))
+            .expect("serialize client state");
+        assert_eq!(
+            wire["derived"]["enemies"],
+            serde_json::json!({"0": [2, 3], "1": [3, 4], "2": [0, 4], "3": [0, 1], "4": [1, 2]})
+        );
         let legacy: DerivedViews = serde_json::from_str("{}").expect("deserialize legacy");
         assert_eq!(legacy, DerivedViews::default());
     }

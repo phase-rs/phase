@@ -5,6 +5,7 @@ use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use crate::types::ability::{
     CastingPermission, Effect, EventOutcomes, ResolvedAbility, TargetFilter, TargetRef,
 };
+use crate::types::card_type::CoreType;
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
     ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd, GameEndCause, GameState,
@@ -480,6 +481,74 @@ pub fn public_loss_reasons(reasons: &BTreeSet<LossReason>) -> String {
     }
     result
 }
+/// CR 801.16 + CR 104.4b + CR 733.4: resolve a mandatory-loop draw.
+///
+/// With no limited range snapshot, ends the whole game in a draw (CR 104.4b).
+/// Under a limited range snapshot (CR 801.16), the game is a draw for each
+/// player controlling an involved object and everyone within their range of
+/// influence: those players leave the game simultaneously and all remaining
+/// players continue playing. If every living player would be included, ends
+/// the whole game in a draw.
+pub(crate) fn mandatory_loop_draw(
+    state: &mut GameState,
+    involved_controllers: &[PlayerId],
+    events: &mut Vec<GameEvent>,
+) {
+    let Some(snapshot) = state.range_snapshot.as_ref() else {
+        end_game(
+            state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::MandatoryLoop,
+            },
+            events,
+        );
+        return;
+    };
+    let mut victims: Vec<PlayerId> = Vec::new();
+    for &controller in involved_controllers {
+        if let Some(in_range) = snapshot.0.get(&controller) {
+            for &seat in in_range {
+                if players::is_alive(state, seat) && !victims.contains(&seat) {
+                    victims.push(seat);
+                }
+            }
+        } else if players::is_alive(state, controller) && !victims.contains(&controller) {
+            victims.push(controller);
+        }
+    }
+    if victims.is_empty() {
+        end_game(
+            state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::MandatoryLoop,
+            },
+            events,
+        );
+        return;
+    }
+    let living_count = state
+        .seat_order
+        .iter()
+        .filter(|&&p| players::is_alive(state, p))
+        .count();
+    if victims.len() >= living_count {
+        end_game(
+            state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::MandatoryLoop,
+            },
+            events,
+        );
+        return;
+    }
+    // Note: reuses `LossReason::EffectStatedLoss` to avoid a wire-protocol
+    // enum bump; the affected players leave simultaneously as a CR 801.16
+    // partial loop draw while remaining players continue playing.
+    eliminate_players_simultaneously(state, &victims, LossReason::EffectStatedLoss, events);
+}
 
 /// CR 104.3e + CR 104.2b + CR 104.3f + CR 104.4a + CR 810.8a: a simultaneous event's
 /// effect-stated outcomes settle together. A player who would both win and lose loses; each
@@ -862,7 +931,12 @@ pub(crate) fn living_loss_departure_seats(
         .then_some(root)
         .into_iter()
         .flat_map(move |root| {
-            let teammates = super::topology::has_shared_life(state, root)
+            // CR 810.8a / CR 904.13b: shared-life team loss.
+            // CR 809.5b: in Emperor, a team loses when its emperor loses;
+            // a general's loss eliminates only that general.
+            let cascade_team = super::topology::has_shared_life(state, root)
+                || super::emperor::is_emperor(state, root);
+            let teammates = cascade_team
                 .then(|| players::teammates(state, root))
                 .into_iter()
                 .flatten()
@@ -1992,6 +2066,14 @@ pub(crate) fn eliminate_players(
             }
         }
 
+        // CR 800.4a + CR 704.5u: a departure can strand a parked
+        // sector-assignment prompt on candidates that left with their owner
+        // (a stolen creature leaves with its departed owner, and sending the
+        // stale id or omitting it both fail the prompt's exact-set
+        // validation). Prune the offer to still-eligible candidates before
+        // the generic dead-actor repoint below.
+        reconcile_sector_assignment_after_departure(state);
+
         // CR 800.4a + CR 800.4d + CR 800.4g: reconcile an open outside-game
         // search or subset-choice prompt (`Stage 1`, `Stage 1.5` opponent
         // election, or `Stage 2` revealed-subset pick) before the generic
@@ -2864,6 +2946,43 @@ fn capture_cast_target_answers(state: &GameState) -> Option<PendingCastDeparture
             selection,
         )?,
     })
+}
+
+/// CR 800.4a + CR 704.5u: prune a parked sector-assignment offer to the
+/// candidates still eligible on the post-departure board — the offer's own
+/// derivation (battlefield, phased in, creature, controlled by the prompt's
+/// player, unassigned), so the survivor's next legal response validates.
+/// When no candidate remains, park priority for the prompt owner; the SBA
+/// fixpoint re-derives whoever still owes an assignment from there.
+fn reconcile_sector_assignment_after_departure(state: &mut GameState) {
+    let WaitingFor::SectorAssignment { player, creatures } = &state.waiting_for else {
+        return;
+    };
+    let player = *player;
+    let surviving: Vec<ObjectId> = creatures
+        .iter()
+        .copied()
+        .filter(|id| {
+            state.objects.get(id).is_some_and(|obj| {
+                obj.zone == Zone::Battlefield
+                    && obj.is_phased_in()
+                    && obj.controller == player
+                    && obj.card_types.core_types.contains(&CoreType::Creature)
+                    && obj.sector.is_none()
+            })
+        })
+        .collect();
+    if surviving.len() == creatures.len() {
+        return;
+    }
+    if surviving.is_empty() {
+        state.set_waiting_for(WaitingFor::Priority { player });
+    } else {
+        state.set_waiting_for(WaitingFor::SectorAssignment {
+            player,
+            creatures: surviving,
+        });
+    }
 }
 
 /// CR 800.4g: Reconcile an open election against the board left by a
@@ -5273,6 +5392,40 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 events,
             );
         }
+    } else if state.format_config.format.win_rule() == crate::types::format::WinRule::Emperor {
+        // CR 809.5a-c: Emperor — a team wins if its emperor wins, loses if its
+        // emperor loses, and draws if its emperor draws.
+        let alive_emperors = super::emperor::living_emperors(state);
+        if alive_emperors.len() <= 1 {
+            end_game(
+                state,
+                GameEnd {
+                    winner: alive_emperors.first().copied(),
+                    cause: GameEndCause::Rules,
+                },
+                events,
+            );
+        }
+    } else if state.format_config.format.win_rule() == crate::types::format::WinRule::StarEnemies {
+        // Star (Pentagram) narrowing of CR 104.2a: a player wins as soon as
+        // all of their enemies have left, no matter who removed them or how —
+        // checked first inside the final else per the charter. The game ends
+        // with winners (possibly several at once) or with nobody left (a
+        // draw); otherwise it continues — and MUST NOT fall through to the
+        // 0-or-1 rule below (unreachable for Star at 5–6 seats, where
+        // living==1 always has a Star winner; degenerate rings continue
+        // winnerless by design, D-P2-1).
+        let winners = super::star::star_winners_from_living(state);
+        if !winners.is_empty() || living.is_empty() {
+            end_game(
+                state,
+                GameEnd {
+                    winner: winners.first().copied(),
+                    cause: GameEndCause::Rules,
+                },
+                events,
+            );
+        }
     } else {
         // Non-team: game over when 0 or 1 living players
         if living.len() <= 1 {
@@ -5333,6 +5486,15 @@ pub fn game_winners(state: &GameState) -> Vec<PlayerId> {
     else {
         return Vec::new();
     };
+    if state.format_config.format.win_rule() == crate::types::format::WinRule::Emperor {
+        return super::emperor::emperor_winners_from_living(state);
+    }
+    if state.format_config.format.win_rule() == crate::types::format::WinRule::StarEnemies {
+        // Recomputed from the living set: `end_game` eliminates nobody, so
+        // allies are still living at GameOver and the recompute is exact —
+        // including simultaneous co-winners the single-seat record cannot name.
+        return super::star::star_winners_from_living(state);
+    }
     super::topology::winning_side(state, winner)
 }
 
@@ -10354,5 +10516,165 @@ mod r4b_staged_elimination_tests {
             "the departed owner's objects leave the game"
         );
         assert_eq!(state.objects[&b].zone, Zone::Exile);
+    }
+}
+
+#[cfg(test)]
+mod star_win_loss_tests {
+    use super::*;
+    use crate::types::format::FormatConfig;
+
+    fn setup_star() -> GameState {
+        let mut state = GameState::new(FormatConfig::star(), 5, 42);
+        state.turn_number = 1;
+        state
+    }
+
+    fn star_seat(n: u8) -> PlayerId {
+        PlayerId(n)
+    }
+
+    /// Row 7d-unit: a "you win" effect eliminates ALL living opponents — in
+    /// Star every other seat is an opponent, so allies fall too (C-P2-5) —
+    /// and the Star arm confirms the winner. Funnel body untouched.
+    #[test]
+    fn star_win_by_effect_eliminates_allies_and_wins() {
+        let mut state = setup_star();
+        let mut events = Vec::new();
+        win_by_effect(&mut state, star_seat(0), &mut events);
+
+        for seat in 1..5 {
+            assert!(
+                state.players[seat as usize].is_eliminated,
+                "seat {seat} (ally or enemy) loses to the effect win"
+            );
+        }
+        assert!(!state.players[0].is_eliminated);
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(star_seat(0))
+            }
+        );
+        assert_eq!(game_winners(&state), vec![star_seat(0)]);
+    }
+
+    /// Row 7d-unit: an "opponent loses" effect removing the last living enemy
+    /// wins through the Star arm; allies stay living.
+    #[test]
+    fn star_lose_by_effect_on_last_enemy_wins() {
+        let mut state = setup_star();
+        let mut events = Vec::new();
+        // Seat 0's enemies on the 0..4 ring are seats 2 and 3: the first falls
+        // through the simultaneous funnel while the game goes on.
+        eliminate_players_simultaneously(
+            &mut state,
+            &[star_seat(2)],
+            LossReason::LifeTotal,
+            &mut events,
+        );
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::GameOver { .. }),
+            "one living enemy left: the game continues"
+        );
+
+        lose_by_effect(&mut state, &[star_seat(3)], &mut events);
+
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(star_seat(0))
+            }
+        );
+        assert_eq!(game_winners(&state), vec![star_seat(0)]);
+        for seat in [1u8, 4] {
+            assert!(
+                !state.players[seat as usize].is_eliminated,
+                "ally seat {seat} stays living"
+            );
+        }
+    }
+
+    /// Row 7d-unit: a settled batch removing the last enemies together wins
+    /// (CR 704.3 shape through `settle_event_outcomes`).
+    #[test]
+    fn star_settled_batch_win() {
+        let mut state = setup_star();
+        let mut events = Vec::new();
+        settle_event_outcomes(
+            &mut state,
+            EventOutcomes {
+                losers: vec![star_seat(2), star_seat(3)],
+                winners: vec![],
+            },
+            &mut events,
+        );
+
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(star_seat(0))
+            }
+        );
+        assert_eq!(game_winners(&state), vec![star_seat(0)]);
+    }
+
+    /// Row 7d-unit CR 104.3f: a winner who also loses in the same event loses
+    /// instead of winning — no win, and the game goes on.
+    #[test]
+    fn star_settled_winner_also_loses_is_no_win() {
+        let mut state = setup_star();
+        let mut events = Vec::new();
+        settle_event_outcomes(
+            &mut state,
+            EventOutcomes {
+                losers: vec![star_seat(0)],
+                winners: vec![star_seat(0)],
+            },
+            &mut events,
+        );
+
+        assert!(state.players[0].is_eliminated);
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::GameOver { .. }),
+            "the 104.3f loser wins nothing and nobody else's enemies all left: {:?}",
+            state.waiting_for
+        );
+        assert!(game_winners(&state).is_empty());
+    }
+
+    /// Row 7d-unit hostile: an effect win naming an already-departed seat
+    /// still eliminates that seat's living opponents (untouched settlement
+    /// semantics) — here everybody else, so the table draws with nobody left.
+    #[test]
+    fn star_settled_win_by_departed_seat_draws() {
+        let mut state = setup_star();
+        let mut events = Vec::new();
+        eliminate_players_simultaneously(
+            &mut state,
+            &[star_seat(0)],
+            LossReason::LifeTotal,
+            &mut events,
+        );
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::GameOver { .. }),
+            "reach: seat 0's departure alone ends nothing"
+        );
+
+        settle_event_outcomes(
+            &mut state,
+            EventOutcomes {
+                losers: vec![],
+                winners: vec![star_seat(0)],
+            },
+            &mut events,
+        );
+
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::GameOver { winner: None },
+            "every living opponent of the departed winner loses: a 0-left draw"
+        );
+        assert!(game_winners(&state).is_empty());
     }
 }

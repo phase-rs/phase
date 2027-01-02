@@ -963,7 +963,9 @@
     "statHand": "Ręka",
     "statCreatures": "Stwory",
     "statLands": "Ziemie",
-    "statOther": "Inne"
+    "statOther": "Inne",
+    "enemy": "Wróg",
+    "emperor": "Cesarz"
   },
   "combat": {
     "band": "Banda",
@@ -1446,7 +1448,8 @@
       "subtitleChoose": "Wybierz zdolność do aktywowania",
       "unlockThisDoor": "Odblokuj te drzwi",
       "unlockHalf": "Odblokuj {{name}}",
-      "unlockHalfWithCost": "Odblokuj {{name}} ({{cost}})"
+      "unlockHalfWithCost": "Odblokuj {{name}} ({{cost}})",
+      "deployCreature": "Rozmieść dla gracza {{player}}"
     },
     "manaRestrictions": {
       "tapForMana": "Przekręć, aby dodać manę",
@@ -2841,7 +2844,8 @@
       "cardPredicateGuess": "Zgadnij rodzaj karty",
       "keyword": "Wybierz zdolność",
       "counterKind": "Wybierz żeton",
-      "fallback": "Dokonaj wyboru"
+      "fallback": "Dokonaj wyboru",
+      "sector": "Wybierz sektor"
     },
     "searchSubtitle": "Pisz, aby przeszukać wszystkie karty",
     "secretAgendaTitle": "Potajemnie nazwij kartę ({{current}} z {{total}})",
@@ -3755,5 +3759,15 @@
     "status": {
       "openingHands": "Początkowe ręce"
     }
+  },
+  "sectorAssignment": {
+    "title": "Przypisz sektory",
+    "subtitle": "Przypisz każdą kreaturę do sektora Alfa, Beta lub Gamma.",
+    "assignAll": "Przypisz wszystkie:",
+    "alpha": "Alfa",
+    "beta": "Beta",
+    "gamma": "Gamma",
+    "creatureFallback": "Kreatura",
+    "confirm": "Potwierdź"
   }
 }

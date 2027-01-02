@@ -1054,6 +1054,7 @@ impl EventObjectSnapshot {
             | FilterProp::OtherThanTriggerObject
             | FilterProp::MostPrevalentCreatureTypeIn { .. }
             | FilterProp::IsChosenColor { .. }
+            | FilterProp::IsChosenSector
             | FilterProp::MatchesLastChosenCardPredicate
             | FilterProp::DistinctFrom { .. }
             | FilterProp::CouldBeTargetedByTriggeringSpell

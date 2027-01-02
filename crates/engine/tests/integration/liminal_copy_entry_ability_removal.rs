@@ -754,6 +754,7 @@ fn drive_carried(
             | WaitingFor::ChooseLegend { .. }
             | WaitingFor::CommanderZoneChoice { .. }
             | WaitingFor::BattleProtectorChoice { .. }
+            | WaitingFor::SectorAssignment { .. }
             | WaitingFor::ProliferateChoice { .. }
             | WaitingFor::TimeTravelChoice { .. }
             | WaitingFor::ChooseObjectsSelection { .. }
@@ -2032,7 +2033,8 @@ fn chosen_number(runner: &GameRunner, id: ObjectId) -> Option<u32> {
             | ChosenAttribute::Counter(_)
             | ChosenAttribute::Direction(_)
             | ChosenAttribute::CopiableSnapshot(_)
-            | ChosenAttribute::NotedManaSpent(_) => None,
+            | ChosenAttribute::NotedManaSpent(_)
+            | ChosenAttribute::Sector(_) => None,
         })
 }
 

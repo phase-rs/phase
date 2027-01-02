@@ -788,6 +788,14 @@ export function abilityChoiceLabel(
         : i18n.t("game:gamePage.abilityChoice.unlockHalf", { name: half.name }),
     };
   }
+  // CR 804.2 + CR 809.3b: Deploy Creatures in Emperor games.
+  if (action.type === "DeployCreature") {
+    return {
+      label: i18n.t("game:gamePage.abilityChoice.deployCreature", {
+        player: action.data.recipient + 1,
+      }),
+    };
+  }
   return { label: "Tap for Mana" };
 }
 

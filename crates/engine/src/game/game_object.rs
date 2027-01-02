@@ -33,6 +33,7 @@ use crate::types::keywords::{Keyword, KeywordKind, PartnerType};
 use crate::types::mana::{ColoredManaCount, ManaColor, ManaCost, ManaPip, ManaType};
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::CopiedFaceUp;
+use crate::types::sector::Sector;
 use crate::types::stickers::AppliedSticker;
 use crate::types::zones::Zone;
 
@@ -877,6 +878,7 @@ fn art_keyword_family_name(keyword: &Keyword) -> String {
         Keyword::Totem => "Totem".to_owned(),
         Keyword::Toxic(_) => "Toxic".to_owned(),
         Keyword::WebSlinging(_) => "WebSlinging".to_owned(),
+        Keyword::SpaceSculptor => "SpaceSculptor".to_owned(),
     }
 }
 
@@ -2075,6 +2077,14 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "is_false")]
     pub harnessed: bool,
 
+    /// CR 702.158b: Sector designation. Only permanents can have one, and a
+    /// permanent keeps it if it stops being a creature. `None` means
+    /// unassigned. Not part of copiable values (CR 702.158b); cleared on
+    /// battlefield entry and exit (CR 400.7) and wiped when no space sculptor
+    /// is live (CR 702.158b keep-condition); kept across control changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sector: Option<Sector>,
+
     /// CR 702.xxx: Prepared (Strixhaven) designation. Present only on a
     /// permanent whose printed-card layout is `CardLayout::Prepare(a, b)`.
     /// While prepared, its linked face-`b` copy remains in exile and the
@@ -2581,6 +2591,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         is_suspected: _,
         monstrous: _,
         harnessed: _,
+        sector: _,
         prepared: _,
         prepared_copy_source: _,
         is_saddled: _,
@@ -4457,6 +4468,7 @@ impl GameObject {
             is_suspected: false,
             monstrous: false,
             harnessed: false,
+            sector: None,
             prepared: None,
             prepared_copy_source: None,
             is_saddled: false,
@@ -4757,6 +4769,9 @@ impl GameObject {
         self.monstrous = false;
         // CR 701.64b: Harnessed clears when a permanent leaves the battlefield.
         self.harnessed = false;
+        // CR 400.7 + CR 702.158b: a (re-)entering permanent is a new object
+        // with no sector designation.
+        self.sector = None;
         self.foretold = false;
         // CR 702.xxx: Prepared (Strixhaven) is a new-object-on-entry reset, per
         // CR 400.7. A re-entering permanent has no memory of a prior prepared
@@ -5362,6 +5377,9 @@ impl GameObject {
         self.retire_dealt_damage_kinds();
         // CR 701.64b: Harnessed designation clears when a permanent leaves the battlefield.
         self.harnessed = false;
+        // CR 400.7 + CR 702.158b: sector designations are battlefield-only;
+        // only permanents can have one.
+        self.sector = None;
         // CR 701.15a / CR 701.35a: Goad and detain are battlefield-only designations.
         self.goaded_by.clear();
         self.detained_by.clear();
@@ -5786,6 +5804,25 @@ impl GameObject {
     pub fn current_chosen_color(&self) -> Option<ManaColor> {
         self.chosen_attributes.iter().rev().find_map(|a| match a {
             ChosenAttribute::Color(c) => Some(*c),
+            _ => None,
+        })
+    }
+
+    /// CR 608.2d + CR 702.158d: "the current answer" — the most recently
+    /// chosen sector designation. Newest (last match), the `.rev()` idiom
+    /// `chosen_card_name` already uses. Each resolution announces its own
+    /// answer, so a re-activated persisting chooser reads its latest choice.
+    /// Neither `game/filter.rs` `IsChosenSector` arm calls this: the object-path
+    /// arm inlines the same `.rev()` scan because its `source` is a
+    /// `SourceContext` carrying its own `chosen_attributes`, not a
+    /// `GameObject`, and the spell-path arm is constant-`false` because a
+    /// `SpellCastRecord` carries no sector to compare. This stays the B4-blessed
+    /// live-object reader for P4 runtime consumers; unit-pinned here in P3.
+    /// Unlike color, there is no linked oldest-match twin: no 607.2d consumer
+    /// reads sectors.
+    pub fn current_chosen_sector(&self) -> Option<Sector> {
+        self.chosen_attributes.iter().rev().find_map(|a| match a {
+            ChosenAttribute::Sector(s) => Some(*s),
             _ => None,
         })
     }
@@ -6624,6 +6661,33 @@ mod tests {
 
         assert!(obj.dealt_damage_kinds.is_empty());
         assert!(!obj.dealt_damage_kinds.has(DamageKindFilter::Any));
+    }
+
+    /// CR 400.7 + CR 702.158b: a (re-)entering permanent is a new object with
+    /// no sector designation. Direct pin: no public flow can put a designation
+    /// on an object before its entry reset runs, so the integration suite
+    /// cannot reach this arm (exit is pinned there instead).
+    #[test]
+    fn reset_for_battlefield_entry_clears_sector_designation() {
+        let mut obj = GameObject::new(
+            ObjectId(1),
+            CardId(1),
+            PlayerId(0),
+            "Sectored".to_string(),
+            Zone::Battlefield,
+        );
+        obj.sector = Some(Sector::Beta);
+        obj.monstrous = true;
+
+        obj.reset_for_battlefield_entry_with_room_text(1, 1, RoomDoorAssignment::CopiableValues);
+
+        assert!(
+            obj.sector.is_none(),
+            "battlefield entry must clear the sector designation (CR 400.7)"
+        );
+        // Lockstep pin: the pre-existing entry-clear neighbor clears in the
+        // same call, so the new clear cannot drift out of the reset.
+        assert!(!obj.monstrous, "monstrous entry-clear pin (CR 701.37b)");
     }
 
     /// W6 serde: an empty history emits no `dealt_damage_kinds` key (stubs and

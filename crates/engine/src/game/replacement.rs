@@ -4420,10 +4420,24 @@ fn redirect_damage_event(
     match redirect_amount {
         PreventionAmount::All => {
             let redirected = new_recipient.is_some();
+            // CR 801.13a: if a redirect causes damage from a spell or ability to
+            // go to an object or player outside its controller's range of
+            // influence, that redirected portion does nothing.
+            let (final_target, final_amount) = match new_recipient {
+                Some(dest)
+                    if !redirect_destination_in_event_source_range(
+                        state, source_id, rid, &dest,
+                    ) =>
+                {
+                    (dest, 0)
+                }
+                Some(dest) => (dest, damage_amount),
+                None => (target, damage_amount),
+            };
             let event = ProposedEvent::Damage {
                 source_id,
-                target: new_recipient.unwrap_or(target),
-                amount: damage_amount,
+                target: final_target,
+                amount: final_amount,
                 is_combat,
                 source_name: source_name.clone(),
                 source_incarnation,
@@ -4478,6 +4492,18 @@ fn redirect_damage_event(
             let share = damage_amount.min(n);
             let child = split_redirect(&mut original, destination, share);
             debit_redirect(state, rid, recipient, lifetime, n, share);
+            // CR 801.13a: if a redirect tries to cause a spell or ability to
+            // deal damage to an object or player outside its controller's range
+            // of influence, that portion does nothing (the shield capacity is
+            // still spent and the unredirected remainder still hits the
+            // original recipient).
+            if !redirect_destination_in_event_source_range(state, source_id, rid, &child.target) {
+                return if share == damage_amount {
+                    ApplyResult::Prevented
+                } else {
+                    ApplyResult::Modified(original)
+                };
+            }
             // CR 614.9: moving the whole hit changes only its recipient.
             // Record a residual now, even if a later shield prevents it.
             if share < damage_amount {
@@ -10410,6 +10436,18 @@ fn commit_redirect_with_credit(
         }
         let child = redirect_child(state, member, chosen, share, next_id)?;
         residuals.push((member.index, share, child.applied.clone(), child.depth));
+        // CR 801.13a: if the redirect sends this portion outside the original
+        // damage source's controller's range of influence, that portion does
+        // nothing (do not schedule a child event; capacity is still spent and
+        // the residual still reflects the subtracted share).
+        if !redirect_destination_in_event_source_range(
+            state,
+            child.source,
+            chosen.rid,
+            &child.target,
+        ) {
+            continue;
+        }
         let id = if let Some((_, first)) = children.iter_mut().find(|(donor, first)| {
             same_credit(*donor, parent) && compatible_redirect_shares(state, first, &child)
         }) {
@@ -12743,6 +12781,89 @@ fn prevention_rider_reads_damage_source(def: &AbilityDefinition) -> bool {
 /// Check if a replacement definition is a damage prevention replacement.
 /// Prevention replacements have a `Prevented` result (the event is fully stopped)
 /// or are recognized prevention-type patterns from the parser.
+/// CR 801.13a: whether `destination` is within the range of influence of the
+/// original spell/ability (`event_source_id`)'s controller. If outside, the
+/// redirected portion of the event does nothing (shield capacity is still
+/// spent and the unredirected remainder still applies to the original target).
+///
+/// CR 801.18: planar event sources and planar replacement sources are exempt.
+fn redirect_destination_in_event_source_range(
+    state: &GameState,
+    event_source_id: ObjectId,
+    rid: ReplacementId,
+    destination: &TargetRef,
+) -> bool {
+    let Some(snapshot) = crate::game::range::snapshot_for_source(state, event_source_id) else {
+        return true;
+    };
+    if crate::game::planechase::is_range_exempt_planar_source(state, rid.source) {
+        return true;
+    }
+    let Some(observer) = crate::game::range::object_authorities(state, event_source_id)
+        .into_iter()
+        .next()
+    else {
+        return true;
+    };
+    match destination {
+        TargetRef::Player(pid) => crate::game::range::player_in_range(snapshot, observer, *pid),
+        TargetRef::Object(oid) => {
+            crate::game::range::object_in_range(state, snapshot, observer, *oid)
+        }
+    }
+}
+
+/// CR 801.13b: damage-prevention shield range-of-influence scope:
+/// - Source-specified (`damage_source_filter` or `chosen_damage_source`):
+///   requires only that `damage_source_id` is in `observer`'s range.
+/// - Recipient-specified (`damage_target_filter` or `target_recipient_incarnation`):
+///   requires only that `target` is in `observer`'s range.
+/// - Neither specified (e.g., Fog): requires BOTH source and recipient in range.
+/// - Non-prevention damage replacements are unaffected here (CR 801.13a governs
+///   redirect/modified-event containment).
+///
+/// CR 801.18: planar shield sources and planar damage sources are exempt.
+fn prevention_event_in_range(
+    state: &GameState,
+    def: &ReplacementDefinition,
+    source_host: ObjectId,
+    observer: PlayerId,
+    damage_source_id: ObjectId,
+    target: &TargetRef,
+) -> bool {
+    if !is_damage_prevention_replacement(def) {
+        return true;
+    }
+    let Some(snapshot) = crate::game::range::snapshot_for_source(state, source_host) else {
+        return true;
+    };
+    if crate::game::planechase::is_range_exempt_planar_source(state, damage_source_id) {
+        return true;
+    }
+    let specifies_source = def.damage_source_filter.is_some() || def.chosen_damage_source.is_some();
+    let specifies_recipient =
+        def.damage_target_filter.is_some() || def.target_recipient_incarnation.is_some();
+    let check_source = specifies_source || !specifies_recipient;
+    let check_recipient = specifies_recipient || !specifies_source;
+    if check_source
+        && !crate::game::range::object_in_range(state, snapshot, observer, damage_source_id)
+    {
+        return false;
+    }
+    if check_recipient {
+        let recipient_in_range = match target {
+            TargetRef::Player(pid) => crate::game::range::player_in_range(snapshot, observer, *pid),
+            TargetRef::Object(oid) => {
+                crate::game::range::object_in_range(state, snapshot, observer, *oid)
+            }
+        };
+        if !recipient_in_range {
+            return false;
+        }
+    }
+    true
+}
+
 fn is_damage_prevention_replacement(repl: &ReplacementDefinition) -> bool {
     if !matches!(
         repl.event,
@@ -14607,6 +14728,23 @@ fn object_replacement_candidate_applies_on_entry_board(
             if !matches_damage_target_filter(tf, target, replacement_player, obj.id, state) {
                 return false;
             }
+        }
+    }
+    // CR 801.13b: damage-prevention shield range-of-influence scope (source,
+    // recipient, or both when neither is specified).
+    if let ProposedEvent::Damage {
+        source_id, target, ..
+    } = event
+    {
+        if !prevention_event_in_range(
+            state,
+            repl_def,
+            obj.id,
+            replacement_player,
+            *source_id,
+            target,
+        ) {
+            return false;
         }
     }
     // CR 400.7 + CR 615.1: an object-hosted prevention shield protects only its
@@ -16481,6 +16619,24 @@ fn find_applicable_replacements_for_batch(
                             }
                         }
                     }
+                    // CR 801.13b: damage-prevention shield range-of-influence
+                    // scope (source, recipient, or both when neither is
+                    // specified).
+                    if let ProposedEvent::Damage {
+                        source_id, target, ..
+                    } = event
+                    {
+                        if !prevention_event_in_range(
+                            state,
+                            repl_def,
+                            source_host,
+                            source_controller,
+                            *source_id,
+                            target,
+                        ) {
+                            continue;
+                        }
+                    }
                     // CR 608.2c + CR 611.2c + CR 615.1a (issue #6682): an
                     // OBJECT-population recipient (`valid_card` — Blinding
                     // Fog's "creatures", Mutational Advantage's countered
@@ -17827,7 +17983,8 @@ pub(super) fn current_self_enter_replacement_modifiers(
                     | ChosenAttribute::Counter(_)
                     | ChosenAttribute::Direction(_)
                     | ChosenAttribute::CopiableSnapshot(_)
-                    | ChosenAttribute::NotedManaSpent(_) => None,
+                    | ChosenAttribute::NotedManaSpent(_)
+                    | ChosenAttribute::Sector(_) => None,
                 })
         }) {
             *enter_with_choices = Some(Box::new(crate::types::proposed_event::EntryChoices(vec![

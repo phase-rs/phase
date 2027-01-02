@@ -416,6 +416,7 @@ pub fn player_is_legal_target(
 fn player_is_legal_target_from(
     state: &GameState,
     player: PlayerId,
+    source_id: ObjectId,
     controller: PlayerId,
     source: TargetingProtectionSource<'_>,
 ) -> bool {
@@ -427,6 +428,16 @@ fn player_is_legal_target_from(
             source.characteristics,
             source.name,
             source.stack_ability_controller,
+        )
+        // CR 801.4: a player outside the source controller's range of
+        // influence can't be the target of a spell or ability they control.
+        // The source-aware snapshot carries the CR 801.18 planar exemption;
+        // the raw snapshot would wrongly limit plane abilities by range.
+        // `None` snapshot ⟺ unlimited (transparent inside the helper).
+        && super::range::player_in_range_opt(
+            super::range::snapshot_for_source(state, source_id),
+            controller,
+            player,
         )
 }
 
@@ -446,6 +457,14 @@ pub fn player_is_legal_target_with_source_name(
             source_id,
             source_controller,
             source_name,
+        )
+        // CR 801.4: a player outside the source controller's range of
+        // influence can't be the target of a spell or ability they control.
+        // `None` snapshot ⟺ unlimited (transparent inside the helper).
+        && super::range::player_in_range_opt(
+            super::range::snapshot_for_source(state, source_id),
+            source_controller,
+            player,
         )
 }
 
@@ -566,8 +585,13 @@ fn find_legal_targets_with_context(
     // targeting exclusions), exactly as the `Typed` player branch below.
     if denotes_player_predicate_target(filter) {
         for player in &state.players {
-            if !player_is_legal_target_from(state, player.id, source_controller, protection_source)
-            {
+            if !player_is_legal_target_from(
+                state,
+                player.id,
+                source_id,
+                source_controller,
+                protection_source,
+            ) {
                 continue;
             }
             // CR 115.7d + CR 603.2: a trigger-relative predicate reads the
@@ -609,11 +633,18 @@ fn find_legal_targets_with_context(
 
     // Check if filter could match players
     if matches!(filter, TargetFilter::Any | TargetFilter::Player) || is_any_other_target {
-        add_players(state, &mut targets, source_controller, protection_source);
+        add_players(
+            state,
+            &mut targets,
+            source_id,
+            source_controller,
+            protection_source,
+        );
     }
 
     if let TargetFilter::SpecificPlayer { id } = filter {
-        if player_is_legal_target_from(state, *id, source_controller, protection_source) {
+        if player_is_legal_target_from(state, *id, source_id, source_controller, protection_source)
+        {
             targets.push(TargetRef::Player(*id));
         }
         return targets;
@@ -644,6 +675,7 @@ fn find_legal_targets_with_context(
                 if !player_is_legal_target_from(
                     state,
                     player.id,
+                    source_id,
                     source_controller,
                     protection_source,
                 ) {
@@ -2725,6 +2757,23 @@ pub(crate) fn scoped_player_target_is_illegal(
     })
 }
 
+/// CR 801.5c (C3): read the declared-player seat ignoring stack target
+/// legality (`illegal_target_slots`), while still requiring the player to be
+/// alive. Used to distinguish a living out-of-range announced chooser (who
+/// substitutes to `closest_chooser_left`) from a departed/absent one.
+pub(crate) fn resolve_live_declared_player_ignoring_legality(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    group: crate::types::ability::ChosenGroupId,
+) -> Option<PlayerId> {
+    let root = resolving_root_ability(state, ability);
+    let Some(local) = super::ability_utils::declared_group_player_slot(root, group) else {
+        return carried_declared_player(state, root, group);
+    };
+    let (_slot, player) = local?;
+    super::players::is_alive(state, player).then_some(player)
+}
+
 /// CR 608.2c + CR 608.2b + CR 800.4a: read the local group's announced players
 /// from the resolving root, omitting illegal targets and players who left the game.
 pub(crate) fn live_declared_group_players(
@@ -4315,7 +4364,7 @@ pub fn resolve_effect_player_ref(
     {
         return None;
     }
-    match filter {
+    let resolved: Option<PlayerId> = match filter {
         // CR 109.5: "you" in an ability is its controller, independent of any
         // resolution-scoped player. Player-scope iteration rebinds
         // `ability.controller` to the scoped player (effects/mod.rs), so reading
@@ -4489,7 +4538,17 @@ pub fn resolve_effect_player_ref(
                 TargetRef::Object(id) => state.objects.get(&id).map(|obj| obj.controller),
             }
         }),
-    }
+    };
+    // CR 801.10: a spell/ability can't affect a player outside its
+    // controller's range — the out-of-range half resolves to no one and that
+    // instruction does nothing. Observer is the PRINTED controller
+    // (original-first: never the rebound seat, never the recipient). `None`
+    // snapshot ⟺ unlimited: the fast path returns the resolved player.
+    let Some(snapshot) = super::range::snapshot_for_source(state, ability.source_id) else {
+        return resolved;
+    };
+    let observer = ability.original_controller.unwrap_or(ability.controller);
+    resolved.filter(|&player| super::range::player_in_range(snapshot, observer, player))
 }
 
 /// Extract the source object ID from a trigger event.
@@ -5137,6 +5196,17 @@ fn stack_ability_matches_filter(
     source_controller: PlayerId,
     source_id: ObjectId,
 ) -> bool {
+    // CR 801.4: a stack ability controlled outside the source controller's
+    // range can't be the target of their spell/ability. `entry.controller`
+    // is read directly (this covers the resolving entry, which
+    // `object_in_range` cannot see). `None` ⟺ unlimited (transparent).
+    if !super::range::player_in_range_opt(
+        super::range::snapshot_for_source(state, source_id),
+        source_controller,
+        entry.controller,
+    ) {
+        return false;
+    }
     match filter {
         TargetFilter::StackAbility {
             controller,
@@ -5538,6 +5608,17 @@ fn stack_spell_entry_matches_filter(
     filter: &TargetFilter,
     target_ctx: &super::filter::FilterContext,
 ) -> bool {
+    // CR 801.4: a stack spell controlled outside the looking ability's range
+    // can't be the target of their spell/ability. `entry.controller` is read
+    // directly (this covers the resolving entry, which `object_in_range`
+    // cannot see). `None` snapshot or observer ⟹ transparent (fast path).
+    if let Some(snapshot) = super::range::snapshot_for_source(state, target_ctx.source_id) {
+        if let Some(observer) = target_ctx.range_observer() {
+            if !super::range::player_in_range(snapshot, observer, entry.controller) {
+                return false;
+            }
+        }
+    }
     if !matches!(entry.kind, StackEntryKind::Spell { .. }) {
         return false;
     }
@@ -5637,6 +5718,7 @@ fn filter_targets_stack_abilities(filter: &TargetFilter) -> bool {
 fn add_players(
     state: &GameState,
     targets: &mut Vec<TargetRef>,
+    source_id: ObjectId,
     source_controller: PlayerId,
     protection_source: TargetingProtectionSource<'_>,
 ) {
@@ -5647,7 +5729,13 @@ fn add_players(
     // CR 702.16b protection). CR 608.2b's illegal-target fizzle still applies on
     // resolution; this is the announcement-time legal set.
     for player in &state.players {
-        if !player_is_legal_target_from(state, player.id, source_controller, protection_source) {
+        if !player_is_legal_target_from(
+            state,
+            player.id,
+            source_id,
+            source_controller,
+            protection_source,
+        ) {
             continue;
         }
         targets.push(TargetRef::Player(player.id));

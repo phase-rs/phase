@@ -1547,6 +1547,128 @@ fn evaluate_planechase(
     }
 }
 
+// Called from BOTH `evaluate_selected_format`'s Star arm (the full path)
+// and `quick_star_check` (the summary path's Star arm) — both already hold
+// `format_rules` and pass it straight through.
+fn evaluate_star(
+    db: &CardDatabase,
+    request: &DeckCompatibilityRequest,
+    unknown_cards: &BTreeSet<String>,
+    format_rules: &FormatConfig,
+) -> CompatibilityCheck {
+    let pairing = format_rules.format.commander_pairing();
+    let mut reasons = Vec::new();
+
+    if !unknown_cards.is_empty() {
+        reasons.push(summarize_cards("Unknown cards", unknown_cards, 6));
+    }
+    if !(5..=6).contains(&request.player_count) {
+        reasons.push(format!(
+            "Star requires 5 to 6 players (found {})",
+            request.player_count
+        ));
+    }
+    if !pairing.admits_count(request.commander.len()) {
+        reasons.push("Star decks do not use a commander slot".to_string());
+    }
+    // CR 100.5: `DeckSizeRule::accepts` is the sole authority — Star's
+    // registry value is `Minimum(60)`.
+    let total_cards = deck_size_subject_count(format_rules.format.deck_size_subject(), db, request);
+    if !format_rules.deck_size.accepts(total_cards) {
+        let format_label = format_rules.format.label();
+        reasons.push(format!(
+            "{format_label} deck must have {} cards (found {total_cards})",
+            format_rules.deck_size.requirement_phrase()
+        ));
+    }
+
+    let limit = format_rules.default_deck_copy_limit;
+    let counts = combined_copy_counts(db, request, CommandZoneNetting::CountVerbatim);
+    let over_limit = copy_limit_violations(db, &counts, limit);
+    if !over_limit.is_empty() {
+        reasons.push(summarize_cards(&copy_limit_label(limit), &over_limit, 6));
+    }
+
+    check_star_mono_color(db, request, unknown_cards, &mut reasons);
+
+    CompatibilityCheck {
+        compatible: reasons.is_empty(),
+        reasons,
+    }
+}
+
+fn check_star_mono_color(
+    db: &CardDatabase,
+    request: &DeckCompatibilityRequest,
+    unknown_cards: &BTreeSet<String>,
+    reasons: &mut Vec<String>,
+) {
+    // Star's mono-colour rule: the submitted deck (main deck, sideboard when
+    // kept, commander, signature spell, and companion) may show at most one
+    // colour. Unknown names are skipped — they are reported separately, and an
+    // unresolvable spelling is not evidence of a second colour.
+    let mut resolved: Vec<(&str, Vec<&CardFace>)> = Vec::new();
+    for name in construction_deck_cards(request).chain(request.companion.iter().map(String::as_str))
+    {
+        if unknown_cards.contains(name) {
+            continue;
+        }
+        // Face resolution is loader-shape logic shared with Tiny Leaders:
+        // whole-card rules first (every face on oracle-loader DBs), else the
+        // single face plus its split-card other half via the shared oracle id
+        // (export-loaded DBs, the validation path).
+        resolved.push((name, tiny_leaders_cost_faces(db, name)));
+    }
+    let faces: Vec<&CardFace> = resolved
+        .iter()
+        .flat_map(|(_, faces)| faces.iter().copied())
+        .collect();
+    let deck_color = crate::game::star::star_deck_color(&faces);
+    let mut offenders = BTreeSet::new();
+    for (name, faces) in &resolved {
+        let outside = faces
+            .iter()
+            .copied()
+            .flat_map(crate::game::star::star_face_colors)
+            .any(|color| Some(color) != deck_color);
+        if outside {
+            offenders.insert(display_name(db, name));
+        }
+    }
+    if !offenders.is_empty() {
+        reasons.push(summarize_cards(
+            "Star decks may include cards of only one color",
+            &offenders,
+            6,
+        ));
+    }
+}
+
+/// Evaluates a Star Commander deck: CR 903 Commander construction rules plus
+/// Star's mono-colour deck rule.
+fn evaluate_star_commander(
+    db: &CardDatabase,
+    request: &DeckCompatibilityRequest,
+    unknown_cards: &BTreeSet<String>,
+    format_rules: &FormatConfig,
+) -> CompatibilityCheck {
+    let mut check = evaluate_commander_with_format(
+        db,
+        request,
+        unknown_cards,
+        CommanderVariantRules::star_commander(),
+        format_rules,
+    );
+    let reasons_before = check.reasons.len();
+    // CR 903.5e: Commander ignores the sideboard/Maybeboard slot, so Star's
+    // mono-colour check must inspect the same stripped request (while still
+    // checking commander + companion + main deck).
+    let stripped = request_without_sideboard(request);
+    check_star_mono_color(db, &stripped, unknown_cards, &mut check.reasons);
+    check.compatible = check.compatible && check.reasons.len() == reasons_before;
+    check
+}
+
 // Called from BOTH `evaluate_selected_format`'s Archenemy arm (the full
 // path) and `quick_archenemy_check` (the summary path's Archenemy arm) —
 // both already hold `format_rules` and pass it straight through.
@@ -1910,6 +2032,32 @@ impl CommanderVariantRules {
             eligible: is_commander_eligible,
             eligibility_error:
                 "Planechase Commander cards must be legendary creatures or explicitly allow being a commander",
+            skip_commander_legality: false,
+            enforce_card_legality: true,
+            partner_grant: None,
+        }
+    }
+
+    /// Star Commander decks are Commander decks (CR 903.3 / CR 903.5) with
+    /// Star's mono-colour constraint checked alongside.
+    fn star_commander() -> Self {
+        Self {
+            eligible: is_commander_eligible,
+            eligibility_error:
+                "Star Commander cards must be legendary creatures or explicitly allow being a commander",
+            skip_commander_legality: false,
+            enforce_card_legality: true,
+            partner_grant: None,
+        }
+    }
+
+    /// Emperor Commander decks are Commander decks (CR 903.3 / CR 903.5) with
+    /// CR 809 Emperor seating and asymmetric range of influence.
+    fn emperor_commander() -> Self {
+        Self {
+            eligible: is_commander_eligible,
+            eligibility_error:
+                "Emperor Commander cards must be legendary creatures or explicitly allow being a commander",
             skip_commander_legality: false,
             enforce_card_legality: true,
             partner_grant: None,
@@ -2766,19 +2914,27 @@ pub fn is_tiny_leader_eligible(face: &CardFace) -> bool {
         || (is_legendary && (is_creature || is_vehicle || is_spacecraft_with_pt || is_planeswalker))
 }
 
+/// CR 305.6: the colour of mana a basic land subtype taps for, if `subtype`
+/// names one. The single authority — both the printed-subtype scan below and
+/// Star's self-grant arm read it.
+pub(crate) fn basic_land_subtype_color(subtype: &str) -> Option<ManaColor> {
+    match subtype {
+        "Plains" => Some(ManaColor::White),
+        "Island" => Some(ManaColor::Blue),
+        "Swamp" => Some(ManaColor::Black),
+        "Mountain" => Some(ManaColor::Red),
+        "Forest" => Some(ManaColor::Green),
+        _ => None,
+    }
+}
+
 pub(crate) fn basic_land_type_colors(face: &CardFace) -> Vec<ManaColor> {
     let mut colors = Vec::new();
     for subtype in &face.card_type.subtypes {
-        let color = match subtype.as_str() {
-            "Plains" => ManaColor::White,
-            "Island" => ManaColor::Blue,
-            "Swamp" => ManaColor::Black,
-            "Mountain" => ManaColor::Red,
-            "Forest" => ManaColor::Green,
-            _ => continue,
-        };
-        if !colors.contains(&color) {
-            colors.push(color);
+        if let Some(color) = basic_land_subtype_color(subtype) {
+            if !colors.contains(&color) {
+                colors.push(color);
+            }
         }
     }
     colors
@@ -3217,6 +3373,19 @@ fn quick_planechase_check(
     }
 }
 
+fn quick_star_check(
+    db: &CardDatabase,
+    request: &DeckCompatibilityRequest,
+    format_rules: &FormatConfig,
+) -> QuickCheckResult {
+    let unknown_cards = collect_unknown_cards(db, request);
+    let check = evaluate_star(db, request, &unknown_cards, format_rules);
+    QuickCheckResult {
+        reason: check.reasons.into_iter().next(),
+        unknown_cards,
+    }
+}
+
 fn quick_archenemy_check(
     db: &CardDatabase,
     request: &DeckCompatibilityRequest,
@@ -3255,6 +3424,35 @@ fn quick_archenemy_commander_check(
         SchemeDeckRules::archenemy_commander(),
         &mut reasons,
     );
+    match reasons.into_iter().next() {
+        Some(reason) => QuickCheckResult {
+            reason: Some(reason),
+            unknown_cards: check.unknown_cards,
+        },
+        None => check,
+    }
+}
+
+/// Summary-path twin of [`evaluate_star_commander`]: runs the shared
+/// commander quick check first, then Star's mono-colour check.
+fn quick_star_commander_check(
+    db: &CardDatabase,
+    request: &DeckCompatibilityRequest,
+    format_rules: &FormatConfig,
+) -> QuickCheckResult {
+    let check = quick_commander_check(
+        db,
+        request,
+        CommanderVariantRules::star_commander(),
+        format_rules,
+    );
+    if check.reason.is_some() {
+        return check;
+    }
+    let mut reasons = Vec::new();
+    // CR 903.5e: see evaluate_star_commander — ignore the Maybeboard slot.
+    let stripped = request_without_sideboard(request);
+    check_star_mono_color(db, &stripped, &check.unknown_cards, &mut reasons);
     match reasons.into_iter().next() {
         Some(reason) => QuickCheckResult {
             reason: Some(reason),
@@ -3454,6 +3652,7 @@ fn evaluate_selected_format_summary(
         GameFormat::Oathbreaker => quick_oathbreaker_check(db, request, &format_rules),
         GameFormat::Momir => quick_momir_check(db, request),
         GameFormat::Planechase => quick_planechase_check(db, request, &format_rules),
+        GameFormat::Star => quick_star_check(db, request, &format_rules),
         GameFormat::Archenemy => quick_archenemy_check(db, request, &format_rules),
         // CR 903.5 + CR 904.13d: Commander player deck plus 10-singleton
         // scheme deck — see the matching arm in the full dispatch.
@@ -3465,10 +3664,21 @@ fn evaluate_selected_format_summary(
         GameFormat::PlanechaseCommander => {
             quick_planechase_commander_check(db, request, &format_rules)
         }
+        GameFormat::StarCommander => quick_star_commander_check(db, request, &format_rules),
+        GameFormat::EmperorCommander => quick_commander_check(
+            db,
+            request,
+            CommanderVariantRules::emperor_commander(),
+            &format_rules,
+        ),
         GameFormat::Brawl | GameFormat::HistoricBrawl => {
             quick_brawl_check(db, request, &format.label(), &format_rules)
         }
-        GameFormat::FreeForAll | GameFormat::TwoHeadedGiant => QuickCheckResult::compatible(),
+        GameFormat::FreeForAll
+        | GameFormat::TwoHeadedGiant
+        | GameFormat::ThreeHeadedGiant
+        | GameFormat::FourHeadedGiant
+        | GameFormat::Emperor => QuickCheckResult::compatible(),
         GameFormat::Limited => {
             let unknown_cards = collect_unknown_cards(db, request);
             let check = evaluate_limited(db, request, &format_rules, &unknown_cards);
@@ -4068,6 +4278,13 @@ fn evaluate_selected_format(
             }
             check.compatible
         }
+        GameFormat::Star => {
+            let check = evaluate_star(db, request, unknown_cards, &format_rules);
+            if !check.compatible {
+                reasons.extend(check.reasons);
+            }
+            check.compatible
+        }
         GameFormat::Archenemy => {
             let check = evaluate_archenemy(db, request, unknown_cards, &format_rules);
             if !check.compatible {
@@ -4093,6 +4310,26 @@ fn evaluate_selected_format(
             }
             check.compatible
         }
+        GameFormat::StarCommander => {
+            let check = evaluate_star_commander(db, request, unknown_cards, &format_rules);
+            if !check.compatible {
+                reasons.extend(check.reasons);
+            }
+            check.compatible
+        }
+        GameFormat::EmperorCommander => {
+            let check = evaluate_commander_with_format(
+                db,
+                request,
+                unknown_cards,
+                CommanderVariantRules::emperor_commander(),
+                &format_rules,
+            );
+            if !check.compatible {
+                reasons.extend(check.reasons);
+            }
+            check.compatible
+        }
         // CR 903.13f: routes through the shared commander validator — see the
         // matching arm in the quick-check dispatch.
         GameFormat::CommanderDraft => {
@@ -4108,7 +4345,11 @@ fn evaluate_selected_format(
             }
             check.compatible
         }
-        GameFormat::FreeForAll | GameFormat::TwoHeadedGiant => true,
+        GameFormat::FreeForAll
+        | GameFormat::TwoHeadedGiant
+        | GameFormat::ThreeHeadedGiant
+        | GameFormat::FourHeadedGiant
+        | GameFormat::Emperor => true,
         GameFormat::Limited => {
             let check = evaluate_limited(db, request, &format_rules, unknown_cards);
             if !check.compatible {
@@ -5476,7 +5717,9 @@ pub fn is_card_commander_eligible_for_format(face: &CardFace, format: GameFormat
         GameFormat::Horde => is_commander_eligible(face),
         // CR 903.3's commander eligibility test applies unchanged —
         // planar doesn't change eligibility.
-        GameFormat::PlanechaseCommander => is_commander_eligible(face),
+        GameFormat::PlanechaseCommander
+        | GameFormat::StarCommander
+        | GameFormat::EmperorCommander => is_commander_eligible(face),
         // Formats without a commander designation: nothing can be designated.
         GameFormat::Standard
         | GameFormat::Pioneer
@@ -5492,9 +5735,13 @@ pub fn is_card_commander_eligible_for_format(face: &CardFace, format: GameFormat
         | GameFormat::Archenemy
         | GameFormat::FreeForAll
         | GameFormat::TwoHeadedGiant
+        | GameFormat::ThreeHeadedGiant
+        | GameFormat::FourHeadedGiant
+        | GameFormat::Emperor
         | GameFormat::Limited
         | GameFormat::Freeform
-        | GameFormat::Dandan => false,
+        | GameFormat::Dandan
+        | GameFormat::Star => false,
         // Phase 1d wired a real custom-format deck-legality evaluator
         // (`evaluate_custom_format`), but it is scoped to non-command-zone
         // (constructed-shaped) custom formats — a command-zone custom
@@ -8486,6 +8733,262 @@ mod tests {
         let result = evaluate_deck_compatibility(&db, &request);
         assert_eq!(result.selected_format_compatible, Some(false));
         assert!(result
+            .selected_format_reasons
+            .iter()
+            .any(|reason| reason.contains("Commander Banned")));
+    }
+
+    #[test]
+    fn star_commander_accepts_mono_color_and_rejects_multicolor_deck() {
+        let mut cards: Map<String, serde_json::Value> =
+            serde_json::from_str(&test_db_json()).unwrap();
+        cards.insert(
+            "azorius commander".to_string(),
+            serde_json::json!({
+                "name": "Azorius Commander",
+                "mana_cost": { "type": "Cost", "shards": ["White", "Blue"], "generic": 0 },
+                "card_type": {
+                    "supertypes": ["Legendary"],
+                    "core_types": ["Creature"],
+                    "subtypes": []
+                },
+                "power": null,
+                "toughness": null,
+                "loyalty": null,
+                "defense": null,
+                "oracle_text": null,
+                "non_ability_text": null,
+                "flavor_name": null,
+                "keywords": [
+                    { "Companion": { "type": "MaxPermanentManaValue", "data": 2 } }
+                ],
+                "abilities": [],
+                "triggers": [],
+                "static_abilities": [],
+                "replacements": [],
+                "color_override": null,
+                "scryfall_oracle_id": null,
+                "legalities": { "commander": "legal" }
+            }),
+        );
+        // Mono-White face color with White/Blue Commander color identity
+        // (like Alesha's mono-Red face with W/B/R identity).
+        cards.insert(
+            "mono white azorius identity".to_string(),
+            serde_json::json!({
+                "name": "Mono White Azorius Identity",
+                "mana_cost": { "type": "Cost", "shards": ["White"], "generic": 0 },
+                "color_identity": ["White", "Blue"],
+                "card_type": {
+                    "supertypes": ["Legendary"],
+                    "core_types": ["Creature"],
+                    "subtypes": []
+                },
+                "power": null,
+                "toughness": null,
+                "loyalty": null,
+                "defense": null,
+                "oracle_text": null,
+                "non_ability_text": null,
+                "flavor_name": null,
+                "keywords": [],
+                "abilities": [],
+                "triggers": [],
+                "static_abilities": [],
+                "replacements": [],
+                "color_override": null,
+                "scryfall_oracle_id": null,
+                "legalities": { "commander": "legal" }
+            }),
+        );
+        let db = CardDatabase::from_json_str(&serde_json::to_string(&cards).unwrap()).unwrap();
+
+        let mono_valid = DeckCompatibilityRequest {
+            main_deck: expand("Plains", 99),
+            commander: vec!["Legal Commander".to_string()],
+            selected_format: Some(SelectedFormat::Tag(GameFormat::StarCommander)),
+            player_count: 5,
+            summary_only: false,
+            ..Default::default()
+        };
+        let full = evaluate_deck_compatibility(&db, &mono_valid);
+        assert_eq!(
+            full.selected_format_compatible,
+            Some(true),
+            "{:?}",
+            full.selected_format_reasons
+        );
+        let summary = evaluate_deck_compatibility(
+            &db,
+            &DeckCompatibilityRequest {
+                summary_only: true,
+                ..mono_valid
+            },
+        );
+        assert_eq!(summary.selected_format_compatible, Some(true));
+
+        // A two-color legendary commander satisfies CR 903 color identity,
+        // so only Star's mono-colour rule rejects it.
+        let multi = DeckCompatibilityRequest {
+            main_deck: expand("Plains", 99),
+            commander: vec!["Azorius Commander".to_string()],
+            selected_format: Some(SelectedFormat::Tag(GameFormat::StarCommander)),
+            player_count: 5,
+            summary_only: false,
+            ..Default::default()
+        };
+        let multi_full = evaluate_deck_compatibility(&db, &multi);
+        assert_eq!(multi_full.selected_format_compatible, Some(false));
+        assert!(
+            multi_full
+                .selected_format_reasons
+                .iter()
+                .any(|reason| reason.contains("only one color")),
+            "expected Star mono-colour rejection: {:?}",
+            multi_full.selected_format_reasons
+        );
+        let multi_summary = evaluate_deck_compatibility(
+            &db,
+            &DeckCompatibilityRequest {
+                summary_only: true,
+                ..multi
+            },
+        );
+        assert_eq!(multi_summary.selected_format_compatible, Some(false));
+        assert!(multi_summary
+            .selected_format_reasons
+            .iter()
+            .any(|reason| reason.contains("only one color")));
+
+        // Wrong deck size (60 cards) is rejected by Commander's 100-card rule.
+        let short = DeckCompatibilityRequest {
+            main_deck: expand("Plains", 59),
+            commander: vec!["Legal Commander".to_string()],
+            selected_format: Some(SelectedFormat::Tag(GameFormat::StarCommander)),
+            player_count: 5,
+            summary_only: false,
+            ..Default::default()
+        };
+        let short_res = evaluate_deck_compatibility(&db, &short);
+        assert_eq!(short_res.selected_format_compatible, Some(false));
+        assert!(short_res
+            .selected_format_reasons
+            .iter()
+            .any(|reason| reason.contains("Star Commander deck must have")));
+
+        // CR 903.5e: an off-color card in the builder Maybeboard/sideboard slot
+        // must NOT fail Star Commander (both full and summary paths).
+        let with_maybeboard = DeckCompatibilityRequest {
+            main_deck: expand("Plains", 99),
+            sideboard: vec!["Azorius Commander".to_string()],
+            commander: vec!["Legal Commander".to_string()],
+            selected_format: Some(SelectedFormat::Tag(GameFormat::StarCommander)),
+            player_count: 5,
+            summary_only: false,
+            ..Default::default()
+        };
+        let mb_full = evaluate_deck_compatibility(&db, &with_maybeboard);
+        assert_eq!(
+            mb_full.selected_format_compatible,
+            Some(true),
+            "off-color Maybeboard must be ignored in Star Commander: {:?}",
+            mb_full.selected_format_reasons
+        );
+        let mb_summary = evaluate_deck_compatibility(
+            &db,
+            &DeckCompatibilityRequest {
+                summary_only: true,
+                ..with_maybeboard
+            },
+        );
+        assert_eq!(mb_summary.selected_format_compatible, Some(true));
+
+        // Companion slot MUST be checked by Star's mono-colour rule (even when
+        // Commander color identity allows it via wider rules-text identity).
+        let with_offcolor_companion = DeckCompatibilityRequest {
+            main_deck: expand("Plains", 99),
+            commander: vec!["Mono White Azorius Identity".to_string()],
+            companion: vec!["Azorius Commander".to_string()],
+            selected_format: Some(SelectedFormat::Tag(GameFormat::StarCommander)),
+            player_count: 5,
+            summary_only: false,
+            ..Default::default()
+        };
+        let comp_full = evaluate_deck_compatibility(&db, &with_offcolor_companion);
+        assert_eq!(comp_full.selected_format_compatible, Some(false));
+        assert!(comp_full
+            .selected_format_reasons
+            .iter()
+            .any(|reason| reason.contains("only one color")));
+        let comp_summary = evaluate_deck_compatibility(
+            &db,
+            &DeckCompatibilityRequest {
+                summary_only: true,
+                ..with_offcolor_companion
+            },
+        );
+        assert_eq!(comp_summary.selected_format_compatible, Some(false));
+        assert!(comp_summary
+            .selected_format_reasons
+            .iter()
+            .any(|reason| reason.contains("only one color")));
+    }
+
+    #[test]
+    fn emperor_commander_accepts_100_card_and_rejects_ineligible_and_banned() {
+        let db = CardDatabase::from_json_str(&test_db_json()).unwrap();
+        let valid = DeckCompatibilityRequest {
+            main_deck: expand("Plains", 99),
+            commander: vec!["Legal Commander".to_string()],
+            selected_format: Some(SelectedFormat::Tag(GameFormat::EmperorCommander)),
+            player_count: 6,
+            summary_only: false,
+            ..Default::default()
+        };
+        let full = evaluate_deck_compatibility(&db, &valid);
+        assert_eq!(
+            full.selected_format_compatible,
+            Some(true),
+            "{:?}",
+            full.selected_format_reasons
+        );
+        let summary = evaluate_deck_compatibility(
+            &db,
+            &DeckCompatibilityRequest {
+                summary_only: true,
+                ..valid
+            },
+        );
+        assert_eq!(summary.selected_format_compatible, Some(true));
+
+        let ineligible = DeckCompatibilityRequest {
+            main_deck: expand("Plains", 99),
+            commander: vec!["Legal Standard".to_string()],
+            selected_format: Some(SelectedFormat::Tag(GameFormat::EmperorCommander)),
+            player_count: 6,
+            summary_only: false,
+            ..Default::default()
+        };
+        let inel_res = evaluate_deck_compatibility(&db, &ineligible);
+        assert_eq!(inel_res.selected_format_compatible, Some(false));
+        assert!(inel_res
+            .selected_format_reasons
+            .iter()
+            .any(|reason| reason.contains("Emperor Commander cards must be")));
+
+        let mut banned_main = expand("Plains", 98);
+        banned_main.push("Commander Banned".to_string());
+        let banned = DeckCompatibilityRequest {
+            main_deck: banned_main,
+            commander: vec!["Legal Commander".to_string()],
+            selected_format: Some(SelectedFormat::Tag(GameFormat::EmperorCommander)),
+            player_count: 6,
+            summary_only: false,
+            ..Default::default()
+        };
+        let banned_res = evaluate_deck_compatibility(&db, &banned);
+        assert_eq!(banned_res.selected_format_compatible, Some(false));
+        assert!(banned_res
             .selected_format_reasons
             .iter()
             .any(|reason| reason.contains("Commander Banned")));

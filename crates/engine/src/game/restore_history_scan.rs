@@ -556,7 +556,8 @@ fn chosen_attribute_reads_last_turn_damage(attribute: &ChosenAttribute) -> bool 
         | ChosenAttribute::Card(_)
         | ChosenAttribute::Counter(_)
         | ChosenAttribute::Direction(_)
-        | ChosenAttribute::NotedManaSpent(_) => false,
+        | ChosenAttribute::NotedManaSpent(_)
+        | ChosenAttribute::Sector(_) => false,
     }
 }
 

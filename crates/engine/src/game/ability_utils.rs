@@ -19,9 +19,10 @@ use crate::types::ability::{
     ControllerRef, DamageReplacementTargetRole, DeclaredPlayerTargetSlot, EachDamageRecipient,
     Effect, EffectError, EffectKind, EffectScope, FilterProp, ModalChoice, ModalSelectionCondition,
     ModalSelectionConstraint, MultiTargetSpec, ObjectProperty, ObjectScope,
-    ParentTargetMissingReason, PlayerFilter, PreventionAmount, PtValue, QuantityExpr, QuantityRef,
-    RedirectionLifetime, ResolvedAbility, SharedQuality, SharedQualityRelation, SpellContext,
-    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
+    ParentTargetMissingReason, PlayerFilter, PlayerRelation, PreventionAmount, PtValue,
+    QuantityExpr, QuantityRef, RedirectionLifetime, ResolvedAbility, SharedQuality,
+    SharedQualityRelation, SpellContext, SubAbilityLink, TargetChoiceTiming, TargetFilter,
+    TargetReadOrigin, TargetRef, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{
@@ -1489,12 +1490,32 @@ pub(crate) fn modal_chooser_candidates(
     if modal.chooser == PlayerFilter::Controller {
         return vec![controller];
     }
-    players::apnap_order(state)
+    // CR 801.10: `matches_player_scope` is the controller half (P2-gated).
+    let candidates: Vec<PlayerId> = players::apnap_order(state)
         .into_iter()
         .filter(|&p| {
             super::effects::matches_player_scope(state, p, &modal.chooser, controller, source_id)
         })
-        .collect()
+        .collect();
+    // CR 801.5c (C6): no in-range candidate under an active snapshot — the
+    // deterministic fallback chooses the modes (no election prompt). The
+    // fallback lives INSIDE this authority so every consumer
+    // (`resolve_modal_chooser`, and any future trigger path) inherits it
+    // with zero edits. Opponent-chooser modals keep the opponent relation;
+    // any other non-controller chooser walks the living ring. Fallback
+    // `None` keeps today's empty set (the caller's `unwrap_or(controller)`
+    // stays the defensive backstop, never the fallback).
+    if candidates.is_empty() && super::range::snapshot_for_source(state, source_id).is_some() {
+        let relation = if modal.chooser == PlayerFilter::Opponent {
+            PlayerRelation::Opponent
+        } else {
+            PlayerRelation::All
+        };
+        if let Some(fallback) = players::closest_chooser_left(state, controller, relation) {
+            return vec![fallback];
+        }
+    }
+    candidates
 }
 
 /// CR 700.2a-b: Mode indices a modal spell cannot choose — repeat constraints
@@ -5295,6 +5316,32 @@ fn slot_legal_targets(
     if let Some(domain) = damage_any_target_legal_targets(state, ability, slot) {
         legal.retain(|target| domain.contains(target));
     }
+    // CR 608.2b + CR 801.5a (C5/D8): a villainous link's announced target is
+    // rechecked with the SAME dual observers as the offer — a live stamped
+    // announcer must still cover the target under the CURRENT snapshot. CR
+    // 800.4g: a departed announcer's completed choice stands, so the
+    // announcer-range conjunct vacates with its seat and the target is judged
+    // on the controller legality above alone. Keyed per-link off
+    // `target_chooser == Opponent` + the `announcing_opponent` stamp; links
+    // without both keep today's controller-only recheck. Hexproof stays
+    // controller-perspective (the P2 matchers above).
+    if matches!(ability.target_chooser, Some(TargetFilter::Opponent)) {
+        if let Some(announcer) = ability.context.announcing_opponent {
+            if players::is_alive(state, announcer) {
+                if let Some(snapshot) = super::range::snapshot_for_source(state, ability.source_id)
+                {
+                    legal.retain(|target| match target {
+                        TargetRef::Object(id) => {
+                            crate::game::range::object_in_range(state, snapshot, announcer, *id)
+                        }
+                        TargetRef::Player(player) => {
+                            crate::game::range::player_in_range(snapshot, announcer, *player)
+                        }
+                    });
+                }
+            }
+        }
+    }
     legal
 }
 
@@ -6876,11 +6923,28 @@ fn collect_target_slots(
     ability: &ResolvedAbility,
     acc: &mut SlotAccumulator,
 ) -> Result<(), TargetSlotBuildError> {
-    let resolved_chooser = ability.target_chooser.as_ref().and_then(|filter| {
-        crate::game::targeting::resolve_effect_player_ref(state, ability, filter)
-            // A chooser equal to the controller is the CR-601.2c default; leave the
-            // slot's `chooser` as None so default routing and serde-omission apply.
-            .filter(|&player| player != ability.controller)
+    // CR 801.5c (C4/C5): a STAMPED villainous announcer (`target_chooser ==
+    // Opponent` + `announcing_opponent`, the same compound key as the D8
+    // recheck) is authoritative — honor it BEFORE the resolver. The resolver
+    // applies the P2 801.10 range filter, which would kill an out-of-range
+    // 801.5c-fallback stamp and silently re-default the slot to the
+    // controller; but the fallback announces BY RULE despite being out of
+    // range, over the dual pool the announcer-half choke derives from this
+    // very `chooser`. Unstamped links (and non-villainous links, which never
+    // carry the stamp) take the resolver path exactly as before; elected
+    // in-range announcers resolve identically either way, so unlimited boards
+    // and the elected path are behavior-identical.
+    let stamped_announcer = matches!(ability.target_chooser, Some(TargetFilter::Opponent))
+        .then(|| ability.context.announcing_opponent)
+        .flatten()
+        .filter(|&player| player != ability.controller);
+    let resolved_chooser = stamped_announcer.or_else(|| {
+        ability.target_chooser.as_ref().and_then(|filter| {
+            crate::game::targeting::resolve_effect_player_ref(state, ability, filter)
+                // A chooser equal to the controller is the CR-601.2c default; leave the
+                // slot's `chooser` as None so default routing and serde-omission apply.
+                .filter(|&player| player != ability.controller)
+        })
     });
     let previous_chooser = std::mem::replace(&mut acc.current_chooser, resolved_chooser);
     // CR 115.1: stamp this link's own effect on the slots it is about to push.
@@ -8076,6 +8140,7 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -9220,7 +9285,12 @@ pub(crate) fn collect_player_targets(
         }
     }
 
-    match target {
+    // CR 801.4 + CR 801.10: the enumerating arms below expand over the
+    // whole player table; the shared tail filters them to the printed
+    // controller's range. (Early-return arms above resolve announced slots
+    // and are pre-gated; the `PlayerMatching` arm delegates to the G8-gated
+    // scope authority, so no second filter is added inside it.)
+    let players: Vec<PlayerId> = match target {
         TargetFilter::Controller => vec![ability.scoped_player.unwrap_or(ability.controller)],
         TargetFilter::Player => state.players.iter().map(|p| p.id).collect(),
         TargetFilter::Typed(TypedFilter {
@@ -9311,7 +9381,15 @@ pub(crate) fn collect_player_targets(
             .map(|p| p.id)
             .collect(),
         _ => Vec::new(),
-    }
+    };
+    let Some(snapshot) = super::range::snapshot_for_source(state, ability.source_id) else {
+        return players;
+    };
+    let observer = ability.original_controller.unwrap_or(ability.controller);
+    players
+        .into_iter()
+        .filter(|&player| crate::game::range::player_in_range(snapshot, observer, player))
+        .collect()
 }
 
 /// CR 608.2c + CR 115.1: Chained riders like Swords to Plowshares ("Exile target
@@ -10070,6 +10148,23 @@ fn legal_targets_for_ability_filter_uncapped(
         vec![Vec::new()];
     for group in groups {
         let candidates = declared_group_candidates(state, existing_slots, group);
+        // CR 801.4: a declared-group candidate outside the declaring
+        // controller's range can't be announced as a target. Slot-built
+        // members arrive pre-gated; this covers the not-yet-built
+        // every-player fallback. `None` ⟺ unlimited (fast path).
+        let candidates: Vec<PlayerId> =
+            match super::range::snapshot_for_source(state, ability.source_id) {
+                None => candidates,
+                Some(snapshot) => {
+                    let observer = ability.original_controller.unwrap_or(ability.controller);
+                    candidates
+                        .into_iter()
+                        .filter(|&player| {
+                            crate::game::range::player_in_range(snapshot, observer, player)
+                        })
+                        .collect()
+                }
+            };
         assignments = assignments
             .into_iter()
             .flat_map(|assignment| {
@@ -11974,6 +12069,44 @@ pub(crate) fn build_target_selection_progress_for_ability(
     )
 }
 
+/// CR 801.5a (C4/C5): the announcer half of a villainous-slot offer. A slot
+/// announced by an opponent (`slot.chooser`, resolved from the link's
+/// `announcing_opponent` stamp at slot build) offers only targets in the
+/// announcer's range; the P2 matchers already applied the controller half, so
+/// the presented offer is the dual (announcer ∩ controller). This is the one
+/// choke every announcement walk (casts, activations, triggers, copy walks)
+/// presents through. Skipped for controller-announced slots (`chooser: None`)
+/// and unlimited boards; a departed announcer is also skipped — the walk's
+/// departure machinery (re-elect or fail) owns that corner, so the offer
+/// never preempts it. Hexproof stays controller-perspective (the P2
+/// matchers); only the range half is announcer-relative here.
+fn filter_announced_targets_to_announcer_range(
+    state: &GameState,
+    slot: &TargetSelectionSlot,
+    targets: Vec<TargetRef>,
+) -> Vec<TargetRef> {
+    let Some(snapshot) = state.range_snapshot.as_ref() else {
+        return targets;
+    };
+    let Some(announcer) = slot.chooser else {
+        return targets;
+    };
+    if !players::is_alive(state, announcer) {
+        return targets;
+    }
+    targets
+        .into_iter()
+        .filter(|target| match target {
+            TargetRef::Object(id) => {
+                crate::game::range::object_in_range(state, snapshot, announcer, *id)
+            }
+            TargetRef::Player(player) => {
+                crate::game::range::player_in_range(snapshot, announcer, *player)
+            }
+        })
+        .collect()
+}
+
 fn build_target_selection_progress_with_specs(
     view: AbilityTargetingView<'_>,
     mut current_slot: usize,
@@ -12029,6 +12162,14 @@ fn build_target_selection_progress_with_specs(
             crate::game::perf_counters::record_homogeneous_target_walk_cache_initialization();
             let current_legal_targets =
                 legal_targets_for_selected_slot(state, ability, first_spec, &[], &[]);
+            // CR 801.5a (C4/C5): the announcer half, before the combinability
+            // check — a homogeneous villainous walk completes only from the
+            // dual set.
+            let current_legal_targets = filter_announced_targets_to_announcer_range(
+                state,
+                &target_slots[current_slot],
+                current_legal_targets,
+            );
             if current_legal_targets.len() < target_slots.len() {
                 return Err(EngineError::ActionNotAllowed(
                     "No legal target combinations available".to_string(),
@@ -12045,6 +12186,9 @@ fn build_target_selection_progress_with_specs(
     let current_legal_targets =
         legal_targets_for_slot_with_specs(view, current_slot, &selected_slots, held);
     let slot = &target_slots[current_slot];
+    // CR 801.5a (C4/C5): the announcer half over the walk's offer.
+    let current_legal_targets =
+        filter_announced_targets_to_announcer_range(state, slot, current_legal_targets);
 
     if slot.optional && (!held.is_empty() || current_legal_targets.is_empty()) {
         let mut skipped_slots = selected_slots.clone();

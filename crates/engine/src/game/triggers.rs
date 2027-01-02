@@ -5221,6 +5221,22 @@ fn collect_matching_triggers_inner(
                 ) if *object_id == obj_id => side.participant(*old_controller, *new_controller),
                 _ => controller,
             };
+            // CR 801.7 + CR 801.7a + CR 801.18: a triggered ability doesn't
+            // trigger unless its event happens entirely within its source's
+            // controller's range of influence (using before/after state for
+            // zone moves; planar sources exempt).
+            if !super::range::trigger_event_in_range(
+                state,
+                obj_id,
+                controller,
+                event,
+                matches!(
+                    trigger_observation_time(trig_def, event),
+                    TriggerObservationTime::ImmediatelyBefore
+                ),
+            ) {
+                continue;
+            }
             if !check_trigger_constraint_with_ref(
                 state,
                 trig_def,
@@ -9397,6 +9413,12 @@ fn collect_latched_batched_zone_triggers(
                 event,
                 Some(&*stamped),
                 &suppressors,
+            ) || !super::range::trigger_event_in_range(
+                state,
+                stamped.identity.reference.object_id,
+                stamped.lki.controller,
+                event,
+                matches!(observation_time, TriggerObservationTime::ImmediatelyBefore),
             ) || !matcher(event, &latched.definition, &stamped, state)
                 || !check_trigger_constraint_with_ref(
                     state,
@@ -19731,8 +19753,9 @@ fn is_priority_intercept_prompt(waiting_for: &crate::types::game_state::WaitingF
 
 /// CR 704.3 + CR 903.9a + CR 616.1: whether this wait is a pause the settlement
 /// pass itself opened — a state-based action's paused choice
-/// (`CommanderZoneChoice`, `ChooseLegend`, `BattleProtectorChoice`) or a
-/// replacement's ordering choice (`ReplacementChoice`).
+/// (`CommanderZoneChoice`, `ChooseLegend`, `BattleProtectorChoice`,
+/// `SectorAssignment`) or a replacement's ordering choice
+/// (`ReplacementChoice`).
 ///
 /// CR 117.5 runs state-based actions before triggers are placed, so at a
 /// state-based-action pause the announcement's batch is NOT yet placed: it is
@@ -19751,6 +19774,7 @@ pub(super) fn is_settlement_pass_prompt(
         WaitingFor::CommanderZoneChoice { .. }
             | WaitingFor::ChooseLegend { .. }
             | WaitingFor::BattleProtectorChoice { .. }
+            | WaitingFor::SectorAssignment { .. }
             | WaitingFor::ReplacementChoice { .. }
     )
 }
@@ -20666,6 +20690,7 @@ fn latched_property_kind(
             chosen_by: crate::types::ability::ChosenCreatureTypeBy::AnyPlayer,
         }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -23359,6 +23384,7 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         // counterpart of `TargetFilter::HasChosenName`.
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
@@ -24215,6 +24241,19 @@ fn delayed_whenever_event_firings(
             matcher(event, trigger, source_context, state)
         };
         if !admitted || !scope.accepts(event) {
+            continue;
+        }
+        // CR 801.7 + CR 801.7a + CR 801.18: delayed trigger containment.
+        if !super::range::trigger_event_in_range(
+            state,
+            source_context.identity.reference.object_id,
+            source_context.lki.controller,
+            event,
+            matches!(
+                trigger_observation_time(trigger, event),
+                TriggerObservationTime::ImmediatelyBefore
+            ),
+        ) {
             continue;
         }
         let latched;
@@ -25313,7 +25352,7 @@ fn delayed_trigger_event_with_index(
                 matches!(e,
                     GameEvent::ZoneChanged { object_id: id, from: Some(Zone::Battlefield), record, .. }
                     if *id == *object_id && record.departure.observed_leaving_battlefield(false)
-                )
+                ) && super::range::trigger_event_in_range(state, source_id, controller, e, true)
             })
             .map(|(idx, event)| (idx, event.clone())),
         // CR 603.7c: "when [object] dies" — zone change to graveyard from battlefield
@@ -25369,7 +25408,8 @@ fn delayed_trigger_event_with_index(
                         record,
                         ..
                     } if record.departure.observed_leaving_battlefield(true)
-                ) && matches!(
+                ) && super::range::trigger_event_in_range(state, source_id, controller, e, true)
+                    && matches!(
                     e,
                     GameEvent::ZoneChanged { object_id, to, record, .. }
                         if delayed_zone_change_filter_matches(
@@ -25396,6 +25436,16 @@ fn delayed_trigger_event_with_index(
                     .filter(|(_, e)| !scan.withholds(state, e))
                     .find(|(_, event)| {
                         mana_production_admits_trigger(event, ability)
+                            && super::range::trigger_event_in_range(
+                                state,
+                                source_context.identity.reference.object_id,
+                                source_context.lki.controller,
+                                event,
+                                matches!(
+                                    trigger_observation_time(trigger, event),
+                                    TriggerObservationTime::ImmediatelyBefore
+                                ),
+                            )
                             && matcher(event, trigger, source_context, state)
                     })
                     .map(|(idx, event)| (idx, event.clone()))
@@ -25468,7 +25518,17 @@ fn delayed_when_next_event_matches(
         .filter_map(|(idx, event)| {
             for (alternative, t) in alternatives.clone().enumerate() {
                 if let Some(matcher) = super::trigger_matchers::trigger_matcher(t.mode.clone()) {
-                    if matcher(event, t, source_context, state) {
+                    if super::range::trigger_event_in_range(
+                        state,
+                        source_context.identity.reference.object_id,
+                        source_context.lki.controller,
+                        event,
+                        matches!(
+                            trigger_observation_time(t, event),
+                            TriggerObservationTime::ImmediatelyBefore
+                        ),
+                    ) && matcher(event, t, source_context, state)
+                    {
                         return Some((idx, event.clone(), alternative));
                     }
                 }
@@ -25511,6 +25571,13 @@ fn delayed_zone_change_event_with_index(
                     && (record.departure.is_moved()
                         || (from == Some(Zone::Battlefield)
                             && record.departure.observed_leaving_battlefield(to.is_some())))
+                    && super::range::trigger_event_in_range(
+                        state,
+                        source_id,
+                        controller,
+                        event,
+                        from == Some(Zone::Battlefield),
+                    )
                     && delayed_zone_change_filter_matches(
                         state,
                         *object_id,
@@ -60506,6 +60573,10 @@ pub mod tests {
                 battle_id: ObjectId(1),
                 candidates: vec![PlayerId(0), PlayerId(2)],
             },
+            WaitingFor::SectorAssignment {
+                player: PlayerId(1),
+                creatures: vec![ObjectId(1), ObjectId(2)],
+            },
             WaitingFor::ReplacementChoice {
                 player: PlayerId(1),
                 candidate_count: 2,
@@ -65751,6 +65822,7 @@ pub mod tests {
             | Keyword::Freerunning(_)
             | Keyword::Specialize(_)
             | Keyword::Offering(_)
+            | Keyword::SpaceSculptor
             | Keyword::Unknown(_) => false,
         }
     }

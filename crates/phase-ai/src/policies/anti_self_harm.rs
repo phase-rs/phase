@@ -80,6 +80,23 @@ pub struct AntiSelfHarmPolicy;
 // registry-scaled anti-self-harm penalties stay within the critical band.
 const ANTI_SELF_HARM_RAW_CRITICAL_CEILING: f64 = CRITICAL_MAX / 1.3;
 
+// Star brief rule 2: harmful targeting prefers the seats the AI must defeat.
+// A module const, not a `PolicyPenalties` field — the Player branch already
+// scores in literals, and the bonus must not be tunable per profile. Sized so
+// a Star enemy always outscores every ally: non-lethal Player scores are
+// `4.0 + threat * 8.0` in [4.0, 12.0] (threat in [0, 1]), so an enemy scores
+// in [14.0, 22.0] — strictly above — and lethal-on-enemy (15.0 + 10.0 =
+// 25.0) beats every alternative.
+const STAR_ENEMY_TARGET_BONUS: f64 = 10.0;
+
+/// Whether `seat` is a living enemy of the AI seat under the Star win rule.
+/// The living-enemy check is built in: `tactical_targets` filters by
+/// liveness, so a dead enemy scores no bonus.
+fn is_star_enemy(ctx: &PolicyContext<'_>, seat: PlayerId) -> bool {
+    ctx.state.format_config.format.win_rule() == engine::types::format::WinRule::StarEnemies
+        && players::tactical_targets(ctx.state, ctx.ai_player).contains(&seat)
+}
+
 impl AntiSelfHarmPolicy {
     #[cfg(test)]
     pub fn score(&self, ctx: &PolicyContext<'_>) -> f64 {
@@ -1611,16 +1628,28 @@ fn score_target_ref(ctx: &PolicyContext<'_>, position: usize, target: &TargetRef
                 if let Some(damage) = extract_damage_amount(&ctx.effects()) {
                     let opponent_life = ctx.state.players[player_id.0 as usize].life;
                     if damage >= opponent_life {
-                        return ctx.penalties().lethal_burn_bonus;
+                        // Star: lethal on an enemy beats every alternative
+                        // (15.0 + 10.0 = 25.0); without the enemy bonus a
+                        // pumped non-lethal enemy (up to 22.0) would outrank
+                        // the kill.
+                        let mut bonus = ctx.penalties().lethal_burn_bonus;
+                        if is_star_enemy(ctx, *player_id) {
+                            bonus += STAR_ENEMY_TARGET_BONUS;
+                        }
+                        return bonus;
                     }
                 }
             }
 
-            4.0 + threat_level(ctx.state, ctx.ai_player, *player_id) * 8.0
+            let mut score = 4.0 + threat_level(ctx.state, ctx.ai_player, *player_id) * 8.0;
+            if !beneficial && is_star_enemy(ctx, *player_id) {
+                score += STAR_ENEMY_TARGET_BONUS;
+            }
+            score
         }
         TargetRef::Object(object_id) => match reading {
-            SlotReading::Helps => score_target_object(ctx, *object_id, true),
-            SlotReading::Hurts => score_target_object(ctx, *object_id, false),
+            SlotReading::Helps => score_target_object(ctx, *object_id, true, false),
+            SlotReading::Hurts => score_target_object(ctx, *object_id, false, false),
             SlotReading::Takes(rider) => score_steal(ctx, *object_id, rider),
             SlotReading::Survives => {
                 let friendly = ctx.state.objects.get(object_id).is_some_and(|object| {
@@ -1643,7 +1672,7 @@ fn score_target_ref(ctx: &PolicyContext<'_>, position: usize, target: &TargetRef
                         targeted_object_impact(ctx, *object_id),
                         beneficial,
                     );
-                    score_target_object(ctx, *object_id, object_beneficial)
+                    score_target_object(ctx, *object_id, object_beneficial, false)
                 }
             },
         },
@@ -1699,7 +1728,7 @@ const TARGET_SIDE_VALUE: f64 = 2.0;
 /// already controls it gains at most that untap, which must stay below the price
 /// of any opposing permanent.
 fn score_steal(ctx: &PolicyContext<'_>, object_id: ObjectId, rider: StealRider) -> f64 {
-    let hostile = score_target_object(ctx, object_id, false);
+    let hostile = score_target_object(ctx, object_id, false, true);
     let Some(object) = ctx.state.objects.get(&object_id) else {
         return hostile;
     };
@@ -1744,7 +1773,12 @@ fn permanent_value(state: &GameState, object: &GameObject) -> f64 {
     }
 }
 
-fn score_target_object(ctx: &PolicyContext<'_>, object_id: ObjectId, beneficial: bool) -> f64 {
+fn score_target_object(
+    ctx: &PolicyContext<'_>,
+    object_id: ObjectId,
+    beneficial: bool,
+    stolen: bool,
+) -> f64 {
     let Some(object) = ctx.state.objects.get(&object_id) else {
         return -10.0;
     };
@@ -1759,8 +1793,26 @@ fn score_target_object(ctx: &PolicyContext<'_>, object_id: ObjectId, beneficial:
 
     let effects = ctx.effects();
 
-    // CR 102.3: help and harm are scored for the AI's team.
-    let friendly = !players::is_opponent(ctx.state, ctx.ai_player, object.controller);
+    // A steal takes the object for the AI's seat. In Star games the
+    // pre-control owner is irrelevant (both end AI-controlled), so score
+    // `friendly` and the Star gate below off the post-effect (effective)
+    // controller: a gained-control beneficiary (effective == AI seat) scores
+    // like any AI permanent and takes no enemy bonus. Elsewhere (and for
+    // removal everywhere) score off the current controller. (CR 102.3: help
+    // and harm are scored for the AI's team.)
+    let star_game =
+        ctx.state.format_config.format.win_rule() == engine::types::format::WinRule::StarEnemies;
+    let effective_controller =
+        if stolen && players::is_opponent(ctx.state, ctx.ai_player, object.controller) {
+            ctx.ai_player
+        } else {
+            object.controller
+        };
+    let friendly = if stolen && star_game {
+        effective_controller == ctx.ai_player
+    } else {
+        !players::is_opponent(ctx.state, ctx.ai_player, object.controller)
+    };
     let controller_delta = if friendly {
         if beneficial {
             1.0
@@ -1773,6 +1825,12 @@ fn score_target_object(ctx: &PolicyContext<'_>, object_id: ObjectId, beneficial:
         1.0
     };
     let mut score = controller_delta * TARGET_SIDE_VALUE;
+    // Star: harmful removal prefers permanents controlled by the seats the AI
+    // must defeat. Gated on the effective controller, so a gained-control
+    // beneficiary (effective == AI seat) scores no bonus.
+    if !beneficial && is_star_enemy(ctx, effective_controller) {
+        score += STAR_ENEMY_TARGET_BONUS;
+    }
 
     if beneficial
         && effects
@@ -10043,5 +10101,303 @@ mod tests {
             let score = pre_cast_score_for_spell(&state, id);
             assert!(score <= -8.0, "expected the ETB whiff, got {score}");
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // Star enemy targeting: harmful spells prefer the seats the AI must
+    // defeat (brief rule 2). P0 is the AI seat; P1/P4 are its allies
+    // (neighbours) and P2/P3 its enemies (across the ring).
+    // ---------------------------------------------------------------------
+
+    fn star_state() -> GameState {
+        GameState::new(FormatConfig::star(), 5, 42)
+    }
+
+    fn burn_effect(damage: i32) -> Effect {
+        Effect::DealDamage {
+            amount: QuantityExpr::Fixed { value: damage },
+            target: TargetFilter::Any,
+            damage_source: None,
+            excess: None,
+        }
+    }
+
+    /// Score one target of a single-slot selection through the production
+    /// scoring path (`score_target_ref`, which the policy's `score` maps over
+    /// the candidate target).
+    fn score_star_target(state: &mut GameState, effect: Effect, target: TargetRef) -> f64 {
+        let (decision, candidate) =
+            make_target_selection_ctx(state, effect, vec![target.clone()], Some(target.clone()));
+        let config = AiConfig::default();
+        let context = crate::context::AiContext::empty(&config.weights);
+        let ctx = PolicyContext {
+            state: &*state,
+            decision: &decision,
+            candidate: &candidate,
+            ai_player: PlayerId(0),
+            config: &config,
+            context: &context,
+            cast_facts: None,
+            search_depth: crate::policies::context::SearchDepth::Root,
+        };
+        score_target_ref(&ctx, 0, &target)
+    }
+
+    /// Star Player branch: non-lethal burn on an enemy outscores the same
+    /// burn on an ally by exactly the enemy bonus — a symmetric board leaves
+    /// no other distinguishing term.
+    #[test]
+    fn star_harmful_burn_prefers_enemy_players_by_exactly_the_bonus() {
+        let mut state = star_state();
+        let effect = burn_effect(2);
+        let ally = score_star_target(&mut state, effect.clone(), TargetRef::Player(PlayerId(1)));
+        let enemy = score_star_target(&mut state, effect, TargetRef::Player(PlayerId(2)));
+        assert!(
+            (4.0..=12.0).contains(&ally),
+            "reach-guard: the ally score must stay in the non-lethal band, got {ally}"
+        );
+        assert!(
+            (enemy - ally - STAR_ENEMY_TARGET_BONUS).abs() < 1e-9,
+            "enemy burn must exceed ally burn by exactly the bonus: {enemy} vs {ally}"
+        );
+    }
+
+    /// Star Object branch: non-lethal removal on an enemy-controlled creature
+    /// outscores the same removal on an identical ally-controlled creature by
+    /// exactly the bonus.
+    #[test]
+    fn star_harmful_removal_prefers_enemy_controlled_creatures() {
+        let mut state = star_state();
+        let ally_creature = add_creature(&mut state, PlayerId(1), "Bear", 3, 3);
+        let enemy_creature = add_creature(&mut state, PlayerId(2), "Bear", 3, 3);
+        let effect = burn_effect(2);
+        let ally = score_star_target(&mut state, effect.clone(), TargetRef::Object(ally_creature));
+        let enemy = score_star_target(&mut state, effect, TargetRef::Object(enemy_creature));
+        assert!(
+            (enemy - ally - STAR_ENEMY_TARGET_BONUS).abs() < 1e-9,
+            "enemy-controlled removal must exceed ally-controlled by exactly the bonus: {enemy} vs {ally}"
+        );
+    }
+
+    /// Star: beneficial targeting keeps its polarity — a pump scores an
+    /// enemy-controlled creature exactly like an identical ally-controlled
+    /// one. The bonus is harmful-only.
+    #[test]
+    fn star_beneficial_pump_scores_enemy_and_ally_creatures_equally() {
+        let mut state = star_state();
+        let ally_creature = add_creature(&mut state, PlayerId(1), "Bear", 2, 2);
+        let enemy_creature = add_creature(&mut state, PlayerId(2), "Bear", 2, 2);
+        let pump = Effect::Pump {
+            power: PtValue::Fixed(3),
+            toughness: PtValue::Fixed(3),
+            target: TargetFilter::Any,
+        };
+        let (decision, candidate) = make_target_selection_ctx(
+            &mut state,
+            pump,
+            vec![
+                TargetRef::Object(ally_creature),
+                TargetRef::Object(enemy_creature),
+            ],
+            Some(TargetRef::Object(enemy_creature)),
+        );
+        let config = AiConfig::default();
+        let context = crate::context::AiContext::empty(&config.weights);
+        let ctx = PolicyContext {
+            state: &state,
+            decision: &decision,
+            candidate: &candidate,
+            ai_player: PlayerId(0),
+            config: &config,
+            context: &context,
+            cast_facts: None,
+            search_depth: crate::policies::context::SearchDepth::Root,
+        };
+        assert!(
+            is_spell_beneficial(&ctx),
+            "reach-guard: the pump must classify beneficial or the equality below is vacuous"
+        );
+        let ally = score_target_ref(&ctx, 0, &TargetRef::Object(ally_creature));
+        let enemy = score_target_ref(&ctx, 0, &TargetRef::Object(enemy_creature));
+        assert_eq!(
+            enemy, ally,
+            "beneficial targeting must not distinguish enemies from allies"
+        );
+    }
+
+    /// Star: lethal burn on an enemy scores 25.0 (15.0 lethal bonus + 10.0
+    /// enemy bonus), beating every alternative — lethal-on-ally, and any
+    /// non-lethal score (bounded by 22.0). The non-Star lethal pin doubles as
+    /// the reach-guard on the 15.0 config value.
+    #[test]
+    fn star_lethal_burn_on_enemy_beats_every_alternative() {
+        // Non-Star first: lethal burn on an opponent is the bare 15.0.
+        let mut free_for_all =
+            GameState::new(engine::types::format::FormatConfig::free_for_all(), 3, 42);
+        free_for_all.players[1].life = 3;
+        let plain_lethal = score_star_target(
+            &mut free_for_all,
+            burn_effect(3),
+            TargetRef::Player(PlayerId(1)),
+        );
+        assert_eq!(
+            plain_lethal, 15.0,
+            "reach-guard: non-Star lethal burn is the bare lethal bonus"
+        );
+
+        let mut state = star_state();
+        state.players[1].life = 3;
+        state.players[2].life = 3;
+        let lethal_on_ally =
+            score_star_target(&mut state, burn_effect(3), TargetRef::Player(PlayerId(1)));
+        let lethal_on_enemy =
+            score_star_target(&mut state, burn_effect(3), TargetRef::Player(PlayerId(2)));
+        assert_eq!(lethal_on_ally, 15.0);
+        assert_eq!(
+            lethal_on_enemy, 25.0,
+            "lethal-on-enemy must add the enemy bonus to the lethal bonus"
+        );
+
+        // A pumped non-lethal enemy is the strongest alternative shape.
+        let mut pumped = star_state();
+        for _ in 0..3 {
+            add_creature(&mut pumped, PlayerId(2), "Beast", 5, 5);
+        }
+        let pumped_non_lethal =
+            score_star_target(&mut pumped, burn_effect(3), TargetRef::Player(PlayerId(2)));
+        assert!(
+            pumped_non_lethal < 22.0,
+            "reach-guard: pumped non-lethal stays under the 22.0 ceiling, got {pumped_non_lethal}"
+        );
+        assert!(
+            lethal_on_enemy > pumped_non_lethal,
+            "lethal-on-enemy (25.0) must beat pumped non-lethal ({pumped_non_lethal})"
+        );
+    }
+
+    /// Star: lethal-on-ally (15.0) overrides only low-threat enemies
+    /// (threat < 0.125) — a bare full-life enemy scores 14.8.
+    #[test]
+    fn star_lethal_on_ally_overrides_low_threat_enemies_only() {
+        let mut state = star_state();
+        state.players[1].life = 3;
+        let enemy_threat = threat_level(&state, PlayerId(0), PlayerId(2));
+        assert!(
+            enemy_threat < 0.125,
+            "reach-guard: the bare enemy must sit under the 0.125 threshold, got {enemy_threat}"
+        );
+        let lethal_on_ally =
+            score_star_target(&mut state, burn_effect(3), TargetRef::Player(PlayerId(1)));
+        let bare_enemy =
+            score_star_target(&mut state, burn_effect(3), TargetRef::Player(PlayerId(2)));
+        assert_eq!(lethal_on_ally, 15.0);
+        assert!(
+            lethal_on_ally > bare_enemy,
+            "an ally kill must override a low-threat enemy: {lethal_on_ally} vs {bare_enemy}"
+        );
+    }
+
+    /// Star: pumped-enemy removal beating an ally kill is correct — ally
+    /// kills do not advance the win condition, so once an enemy's threat
+    /// pushes past 0.125 its non-lethal score (14.0 + 8t) outranks 15.0.
+    #[test]
+    fn star_pumped_enemy_removal_beats_ally_kill() {
+        let mut state = star_state();
+        state.players[1].life = 3;
+        for _ in 0..3 {
+            add_creature(&mut state, PlayerId(2), "Beast", 5, 5);
+        }
+        let enemy_threat = threat_level(&state, PlayerId(0), PlayerId(2));
+        assert!(
+            enemy_threat > 0.125,
+            "reach-guard: the pumped enemy must sit over the 0.125 threshold, got {enemy_threat}"
+        );
+        let lethal_on_ally =
+            score_star_target(&mut state, burn_effect(3), TargetRef::Player(PlayerId(1)));
+        let pumped_enemy =
+            score_star_target(&mut state, burn_effect(3), TargetRef::Player(PlayerId(2)));
+        assert_eq!(lethal_on_ally, 15.0);
+        assert!(
+            pumped_enemy > lethal_on_ally,
+            "pumped-enemy removal must beat an ally kill in Star: {pumped_enemy} vs {lethal_on_ally}"
+        );
+    }
+
+    /// Star: a gained-control beneficiary scores no enemy bonus — control
+    /// goes to the AI's own seat (effective == AI), so the enemy- and
+    /// ally-controlled targets of a Coercive Recruiter trigger score alike.
+    #[test]
+    fn star_gain_control_on_enemy_creature_scores_no_enemy_bonus() {
+        let (mut state, _source, enemy_creature, extra) = recruiter_target_selection_state(
+            star_state(),
+            PlayerId(2),
+            Some(PlayerId(1)),
+            true,
+            Some(recruiter_haste_subtype_rider()),
+            1,
+            |_| {},
+        );
+        let ally_creature = extra.expect("the fixture carries an ally-controlled target");
+        // The helper's pair differs by stats (5/5 vs 3/3); normalize so the
+        // only distinguishing term could be the enemy bonus.
+        for id in [enemy_creature, ally_creature] {
+            let object = state.objects.get_mut(&id).unwrap();
+            object.set_power(Some(5));
+            object.set_toughness(Some(5));
+        }
+        let config = AiConfig::default();
+        let decision =
+            engine::ai_support::build_decision_context_for_semantic_owner(&state, PlayerId(0));
+        let mut scores = Vec::new();
+        for target in [enemy_creature, ally_creature] {
+            let action = GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(target)),
+            };
+            let candidate = decision
+                .candidates
+                .iter()
+                .find(|candidate| candidate.action == action)
+                .expect("the engine decision context carries the target action");
+            let ctx = PolicyContext {
+                state: &state,
+                decision: &decision,
+                candidate,
+                ai_player: PlayerId(0),
+                config: &config,
+                context: &crate::context::AiContext::empty(&config.weights),
+                cast_facts: None,
+                search_depth: crate::policies::context::SearchDepth::Root,
+            };
+            assert!(
+                is_spell_beneficial(&ctx),
+                "reach-guard: the Recruiter chain must stay beneficial"
+            );
+            scores.push(score_target_ref(&ctx, 0, &TargetRef::Object(target)));
+        }
+        assert_eq!(
+            scores[0], scores[1],
+            "gain-control must not distinguish enemy- from ally-controlled targets"
+        );
+    }
+
+    /// Outside Star there are no Star enemies: symmetric opponents score
+    /// alike in both branches — the win-rule gate, not the relation, owns
+    /// the bonus.
+    #[test]
+    fn non_star_targeting_scores_symmetric_opponents_equally() {
+        let mut state = GameState::new(engine::types::format::FormatConfig::free_for_all(), 3, 42);
+        let first = add_creature(&mut state, PlayerId(1), "Bear", 3, 3);
+        let second = add_creature(&mut state, PlayerId(2), "Bear", 3, 3);
+        let effect = burn_effect(2);
+        assert_eq!(
+            score_star_target(&mut state, effect.clone(), TargetRef::Player(PlayerId(1))),
+            score_star_target(&mut state, effect.clone(), TargetRef::Player(PlayerId(2))),
+            "non-Star player targeting must not distinguish opponents"
+        );
+        assert_eq!(
+            score_star_target(&mut state, effect.clone(), TargetRef::Object(first)),
+            score_star_target(&mut state, effect, TargetRef::Object(second)),
+            "non-Star object targeting must not distinguish opponents"
+        );
     }
 }

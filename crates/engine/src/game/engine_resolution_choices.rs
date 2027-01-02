@@ -3543,6 +3543,7 @@ pub(super) fn handles(waiting_for: &WaitingFor) -> bool {
             | WaitingFor::CipherEncodeChoice { .. }
             | WaitingFor::CommanderZoneChoice { .. }
             | WaitingFor::BattleProtectorChoice { .. }
+            | WaitingFor::SectorAssignment { .. }
             | WaitingFor::CategoryChoice { .. }
             | WaitingFor::EachPlayerCopyChosenSelection { .. }
             | WaitingFor::KeepWithinTotalPowerChoice { .. }
@@ -7217,6 +7218,35 @@ pub(super) fn handle_resolution_choice(
                 return Err(EngineError::InvalidAction(format!(
                     "Vote candidate {candidate_index} can no longer be voted for"
                 )));
+            }
+            // CR 801.5a (C17): the voter half of an object-pool ballot. The
+            // shared pool carries the controller half (P2 filter core); the
+            // ballot must additionally name an object in the acting voter's
+            // own range. Refusal-side by structural necessity: exact per-voter
+            // subset OFFERS are infeasible without a `WaitingFor::VoteChoice`
+            // shape change (ballot indices address the one shared
+            // `candidate_objects` vector across every re-mint, and ballots
+            // already cast for objects outside a later subset would be
+            // unrepresentable) — the choice-side analog of P3a2's 801.6
+            // refusal. `None` snapshot ⇒ no check (unlimited parity); Named
+            // votes and `ControllerLabels` votes never reach a gated check
+            // (empty pool / delegated actor).
+            if matches!(
+                round.actor,
+                crate::types::game_state::VoteActor::SubjectActs
+            ) && !round.candidate_objects.is_empty()
+            {
+                if let Some(snapshot) =
+                    crate::game::range::snapshot_for_source(state, round.source_id)
+                {
+                    let voted = round.candidate_objects[candidate_index as usize];
+                    if !crate::game::range::object_in_range(state, snapshot, round.player, voted) {
+                        return Err(EngineError::InvalidAction(format!(
+                            "Vote candidate {} is outside voter {}'s range of influence",
+                            voted.0, round.player.0
+                        )));
+                    }
+                }
             }
             append_vote_ballot_and_advance(state, events, candidate_index, round)
         }
@@ -12900,6 +12930,95 @@ pub(super) fn handle_resolution_choice(
                 player: super::engine::living_priority_seat(state),
             })
         }
+        // CR 704.5u: the prompted player assigns every offered creature to a
+        // sector. Fail-closed V1–V7: any violation rejects the WHOLE
+        // submission with `waiting_for` untouched (legend pattern — the
+        // prompt stays). Re-running the SBA fixpoint (via the Priority
+        // resumption) finds the next player still needing assignment.
+        (
+            WaitingFor::SectorAssignment { player, creatures },
+            GameAction::AssignSectors { assignments },
+        ) => {
+            // V1: submission length equals offered length.
+            if assignments.len() != creatures.len() {
+                return Err(EngineError::InvalidAction(format!(
+                    "V1: sector assignment must name exactly {} creatures, got {}",
+                    creatures.len(),
+                    assignments.len()
+                )));
+            }
+            // V3: no duplicate creatures in the submission (before V2 so a
+            // duplicate reports here rather than as a set mismatch).
+            {
+                let mut seen = HashSet::new();
+                for assignment in assignments.iter() {
+                    if !seen.insert(assignment.creature) {
+                        return Err(EngineError::InvalidAction(format!(
+                            "V3: sector assignment names {:?} twice",
+                            assignment.creature
+                        )));
+                    }
+                }
+            }
+            // V2: offered set equals submitted set exactly (sort both;
+            // catches missing/extra).
+            {
+                let mut offered = creatures;
+                let mut submitted: Vec<ObjectId> = assignments.iter().map(|a| a.creature).collect();
+                offered.sort();
+                submitted.sort();
+                if offered != submitted {
+                    return Err(EngineError::InvalidAction(
+                        "V2: sector assignment must name exactly the offered creatures".to_string(),
+                    ));
+                }
+            }
+            // V4–V7, live re-validation per creature: on the battlefield
+            // (V4), still a creature (V5), still controlled by `player`
+            // (V6), still unassigned (V7).
+            for assignment in assignments.iter() {
+                let obj = match state.objects.get(&assignment.creature) {
+                    Some(obj) if obj.zone == Zone::Battlefield && obj.is_phased_in() => obj,
+                    _ => {
+                        return Err(EngineError::InvalidAction(format!(
+                            "V4: sector assignment names {:?}, which is not on the battlefield",
+                            assignment.creature
+                        )));
+                    }
+                };
+                if !obj
+                    .card_types
+                    .core_types
+                    .contains(&crate::types::card_type::CoreType::Creature)
+                {
+                    return Err(EngineError::InvalidAction(format!(
+                        "V5: sector assignment names {:?}, which is not a creature",
+                        assignment.creature
+                    )));
+                }
+                if obj.controller != player {
+                    return Err(EngineError::InvalidAction(format!(
+                        "V6: sector assignment names {0:?}, which {1:?} does not control",
+                        assignment.creature, player
+                    )));
+                }
+                if obj.sector.is_some() {
+                    return Err(EngineError::InvalidAction(format!(
+                        "V7: sector assignment names {:?}, which is already assigned",
+                        assignment.creature
+                    )));
+                }
+            }
+            for assignment in assignments.iter() {
+                if let Some(obj) = state.objects.get_mut(&assignment.creature) {
+                    obj.sector = Some(assignment.sector);
+                }
+            }
+            ResolutionChoiceOutcome::WaitingFor(WaitingFor::Priority {
+                // CR 704.5u + CR 704.3 + CR 800.4j: the check that raised this choice can also have removed the active player.
+                player: super::engine::living_priority_seat(state),
+            })
+        }
         // CR 101.4 + CR 701.21a: Player selected one permanent per type category.
         (
             WaitingFor::CategoryChoice {
@@ -14094,7 +14213,11 @@ pub(crate) fn withdraw_resolution_cast_delayed_triggers(
 /// entering permanent's "As ~ enters, choose a player" answered
 /// mid-resolution is that object's linked choice and must not shift the
 /// holder's `ChosenPlayer` index or join its records.
-fn record_own_player_choice(
+///
+/// CR 801.5c (C14): `pub(crate)` so the guesser-designation fallback in
+/// `choose::resolve` records through this same write fn — no second write
+/// path exists by construction.
+pub(crate) fn record_own_player_choice(
     state: &mut GameState,
     source: Option<&crate::types::game_state::NamedChoiceSource>,
     pid: crate::types::player::PlayerId,

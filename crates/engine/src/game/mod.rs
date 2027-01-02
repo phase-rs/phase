@@ -62,6 +62,7 @@ pub mod devotion;
 pub mod dungeon;
 pub mod effects;
 pub mod elimination;
+pub mod emperor;
 pub mod engine;
 pub(crate) mod engine_casting;
 #[cfg(feature = "test-support")]
@@ -190,6 +191,24 @@ pub mod printed_cards;
 pub mod priority;
 pub mod public_state;
 pub mod quantity;
+pub mod range;
+// Tests for `range` live in a sibling file (declared here, not in `range.rs`,
+// so `range.rs` stays implementation-only).
+#[cfg(test)]
+#[path = "range_tests.rs"]
+mod range_tests;
+// P2 central-reach-gate tests (same sibling-file split).
+#[cfg(test)]
+#[path = "range_gates_tests.rs"]
+mod range_gates_tests;
+// P3a1 choice-offer dual-range + 801.5c fallback tests (same sibling-file split).
+#[cfg(test)]
+#[path = "range_choice_tests.rs"]
+mod range_choice_tests;
+// P3b CR 801.7/7a, 801.8, 801.9, 801.12, 801.13a/b, 801.14, 801.16, 801.18 tests.
+#[cfg(test)]
+#[path = "range_p3b_tests.rs"]
+mod range_p3b_tests;
 pub mod replacement;
 pub mod replay;
 pub(crate) mod resolution_prompt;
@@ -210,6 +229,7 @@ pub mod splice;
 #[cfg(test)]
 mod splice_tests;
 pub mod stack;
+pub mod star;
 pub mod static_abilities;
 pub mod static_source_index;
 pub mod stickers;

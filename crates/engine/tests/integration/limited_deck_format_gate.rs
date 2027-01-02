@@ -248,17 +248,23 @@ fn check_registration(
             | GameFormat::HistoricBrawl
             | GameFormat::FreeForAll
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
+            | GameFormat::Emperor
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::Archenemy
             | GameFormat::ArchenemyCommander
             | GameFormat::Planechase
             | GameFormat::PlanechaseCommander
+            | GameFormat::StarCommander
+            | GameFormat::EmperorCommander
             | GameFormat::Momir
             | GameFormat::Horde
             | GameFormat::CommanderDraft
             | GameFormat::Freeform
             | GameFormat::FreeformCommander
             | GameFormat::Dandan
+            | GameFormat::Star
             | GameFormat::Custom(_) => None,
         };
         if let Some((compatible, reasons)) = reference {

@@ -25,8 +25,19 @@ pub(crate) enum ProliferateThroughReplacementOutcome {
     Prevented,
 }
 
-fn collect_proliferate_eligible(state: &GameState) -> Vec<TargetRef> {
+fn collect_proliferate_eligible(
+    state: &GameState,
+    actor: PlayerId,
+    source_id: Option<ObjectId>,
+) -> Vec<TargetRef> {
     // CR 702.26b: phased-out permanents are absent for this choice.
+    // CR 801.5a (C9): the actor chooses within their own range (single range —
+    // the actor is the controller on every production path, so the chooser and
+    // controller halves coincide).
+    // CR 801.18: planar sources are exempt via `snapshot_for_source`.
+    let snapshot = source_id.map_or(state.range_snapshot.as_ref(), |id| {
+        crate::game::range::snapshot_for_source(state, id)
+    });
     let mut eligible: Vec<TargetRef> = state
         .battlefield
         .iter()
@@ -38,6 +49,7 @@ fn collect_proliferate_eligible(state: &GameState) -> Vec<TargetRef> {
                     obj.is_phased_in() && has_positive_counters(obj.counters(Reader::Ability))
                 })
                 .unwrap_or(false)
+                && crate::game::range::object_in_range_opt(state, snapshot, actor, **id)
         })
         .map(|id| TargetRef::Object(*id))
         .collect();
@@ -48,6 +60,7 @@ fn collect_proliferate_eligible(state: &GameState) -> Vec<TargetRef> {
     for player in &state.players {
         if !PlayerCounterSource::present_on(player).is_empty()
             && crate::game::players::player_exists_for_choice(state, player.id)
+            && crate::game::range::player_in_range_opt(snapshot, actor, player.id)
         {
             eligible.push(TargetRef::Player(player.id));
         }
@@ -59,10 +72,11 @@ fn collect_proliferate_eligible(state: &GameState) -> Vec<TargetRef> {
 /// CR 701.34a + CR 702.26b: older saves could offer phased-out permanents.
 /// Preserve the saved order and allow an empty choice if none remain eligible.
 pub(crate) fn restore_proliferate_choice(state: &mut GameState) {
-    if !matches!(state.waiting_for, WaitingFor::ProliferateChoice { .. }) {
+    let WaitingFor::ProliferateChoice { player, .. } = &state.waiting_for else {
         return;
-    }
-    let live = collect_proliferate_eligible(state);
+    };
+    let actor = *player;
+    let live = collect_proliferate_eligible(state, actor, None);
     state.edit_waiting_for(|prompt| {
         if let WaitingFor::ProliferateChoice { eligible, .. } = prompt {
             eligible.retain(|recipient| live.contains(recipient));
@@ -90,7 +104,7 @@ fn drive_single_proliferate_action(
     remaining_after_this: u32,
     events: &mut Vec<GameEvent>,
 ) -> bool {
-    let eligible = collect_proliferate_eligible(state);
+    let eligible = collect_proliferate_eligible(state, actor, Some(source_id));
     if eligible.is_empty() {
         emit_empty_proliferate_action(actor, events);
         return true;

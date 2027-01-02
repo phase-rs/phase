@@ -33,9 +33,9 @@ use crate::game::casting_costs::{
     assign_next_announcing_opponent, next_announcing_opponent_choice,
 };
 use crate::game::engine::EngineError;
-use crate::game::players::{choosable_opponents, is_alive};
+use crate::game::players::{choosable_opponents, closest_chooser_left, is_alive};
 use crate::game::retarget_completion::{RetargetCompletion, RetargetPick, RetargetSearch};
-use crate::types::ability::{EffectKind, ResolvedAbility, TargetFilter};
+use crate::types::ability::{EffectKind, PlayerRelation, ResolvedAbility, TargetFilter};
 use crate::types::game_state::{
     AnnouncerElection, CopyChoiceMode, CopyTargetSlot, GameState, PersistedRestoreError,
     StackEntryKind, TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
@@ -216,10 +216,51 @@ pub(crate) fn copy_retarget_search(
     RetargetSearch::for_entry(state, entry)
 }
 
+/// CR 801.5c (C4): when the copy's controller has no in-range opponent and
+/// an "of an opponent's choice" group still lacks its announcer, stamp the
+/// deterministic fallback on every unassigned group (no election prompt).
+/// With no living opponent at all the copy keeps today's unstamped default.
+/// Runs before the walk reads the ability, so the election check and the
+/// slot build both see the stamped announcer.
+fn stamp_unelected_fallback_announcer(
+    state: &mut GameState,
+    walk: &CopyWalk,
+) -> Result<(), EngineError> {
+    let stamped = {
+        let ability = if walk.announcement_repair.is_some() {
+            uncommitted_copy_ability(state, walk.copy_id, walk.player)
+        } else {
+            copy_ability(state, walk.copy_id)?
+        };
+        let Some(ability) = ability else {
+            return Ok(());
+        };
+        if next_announcing_opponent_choice(ability).is_none()
+            || !choosable_opponents(state, walk.player).is_empty()
+            || crate::game::range::snapshot_for_source(state, walk.copy_id).is_none()
+        {
+            return Ok(());
+        }
+        let Some(fallback) = closest_chooser_left(state, walk.player, PlayerRelation::Opponent)
+        else {
+            return Ok(());
+        };
+        let mut stamped = ability.clone();
+        // Every unassigned group independently resolves to the same seat.
+        while assign_next_announcing_opponent(&mut stamped, fallback) {}
+        stamped
+    };
+    install_copy_ability(state, walk.copy_id, stamped)
+}
+
 /// Build the prompt (or completion) for `walk` with decided prefix `picks`.
 /// `Ok(None)` for a Retarget walk on a copy with no addressed position.
+///
+/// Takes `&mut` for the CR 801.5c (C4) fallback-announcer stamp (the only
+/// mutation, and only on the 0-in-range-opponent board); every other path is
+/// read-only as before.
 pub(crate) fn walk_step(
-    state: &GameState,
+    state: &mut GameState,
     walk: &CopyWalk,
     picks: Vec<RetargetPick>,
 ) -> Result<Option<CopyWalkStep>, EngineError> {
@@ -266,6 +307,11 @@ pub(crate) fn walk_step(
             ))))
         }
         CopyChoiceMode::Announce => {
+            // CR 801.5c (C4): with no in-range opponent and an unassigned
+            // villainous group, the fallback announces with no election
+            // prompt. Stamp it before the walk reads the ability so every
+            // path below sees the stamped announcer.
+            stamp_unelected_fallback_announcer(state, walk)?;
             let receipt = walk.announcement_repair.as_deref();
             let ability = if receipt.is_some() {
                 Some(
@@ -522,12 +568,19 @@ fn replay_decided_picks(
 /// announcing opponent's replacement is unambiguous. With two or more
 /// choosable opponents the controller must choose the replacement, so no
 /// single answer can be recorded from here.
+/// CR 801.5c (C4): with no IN-RANGE opponent under an active snapshot, the
+/// deterministic fallback announces instead — equally unambiguous, so the
+/// re-elect paths stamp it directly. `None` only when no living opponent
+/// exists at all.
 pub(crate) fn unambiguous_announcer_replacement(
     state: &GameState,
     controller: PlayerId,
 ) -> Option<PlayerId> {
     match choosable_opponents(state, controller).as_slice() {
         [only] => Some(*only),
+        [] if state.range_snapshot.is_some() => {
+            closest_chooser_left(state, controller, PlayerRelation::Opponent)
+        }
         _ => None,
     }
 }

@@ -163,6 +163,7 @@ mod elusive_otter_repro;
 mod embiggen_typeline_pump;
 mod emblem_created_event;
 mod emblem_stack_owner_printing;
+mod emperor_deploy_cost;
 mod empower_jace;
 mod emptiness_mana_spent_evoke_5943;
 mod empty_shrine_kannushi_pledge;

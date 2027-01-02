@@ -15,7 +15,7 @@ pub(crate) fn players_for_filter(
 ) -> Vec<PlayerId> {
     let controller = ability.controller;
     let source_id = ability.source_id;
-    match filter {
+    let players: Vec<PlayerId> = match filter {
         PlayerFilter::Controller => vec![controller],
         PlayerFilter::Opponent => state
             .players
@@ -430,7 +430,20 @@ pub(crate) fn players_for_filter(
             })
             .map(|player| player.id)
             .collect(),
-    }
+    };
+    // CR 801.10: player-scope iteration/recipient sets exclude players
+    // outside the ability controller's range of influence — the parts of
+    // the effect that would affect them do nothing. This authority runs
+    // pre-rebind, so `controller` IS the printed controller. `None`
+    // snapshot ⟺ unlimited: the fast path returns the population untouched.
+    // CR 801.18: planar sources are exempt via `snapshot_for_source`.
+    let Some(snapshot) = crate::game::range::snapshot_for_source(state, source_id) else {
+        return players;
+    };
+    players
+        .into_iter()
+        .filter(|&player| crate::game::range::player_in_range(snapshot, controller, player))
+        .collect()
 }
 
 fn live_player(state: &GameState, player_id: PlayerId) -> Option<PlayerId> {

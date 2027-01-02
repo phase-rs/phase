@@ -1002,7 +1002,9 @@
     "statHand": "Hand",
     "statCreatures": "Creatures",
     "statLands": "Lands",
-    "statOther": "Other"
+    "statOther": "Other",
+    "enemy": "Enemy",
+    "emperor": "Emperor"
   },
   "combat": {
     "band": "Band",
@@ -1485,7 +1487,8 @@
       "subtitleChoose": "Choose an ability to activate",
       "unlockThisDoor": "Unlock this door",
       "unlockHalf": "Unlock {{name}}",
-      "unlockHalfWithCost": "Unlock {{name}} ({{cost}})"
+      "unlockHalfWithCost": "Unlock {{name}} ({{cost}})",
+      "deployCreature": "Deploy to Player {{player}}"
     },
     "manaRestrictions": {
       "tapForMana": "Tap for mana",
@@ -2885,7 +2888,8 @@
       "cardPredicateGuess": "Guess a card kind",
       "keyword": "Choose an Ability",
       "counterKind": "Choose a Counter",
-      "fallback": "Make a Choice"
+      "fallback": "Make a Choice",
+      "sector": "Choose a Sector"
     },
     "searchSubtitle": "Type to search all cards",
     "secretAgendaTitle": "Secretly Name a Card ({{current}} of {{total}})",
@@ -3755,5 +3759,15 @@
     "status": {
       "openingHands": "Opening hands"
     }
+  },
+  "sectorAssignment": {
+    "title": "Assign Sectors",
+    "subtitle": "Assign each creature to the Alpha, Beta, or Gamma sector.",
+    "assignAll": "Assign all:",
+    "alpha": "Alpha",
+    "beta": "Beta",
+    "gamma": "Gamma",
+    "creatureFallback": "Creature",
+    "confirm": "Confirm"
   }
 }

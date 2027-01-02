@@ -452,13 +452,35 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
     // protected player still blocks and still attacks back. With no such
     // opponent the candidates remain for non-player targets or attack
     // triggers, so the full list stands in.
-    let damageable = damageable_opponents(state, &opponents, &candidates);
+    //
+    // Star brief rule 2: both pools narrow to the living enemies first —
+    // allies are attackable but never the win condition — then recompute over
+    // the full opponent list when no enemy is damageable/worthwhile, and only
+    // then fall back to today's `&opponents` stand-in. Outside Star the
+    // tactical pool IS the opponent list, so the first computation is today's
+    // and behavior is identical (one redundant recompute, empty-case only).
+    let tactical = players::tactical_targets(state, player);
+    let damageable = {
+        let first = damageable_opponents(state, &tactical, &candidates);
+        if first.is_empty() {
+            damageable_opponents(state, &opponents, &candidates)
+        } else {
+            first
+        }
+    };
     let defender_pool: &[PlayerId] = if damageable.is_empty() {
         &opponents
     } else {
         &damageable
     };
-    let worthwhile = attack_worthy_opponents(state, &opponents, &candidates);
+    let worthwhile = {
+        let first = attack_worthy_opponents(state, &tactical, &candidates);
+        if first.is_empty() {
+            attack_worthy_opponents(state, &opponents, &candidates)
+        } else {
+            first
+        }
+    };
     let comparison_pool: &[PlayerId] = if worthwhile.is_empty() {
         &opponents
     } else {
@@ -15913,5 +15935,130 @@ Whenever this creature attacks while you have the most life or are tied for most
                 "P1 at {their_life}"
             );
         }
+    }
+
+    /// Star 5-seat attack fixture: P0 to act on turn 2 with no opposing
+    /// board. P1/P4 are P0's allies (neighbours); P2/P3 are P0's enemies
+    /// (across the ring).
+    fn setup_star() -> GameState {
+        let mut state = GameState::new(engine::types::format::FormatConfig::star(), 5, 42);
+        state.turn_number = 2;
+        state.active_player = PlayerId(0);
+        state
+    }
+
+    /// Star brief rule 2: on symmetric boards attacks route to enemies, never
+    /// to allies — the narrowed pools feed every downstream defender choice.
+    #[test]
+    fn star_attacks_route_to_enemies_on_symmetric_boards() {
+        let mut state = setup_star();
+        let first = add_creature(&mut state, PlayerId(0), "Attacker", 3, 3, vec![]);
+        let second = add_creature(&mut state, PlayerId(0), "Attacker", 3, 3, vec![]);
+
+        let attacks = choose_attackers_with_targets(&state, PlayerId(0));
+
+        assert_eq!(
+            attacks.len(),
+            2,
+            "both open-board attackers must be declared, got {attacks:?}"
+        );
+        assert!(
+            attacks.iter().all(|&(id, _)| id == first || id == second),
+            "only P0's creatures attack, got {attacks:?}"
+        );
+        for (_, target) in &attacks {
+            assert!(
+                matches!(
+                    target,
+                    AttackTarget::Player(PlayerId(2)) | AttackTarget::Player(PlayerId(3))
+                ),
+                "attacks must route to P0's enemies (P2/P3), got {target:?}"
+            );
+        }
+    }
+
+    /// Star: when no enemy can be damaged, voluntary attacks fall back to the
+    /// full opponent list — an ally is attacked, the attack is never skipped.
+    /// "Cannot be damaged" is protection from everything (CR 702.16e/j, the
+    /// shape the pools read via `player_protection_from`), not a combat
+    /// prevention shield (which only the damage pipeline reads).
+    #[test]
+    fn star_voluntary_attacks_fall_back_to_allies_when_no_enemy_is_damageable() {
+        let mut state = setup_star();
+        grant_protection_from_everything(&mut state, PlayerId(2));
+        grant_protection_from_everything(&mut state, PlayerId(3));
+        add_creature(&mut state, PlayerId(0), "Attacker", 3, 3, vec![]);
+        add_creature(&mut state, PlayerId(0), "Attacker", 3, 3, vec![]);
+
+        let attacks = choose_attackers_with_targets(&state, PlayerId(0));
+
+        assert!(
+            !attacks.is_empty(),
+            "shielded enemies must not skip the attack while allies are damageable"
+        );
+        for (_, target) in &attacks {
+            assert!(
+                matches!(
+                    target,
+                    AttackTarget::Player(PlayerId(1)) | AttackTarget::Player(PlayerId(4))
+                ),
+                "with no damageable enemy the fallback must route to an ally (P1/P4), got {target:?}"
+            );
+        }
+    }
+
+    /// Star: a must-attack creature is declared even when every enemy
+    /// prevents its damage, and the issued per-attacker slice repairs it onto
+    /// its required enemy — through the public chooser, which the engine then
+    /// accepts. Mandatory is never skipped.
+    #[test]
+    fn star_must_attack_is_declared_and_routed_legal_when_enemies_prevent() {
+        let mut state = setup_star();
+        grant_protection_from_everything(&mut state, PlayerId(2));
+        grant_protection_from_everything(&mut state, PlayerId(3));
+        let attacker = add_creature(&mut state, PlayerId(0), "Forced", 3, 3, vec![]);
+        state
+            .objects
+            .get_mut(&attacker)
+            .unwrap()
+            .static_definitions
+            .push(
+                StaticDefinition::new(engine::types::statics::StaticMode::MustAttackDefender {
+                    defender: engine::types::statics::RequiredDefender::Fixed {
+                        player: PlayerId(2),
+                    },
+                })
+                .affected(engine::types::ability::TargetFilter::SelfRef),
+            );
+        assert_mandatory_permanent_target(&mut state, attacker, AttackTarget::Player(PlayerId(2)));
+    }
+
+    /// Star: prevention on every seat leaves no voluntary attack — the empty
+    /// declaration the engine accepts.
+    #[test]
+    fn star_prevention_on_all_seats_yields_an_empty_declaration_the_engine_accepts() {
+        let mut state = setup_star();
+        for seat in [1u8, 2, 3, 4] {
+            grant_protection_from_everything(&mut state, PlayerId(seat));
+        }
+        add_creature(&mut state, PlayerId(0), "Attacker", 3, 3, vec![]);
+
+        let attacks = choose_attackers_with_targets(&state, PlayerId(0));
+        assert!(
+            attacks.is_empty(),
+            "no voluntary attack can matter with every seat shielded, got {attacks:?}"
+        );
+
+        state.phase = engine::types::phase::Phase::DeclareAttackers;
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+        engine::game::engine::apply_as_current(
+            &mut state,
+            engine::types::actions::GameAction::DeclareAttackers {
+                attacks: Vec::new(),
+                bands: Vec::new(),
+            },
+        )
+        .expect("the engine accepts the empty declaration");
     }
 }

@@ -1759,6 +1759,7 @@ const KEPT_BOUNDED_BY_PLAYERS_OR_TYPES: &[&str] = &[
     "last_vote_ballots",
     "last_effect_counts_by_player",
     "planar_die_actions_this_turn",
+    "star_seat_colors",
 ];
 
 /// Kept: live state whose entries leave with their subject, fire, or are recomputed.
@@ -1932,6 +1933,7 @@ const KEPT_SCALAR_OPTION_OR_ALLOCATOR: &[&str] = &[
     "horde_turn_index",
     "active_horde_index",
     "loop_decision_tally",
+    "range_snapshot",
 ];
 
 /// Every serialized `GameState` field with its serde metadata, and the member list of the

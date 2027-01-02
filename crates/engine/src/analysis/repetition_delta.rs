@@ -732,7 +732,9 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         current_combat_attacker_restriction,
         current_combat_attacker_restriction_source,
         seat_order,
+        star_seat_colors,
         format_config,
+        range_snapshot,
         fixed_team_seed_remainder,
         eliminated_players,
         commander_damage,
@@ -1100,7 +1102,9 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         extra_phases, extra_phase_resume, next_extra_phase_id, last_added_phase_ids, turn_direction,
         current_added_combat,
         current_combat_attacker_restriction, current_combat_attacker_restriction_source, seat_order,
-        format_config, fixed_team_seed_remainder, eliminated_players, commander_damage, debug_mode,
+        star_seat_colors,
+        format_config, range_snapshot, fixed_team_seed_remainder, eliminated_players, commander_damage,
+        debug_mode,
         debug_permitted,
         debug_infinite_mana, unbounded_resources, unbounded_rising, unbounded_loop_pile,
         unbounded_counter_targets, unimplemented_oracle_ids, pending_trigger_abandons, loop_detection, loop_keys_held, match_config,
@@ -5922,6 +5926,7 @@ impl AdvanceOperands for WaitingFor {
             | WaitingFor::ChooseLegend { .. }
             | WaitingFor::CommanderZoneChoice { .. }
             | WaitingFor::BattleProtectorChoice { .. }
+            | WaitingFor::SectorAssignment { .. }
             | WaitingFor::TimeTravelChoice { .. }
             | WaitingFor::ChooseObjectsSelection { .. }
             | WaitingFor::CategoryChoice { .. }
@@ -6060,6 +6065,8 @@ impl AdvanceOperands for GameAction {
             | GameAction::ChooseMutateMergeSide { .. }
             | GameAction::CipherEncode { .. }
             | GameAction::ChooseBattleProtector { .. }
+            | GameAction::AssignSectors { .. }
+            | GameAction::DeployCreature { .. }
             | GameAction::SetAutoPass { .. }
             | GameAction::CancelAutoPass
             | GameAction::SetPhaseStops { .. }

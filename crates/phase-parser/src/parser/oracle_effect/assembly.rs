@@ -96,8 +96,9 @@ use super::{
     def_is_generic_effect_head, def_is_keyword_counter_placement, def_is_perpetual_keyword_grant,
     demote_unbindable_batch_aggregate, draw_object_count_filter, fold_cast_copy_of_card_defs,
     has_explicit_player_target, inject_chosen_color_choice_grant,
-    inject_printed_color_choice_filter, instead_override_body_mut, intrinsic_continuation_effect,
-    nearest_self_move_destination, parse_spell_graveyard_replacement_rider,
+    inject_printed_color_choice_filter, inject_printed_sector_choice_filter,
+    instead_override_body_mut, intrinsic_continuation_effect, nearest_self_move_destination,
+    parse_spell_graveyard_replacement_rider,
     parse_spells_cast_this_way_graveyard_replacement_rider, plural_library_shuffle_recall,
     positive_parent_quality, publishes_aggregate_set_from_resolution,
     publishes_exiled_cause_at_resolution, publishes_tracked_set_from_resolution,
@@ -110,8 +111,8 @@ use super::{
     rewrite_that_type_mana_instead, scan_contains_phrase, singular_battlefield_recall,
     stamp_delayed_returns, starts_with_plural_recall_anaphor, starts_with_plural_subject_anaphor,
     starts_with_singular_subject_anaphor, try_fold_roll_result_repeat_into_count,
-    try_fold_token_repeat_into_count, wire_optional_cast_decline_fallback, PrintedColorCarrier,
-    PrintedColorCarrierScope,
+    try_fold_token_repeat_into_count, wire_optional_cast_decline_fallback, PrintedChoiceCarrier,
+    PrintedChoiceCarrierScope,
 };
 
 /// CR 601.2c: True when the assembled head chose one or more players at
@@ -5871,26 +5872,26 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         .filter(|clause| !matches!(clause.parsed.effect, Effect::Unimplemented { .. }))
         .collect();
     let sole_surviving_clause = surviving.len() == 1;
-    let printed_color_carriers: Vec<(PrintedColorCarrier, &str)> = surviving
+    let printed_color_carriers: Vec<(PrintedChoiceCarrier, &str)> = surviving
         .iter()
         .enumerate()
         .filter_map(|(index, clause)| {
             clause.printed_color_choice.clone().map(|choice| {
                 let scope = if sole_surviving_clause {
-                    PrintedColorCarrierScope::SoleClause
+                    PrintedChoiceCarrierScope::SoleClause
                 } else if index == 0 {
-                    PrintedColorCarrierScope::ChainHeadOfMany
+                    PrintedChoiceCarrierScope::ChainHeadOfMany
                 } else {
-                    PrintedColorCarrierScope::LaterClause
+                    PrintedChoiceCarrierScope::LaterClause
                 };
                 (
-                    PrintedColorCarrier { choice, scope },
+                    PrintedChoiceCarrier { choice, scope },
                     clause.source.fragment().unwrap_or_default(),
                 )
             })
         })
         .collect();
-    let carriers: Vec<PrintedColorCarrier> = printed_color_carriers
+    let carriers: Vec<PrintedChoiceCarrier> = printed_color_carriers
         .iter()
         .map(|(carrier, _)| carrier.clone())
         .collect();
@@ -5900,6 +5901,43 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         .collect::<Vec<_>>()
         .join(" ");
     inject_printed_color_choice_filter(&mut result, &carriers, &fragment);
+    // CR 702.158b + CR 608.2c: the sector twin of the collection above — EVERY
+    // surviving carrier over the SAME `surviving` set, in printed order, never
+    // first-wins (the 607.1c/607.2d rationale on the colour block applies
+    // verbatim: each printed "in the sector of your choice" is its own choice
+    // linked to its own filter). The arity-and-scope contract lives on
+    // `inject_printed_sector_choice_filter`, so this call site does NOT
+    // pre-filter. Injector call order is colour-then-sector (deterministic for
+    // future dual chains; unreached in P3 — no card prints both).
+    let printed_sector_carriers: Vec<(PrintedChoiceCarrier, &str)> = surviving
+        .iter()
+        .enumerate()
+        .filter_map(|(index, clause)| {
+            clause.printed_sector_choice.clone().map(|choice| {
+                let scope = if sole_surviving_clause {
+                    PrintedChoiceCarrierScope::SoleClause
+                } else if index == 0 {
+                    PrintedChoiceCarrierScope::ChainHeadOfMany
+                } else {
+                    PrintedChoiceCarrierScope::LaterClause
+                };
+                (
+                    PrintedChoiceCarrier { choice, scope },
+                    clause.source.fragment().unwrap_or_default(),
+                )
+            })
+        })
+        .collect();
+    let sector_carriers: Vec<PrintedChoiceCarrier> = printed_sector_carriers
+        .iter()
+        .map(|(carrier, _)| carrier.clone())
+        .collect();
+    let sector_fragment = printed_sector_carriers
+        .iter()
+        .map(|(_, source)| *source)
+        .collect::<Vec<_>>()
+        .join(" ");
+    inject_printed_sector_choice_filter(&mut result, &sector_carriers, &sector_fragment);
     // CR 105.4 + CR 702.16: inject a color choice ahead of a "gains
     // protection/hexproof from the color of your choice" grant so the source
     // carries a chosen color for the layer applier to bake in.

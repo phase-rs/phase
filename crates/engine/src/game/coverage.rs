@@ -1436,6 +1436,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                 }
                 .into(),
             ),
+            FilterProp::IsChosenSector => parts.push("chosen sector".into()),
             FilterProp::PowerGTSource => parts.push("power > source".into()),
             FilterProp::AnyOf { props } => {
                 let inner_tf = TypedFilter::default().properties(props.clone());
@@ -2942,6 +2943,8 @@ fn fmt_choice_type(ct: &ChoiceType) -> String {
         // CR 608.2d + CR 122.1: "choose a counter on it" — the option list is
         // enumerated at resolution, so the coverage label stays generic.
         ChoiceType::CounterKind { .. } => return "counter kind".to_string(),
+        // CR 702.158d: "choose a sector".
+        ChoiceType::Sector => "sector",
     }
     .into()
 }

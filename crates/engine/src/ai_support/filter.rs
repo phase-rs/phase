@@ -1223,6 +1223,7 @@ fn filterprop_reads_only_candidate_fp(p: &FilterProp) -> bool {
         | FilterProp::CanEnchant { .. }
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::MostPrevalentCreatureTypeIn { .. }

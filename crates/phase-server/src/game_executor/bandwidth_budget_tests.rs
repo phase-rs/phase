@@ -768,7 +768,10 @@ impl ScriptedGame {
             | WaitingFor::PhyrexianPayment { .. }
             // Turtle Team-Up hero-choice prompt: unreachable in this scripted
             // non-Horde game; fails loudly with the other unscripted prompts.
-            | WaitingFor::HeroEventChoice { .. } => panic!(
+            // CR 704.5u: likewise unreachable — the scripted game has no
+            // sculptor, so no sector prompt ever parks.
+            | WaitingFor::HeroEventChoice { .. }
+            | WaitingFor::SectorAssignment { .. } => panic!(
                 "unscripted prompt WaitingFor::{} on turn {}; extend the script deliberately",
                 self.runner.waiting_for_kind(),
                 state.turn_number

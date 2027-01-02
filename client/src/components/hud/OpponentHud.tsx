@@ -32,6 +32,10 @@ import {
   getWaitingForClickTargetRefs,
   getWaitingForPlayerChoiceIds,
   isOneOnOne,
+  isEmperorAllySeat,
+  isEmperorSeat,
+  isEnemySeat,
+  isStarAllySeat,
   isTeammateSeat,
   resolveFocusedOpponent,
 } from "../../viewmodel/gameStateView.ts";
@@ -437,6 +441,10 @@ export function OpponentHud({
           isFocused={focusedId === opId}
           isEliminated={eliminated.includes(opId)}
           isTeammate={isTeammateSeat(gameState, playerId, opId)}
+          isEmperorAlly={isEmperorAllySeat(gameState, playerId, opId)}
+          isEmperor={isEmperorSeat(gameState, opId)}
+          isEnemy={isEnemySeat(gameState, playerId, opId)}
+          isStarAlly={isStarAllySeat(gameState, playerId, opId)}
           isValidTarget={validPlayerTargetIds.includes(opId)}
           isTargeting={isTargeting}
           legalObjectTargetIds={legalObjectTargetsByController.get(opId) ?? EMPTY_OBJECT_IDS}
@@ -588,6 +596,10 @@ interface OpponentTabProps {
   isFocused: boolean;
   isEliminated: boolean;
   isTeammate: boolean;
+  isEmperorAlly: boolean;
+  isEmperor: boolean;
+  isEnemy: boolean;
+  isStarAlly: boolean;
   /** This opponent (the player) is a legal target right now. Drives the
    *  avatar's pulsing-crosshair target overlay and the tab's informational
    *  cyan accent. Distinct from `isTargeting` — the local player can be in
@@ -625,6 +637,10 @@ function OpponentTab({
   isFocused,
   isEliminated,
   isTeammate: ally,
+  isEmperorAlly,
+  isEmperor,
+  isEnemy,
+  isStarAlly,
   isValidTarget,
   isTargeting,
   legalObjectTargetIds,
@@ -811,7 +827,7 @@ function OpponentTab({
         ? "border-rose-300/70 bg-slate-950/70"
       : turnTone === "emerald"
         ? "border-emerald-300/70 bg-slate-950/70"
-        : ally
+        : ally || isEmperorAlly
           ? isFocused
             ? "border-emerald-400/40 bg-emerald-950/40 ring-1 ring-emerald-300/30"
             : "border-emerald-700/40 bg-slate-950/70 hover:border-emerald-400/40 hover:bg-slate-900/72"
@@ -871,6 +887,20 @@ function OpponentTab({
           className="hidden shrink-0 whitespace-nowrap rounded-sm border border-rose-300/40 bg-slate-950/80 px-1 py-0.5 text-[9px] font-bold uppercase tracking-[0.08em] text-rose-100 @min-[10rem]:inline-flex"
         >
           {t(`phaseShortName.${phase}`)}
+        </span>
+      ) : null}
+      {isStarAlly || isEmperorAlly ? (
+        <span className="shrink-0 rounded-sm border border-emerald-300/50 bg-emerald-400/15 px-1 py-px text-[8px] font-black uppercase tracking-[0.14em] text-emerald-200">
+          {t("opponentHud.ally")}
+        </span>
+      ) : isEnemy ? (
+        <span className="shrink-0 rounded-sm border border-rose-300/50 bg-rose-400/15 px-1 py-px text-[8px] font-black uppercase tracking-[0.14em] text-rose-200">
+          {t("opponentHud.enemy")}
+        </span>
+      ) : null}
+      {isEmperor ? (
+        <span className="shrink-0 rounded-sm border border-amber-300/50 bg-amber-400/15 px-1 py-px text-[8px] font-black uppercase tracking-[0.14em] text-amber-200">
+          {t("opponentHud.emperor")}
         </span>
       ) : null}
       {waitingReasonText && (

@@ -625,6 +625,15 @@ pub(crate) fn matches_player_scope_in_trigger_context(
         .find(|p| p.id == player)
         .is_some_and(|p| {
             !p.is_eliminated
+                // CR 801.10: spells and abilities can't affect players
+                // outside their controller's range of influence; the
+                // out-of-range members of the scope do nothing. `None` ⟺
+                // unlimited (transparent inside the helper).
+                && crate::game::range::player_in_range_opt(
+                    crate::game::range::snapshot_for_source(state, source_id),
+                    controller,
+                    p.id,
+                )
                 && match scope {
                     PlayerFilter::Controller => p.id == controller,
                     PlayerFilter::All => true,
@@ -3481,7 +3490,9 @@ fn drain_active_repeat_until(state: &mut GameState, events: &mut Vec<GameEvent>)
                     }
                 }
                 RepeatUntilVerdict::Stop => {}
-                RepeatUntilVerdict::MandatoryLoopDraw => declare_mandatory_loop_draw(state, events),
+                RepeatUntilVerdict::MandatoryLoopDraw => {
+                    declare_mandatory_loop_draw(state, &[ability.controller], events)
+                }
             }
         }
         // CR 608.2c: resume a paused `WhileCondition` loop after the iteration's
@@ -3768,9 +3779,9 @@ enum RepeatUntilVerdict {
 ///     way to stop, so the game is a draw. Every other stalled iteration ends
 ///     the process (see the `Stop` arm).
 ///
-/// CR 104.4f / CR 801.16 (limited range of influence) cannot apply:
-/// `FormatConfig::reject_unimplemented_range_of_influence` refuses that option,
-/// so the draw is always the whole-game CR 104.4b outcome.
+/// CR 104.4f / CR 801.16: under a limited range of influence, the draw applies
+/// only to each involved controller and players within their range; otherwise
+/// it is the whole-game CR 104.4b outcome.
 fn repeat_until_verdict(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -3843,15 +3854,12 @@ fn repeat_until_verdict(
 /// `engine::reconcile_terminal_result`). Running that transition mid-resolution
 /// could replace `WaitingFor::GameOver` with a best-of-three sideboard prompt
 /// before the resolution unwinds.
-fn declare_mandatory_loop_draw(state: &mut GameState, events: &mut Vec<GameEvent>) {
-    crate::game::elimination::end_game(
-        state,
-        crate::types::game_state::GameEnd {
-            winner: None,
-            cause: crate::types::game_state::GameEndCause::MandatoryLoop,
-        },
-        events,
-    );
+fn declare_mandatory_loop_draw(
+    state: &mut GameState,
+    involved_controllers: &[PlayerId],
+    events: &mut Vec<GameEvent>,
+) {
+    crate::game::elimination::mandatory_loop_draw(state, involved_controllers, events);
 }
 
 /// CR 303.4f + CR 614.12b + CR 614.1c + CR 614.13: Resume a multi-target
@@ -14482,6 +14490,7 @@ fn choice_type_reads_filter_population(
             .is_some_and(|player| filter::player_filter_operands_contain(player, leaf)),
         ChoiceType::CreatureType { .. }
         | ChoiceType::Color { .. }
+        | ChoiceType::Sector
         | ChoiceType::OddOrEven
         | ChoiceType::BasicLandType
         | ChoiceType::CardType { .. }
@@ -15797,6 +15806,7 @@ fn keyword_reads_filter_population(
         | Keyword::Increment
         | Keyword::Specialize(..)
         | Keyword::Offering(..)
+        | Keyword::SpaceSculptor
         | Keyword::Unknown(..) => false,
     }
 }
@@ -26858,10 +26868,14 @@ pub(crate) fn resolve_player_for_context_ref(
             .as_ref()
             .and_then(|event| crate::game::targeting::extract_player_from_event(event, state))
         {
-            return crate::game::players::is_alive(state, player).then_some(player);
+            return gate_player_for_context_ref(
+                state,
+                ability,
+                crate::game::players::is_alive(state, player).then_some(player),
+            );
         }
     }
-    match target_filter {
+    let resolved = match target_filter {
         // CR 608.2b: do not manufacture a player from event/source context
         // when the parent announcement is authoritatively empty.
         TargetFilter::ParentTarget
@@ -26903,7 +26917,25 @@ pub(crate) fn resolve_player_for_context_ref(
         }
         _ if declared_player_slot_is_empty(state, ability, target_filter) => None,
         _ => Some(resolve_context_player(state, ability, target_filter)),
-    }
+    };
+    gate_player_for_context_ref(state, ability, resolved)
+}
+
+/// CR 801.10: the shared top-gate for [`resolve_player_for_context_ref`] — a
+/// resolved player outside the spell/ability's range resolves to no one, so
+/// that instruction does nothing. Observer is the PRINTED controller
+/// (original-first). `None` snapshot ⟺ unlimited: the fast path returns the
+/// resolved player untouched.
+fn gate_player_for_context_ref(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    resolved: Option<PlayerId>,
+) -> Option<PlayerId> {
+    let Some(snapshot) = crate::game::range::snapshot_for_source(state, ability.source_id) else {
+        return resolved;
+    };
+    let observer = ability.original_controller.unwrap_or(ability.controller);
+    resolved.filter(|&player| crate::game::range::player_in_range(snapshot, observer, player))
 }
 
 fn resolve_context_player(
@@ -32642,7 +32674,7 @@ fn resolve_ability_chain_with_root_result(
                     RepeatUntilVerdict::Repeat => {}
                     RepeatUntilVerdict::Stop => return Ok(ResolutionProgress::Complete),
                     RepeatUntilVerdict::MandatoryLoopDraw => {
-                        declare_mandatory_loop_draw(state, events);
+                        declare_mandatory_loop_draw(state, &[ability.controller], events);
                         return Ok(ResolutionProgress::Complete);
                     }
                 }

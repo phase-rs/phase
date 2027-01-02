@@ -1414,6 +1414,7 @@ fn captured_cast_name_property(prop: &FilterProp) -> bool {
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -1728,6 +1729,21 @@ fn cant_activate_abilities_reason(
         sources,
         kind: AbilityBlockKind::Prohibited,
     })
+}
+
+/// CR 602.5 + CR 117.1b: shared check for all three activated-ability
+/// prohibition gates (Pithing Needle / Linvala / Cursed Totem / Collector Ouphe,
+/// City of Solitude / Grand Abolisher / Myrel, and temporary
+/// `ProhibitActivity::ActivateAbilities`).
+pub(crate) fn is_activated_ability_prohibited(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_def: &AbilityDefinition,
+) -> bool {
+    is_blocked_by_cant_be_activated(state, player, source_id, ability_def)
+        || is_blocked_by_cant_activate_during(state, player, source_id, ability_def)
+        || is_blocked_by_cant_activate_abilities(state, player, ability_def)
 }
 
 fn is_blocked_by_cant_activate_abilities(
@@ -17666,6 +17682,7 @@ impl<'a> SpellCostView<'a> {
                 | FilterProp::IsChosenCreatureType { .. }
                 | FilterProp::MostPrevalentCreatureTypeIn { .. }
                 | FilterProp::IsChosenColor { .. }
+                | FilterProp::IsChosenSector
                 | FilterProp::IsChosenCardType
                 | FilterProp::MatchesLastChosenCardPredicate
                 | FilterProp::HasSingleTarget
@@ -26403,6 +26420,26 @@ fn continue_with_prepared(
             .map(|a| a.target_constraints.clone())
             .unwrap_or_default()
     };
+    // CR 801.5c (C5): no in-range opponent under an active snapshot — the
+    // fallback announces every unassigned group directly (no election
+    // prompt). With no living opponent at all the cast keeps today's
+    // unstamped default. (The >=2 election lives in `cast_target_route` →
+    // `CastTargetRoute::Opponent`; the deferred loop's restamp covers
+    // post-departure re-election.)
+    if casting_costs::next_announcing_opponent_choice(&resolved).is_some() {
+        let candidates = crate::game::players::choosable_opponents(state, player);
+        if candidates.is_empty()
+            && crate::game::range::snapshot_for_source(state, prepared.object_id).is_some()
+        {
+            if let Some(fallback) = crate::game::players::closest_chooser_left(
+                state,
+                player,
+                crate::types::ability::PlayerRelation::Opponent,
+            ) {
+                while casting_costs::assign_next_announcing_opponent(&mut resolved, fallback) {}
+            }
+        }
+    }
     let flags = route.keyword_declaration_flags();
     let target_slots = match route {
         CastTargetRoute::AnnounceX => {
@@ -37367,6 +37404,9 @@ enum ActivationStructuralEligibility {
     WrongActivator,
     NinjutsuFamily,
     WrongZone(Zone),
+    /// CR 801.6 (P3a2): the source object is outside the activator's range of
+    /// influence. Refusal-only — 801.6 names no substitute activator.
+    OutOfRange,
 }
 
 /// CR 113.6b: True when an activation-restriction condition states `zone` as a
@@ -37437,6 +37477,24 @@ fn activation_structural_eligibility(
         return ActivationStructuralEligibility::WrongZone(
             ability_def.activation_zone.unwrap_or(Zone::Battlefield),
         );
+    }
+    // CR 801.6 (P3a2): a player can't activate the activated abilities of an
+    // object outside their range of influence. Single-observer predicate over
+    // the prospective activator (`player` at every call site); a `None`
+    // snapshot (unlimited range) allows. Plot/suspend special actions are not
+    // activated abilities (CR 702.170b / CR 702.62a) and are exempt — the
+    // suspend exemption is hand-only, so Greater-Gargadon-class exile
+    // activated abilities stay gated.
+    if !is_plot_special_action(ability_def)
+        && !is_suspend_special_action(Some(obj), ability_def)
+        && !crate::game::range::object_in_range_opt(
+            state,
+            crate::game::range::snapshot_for_source(state, source_id),
+            player,
+            source_id,
+        )
+    {
+        return ActivationStructuralEligibility::OutOfRange;
     }
     ActivationStructuralEligibility::Eligible
 }
@@ -39647,15 +39705,7 @@ fn activation_verdict_inner(
         // and use SuppressTriggers instead).
         // CR 605.1a: The ability definition is passed through so the prohibition can apply
         // its mana-ability exemption (Pithing Needle class) via the single classifier authority.
-        if is_blocked_by_cant_be_activated(state, player, source_id, &ability_def) {
-            return ActivationVerdict::Illegal;
-        }
-        // CR 602.5 + CR 117.1b: Time-axis activation prohibition (City of Solitude,
-        // Yuriko, Hand to Hand, Grand Abolisher, Myrel class).
-        if is_blocked_by_cant_activate_during(state, player, source_id, &ability_def) {
-            return ActivationVerdict::Illegal;
-        }
-        if is_blocked_by_cant_activate_abilities(state, player, &ability_def) {
+        if is_activated_ability_prohibited(state, player, source_id, &ability_def) {
             return ActivationVerdict::Illegal;
         }
     }
@@ -40574,6 +40624,8 @@ pub(crate) fn mana_ability_payment_modes(
         | GameAction::CipherEncode { .. }
         | GameAction::ChooseLegend { .. }
         | GameAction::ChooseBattleProtector { .. }
+        | GameAction::AssignSectors { .. }
+        | GameAction::DeployCreature { .. }
         | GameAction::SetAutoPass { .. }
         | GameAction::CancelAutoPass
         | GameAction::SetPhaseStops { .. }
@@ -41602,6 +41654,14 @@ fn activate_with_cost_carrier_inner(
             return Err(EngineError::InvalidAction(format!(
                 "Object is not in the correct zone (expected {:?})",
                 required_zone
+            )));
+        }
+        // CR 801.6 (P3a2): refusal, mirroring the C17 message shape — no
+        // substitute activator (contrast CR 801.5c).
+        ActivationStructuralEligibility::OutOfRange => {
+            return Err(EngineError::InvalidAction(format!(
+                "Ability source {} is outside activator {}'s range of influence",
+                source_id.0, player.0
             )));
         }
     }
@@ -45047,6 +45107,7 @@ fn filter_prop_reads_chosen_target(prop: &FilterProp, read: TargetRead) -> bool 
         | FilterProp::HasSupertype { .. }
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -48459,6 +48520,7 @@ fn cant_cast_filter_matches_for(
                 crate::game::filter::spell_has_chosen_name(spell_obj, fused, n)
             }
             ChosenAttribute::Color(_)
+            | ChosenAttribute::Sector(_)
             | ChosenAttribute::CreatureType(_)
             | ChosenAttribute::BasicLandType(_)
             | ChosenAttribute::CardType(_)

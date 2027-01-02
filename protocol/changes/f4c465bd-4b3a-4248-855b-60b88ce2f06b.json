@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Add DerivedViews.enemies for Star, GameObject.sector and ChosenAttribute.Sector for Space Beleren, and GameFormat variants Star, ThreeHeadedGiant, and FourHeadedGiant"
+}

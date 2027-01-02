@@ -963,7 +963,9 @@
     "statLands": "Länder",
     "statOther": "Sonstige",
     "compactHud": "Kompaktes Gegner-HUD. Reduziert jeden Gegner auf eine einzelne schmale Zeile (Name + Leben); tippe auf einen Gegner, um sein gesamtes Spielfeld anzuzeigen.",
-    "expandHud": "Gegner-HUD erweitern. Zeigt die Handkarten und die Spielfeldaufschlüsselung jedes Gegners."
+    "expandHud": "Gegner-HUD erweitern. Zeigt die Handkarten und die Spielfeldaufschlüsselung jedes Gegners.",
+    "enemy": "Feind",
+    "emperor": "Kaiser"
   },
   "combat": {
     "band": "Bande",
@@ -1446,7 +1448,8 @@
       "subtitleChoose": "Wähle eine zu aktivierende Fähigkeit",
       "unlockThisDoor": "Diese Tür entriegeln",
       "unlockHalf": "{{name}} entriegeln",
-      "unlockHalfWithCost": "{{name}} ({{cost}}) entriegeln"
+      "unlockHalfWithCost": "{{name}} ({{cost}}) entriegeln",
+      "deployCreature": "An Spieler {{player}} übergeben"
     },
     "manaRestrictions": {
       "tapForMana": "Für Mana tappen",
@@ -2841,7 +2844,8 @@
       "cardPredicateGuess": "Errate eine Kartenart",
       "keyword": "Wähle eine Fähigkeit",
       "counterKind": "Wähle eine Marke",
-      "fallback": "Triff eine Wahl"
+      "fallback": "Triff eine Wahl",
+      "sector": "Wähle einen Sektor"
     },
     "searchSubtitle": "Tippe, um alle Karten zu durchsuchen",
     "secretAgendaTitle": "Nenne heimlich eine Karte ({{current}} von {{total}})",
@@ -3755,5 +3759,15 @@
     "status": {
       "openingHands": "Starthände"
     }
+  },
+  "sectorAssignment": {
+    "title": "Sektoren zuweisen",
+    "subtitle": "Weise jede Kreatur dem Alpha-, Beta- oder Gamma-Sektor zu.",
+    "assignAll": "Alle zuweisen:",
+    "alpha": "Alpha",
+    "beta": "Beta",
+    "gamma": "Gamma",
+    "creatureFallback": "Kreatur",
+    "confirm": "Bestätigen"
   }
 }

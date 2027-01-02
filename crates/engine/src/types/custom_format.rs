@@ -230,6 +230,8 @@ impl CommanderEligibilityRule {
             // CR 903.3's commander eligibility test applies unchanged —
             // planar doesn't change eligibility.
             | GameFormat::PlanechaseCommander
+            | GameFormat::StarCommander
+            | GameFormat::EmperorCommander
             | GameFormat::DuelCommander
             | GameFormat::PauperCommander
             | GameFormat::CommanderDraft => Ok(Some(Self::Standard)),
@@ -253,6 +255,9 @@ impl CommanderEligibilityRule {
             | GameFormat::Pauper
             | GameFormat::FreeForAll
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
+            | GameFormat::Emperor
             | GameFormat::Archenemy
             | GameFormat::Planechase
             | GameFormat::Momir
@@ -262,7 +267,8 @@ impl CommanderEligibilityRule {
             // format-level eligibility rule.
             | GameFormat::Horde
             | GameFormat::Freeform
-            | GameFormat::Dandan => Ok(None),
+            | GameFormat::Dandan
+            | GameFormat::Star => Ok(None),
             GameFormat::Custom(id) => Err(FormatConfigError(format!(
                 "from_source_format: source must be a built-in GameFormat, never Custom({})",
                 id.0

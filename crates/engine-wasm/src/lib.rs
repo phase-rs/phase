@@ -416,17 +416,29 @@ mod external_format_config_tests {
         );
     }
 
+    /// A two-seat Standard game with range zero passes the radius check
+    /// (`max_radius` 1): limited range is implemented, so the WASM boundary
+    /// admits it. A range above the radius still refuses.
     #[test]
-    fn external_initialization_rejects_limited_range_configuration() {
+    fn external_initialization_accepts_supported_limited_range_configuration() {
         let mut config = FormatConfig::standard();
         config.range_of_influence = Some(Box::new(RangeOfInfluenceConfig {
             default_range: 0,
             player_overrides: BTreeMap::new(),
         }));
 
-        assert!(validate_external_format_config(&config, 2)
-            .expect_err("limited range must remain disabled at the WASM boundary")
-            .contains("not supported"));
+        validate_external_format_config(&config, 2)
+            .expect("range 0 with 2 players passes the radius check");
+
+        let mut too_far = FormatConfig::standard();
+        too_far.range_of_influence = Some(Box::new(RangeOfInfluenceConfig {
+            default_range: 2,
+            player_overrides: BTreeMap::new(),
+        }));
+
+        assert!(validate_external_format_config(&too_far, 2)
+            .expect_err("range 2 with 2 players exceeds max_radius 1")
+            .contains("at most"));
     }
 
     /// `validate_external_format_config`'s `validate_for_player_count` call
@@ -702,7 +714,7 @@ mod external_format_config_tests {
     }
 
     #[test]
-    fn restored_state_with_limited_range_is_rejected_before_rehydration() {
+    fn restored_state_with_limited_range_restores_successfully() {
         let mut state = GameState::new_two_player(42);
         state.format_config.range_of_influence = Some(Box::new(RangeOfInfluenceConfig {
             default_range: 0,
@@ -710,23 +722,39 @@ mod external_format_config_tests {
         }));
         let json = serde_json::to_string(&state).expect("state serializes");
 
-        assert!(decode_restored_game_state(&json)
-            .expect_err("limited range must remain disabled at the restore boundary")
-            .contains("not supported"));
+        let decoded =
+            decode_restored_game_state(&json).expect("a supported limited-range state restores");
+        assert_eq!(
+            decoded
+                .state
+                .format_config
+                .range_of_influence
+                .as_ref()
+                .map(|range| range.default_range),
+            Some(0),
+            "the restored range survives the round trip"
+        );
     }
 
     #[test]
-    fn legacy_scalar_range_restore_reaches_the_feature_gate() {
+    fn legacy_scalar_range_restore_migrates_successfully() {
         let mut serialized =
             serde_json::to_value(GameState::new_two_player(42)).expect("state serializes");
         serialized["format_config"]["range_of_influence"] = serde_json::json!(1);
         let json = serde_json::to_string(&serialized).expect("legacy state serializes");
 
-        let error = decode_restored_game_state(&json)
-            .expect_err("legacy enabled range must be rejected after migration");
-
-        assert!(error.contains("not supported"));
-        assert!(!error.contains("deserialize"));
+        let decoded = decode_restored_game_state(&json)
+            .expect("a migrated legacy range restores now that range is implemented");
+        assert_eq!(
+            decoded
+                .state
+                .format_config
+                .range_of_influence
+                .as_ref()
+                .map(|range| range.default_range),
+            Some(1),
+            "the legacy scalar migrates (not a deserialize error) and restores"
+        );
     }
 }
 
@@ -14055,34 +14083,52 @@ fn not_hosting_takeback() -> TakebackReply {
     }
 }
 
-/// Apply a seat mutation to a seat state, using the TLS card database for deck
-/// resolution. Both arguments are JSON strings; returns `{ state, delta }` as
-/// a JS object on success, or a JS error string on failure.
-#[wasm_bindgen]
-pub fn apply_seat_mutation(state_json: &str, mutation_json: &str) -> Result<JsValue, JsValue> {
-    struct WasmDeckResolver;
-    impl DeckResolver for WasmDeckResolver {
-        fn resolve(&self, choice: &DeckChoice) -> Result<PlayerDeckList, String> {
-            let deck_data = match choice {
-                DeckChoice::Random => starter_decks::random_starter_deck(),
-                DeckChoice::Named(name) => starter_decks::find_starter_deck(name)
-                    .ok_or_else(|| format!("Starter deck not found: {name}"))?,
-                DeckChoice::DeckList(deck) => deck.as_ref().clone(),
-            };
-            // Stay at the name-only layer — `wasm.initialize_game` re-resolves
-            // against `CARD_DB` when the game actually starts, so resolving
-            // here would be wasted work and would force a name-vs-resolved
-            // shape coercion at every JS boundary. Every field, the declared
-            // bracket tier, the combo-barometer answer and the printings sidecar
-            // included, is carried by the engine's conversion.
-            Ok(PlayerDeckList::from(deck_data))
-        }
-    }
+/// The seat-setup deck resolver for local + P2P games (the single
+/// `DeckChoice::Random` site on this transport). Carries the lobby's format so
+/// a Random AI seat draws from the format-legal pool — Star draws the four
+/// mono-colour starters, never Azorius. Owned `Copy` format, no lifetime.
+struct WasmDeckResolver {
+    format: GameFormat,
+}
 
-    let mut state = decode_persisted_seat_state(state_json)
-        .map_err(|e| JsValue::from_str(&format!("Invalid SeatState: {e}")))?;
-    let mut mutation: SeatMutation = serde_json::from_str(mutation_json)
-        .map_err(|e| JsValue::from_str(&format!("Invalid SeatMutation: {e}")))?;
+impl DeckResolver for WasmDeckResolver {
+    fn resolve(&self, choice: &DeckChoice) -> Result<PlayerDeckList, String> {
+        let deck_data = match choice {
+            DeckChoice::Random => starter_decks::random_starter_deck_for_format(self.format),
+            DeckChoice::Named(name) => starter_decks::find_starter_deck(name)
+                .ok_or_else(|| format!("Starter deck not found: {name}"))?,
+            DeckChoice::DeckList(deck) => deck.as_ref().clone(),
+        };
+        // Stay at the name-only layer — `wasm.initialize_game` re-resolves
+        // against `CARD_DB` when the game actually starts, so resolving
+        // here would be wasted work and would force a name-vs-resolved
+        // shape coercion at every JS boundary. Every field, the declared
+        // bracket tier, the combo-barometer answer and the printings sidecar
+        // included, is carried by the engine's conversion.
+        Ok(PlayerDeckList::from(deck_data))
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SeatMutationResult {
+    state: SeatState,
+    delta: seat_reducer::types::SeatDelta,
+}
+
+/// Apply a seat mutation to a seat state, using the TLS card database for deck
+/// resolution. Both arguments are JSON strings; returns `{ state, delta }` on
+/// success, or the reason string on failure. The `#[wasm_bindgen]` wrapper is
+/// a JsValue conversion over this function, so native tests exercise the same
+/// production path.
+fn apply_seat_mutation_inner(
+    state_json: &str,
+    mutation_json: &str,
+) -> Result<SeatMutationResult, String> {
+    let mut state =
+        decode_persisted_seat_state(state_json).map_err(|e| format!("Invalid SeatState: {e}"))?;
+    let mut mutation: SeatMutation =
+        serde_json::from_str(mutation_json).map_err(|e| format!("Invalid SeatMutation: {e}"))?;
     if let SeatMutation::SetKind {
         kind:
             seat_reducer::types::SeatKind::Ai {
@@ -14092,26 +14138,316 @@ pub fn apply_seat_mutation(state_json: &str, mutation_json: &str) -> Result<JsVa
         ..
     } = &mut mutation
     {
-        validate_deck_printings_bounds("mutation.kind.ai.deck.printings", &deck.printings)
-            .map_err(|reason| JsValue::from_str(&reason))?;
+        validate_deck_printings_bounds("mutation.kind.ai.deck.printings", &deck.printings)?;
         admit_validated_deck_printings(&mut deck.printings);
     }
 
+    let resolver = WasmDeckResolver {
+        format: state.format.format,
+    };
     let ctx = ReducerCtx {
         platform: Platform::Wasm,
-        deck_resolver: &WasmDeckResolver,
+        deck_resolver: &resolver,
     };
 
-    #[derive(serde::Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct SeatMutationResult {
-        state: SeatState,
-        delta: seat_reducer::types::SeatDelta,
+    let delta = seat_reducer::apply(&mut state, mutation, &ctx).map_err(|e| format!("{e:?}"))?;
+    Ok(SeatMutationResult { state, delta })
+}
+
+/// Apply a seat mutation to a seat state, using the TLS card database for deck
+/// resolution. Both arguments are JSON strings; returns `{ state, delta }` as
+/// a JS object on success, or a JS error string on failure.
+#[wasm_bindgen]
+pub fn apply_seat_mutation(state_json: &str, mutation_json: &str) -> Result<JsValue, JsValue> {
+    match apply_seat_mutation_inner(state_json, mutation_json) {
+        Ok(result) => Ok(to_js(&result)),
+        Err(reason) => Err(JsValue::from_str(&reason)),
+    }
+}
+
+#[cfg(test)]
+mod star_starter_pool_tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use engine::game::deck_validation::validate_player_deck_for_format;
+    use seat_reducer::types::SeatKind;
+
+    /// A color-faithful starter database: every starter card name resolves
+    /// with its true color — spells via a one-shard mana cost, basics via
+    /// their subtype. Colors derive from the starters' own indices (0..4 =
+    /// R/W/U/G monos) plus the four Azorius-only names' true colors; a
+    /// reach-guard fails the build if a starter edit adds an uncovered name.
+    /// Honest here because these rows discriminate the DRAW FILTER, not
+    /// color derivation (P1 owns derivation on real cards); the server's
+    /// real-fixture row anchors the pool contents.
+    fn color_faithful_starter_db() -> CardDatabase {
+        let mut colors: BTreeMap<&str, &str> = BTreeMap::new();
+        for (index, color) in ["Red", "White", "Blue", "Green"].iter().enumerate() {
+            for (name, _) in starter_decks::STARTER_DECKS[index].main_deck {
+                colors.insert(name, color);
+            }
+        }
+        for (name, color) in [
+            ("Suntail Hawk", "White"),
+            ("Serra Angel", "White"),
+            ("Favorable Winds", "Blue"),
+            ("Warden of Evos Isle", "Blue"),
+        ] {
+            colors.insert(name, color);
+        }
+        for deck in starter_decks::STARTER_DECKS {
+            for (name, _) in deck.main_deck {
+                assert!(
+                    colors.contains_key(name),
+                    "the color table must cover every starter name, missing {name}"
+                );
+            }
+        }
+        let entries: serde_json::Map<String, serde_json::Value> = colors
+            .into_iter()
+            .map(|(name, color)| {
+                let is_basic =
+                    matches!(name, "Plains" | "Island" | "Swamp" | "Mountain" | "Forest");
+                let (mana_cost, card_type) = if is_basic {
+                    (
+                        serde_json::json!({ "type": "NoCost" }),
+                        serde_json::json!({
+                            "supertypes": ["Basic"],
+                            "core_types": ["Land"],
+                            "subtypes": [name],
+                        }),
+                    )
+                } else {
+                    (
+                        serde_json::json!({ "type": "Cost", "shards": [color], "generic": 0 }),
+                        serde_json::json!({
+                            "supertypes": [],
+                            "core_types": ["Creature"],
+                            "subtypes": [],
+                        }),
+                    )
+                };
+                (
+                    name.to_lowercase(),
+                    serde_json::json!({
+                        "name": name,
+                        "mana_cost": mana_cost,
+                        "card_type": card_type,
+                        "power": null,
+                        "toughness": null,
+                        "loyalty": null,
+                        "defense": null,
+                        "oracle_text": null,
+                        "abilities": [],
+                        "triggers": [],
+                        "static_abilities": [],
+                        "replacements": [],
+                        "keywords": [],
+                        "legalities": {}
+                    }),
+                )
+            })
+            .collect();
+        CardDatabase::from_json_str(&serde_json::Value::Object(entries).to_string())
+            .expect("fixture database parses")
     }
 
-    match seat_reducer::apply(&mut state, mutation, &ctx) {
-        Ok(delta) => Ok(to_js(&SeatMutationResult { state, delta })),
-        Err(e) => Err(JsValue::from_str(&format!("{e:?}"))),
+    fn star_lobby() -> SeatState {
+        SeatState {
+            seats: vec![
+                SeatKind::HostHuman,
+                SeatKind::WaitingHuman,
+                SeatKind::WaitingHuman,
+                SeatKind::WaitingHuman,
+                SeatKind::WaitingHuman,
+            ],
+            tokens: vec![
+                "host-token".to_string(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ],
+            format: FormatConfig::star(),
+            game_started: false,
+        }
+    }
+
+    fn set_ai_random(seat_index: u8) -> SeatMutation {
+        SeatMutation::SetKind {
+            seat_index,
+            kind: SeatKind::Ai {
+                difficulty: AiDifficulty::Easy,
+                deck: DeckChoice::Random,
+            },
+            expected_kind: None,
+        }
+    }
+
+    fn assert_star_legal(db: &CardDatabase, deck: &PlayerDeckList) {
+        validate_player_deck_for_format(
+            db,
+            deck.clone(),
+            &[],
+            &FormatConfig::star(),
+            Some(MatchType::Bo1),
+            5,
+        )
+        .expect("a Star Random draw must validate Star-legal");
+    }
+
+    /// Production entry: seating a Random AI in a Star lobby through the
+    /// JSON boundary resolves a Star-legal mono deck — one of the four
+    /// monos by full list, never Azorius.
+    #[test]
+    fn star_random_ai_seat_draws_a_legal_mono_deck() {
+        let db = color_faithful_starter_db();
+        let state_json = serde_json::to_string(&star_lobby()).expect("lobby json");
+        let mutation_json = serde_json::to_string(&set_ai_random(1)).expect("mutation json");
+        let result =
+            apply_seat_mutation_inner(&state_json, &mutation_json).expect("the seat seats");
+        assert!(
+            matches!(&result.state.seats[1], SeatKind::Ai { .. }),
+            "seat 1 must be an AI seat, got {:?}",
+            result.state.seats[1]
+        );
+        // The seat keeps the submitted `Random` choice; the resolved deck
+        // rides the delta's `new_ai` record.
+        let [(seat_index, _, resolved)] = result.delta.new_ai.as_slice() else {
+            panic!(
+                "one Random seat must resolve exactly one deck, got {:?}",
+                result.delta.new_ai.len()
+            );
+        };
+        assert_eq!(*seat_index, 1);
+        assert_star_legal(&db, resolved);
+        let monos: Vec<Vec<String>> = starter_decks::STARTER_DECKS[0..4]
+            .iter()
+            .map(|deck| {
+                deck.main_deck
+                    .iter()
+                    .flat_map(|(name, count)| {
+                        std::iter::repeat_n(name.to_string(), *count as usize)
+                    })
+                    .collect()
+            })
+            .collect();
+        assert!(
+            monos.contains(&resolved.main_deck),
+            "a Star draw must be one of the four monos"
+        );
+    }
+
+    /// Direct resolver volume: 200 Star draws all validate Star-legal, none
+    /// is Azorius, and every mono appears (the filter narrows the pool, it
+    /// does not collapse it to one deck). An unfiltered draw yields Azorius
+    /// within 200 with probability ~1, so this is revert-failing.
+    #[test]
+    fn star_resolver_draw_volume_stays_mono_and_covers_all_four() {
+        let db = color_faithful_starter_db();
+        let resolver = WasmDeckResolver {
+            format: GameFormat::Star,
+        };
+        let azorius: Vec<String> = starter_decks::STARTER_DECKS[4]
+            .main_deck
+            .iter()
+            .flat_map(|(name, count)| std::iter::repeat_n(name.to_string(), *count as usize))
+            .collect();
+        let mut seen = [false; 4];
+        for _ in 0..200 {
+            let resolved = resolver
+                .resolve(&DeckChoice::Random)
+                .expect("Random resolves");
+            assert_star_legal(&db, &resolved);
+            assert_ne!(
+                resolved.main_deck, azorius,
+                "a Star draw must never be Azorius Flyers"
+            );
+            let index = starter_decks::STARTER_DECKS[0..4]
+                .iter()
+                .position(|deck| {
+                    deck.main_deck
+                        .iter()
+                        .flat_map(|(name, count)| {
+                            std::iter::repeat_n(name.to_string(), *count as usize)
+                        })
+                        .collect::<Vec<_>>()
+                        == resolved.main_deck
+                })
+                .expect("a Star draw must be one of the four monos");
+            seen[index] = true;
+        }
+        assert_eq!(
+            seen, [true; 4],
+            "200 Star draws must cover all four monos (p(all-miss) ~ 0)"
+        );
+    }
+
+    /// The Star arm only filters Random: a Named starter resolves to exactly
+    /// that starter (Azorius included — downstream validation owns legality),
+    /// and an explicit list passes through byte-identical.
+    #[test]
+    fn star_resolver_leaves_named_and_list_choices_untouched() {
+        let resolver = WasmDeckResolver {
+            format: GameFormat::Star,
+        };
+        let named = resolver
+            .resolve(&DeckChoice::Named("Azorius Flyers".to_string()))
+            .expect("a named starter resolves");
+        let azorius = starter_decks::find_starter_deck("Azorius Flyers").expect("Azorius exists");
+        assert_eq!(named.main_deck, azorius.main_deck);
+
+        let list = PlayerDeckList {
+            main_deck: vec!["Mountain".to_string(); 60],
+            ..Default::default()
+        };
+        let resolved = resolver
+            .resolve(&DeckChoice::DeckList(Box::new(
+                engine::starter_decks::DeckData {
+                    main_deck: list.main_deck.clone(),
+                    ..Default::default()
+                },
+            )))
+            .expect("a list passes through");
+        assert_eq!(resolved.main_deck, list.main_deck);
+    }
+
+    /// Structural pin on the pool the filter assumes: five starters with
+    /// Azorius present elsewhere — and a non-Star Random draw still resolves
+    /// a 60-card list through the same resolver.
+    #[test]
+    fn non_star_pool_structural_pin() {
+        assert_eq!(starter_decks::STARTER_DECKS.len(), 5);
+        assert!(
+            starter_decks::STARTER_DECKS
+                .iter()
+                .any(|deck| deck.name == "Azorius Flyers"),
+            "Azorius Flyers must remain in the non-Star pool"
+        );
+        let resolver = WasmDeckResolver {
+            format: GameFormat::Standard,
+        };
+        let resolved = resolver
+            .resolve(&DeckChoice::Random)
+            .expect("non-Star Random resolves");
+        assert_eq!(resolved.main_deck.len(), 60);
+    }
+
+    /// The resolver honors unknown names honestly: the pre-existing error
+    /// for an unresolvable name survives the format field.
+    #[test]
+    fn unknown_starter_name_still_errors() {
+        let resolver = WasmDeckResolver {
+            format: GameFormat::Star,
+        };
+        let reason = resolver
+            .resolve(&DeckChoice::Named("No Such Deck".to_string()))
+            .expect_err("an unknown name must still fail");
+        assert!(
+            reason.contains("Starter deck not found"),
+            "unexpected reason: {reason}"
+        );
     }
 }
 

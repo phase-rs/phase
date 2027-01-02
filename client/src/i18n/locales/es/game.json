@@ -963,7 +963,9 @@
     "statLands": "Tierras",
     "statOther": "Otros",
     "compactHud": "HUD de oponente compacto. Contrae cada oponente a una sola fila fina (nombre + vidas); toca un oponente para enfocar todo su campo de batalla.",
-    "expandHud": "Expandir HUD de oponente. Muestra la mano y el desglose del campo de batalla de cada oponente."
+    "expandHud": "Expandir HUD de oponente. Muestra la mano y el desglose del campo de batalla de cada oponente.",
+    "enemy": "Enemigo",
+    "emperor": "Emperador"
   },
   "combat": {
     "band": "Bandada",
@@ -1446,7 +1448,8 @@
       "subtitleChoose": "Elige una habilidad para activar",
       "unlockThisDoor": "Desbloquear esta puerta",
       "unlockHalf": "Desbloquear {{name}}",
-      "unlockHalfWithCost": "Desbloquear {{name}} ({{cost}})"
+      "unlockHalfWithCost": "Desbloquear {{name}} ({{cost}})",
+      "deployCreature": "Desplegar para el jugador {{player}}"
     },
     "manaRestrictions": {
       "tapForMana": "Girar para obtener maná",
@@ -2841,7 +2844,8 @@
       "cardPredicateGuess": "Adivina un tipo de carta",
       "keyword": "Elige una habilidad",
       "counterKind": "Elige un contador",
-      "fallback": "Toma una decisión"
+      "fallback": "Toma una decisión",
+      "sector": "Elige un sector"
     },
     "searchSubtitle": "Escribe para buscar en todas las cartas",
     "secretAgendaTitle": "Nombra una carta en secreto ({{current}} de {{total}})",
@@ -3755,5 +3759,15 @@
     "status": {
       "openingHands": "Manos iniciales"
     }
+  },
+  "sectorAssignment": {
+    "title": "Asignar sectores",
+    "subtitle": "Asigna cada criatura al sector Alfa, Beta o Gamma.",
+    "assignAll": "Asignar todas:",
+    "alpha": "Alfa",
+    "beta": "Beta",
+    "gamma": "Gamma",
+    "creatureFallback": "Criatura",
+    "confirm": "Confirmar"
   }
 }

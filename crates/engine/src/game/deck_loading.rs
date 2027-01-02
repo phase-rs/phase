@@ -11,14 +11,14 @@ use crate::database::mtgjson::hidden_face_key;
 use crate::database::{CardDatabase, ComboTable};
 use crate::game::bracket_estimate::{estimate_bracket, ComboDeclaration, CommanderBracketTier};
 use crate::starter_decks::DeckData;
-use crate::types::card::{CardFace, Rarity, TokenImageRef};
+use crate::types::card::{CardFace, PrintedCardRef, Rarity, TokenImageRef};
 use crate::types::card_printing::{
     deck_face_identity, CardPrinting, DeckFaceLookupName, DeckPrinting, DeckPrintingRecord,
     DeckSection, PositionedDeckFacePrintings, ReleasedCompanionPrinting, SharedPrinting,
 };
 use crate::types::card_type::{CardType, CoreType, Supertype};
 use crate::types::display_only::DisplayOnly;
-use crate::types::format::CompanionSlot;
+use crate::types::format::{CompanionSlot, WinRule};
 use crate::types::game_state::{GameState, OutsideGameCardUse, PlayerDeckPool};
 use crate::types::identifiers::CardId;
 use crate::types::mana::{ManaColor, ManaCost};
@@ -80,6 +80,26 @@ impl DeckEntry {
             let card_type = db.off_stack_card_type_for_face(face);
             if card_type != face.card_type {
                 card.metadata.off_stack_card_type = Some(card_type);
+            }
+        }
+        // Star (Pentagram) seating: stamp the shared-oracle-id other face's
+        // Star colours — the same shared-id lookup the validator's
+        // `tiny_leaders_cost_faces` runs per decklist name, executed here
+        // because this is where the `CardDatabase` is available. Load-time
+        // recording is db-free, so without this stamp it could only read the
+        // named face. The existing caches are insufficient for the pair-union:
+        // `off_stack_front_face_of` returns `None` when the face IS the front,
+        // `off_stack_mana_costs` carries costs not colours (Ormendahl's Black
+        // is a `color_override`), and `off_stack_colors_for_face` is front-only
+        // per CR 712.8a.
+        if let Some(oracle_id) = face.scryfall_oracle_id.as_deref() {
+            let printed_ref = PrintedCardRef {
+                oracle_id: oracle_id.to_string(),
+                face_name: face.name.clone(),
+            };
+            if let Some(other) = db.get_other_face_by_printed_ref(&printed_ref) {
+                card.metadata.shared_oracle_other_face_colors =
+                    super::star::star_face_colors(other).into_iter().collect();
             }
         }
         Self { card, count }
@@ -2619,6 +2639,39 @@ pub(crate) fn load_next_game_decks(
     load_decks(state, payload, RegistrationSource::Previous(previous));
 }
 
+/// Star (Pentagram) wheel-seating input: record each seat's deck colour —
+/// the WUBRG-first colour of the union over the SAME faces (named face plus
+/// the stamped shared-id other face) of the SAME slots the validator reads
+/// (main deck, sideboard, commander, signature spell exactly; planar, scheme,
+/// attraction and contraption stay out since the validator ignores them).
+/// Star-gated first for zero non-Star cost. Ownership mirrors `load_decks`'
+/// enumerate-to-`PlayerId(index)` assignment derivation (`PlayerId` keys),
+/// never the display-only sleeve zip.
+fn record_star_seat_colors(state: &mut GameState, payload: &DeckPayload) {
+    if state.format_config.format.win_rule() != WinRule::StarEnemies {
+        return;
+    }
+    state.star_seat_colors.clear();
+    for (seat, deck) in std::iter::once(&payload.player)
+        .chain(std::iter::once(&payload.opponent))
+        .chain(&payload.ai_decks)
+        .enumerate()
+    {
+        let faces: Vec<&CardFace> = deck
+            .main_deck
+            .iter()
+            .chain(deck.sideboard.iter())
+            .chain(deck.commander.iter())
+            .chain(deck.signature_spell.iter())
+            .map(|entry| &entry.card)
+            .collect();
+        state.star_seat_colors.insert(
+            PlayerId(seat as u8),
+            super::star::star_recorded_deck_color(&faces),
+        );
+    }
+}
+
 /// Load the game-start partition, with owner printing bindings from ingress or
 /// from the seat's original registration on continuation.
 fn load_decks(state: &mut GameState, payload: &DeckPayload, registration: RegistrationSource<'_>) {
@@ -2628,6 +2681,7 @@ fn load_decks(state: &mut GameState, payload: &DeckPayload, registration: Regist
     {
         validate_printing_bindings(deck);
     }
+    record_star_seat_colors(state, payload);
     state.booster_pack_pool = payload.booster_pack_pool.clone().map(Arc::new);
     state.booster_shelf = Arc::default();
     state.deck_pools.clear();
@@ -5533,6 +5587,7 @@ mod tests {
             crate::game::effects::choose::compute_options(
                 &state,
                 &crate::types::ability::ChoiceType::creature_type(),
+                PlayerId(0),
                 PlayerId(0),
                 crate::types::identifiers::ObjectId(0),
                 None,

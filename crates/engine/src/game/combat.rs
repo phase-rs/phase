@@ -2050,6 +2050,17 @@ pub fn reselect_attack_target(
     let Some(defending_player) = entry_attack_target_defender(state, controller, target) else {
         return ReselectOutcome::Refused;
     };
+    // CR 508.7e: the reselected destination must be within the attacking
+    // creature's controller's range of influence — and for a battle, its
+    // protector must be too. Both clauses route through the shared seat
+    // rule (a protector in range satisfies the battle clause, since the
+    // protector is a CR 801.2d authority for the battle). `None` ⟺
+    // unlimited (fast path).
+    if let Some(snapshot) = state.range_snapshot.as_ref() {
+        if !attack_target_in_range(state, snapshot, controller, target) {
+            return ReselectOutcome::Refused;
+        }
+    }
     // CR 400.7: a permanent destination is pinned to its exact incarnation.
     let pin = bind_attack_target(state, target);
     if matches!(
@@ -9336,6 +9347,36 @@ fn permanent_cant_be_attacked(
         .contains(&id)
 }
 
+/// CR 801.3 + CR 508.7e: whether `target` is within `controller`'s range of
+/// influence for attack purposes — the single authority for the attack seat
+/// rule, shared by the declare-attackers pairing gate, the entry-attack
+/// destinations, the defender universe, and the reselect writer. The player
+/// themself, a planeswalker's controller, or a battle's PROTECTOR — never
+/// `object_in_range` (CR 801.2d admits a self-controlled Siege via its
+/// controller, but that Siege is UNATTACKABLE while its protector is out of
+/// range). A protector-less battle satisfies neither 801.3 nor 508.7e's
+/// battle clause and is unattackable.
+fn attack_target_in_range(
+    state: &GameState,
+    snapshot: &super::range::RangeSnapshot,
+    controller: PlayerId,
+    target: AttackTarget,
+) -> bool {
+    let seat_in_range = |seat: PlayerId| super::range::player_in_range(snapshot, controller, seat);
+    match target {
+        AttackTarget::Player(pid) => seat_in_range(pid),
+        AttackTarget::Planeswalker(pw_id) => state
+            .objects
+            .get(&pw_id)
+            .is_some_and(|pw| seat_in_range(pw.controller)),
+        AttackTarget::Battle(battle_id) => state
+            .objects
+            .get(&battle_id)
+            .and_then(|battle| battle.protector())
+            .is_some_and(seat_in_range),
+    }
+}
+
 /// CR 508.1c/d: whether `attacker_id` may HARD-legally attack `target` (target
 /// validity + scoped `CantAttack`/`CantAttackOrBlock` + `AttackOnlyNeighbor` +
 /// player-scoped temporary attack prohibition). Requirements (`MustAttack*`,
@@ -9444,6 +9485,41 @@ fn attacker_can_attack_target(
     // CR 508.1c + CR 109.5: player-scoped temporary attack prohibition.
     if !attack_passes_temporary_prohibition(state, attacker_id, target) {
         return false;
+    }
+
+    // CR 809.3c: in Emperor, a player can attack only an opponent seated
+    // immediately next to them, a planeswalker controlled by such an opponent,
+    // or a battle protected by such an opponent.
+    if super::emperor::is_emperor_format(state) {
+        let Some(attacker) = state.objects.get(&attacker_id) else {
+            return true;
+        };
+        let defender = match target {
+            AttackTarget::Player(pid) => Some(pid),
+            AttackTarget::Planeswalker(pw_id) => state.objects.get(&pw_id).map(|pw| pw.controller),
+            AttackTarget::Battle(battle_id) => state
+                .objects
+                .get(&battle_id)
+                .and_then(|battle| battle.protector()),
+        };
+        if !defender.is_some_and(|seat| {
+            super::emperor::is_adjacent_opponent(state, attacker.controller, seat)
+        }) {
+            return false;
+        }
+    }
+
+    // CR 801.3: creatures can attack only opponents within their
+    // controller's range of influence, planeswalkers controlled by those
+    // opponents, and battles protected by those opponents. `None` snapshot
+    // ⟺ unlimited: the fast path skips the gate entirely.
+    if let Some(snapshot) = state.range_snapshot.as_ref() {
+        let Some(attacker) = state.objects.get(&attacker_id) else {
+            return true;
+        };
+        if !attack_target_in_range(state, snapshot, attacker.controller, target) {
+            return false;
+        }
     }
 
     true
@@ -14773,7 +14849,44 @@ pub fn get_valid_attack_targets(state: &GameState) -> Vec<AttackTarget> {
         }
     }
 
+    // CR 809.3c: in Emperor, only adjacent living opponents (and their
+    // planeswalkers / protected battles) are attackable.
+    let emperor_adjacent = |defender: PlayerId| {
+        !super::emperor::is_emperor_format(state)
+            || super::emperor::is_adjacent_opponent(state, active, defender)
+    };
+    let targets: Vec<AttackTarget> = targets
+        .into_iter()
+        .filter(|target| match *target {
+            AttackTarget::Player(pid) => emperor_adjacent(pid),
+            AttackTarget::Planeswalker(pw_id) => state
+                .objects
+                .get(&pw_id)
+                .is_some_and(|pw| emperor_adjacent(pw.controller)),
+            AttackTarget::Battle(battle_id) => state
+                .objects
+                .get(&battle_id)
+                .and_then(|battle| battle.protector())
+                .is_some_and(emperor_adjacent),
+        })
+        .collect();
+
+    // CR 801.3: the defender universe is the UNION over the attacking team
+    // (active player + teammates) — a target is listed when ANY team
+    // member reaches it. The per-pairing gate (`attacker_can_attack_target`)
+    // still enforces each attacker's own range, so the universe safely
+    // over-approximates. `None` ⟺ unlimited (fast path).
+    let Some(snapshot) = state.range_snapshot.as_ref() else {
+        return targets;
+    };
+    let team: Vec<PlayerId> = std::iter::once(active).chain(allies).collect();
     targets
+        .into_iter()
+        .filter(|target| {
+            team.iter()
+                .any(|&member| attack_target_in_range(state, snapshot, member, *target))
+        })
+        .collect()
 }
 
 /// CR 508.4 + CR 508.4c: destinations for a creature put onto the battlefield
@@ -14801,6 +14914,16 @@ pub fn valid_entry_attack_targets(
                 && !allies.contains(&player.id)
                 && !state.eliminated_players.contains(&player.id)
                 && player.is_phased_in()
+                // CR 801.3: entry-attack destinations admit only in-range
+                // defenders. Planeswalker/battle arms below derive from
+                // this set (controller/protector membership), so the one
+                // conjunct covers all three destination kinds. `None` ⟺
+                // unlimited (transparent inside the helper).
+                && super::range::player_in_range_opt(
+                    state.range_snapshot.as_ref(),
+                    controller,
+                    player.id,
+                )
         })
         .map(|player| player.id)
         .collect();

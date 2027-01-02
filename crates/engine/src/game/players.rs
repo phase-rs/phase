@@ -283,16 +283,90 @@ pub fn nearest_opponent(
     None
 }
 
+/// CR 801.5c: the closest appropriate player to `controller`'s left — the
+/// deterministic fallback chooser when no in-range player can make a singular
+/// choice ("an opponent", a targeted chooser, an announcer, a 700.2e modal, a
+/// separator, a guesser designation, a resolution divider).
+///
+/// "Left" is the fixed physical-seating walk ([`neighbor`] with
+/// [`SeatDirection::Left`]), over the LIVING ring regardless of range: the
+/// closest seat, not the closest in-range seat. "Appropriate" is the
+/// `relation`: [`PlayerRelation::Opponent`] walks past living teammates via
+/// [`nearest_opponent`]; [`PlayerRelation::All`] takes the first living seat
+/// left of the controller (which is never the controller themself);
+/// [`PlayerRelation::Controller`] is the controller when alive (no call site
+/// needs it; the arm keeps the match total). `None` when no appropriate seat
+/// exists (no living opponent / the controller is the sole living player /
+/// the controller has left).
+///
+/// The fallback never prompts: callers bind the returned seat directly. Pair
+/// with the offer-side dual-range gates (CR 801.5a + CR 801.4/801.10), which
+/// live at each choice seam — this helper answers only WHO chooses.
+pub fn closest_chooser_left(
+    state: &GameState,
+    controller: PlayerId,
+    relation: PlayerRelation,
+) -> Option<PlayerId> {
+    match relation {
+        PlayerRelation::Opponent => nearest_opponent(state, controller, SeatDirection::Left),
+        PlayerRelation::All => {
+            let candidate = neighbor(state, controller, SeatDirection::Left);
+            (candidate != controller).then_some(candidate)
+        }
+        PlayerRelation::Controller => is_alive(state, controller).then_some(controller),
+    }
+}
+
 /// CR 102.2 / CR 102.3: Opponents in two-player and multiplayer games.
 ///
 /// Returns all living players not on the given player's team, in seat order.
+///
+/// CR 801.10 + CR 801.14: under a limited range of influence this is further
+/// narrowed to the opponents within `player`'s own range — the subject IS the
+/// observer, so no other controller is consulted. Both ordinary opponent
+/// effects (801.10) and "you win" opponent elimination (801.14: in-range
+/// opponents lose instead; others keep playing) rely on this narrowing.
+/// `None` snapshot ⟺ unlimited: the fast path below preserves today's
+/// semantics exactly.
 pub fn opponents(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
+    let Some(snapshot) = state.range_snapshot.as_ref() else {
+        return opponents_unlimited(state, player);
+    };
+    opponents_unlimited(state, player)
+        .into_iter()
+        .filter(|&id| super::range::player_in_range(snapshot, player, id))
+        .collect()
+}
+
+/// CR 102.2 / CR 102.3: [`opponents`] without the CR 801.10 range conjunct —
+/// every living non-teammate in seat order, whatever the range config. Same
+/// signatures, same ordering, same liveness semantics as the gated original;
+/// only the range conjunct is absent. The single hatch for consumers whose
+/// governing rule is range-independent (loop win classification under
+/// unmodified CR 104.2a).
+pub fn opponents_unlimited(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
     state
         .seat_order
         .iter()
         .copied()
         .filter(|&id| is_opponent(state, player, id) && is_alive(state, id))
         .collect()
+}
+
+/// The seats `player`'s tactical decisions weigh as targets: in Star the
+/// living enemies (positional enemies filtered by liveness, in seat order) —
+/// allies are attackable but never the win condition — and `opponents()`
+/// everywhere else. `pub` because phase-ai is a separate crate; ZERO in-phase
+/// consumers (P3 consumes; P2 must not).
+pub fn tactical_targets(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
+    if state.format_config.format.win_rule() == crate::types::format::WinRule::StarEnemies {
+        super::star::star_enemies(state, player)
+            .into_iter()
+            .filter(|&enemy| is_alive(state, enemy))
+            .collect()
+    } else {
+        opponents(state, player)
+    }
 }
 
 /// CR 115.10a: the opponents of `player` that may be CHOSEN — [`opponents`] narrowed by
@@ -309,8 +383,27 @@ pub fn opponents(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
 /// would silently change every one of them. Same two-layer split as
 /// [`crate::game::targeting::player_is_legal_target`] vs [`player_exists_for_choice`]: the
 /// CHOICE seam gets the conjunct, the RELATION seam does not.
+///
+/// CR 801.10 reconciliation: the range conjunct does NOT violate this bar — it
+/// is not a seam-specific exclusion (choice-only, targeting-only) but a
+/// uniform scoping of what the relation means for spells and abilities: CR
+/// 801.4/801.10/801.11 scope every spell/ability effect to its controller's
+/// range, so the conjunct belongs IN the shared relation authority. Seams
+/// whose governing rule is range-independent keep the global relation via
+/// [`opponents_unlimited`] / [`choosable_opponents_unlimited`], each naming
+/// its rule at its call site.
 pub fn choosable_opponents(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
     opponents(state, player)
+        .into_iter()
+        .filter(|&id| player_exists_for_choice(state, id))
+        .collect()
+}
+
+/// CR 115.10a: [`choosable_opponents`] without the CR 801.10 range conjunct —
+/// [`opponents_unlimited`] narrowed by [`player_exists_for_choice`]. Same
+/// signatures, same ordering, same existence semantics as the gated original.
+pub fn choosable_opponents_unlimited(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
+    opponents_unlimited(state, player)
         .into_iter()
         .filter(|&id| player_exists_for_choice(state, id))
         .collect()
@@ -1113,8 +1206,20 @@ pub enum PoisonLossScope {
     Team,
 }
 
-/// CR 704.6b / CR 810.8d: fifteen shared poison counters.
+/// CR 704.6b / CR 810.8d: fifteen shared poison counters (2HG baseline).
 pub const TEAM_POISON_LOSS_THRESHOLD: u32 = 15;
+
+/// CR 704.6b / CR 810.8d / CR 810.11: shared poison loss threshold for the
+/// current format — fifteen for teams of two (2HG), plus five for each player
+/// a team has beyond the second (3HG: 20, 4HG: 25).
+pub fn team_poison_loss_threshold(state: &GameState) -> u32 {
+    match state.format_config.topology() {
+        crate::types::format::FormatTopology::FixedTeams { team_size, .. } if team_size > 2 => {
+            TEAM_POISON_LOSS_THRESHOLD + 5 * u32::from(team_size - 2)
+        }
+        _ => TEAM_POISON_LOSS_THRESHOLD,
+    }
+}
 
 /// The poison count that decides a player's poison loss and the threshold it
 /// is checked against, as returned by [`poison_loss_measure`].
@@ -1134,19 +1239,19 @@ impl PoisonLossMeasure {
 }
 
 /// The poison count that decides `player`'s poison loss and the threshold it
-/// is checked against: the team's shared total against fifteen where poison
-/// is shared (`topology::has_shared_poison`), else the player's own counters
-/// against the format's individual threshold. `None` when no poison-loss rule
-/// applies to `player` (individual branch with `poison_counter_threshold:
-/// None`). The single authority: `LossPool::poison` and the HUD's
-/// `DerivedViews.poison_loss` read it.
+/// is checked against: the team's shared total against the CR 810.8d / CR 810.11
+/// team threshold where poison is shared (`topology::has_shared_poison`), else
+/// the player's own counters against the format's individual threshold. `None`
+/// when no poison-loss rule applies to `player` (individual branch with
+/// `poison_counter_threshold: None`). The single authority: `LossPool::poison`
+/// and the HUD's `DerivedViews.poison_loss` read it.
 pub fn poison_loss_measure(state: &GameState, player: &Player) -> Option<PoisonLossMeasure> {
     if super::topology::has_shared_poison(state, player.id) {
-        // CR 704.6b + CR 810.8d / CR 810.10: the team's shared total.
+        // CR 704.6b + CR 810.8d / CR 810.10 / CR 810.11: the team's shared total.
         Some(PoisonLossMeasure {
             scope: PoisonLossScope::Team,
             count: team_poison_total(state, player.id),
-            threshold: TEAM_POISON_LOSS_THRESHOLD,
+            threshold: team_poison_loss_threshold(state),
         })
     } else {
         // CR 704.5c / CR 904.13c: the player's own counters against the
@@ -3123,5 +3228,78 @@ mod tests {
                 "CR 400.7: the card exiled again is a new object, not the member"
             );
         }
+    }
+
+    // --- CR 801.5c fallback chooser (C13) ---
+
+    #[test]
+    fn closest_chooser_left_walks_ffa_left() {
+        let state = make_state(6, FormatConfig::free_for_all());
+        // Left is forward in seat order; FFA has no teammates to skip.
+        assert_eq!(
+            closest_chooser_left(&state, PlayerId(0), PlayerRelation::Opponent),
+            Some(PlayerId(1))
+        );
+        assert_eq!(
+            closest_chooser_left(&state, PlayerId(0), PlayerRelation::All),
+            Some(PlayerId(1))
+        );
+        assert_eq!(
+            closest_chooser_left(&state, PlayerId(5), PlayerRelation::Opponent),
+            Some(PlayerId(0)),
+            "the walk wraps around the seat ring"
+        );
+    }
+
+    #[test]
+    fn closest_chooser_left_skips_teammates_for_opponent() {
+        // 2HG seats {0,1} vs {2,3}: P1 is P0's teammate, P2 the nearest
+        // opponent left.
+        let state = make_state(4, FormatConfig::two_headed_giant());
+        assert_eq!(
+            closest_chooser_left(&state, PlayerId(0), PlayerRelation::Opponent),
+            Some(PlayerId(2))
+        );
+        assert_eq!(
+            closest_chooser_left(&state, PlayerId(0), PlayerRelation::All),
+            Some(PlayerId(1)),
+            "the All walk takes the first living seat left, teammate or not"
+        );
+    }
+
+    #[test]
+    fn closest_chooser_left_skips_departed_seats() {
+        let mut state = make_state(4, FormatConfig::free_for_all());
+        eliminate(&mut state, PlayerId(1));
+        assert_eq!(
+            closest_chooser_left(&state, PlayerId(0), PlayerRelation::Opponent),
+            Some(PlayerId(2))
+        );
+        assert_eq!(
+            closest_chooser_left(&state, PlayerId(0), PlayerRelation::All),
+            Some(PlayerId(2))
+        );
+    }
+
+    #[test]
+    fn closest_chooser_left_returns_none_when_nobody_is_appropriate() {
+        // Sole living player: the Opponent walk finds no opponent and the All
+        // walk returns to the controller.
+        let mut state = make_state(3, FormatConfig::free_for_all());
+        eliminate(&mut state, PlayerId(1));
+        eliminate(&mut state, PlayerId(2));
+        assert_eq!(
+            closest_chooser_left(&state, PlayerId(0), PlayerRelation::Opponent),
+            None
+        );
+        assert_eq!(
+            closest_chooser_left(&state, PlayerId(0), PlayerRelation::All),
+            None
+        );
+        // The Controller arm names the controller themself while alive.
+        assert_eq!(
+            closest_chooser_left(&state, PlayerId(0), PlayerRelation::Controller),
+            Some(PlayerId(0))
+        );
     }
 }

@@ -142,6 +142,64 @@ export function isTeammateSeat(
 }
 
 /**
+ * Whether `b` is one of `a`'s Star enemies (seats across the ring that `a` must
+ * defeat to win). Driven directly by the engine's `derived.enemies` projection;
+ * always false outside Star.
+ */
+export function isEnemySeat(
+  gameState: GameState | null,
+  a: PlayerId,
+  b: PlayerId,
+): boolean {
+  if (!gameState || a === b) return false;
+  return gameState.derived?.enemies?.[a]?.includes(b) ?? false;
+}
+
+/**
+ * Whether `b` is an adjacent non-enemy neighbor of `a` in a Star game. Driven
+ * directly by `derived.enemies`: present only when `a` has a Star enemy list.
+ */
+export function isStarAllySeat(
+  gameState: GameState | null,
+  a: PlayerId,
+  b: PlayerId,
+): boolean {
+  if (!gameState || a === b) return false;
+  const enemies = gameState.derived?.enemies?.[a];
+  return enemies !== undefined && !enemies.includes(b);
+}
+
+/**
+ * CR 809.2: Whether `seat` is an Emperor seat (middle seat of each 3-player
+ * team: `seat % 3 === 1`).
+ */
+export function isEmperorSeat(
+  gameState: GameState | null,
+  seat: PlayerId,
+): boolean {
+  const format = gameState?.format_config?.format;
+  if (format !== "Emperor" && format !== "EmperorCommander") return false;
+  return seat % 3 === 1;
+}
+
+/**
+ * CR 809.1 / CR 809.7: Whether `b` is a teammate of `a` in an Emperor game
+ * (`team_based` is `false` because Emperor resources are unshared, so team
+ * membership reads `derived.teammates` directly).
+ */
+export function isEmperorAllySeat(
+  gameState: GameState | null,
+  a: PlayerId,
+  b: PlayerId,
+): boolean {
+  const format = gameState?.format_config?.format;
+  if (!gameState || a === b || (format !== "Emperor" && format !== "EmperorCommander")) {
+    return false;
+  }
+  return gameState.derived?.teammates?.[a]?.includes(b) ?? false;
+}
+
+/**
  * Resolves the display layout without mutating the persisted raw preference.
  * Two-player games always use the focused presentation. For multiplayer,
  * `auto` selects focused on mobile and split elsewhere; explicit choices are

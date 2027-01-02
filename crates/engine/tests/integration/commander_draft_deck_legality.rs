@@ -888,6 +888,8 @@ fn commander_picker_dispatch_covers_every_game_format() {
         CommanderDraft,
         Horde,
         PlanechaseCommander,
+        StarCommander,
+        EmperorCommander,
     ] {
         assert_eq!(verdicts(format), ordinary, "{format:?}");
     }

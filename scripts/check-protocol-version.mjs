@@ -79,6 +79,11 @@ const frozenFloors = {
   MIN_LOBBY_PROTOCOL_FOR_PLANECHASE_COMMANDER: 19,
   MIN_LOBBY_PROTOCOL_FOR_COMMANDER_CONFIG_RULES: 23,
   MIN_LOBBY_PROTOCOL_FOR_TOURNAMENT_LOOP_DETECTION: 30,
+  MIN_LOBBY_PROTOCOL_FOR_STAR: 30,
+  MIN_LOBBY_PROTOCOL_FOR_MULTI_HEADED_GIANT: 30,
+  MIN_LOBBY_PROTOCOL_FOR_EMPEROR: 31,
+  MIN_LOBBY_PROTOCOL_FOR_STAR_COMMANDER: 32,
+  MIN_LOBBY_PROTOCOL_FOR_EMPEROR_COMMANDER: 32,
 };
 for (const [name, expected] of Object.entries(frozenFloors)) {
   const actual = extractVersion(clientSource, new RegExp(`export\\s+const\\s+${name}\\s*=\\s*(\\d+)\\s*;`), name);

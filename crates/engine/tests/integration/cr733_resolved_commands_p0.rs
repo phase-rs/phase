@@ -480,6 +480,30 @@ fn authority_matrix() -> Value {
     // The nested pending_look, predecessor_look and completed_look are derived
     // DisplayOnly values. record_frame_transition omits them from the journal
     // (see private_look_is_live_only_in_the_frame_that_owns_it).
+    // CR 801.2c turn-begin range determination recomputes every living
+    // observer's in-range set from format config, seat order and liveness;
+    // no rules-resolution effect writes it.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "range_snapshot",
+            "classification": "derived",
+            "rebuild_entry": "crate::game::range::snapshot",
+            "derivability": "Pure recomputation at turn-begin sites (turns::begin_next_turn committed path and both engine::start_game turn-1 blocks). Gates only read the stored snapshot."
+        }));
+    // Star seating records each seat's deck colour at load time from the
+    // loaded decklists (validator-identical faces x slots); no
+    // rules-resolution effect writes it.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "star_seat_colors",
+            "classification": "derived",
+            "rebuild_entry": "crate::game::deck_loading::record_star_seat_colors",
+            "derivability": "Pure derivation at deck-load time (load_decks). Seating, enemies and win/loss only read the recorded map."
+        }));
     matrix
 }
 

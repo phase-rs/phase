@@ -480,7 +480,7 @@ fn complete_triggered_mana_production(
         );
     if retriggers && state.records_loops() {
         if state.game_end.is_none() {
-            super::declare_mandatory_loop_draw(state, events);
+            super::declare_mandatory_loop_draw(state, &[ability.controller], events);
         }
         return;
     }

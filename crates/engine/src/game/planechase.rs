@@ -90,6 +90,15 @@ fn is_planar_object(state: &GameState, id: ObjectId) -> bool {
     })
 }
 
+/// CR 801.18: True when `source_id` is exempt from limited range of influence
+/// — either a plane/phenomenon card (CR 311 / CR 312) or the synthetic
+/// planeswalking-ability sentinel (CR 901.8, [`is_planar_ability_source`]).
+/// Note: Grand Melee is not a configured format in this engine yet; if added,
+/// exclude it here.
+pub fn is_range_exempt_planar_source(state: &GameState, source_id: ObjectId) -> bool {
+    is_planar_object(state, source_id) || is_planar_ability_source(source_id)
+}
+
 /// CR 901.15b / CR 901.6 / CR 311.5 / CR 312.4: In a single communal planar
 /// deck game, the planar controller is considered the owner of all cards in
 /// the planar deck, and controls each face-up plane/phenomenon.

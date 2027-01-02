@@ -33,8 +33,8 @@ use super::oracle_effect::{
 use super::oracle_ir::ast::AnaphorNumber;
 use super::oracle_ir::context::{
     bind_controller_phrase, bind_player_anaphor, BlockItSubject, ChainPriorPublishers,
-    ChosenColorQualifierScope, DeclaredSlotRegistry, DemonstrativeObjectPin, ObjectPronounRole,
-    ParseContext, PlayerAntecedents, PriorZoneChoicePartition, SpellAnaphorBinding,
+    DeclaredSlotRegistry, DemonstrativeObjectPin, ObjectPronounRole, ParseContext,
+    PlayerAntecedents, PrintedChoiceQualifierScope, PriorZoneChoicePartition, SpellAnaphorBinding,
     TriggerConditionObjects,
 };
 use super::oracle_ir::diagnostic::OracleDiagnostic;
@@ -5541,7 +5541,7 @@ fn parse_type_phrase_folding_unbound<'a>(
     // `Effect::Choose(Color)`; so "consumed" and "supplied" are one decision.
     // NOTE: `ParseContext` is `Clone`, so `ChainBound` is INHERITED by derived
     // contexts. A derived context that is not merged back with `*ctx = ..` must
-    // reset this field to `Unbound` — see `ChosenColorQualifierScope`'s doc and
+    // reset this field to `Unbound` — see `PrintedChoiceQualifierScope`'s doc and
     // the same discipline documented for `pending_damage_multi_target`.
     // When the gate is closed the qualifier is LEFT IN THE REMAINDER — exactly
     // today's behaviour — so the existing `target-fallback:` diagnostic stays
@@ -5550,8 +5550,8 @@ fn parse_type_phrase_folding_unbound<'a>(
     let remaining_offset = lower[pos..].len() - remaining.len();
     if let Ok((rest, prop)) = nom_filter::parse_printed_color_choice_qualifier(remaining) {
         if matches!(
-            ctx.chosen_color_qualifier,
-            ChosenColorQualifierScope::ChainBound
+            ctx.printed_choice_qualifier,
+            PrintedChoiceQualifierScope::ChainBound
         ) {
             properties.push(prop);
             pos += remaining_offset + (remaining.len() - rest.len());
@@ -5559,6 +5559,44 @@ fn parse_type_phrase_folding_unbound<'a>(
             // Declared per-clause provenance for the assembly-time injector —
             // never a shape scan of the lowered tree.
             ctx.pending_printed_color_choice = Some(ChoiceType::color());
+        }
+    }
+
+    // CR 702.158b + CR 608.2c + CR 109.2: a trailing "in the sector of your
+    // choice" qualifier restricts the described permanents to one sector.
+    // Sibling of the chosen-COLOUR arm directly above: same position (after
+    // both controller passes, before the trailing CR 115.2 zone pass), same
+    // accumulator idiom, same whitespace handling, same ctx-provenance
+    // question, same shared gate.
+    //
+    // CONSUMPTION IS GATED. `FilterProp::IsChosenSector` is a fail-closed read
+    // of the source's `ChosenAttribute::Sector` (both `game/filter.rs` arms are
+    // `is_some_and`), so stamping it where no chooser will exist turns an
+    // over-broad filter into one that matches NOTHING — silently, with no
+    // `Effect::Unimplemented` and therefore no coverage signal. `ChainBound` is
+    // WRITTEN only by the effect-chain chunk context, which is also the context
+    // that reads `pending_printed_sector_choice` back and injects the
+    // `Effect::Choose(Sector)`; so "consumed" and "supplied" are one decision.
+    // NOTE: `ParseContext` is `Clone`, so `ChainBound` is INHERITED by derived
+    // contexts. A derived context that is not merged back with `*ctx = ..` must
+    // reset this field to `Unbound` — see `PrintedChoiceQualifierScope`'s doc and
+    // the same discipline documented for `pending_damage_multi_target`.
+    // When the gate is closed the qualifier is LEFT IN THE REMAINDER — exactly
+    // today's behaviour — so the existing `target-fallback:` diagnostic stays
+    // honest.
+    let remaining = lower[pos..].trim_start();
+    let remaining_offset = lower[pos..].len() - remaining.len();
+    if let Ok((rest, prop)) = nom_filter::parse_printed_sector_choice_qualifier(remaining) {
+        if matches!(
+            ctx.printed_choice_qualifier,
+            PrintedChoiceQualifierScope::ChainBound
+        ) {
+            properties.push(prop);
+            pos += remaining_offset + (remaining.len() - rest.len());
+            // CR 608.2c: the choice must resolve before the filter is evaluated.
+            // Declared per-clause provenance for the assembly-time injector —
+            // never a shape scan of the lowered tree.
+            ctx.pending_printed_sector_choice = Some(ChoiceType::sector());
         }
     }
 
@@ -7190,6 +7228,7 @@ fn prop_reads_creature_pt(prop: &FilterProp) -> bool {
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -11117,7 +11156,7 @@ pub(crate) fn parse_shared_quality_reference<'a>(
     }
 
     if let Ok((rest, ())) = parse_word_bounded(input, "it") {
-        // Throwaway (`ChosenColorQualifierScope` rule 1) — only the resolved
+        // Throwaway (`PrintedChoiceQualifierScope` rule 1) — only the resolved
         // filter is kept.
         let mut ctx_mut = ctx.clone_throwaway();
         // CR 608.2k: a self-trigger's shares-"it" names the trigger event's
@@ -11163,7 +11202,7 @@ pub(crate) fn parse_shared_quality_reference<'a>(
     // ("a creature you control") still parses as its own filter below.
     for demonstrative in ["that creature", "that permanent", "that card", "that token"] {
         if let Ok((rest, ())) = parse_word_bounded(input, demonstrative) {
-            // Throwaway (`ChosenColorQualifierScope` rule 1) — only the resolved
+            // Throwaway (`PrintedChoiceQualifierScope` rule 1) — only the resolved
             // filter is kept.
             let mut ctx_mut = ctx.clone_throwaway();
             return Ok((rest, resolve_pronoun_target(&mut ctx_mut, "it")));
@@ -31961,7 +32000,7 @@ mod tests {
     }
 
     /// V-CONTAIN (SHAPE) — CR 105.4. The printed chosen-colour qualifier arm is
-    /// gated on `ChosenColorQualifierScope::ChainBound`, and the gate must hold
+    /// gated on `PrintedChoiceQualifierScope::ChainBound`, and the gate must hold
     /// in BOTH directions.
     ///
     /// Reverting the gate in either direction fails this test: dropping the
@@ -31994,7 +32033,7 @@ mod tests {
         // POSITIVE REACH-GUARD, same test — the arm does fire under ChainBound,
         // so the negative above cannot pass because the arm is unreachable.
         let mut bound_ctx = ParseContext {
-            chosen_color_qualifier: ChosenColorQualifierScope::ChainBound,
+            printed_choice_qualifier: PrintedChoiceQualifierScope::ChainBound,
             ..Default::default()
         };
         let (bound_filter, bound_rest) = parse_type_phrase_folding_with_ctx(PHRASE, &mut bound_ctx);
@@ -32020,7 +32059,7 @@ mod tests {
         // WHITESPACE CASE — an upstream suffix arm that already consumed the
         // separating space must not defeat the space-free tag.
         let mut ws_ctx = ParseContext {
-            chosen_color_qualifier: ChosenColorQualifierScope::ChainBound,
+            printed_choice_qualifier: PrintedChoiceQualifierScope::ChainBound,
             ..Default::default()
         };
         let (ws_filter, _) = parse_type_phrase_folding_with_ctx(
@@ -32039,7 +32078,7 @@ mod tests {
         // ANAPHOR NEGATIVE — `ChainBound` must not widen the arm to the anaphor
         // forms; those stay with `parse_pre_controller_chosen_filter_suffix`.
         let mut anaphor_ctx = ParseContext {
-            chosen_color_qualifier: ChosenColorQualifierScope::ChainBound,
+            printed_choice_qualifier: PrintedChoiceQualifierScope::ChainBound,
             ..Default::default()
         };
         let (anaphor_filter, anaphor_rest) =
@@ -32061,15 +32100,114 @@ mod tests {
         // a `..Default::default()`-constructed context is not.
         let cloned = bound_ctx.clone();
         assert_eq!(
-            cloned.chosen_color_qualifier,
-            ChosenColorQualifierScope::ChainBound,
+            cloned.printed_choice_qualifier,
+            PrintedChoiceQualifierScope::ChainBound,
             "a clone inherits ChainBound — this is the documented hazard, not a bug"
         );
         assert_eq!(
-            ParseContext::default().chosen_color_qualifier,
-            ChosenColorQualifierScope::Unbound,
+            ParseContext::default().printed_choice_qualifier,
+            PrintedChoiceQualifierScope::Unbound,
             "a freshly defaulted context leaves the gate closed"
         );
+    }
+
+    /// V-CONTAIN (SHAPE) — CR 702.158b. The printed sector-choice qualifier arm
+    /// is gated on the SAME `PrintedChoiceQualifierScope::ChainBound` the colour
+    /// arm uses, and the gate must hold in BOTH directions.
+    ///
+    /// Reverting the gate in either direction fails this test: dropping the
+    /// `ChainBound` check makes the negative half stamp `IsChosenSector` on a
+    /// throwaway `ParseContext::default()`; dropping the arm entirely makes the
+    /// positive half stop stamping it. The clone case stays covered by the
+    /// shared enum's colour test above — it is the same flag.
+    #[test]
+    fn printed_sector_choice_qualifier_is_gated_on_chain_bound_scope() {
+        const PHRASE: &str = "creatures in the sector of your choice";
+
+        // NEGATIVE — the exact throwaway call every `parse_type_phrase_folding` call
+        // site makes (the wrapper builds a fresh `ParseContext::default()`).
+        let (unbound_filter, unbound_rest) = parse_type_phrase_folding(PHRASE);
+        let unbound = typed_leg(&unbound_filter).expect("typed");
+        assert!(
+            !unbound
+                .properties
+                .iter()
+                .any(|p| matches!(p, FilterProp::IsChosenSector)),
+            "an Unbound context must NOT stamp IsChosenSector, got {:?}",
+            unbound.properties
+        );
+        assert_eq!(
+            unbound_rest.trim_start(),
+            "in the sector of your choice",
+            "when the gate is closed the qualifier stays in the remainder so the \
+             existing target-fallback diagnostic stays honest"
+        );
+
+        // POSITIVE REACH-GUARD, same test — the arm does fire under ChainBound,
+        // so the negative above cannot pass because the arm is unreachable.
+        let mut bound_ctx = ParseContext {
+            printed_choice_qualifier: PrintedChoiceQualifierScope::ChainBound,
+            ..Default::default()
+        };
+        let (bound_filter, bound_rest) = parse_type_phrase_folding_with_ctx(PHRASE, &mut bound_ctx);
+        let bound = typed_leg(&bound_filter).expect("typed");
+        assert!(
+            bound
+                .properties
+                .iter()
+                .any(|p| matches!(p, FilterProp::IsChosenSector)),
+            "a ChainBound context MUST stamp IsChosenSector, got {:?}",
+            bound.properties
+        );
+        assert_eq!(bound_rest, "", "the qualifier must be fully consumed");
+        assert!(
+            matches!(
+                bound_ctx.pending_printed_sector_choice,
+                Some(ChoiceType::Sector)
+            ),
+            "the arm must declare per-clause provenance for the assembly injector, got {:?}",
+            bound_ctx.pending_printed_sector_choice
+        );
+
+        // WHITESPACE CASE — an upstream suffix arm that already consumed the
+        // separating space must not defeat the space-free tag.
+        let mut ws_ctx = ParseContext {
+            printed_choice_qualifier: PrintedChoiceQualifierScope::ChainBound,
+            ..Default::default()
+        };
+        let (ws_filter, _) = parse_type_phrase_folding_with_ctx(
+            "creatures  in the sector of your choice",
+            &mut ws_ctx,
+        );
+        let ws = typed_leg(&ws_filter).expect("typed");
+        assert!(
+            ws.properties
+                .iter()
+                .any(|p| matches!(p, FilterProp::IsChosenSector)),
+            "extra separating whitespace must not defeat the arm, got {:?}",
+            ws.properties
+        );
+
+        // ANAPHOR NEGATIVE — `ChainBound` must not widen the arm to the anaphor
+        // forms ("in the chosen sector" names an EARLIER choice, and no "Choose
+        // a sector." grammar exists to persist one).
+        let mut anaphor_ctx = ParseContext {
+            printed_choice_qualifier: PrintedChoiceQualifierScope::ChainBound,
+            ..Default::default()
+        };
+        let (anaphor_filter, anaphor_rest) =
+            parse_type_phrase_folding_with_ctx("creatures in the chosen sector", &mut anaphor_ctx);
+        let anaphor = typed_leg(&anaphor_filter).expect("typed");
+        assert!(
+            !anaphor
+                .properties
+                .iter()
+                .any(|p| matches!(p, FilterProp::IsChosenSector)),
+            "the anaphor form must NOT be consumed by this arm, got {:?}",
+            anaphor.properties
+        );
+        assert_eq!(anaphor_rest.trim_start(), "in the chosen sector");
+        assert!(anaphor_ctx.pending_printed_sector_choice.is_none());
     }
 
     /// Regression test for issue #10125: "not named" suffix with a name containing

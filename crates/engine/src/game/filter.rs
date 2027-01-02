@@ -378,6 +378,7 @@ fn filter_prop_uses_object_population(prop: &FilterProp) -> bool {
         | FilterProp::HasSupertype { .. }
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -1101,6 +1102,8 @@ fn filter_prop_characteristic_reads_at(
         | FilterProp::Transformed
         // CR 903.3: commander designation is set at deck construction.
         | FilterProp::IsCommander
+        // CR 702.158b: a sector designation is SBA-managed, not layer-5.
+        | FilterProp::IsChosenSector
         // Unparsed leaf: evaluates fail-closed `false` for every object, so its
         // verdict can never be flipped by any layer.
         | FilterProp::Other { .. } => CharacteristicKinds::EMPTY,
@@ -1338,6 +1341,7 @@ fn entered_object_perturbs_filter_prop(
         | FilterProp::HasSupertype { .. }
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -2201,6 +2205,20 @@ impl<'a> FilterContext<'a> {
             linked_pile: None,
             last_created_set: None,
         }
+    }
+
+    /// CR 801.10 + CR 801.11: the range observer for this context — the
+    /// spell/ability's printed controller. `original_controller` wins over
+    /// `controller` (a `player_scope` iteration rebinds `controller` to each
+    /// affected seat, but range keys on the spell/ability controller — the
+    /// Coat of Arms second example); `source_controller` answers only when no
+    /// ability is in scope, so the `from_ability_with_controller`
+    /// fanout/candidate override NEVER becomes the observer. `None` ⟺ no
+    /// observer ⟹ transparent (allow).
+    pub fn range_observer(&self) -> Option<PlayerId> {
+        self.ability
+            .and_then(|ability| ability.original_controller.or(Some(ability.controller)))
+            .or(self.source_controller)
     }
 }
 
@@ -3504,6 +3522,7 @@ fn filter_prop_contains_input(
             | FilterProp::IsChosenCreatureType { .. }
             | FilterProp::MostPrevalentCreatureTypeIn { .. }
             | FilterProp::IsChosenColor { .. }
+            | FilterProp::IsChosenSector
             | FilterProp::IsChosenCardType
             | FilterProp::MatchesLastChosenCardPredicate
             | FilterProp::HasSingleTarget
@@ -4325,6 +4344,7 @@ fn declared_group_controller(prop: &mut FilterProp) -> Option<&mut ControllerRef
         | FilterProp::HasSupertype { .. }
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -4992,6 +5012,7 @@ fn absent_search_property_truth(prop: &FilterProp) -> Option<bool> {
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -5622,9 +5643,25 @@ pub(crate) fn matching_pending_stack_entry_ids(
     filter: &TargetFilter,
     ctx: &FilterContext<'_>,
 ) -> Vec<ObjectId> {
+    // CR 801.4 + CR 801.10 + CR 801.11: a stack entry controlled outside the
+    // observer's range matches nothing. `entry.controller` is the CR 801.2d
+    // authority for stack objects — read directly, since this also covers the
+    // resolving entry, which `object_in_range` cannot see. `None` snapshot or
+    // `None` observer ⟹ transparent (the fast path below).
+    let Some((snapshot, observer)) = super::range::snapshot_for_source(state, ctx.source_id)
+        .and_then(|snapshot| ctx.range_observer().map(|observer| (snapshot, observer)))
+    else {
+        return state
+            .stack
+            .iter()
+            .filter(|entry| matches_stack_entry_filter(state, entry, filter, ctx))
+            .map(|entry| entry.id)
+            .collect();
+    };
     state
         .stack
         .iter()
+        .filter(|entry| super::range::player_in_range(snapshot, observer, entry.controller))
         .filter(|entry| matches_stack_entry_filter(state, entry, filter, ctx))
         .map(|entry| entry.id)
         .collect()
@@ -6222,7 +6259,7 @@ pub fn context_free_prop_matches_face(face: &CardFace, prop: &FilterProp) -> Opt
 
 /// CR 105.2 + CR 202.2: the colors of a bare face — an explicit color-defining
 /// override when present (CR 604.3), otherwise the printed mana cost.
-fn face_colors(face: &CardFace) -> Vec<ManaColor> {
+pub(crate) fn face_colors(face: &CardFace) -> Vec<ManaColor> {
     if let Some(colors) = &face.color_override {
         return colors.clone();
     }
@@ -8269,6 +8306,7 @@ fn record_property_threshold_reads_candidate(prop: &FilterProp) -> bool {
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -9425,6 +9463,26 @@ fn filter_inner_for_object(
     threshold_binding: ThresholdBinding,
     held: HeldObject,
 ) -> bool {
+    // CR 801.4 + CR 801.10 + CR 801.11: a live object outside the observer's
+    // range of influence matches nothing — it can't be targeted (801.4),
+    // affected (801.10), or read (801.11) by this spell/ability. `None`
+    // snapshot ⟺ unlimited: that fast path skips the gate entirely.
+    // Departed/lookup paths bypass: CR 801.7a before/after-state observation
+    // is handled in `range::trigger_event_in_range`.
+    if let Some(snapshot) = super::range::snapshot_for_source(state, source_id) {
+        if matches!(held, HeldObject::Live)
+            && !matches!(controller_lookup, ControllerLookup::Departed(_))
+        {
+            let observer = ability
+                .and_then(|a| a.original_controller.or(Some(a.controller)))
+                .or(source_controller);
+            if let Some(observer) = observer {
+                if !super::range::object_in_range(state, snapshot, observer, object_id) {
+                    return false;
+                }
+            }
+        }
+    }
     if matches!(held, HeldObject::Detached)
         && !threshold_binding_is_supported(filter, threshold_binding)
     {
@@ -11742,6 +11800,7 @@ pub(super) fn filter_reads_pt(filter: &TargetFilter) -> bool {
             | FilterProp::IsChosenCreatureType { .. }
             | FilterProp::MostPrevalentCreatureTypeIn { .. }
             | FilterProp::IsChosenColor { .. }
+            | FilterProp::IsChosenSector
             | FilterProp::IsChosenCardType
             | FilterProp::MatchesLastChosenCardPredicate
             | FilterProp::HasSingleTarget
@@ -12002,6 +12061,11 @@ fn spell_object_matches_property(
                 .and_then(|source| source.current_chosen_color())
                 .is_some_and(|color| record.colors.contains(&color))
         }),
+        // CR 702.158b: only permanents can have a sector designation, so a
+        // spell on the stack is never in the chosen sector. (The color twin
+        // reads `current_chosen_color` against `record.colors`; a spell
+        // record carries no sector to compare.)
+        FilterProp::IsChosenSector => false,
         FilterProp::IsChosenCreatureType {
             chosen_by: ChosenCreatureTypeBy::AnyPlayer,
         }
@@ -12402,6 +12466,7 @@ fn spell_record_matches_property(
         | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -13888,7 +13953,8 @@ fn player_chosen_color(
             | ChosenAttribute::Counter(_)
             | ChosenAttribute::Direction(_)
             | ChosenAttribute::CopiableSnapshot(_)
-            | ChosenAttribute::NotedManaSpent(_) => None,
+            | ChosenAttribute::NotedManaSpent(_)
+            | ChosenAttribute::Sector(_) => None,
         })
 }
 
@@ -14624,6 +14690,22 @@ fn matches_filter_prop(
             })
             // CR 709.4b: combined colors off the stack for a split card.
             .is_some_and(|chosen| obj.with_effective_colors(|colors| colors.contains(chosen))),
+        // CR 702.158b + CR 702.158d: Match objects whose sector designation
+        // is the source's CURRENT chosen sector. Mirrors
+        // `GameObject::current_chosen_sector` (newest / last-match) — this
+        // arm cannot call that accessor directly because `source` here is a
+        // `SourceContext`, which carries its own `chosen_attributes:
+        // Vec<ChosenAttribute>` rather than a `GameObject`, so the
+        // newest-match scan is inlined instead.
+        FilterProp::IsChosenSector => source
+            .chosen_attributes
+            .iter()
+            .rev()
+            .find_map(|a| match a {
+                crate::types::ability::ChosenAttribute::Sector(s) => Some(s),
+                _ => None,
+            })
+            .is_some_and(|chosen| obj.sector == Some(*chosen)),
         // CR 205 + CR 205.2a: Match objects whose core type includes the
         // source's chosen card type. Used for "spells of the chosen type"
         // (Archon of Valor's Reach) and "all cards of the chosen type revealed
@@ -15801,6 +15883,7 @@ fn zone_change_record_matches_property(
         // recheck. A departed source therefore fails closed here.
         FilterProp::IsSaddled
         | FilterProp::IsChosenColor { .. }
+        | FilterProp::IsChosenSector
         | FilterProp::IsChosenCardType
         | FilterProp::HasSingleTarget
         // ZoneChangeRecord carries no modal field — conservative gap (CR 700.2
@@ -17268,6 +17351,21 @@ pub(crate) fn player_matches_target_filter_in_trigger_context(
     source_id: Option<ObjectId>,
     stack_trigger_context: Option<crate::game::targeting::StackTriggerContext<'_>>,
 ) -> bool {
+    // CR 801.4 + CR 801.10 + CR 801.11: a player outside the observer's range
+    // matches no player filter — they can't be targeted (801.4), affected
+    // (801.10), or read (801.11) by this spell/ability. `None` snapshot ⟺
+    // unlimited and `None` observer ⟹ transparent: both fast paths skip the
+    // gate entirely (projection/AI completeness is load-bearing on None).
+    // CR 801.18: planar sources are exempt via `snapshot_for_source`.
+    if let Some(snapshot) = source_id.map_or(state.range_snapshot.as_ref(), |id| {
+        super::range::snapshot_for_source(state, id)
+    }) {
+        if let Some(observer) = source_controller {
+            if !super::range::player_in_range(snapshot, observer, player_id) {
+                return false;
+            }
+        }
+    }
     player_matches_target_filter_with(
         filter,
         player_id,
@@ -17479,6 +17577,199 @@ mod tests {
             false,
             None,
         ));
+    }
+
+    /// CR 608.2d + CR 702.158d: `current_chosen_sector` reads the NEWEST
+    /// sector answer (last match), or `None` when no sector was chosen.
+    #[test]
+    fn current_chosen_sector_reads_the_newest_answer() {
+        use crate::game::game_object::GameObject;
+        use crate::types::sector::Sector;
+
+        let mut obj = GameObject::new(
+            ObjectId(1),
+            CardId(0),
+            PlayerId(0),
+            "Source".to_string(),
+            Zone::Battlefield,
+        );
+        assert_eq!(obj.current_chosen_sector(), None);
+        obj.chosen_attributes
+            .push(ChosenAttribute::Sector(Sector::Alpha));
+        obj.chosen_attributes
+            .push(ChosenAttribute::Sector(Sector::Beta));
+        assert_eq!(obj.current_chosen_sector(), Some(Sector::Beta));
+    }
+
+    /// CR 702.158b + CR 702.158d: the object-path `IsChosenSector` arm matches
+    /// objects whose sector designation is the source's CURRENT (newest) chosen
+    /// sector — live source via its LKI snapshot, departed source via the
+    /// latched LKI cache — and fails closed with no choice.
+    #[test]
+    fn is_chosen_sector_matches_live_and_departed_sources() {
+        use crate::game::game_object::GameObject;
+        use crate::game::keywords::HeldObject;
+        use crate::types::sector::Sector;
+
+        let mut state = GameState::new_two_player(42);
+        // Source with two answers: newest (Beta) wins.
+        let source_id = ObjectId(100);
+        let mut source = GameObject::new(
+            source_id,
+            CardId(0),
+            PlayerId(0),
+            "Space Beleren".to_string(),
+            Zone::Battlefield,
+        );
+        source
+            .chosen_attributes
+            .push(ChosenAttribute::Sector(Sector::Alpha));
+        source
+            .chosen_attributes
+            .push(ChosenAttribute::Sector(Sector::Beta));
+        state.objects.insert(source_id, source);
+
+        let beta_id = ObjectId(101);
+        let mut beta = GameObject::new(
+            beta_id,
+            CardId(1),
+            PlayerId(0),
+            "Beta Bear".to_string(),
+            Zone::Battlefield,
+        );
+        beta.sector = Some(Sector::Beta);
+        state.objects.insert(beta_id, beta);
+
+        let alpha_id = ObjectId(102);
+        let mut alpha = GameObject::new(
+            alpha_id,
+            CardId(2),
+            PlayerId(0),
+            "Alpha Bear".to_string(),
+            Zone::Battlefield,
+        );
+        alpha.sector = Some(Sector::Alpha);
+        state.objects.insert(alpha_id, alpha);
+
+        let bare_id = ObjectId(103);
+        let bare = GameObject::new(
+            bare_id,
+            CardId(3),
+            PlayerId(0),
+            "Bare Bear".to_string(),
+            Zone::Battlefield,
+        );
+        state.objects.insert(bare_id, bare);
+
+        // LIVE source: newest answer (Beta) matches the Beta object only.
+        let live =
+            source_context_from_filter(&state, source_id, None, None, None, None, None, None);
+        for (id, expected) in [(beta_id, true), (alpha_id, false), (bare_id, false)] {
+            let obj = state.objects.get(&id).expect("fixture object");
+            assert_eq!(
+                matches_filter_prop(
+                    &FilterProp::IsChosenSector,
+                    &state,
+                    obj,
+                    id,
+                    HeldObject::Live,
+                    &live
+                ),
+                expected,
+                "live source, object {id:?}"
+            );
+        }
+
+        // DEPARTED source: no live object; the latched LKI cache carries the
+        // answer — the −5 shape (Space Beleren paid for its own ability and is
+        // gone before resolution).
+        let departed_id = ObjectId(200);
+        let mut departed_obj = GameObject::new(
+            departed_id,
+            CardId(4),
+            PlayerId(0),
+            "Gone".to_string(),
+            Zone::Graveyard,
+        );
+        departed_obj
+            .chosen_attributes
+            .push(ChosenAttribute::Sector(Sector::Beta));
+        state.lki_cache.insert(
+            departed_id,
+            GameObject::snapshot_public_characteristics(&departed_obj),
+        );
+        let departed =
+            source_context_from_filter(&state, departed_id, None, None, None, None, None, None);
+        let beta_obj = state.objects.get(&beta_id).expect("fixture object");
+        assert!(
+            matches_filter_prop(
+                &FilterProp::IsChosenSector,
+                &state,
+                beta_obj,
+                beta_id,
+                HeldObject::Live,
+                &departed
+            ),
+            "a departed source still matches its chosen sector via LKI"
+        );
+        let alpha_obj = state.objects.get(&alpha_id).expect("fixture object");
+        assert!(
+            !matches_filter_prop(
+                &FilterProp::IsChosenSector,
+                &state,
+                alpha_obj,
+                alpha_id,
+                HeldObject::Live,
+                &departed
+            ),
+            "a departed source must not match another sector"
+        );
+
+        // NO CHOICE: a source with no sector answers matches nothing.
+        let mute_id = ObjectId(300);
+        let mute = GameObject::new(
+            mute_id,
+            CardId(5),
+            PlayerId(0),
+            "Mute".to_string(),
+            Zone::Battlefield,
+        );
+        state.objects.insert(mute_id, mute);
+        let mute_ctx =
+            source_context_from_filter(&state, mute_id, None, None, None, None, None, None);
+        let beta_obj = state.objects.get(&beta_id).expect("fixture object");
+        assert!(
+            !matches_filter_prop(
+                &FilterProp::IsChosenSector,
+                &state,
+                beta_obj,
+                beta_id,
+                HeldObject::Live,
+                &mute_ctx
+            ),
+            "no choice must fail closed"
+        );
+    }
+
+    /// CR 702.158b: the spell-path `IsChosenSector` arm is constant-`false` —
+    /// only permanents have a sector designation, so a spell on the stack is
+    /// never in the chosen sector (and a `SpellCastRecord` carries no sector
+    /// to compare, unlike its `colors` for the colour twin).
+    #[test]
+    fn is_chosen_sector_spell_arm_never_matches() {
+        let record = crate::types::game_state::SpellCastRecord::default();
+        assert!(
+            !spell_object_matches_property(
+                &record,
+                Zone::Stack,
+                None,
+                &FilterProp::IsChosenSector,
+                PlayerId(0),
+                &[],
+                None,
+            ),
+            "a spell record must never be in the chosen sector"
+        );
     }
 
     /// PR-C F5 ΓÇö VISITOR. A `TrackedSet` member filter participates in
@@ -33755,6 +34046,7 @@ mod characteristic_read_classification_tests {
             | FilterProp::HasSupertype { .. }
             | FilterProp::IsChosenCreatureType { .. }
             | FilterProp::IsChosenColor { .. }
+            | FilterProp::IsChosenSector
             | FilterProp::IsChosenCardType
             | FilterProp::MatchesLastChosenCardPredicate
             | FilterProp::HasSingleTarget

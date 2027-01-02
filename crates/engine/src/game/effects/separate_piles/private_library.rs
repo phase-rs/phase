@@ -6,7 +6,8 @@ use crate::game::visibility::private_view_audience;
 use crate::game::zone_pipeline::{self, MoveActors, ZoneMoveRequest};
 use crate::types::ability::{
     AbilityDefinition, DigRestSplitScope, Effect, EffectError, EffectKind, LibraryPosition,
-    LibraryTopDisclosure, PileChooser, PileSeparator, PileSource, ResolvedAbility, TargetRef,
+    LibraryTopDisclosure, PileChooser, PileSeparator, PileSource, PlayerRelation, ResolvedAbility,
+    TargetRef,
 };
 use crate::types::actions::GameAction;
 use crate::types::card::LayoutKind;
@@ -51,11 +52,28 @@ pub(super) fn begin(
         ));
     }
     let controller = ability.controller;
-    let candidates = players::choosable_opponents(state, controller);
+    let range_snap = crate::game::range::snapshot_for_source(state, ability.source_id);
+    let candidates = if range_snap.is_none() {
+        players::opponents_unlimited(state, controller)
+            .into_iter()
+            .filter(|&id| players::player_exists_for_choice(state, id))
+            .collect()
+    } else {
+        players::choosable_opponents(state, controller)
+    };
     // CR 608.2b: The stack's legality pass has already removed illegal target slots.
     let separator_player = match separator {
         PileSeparator::Controller => Some(controller),
         PileSeparator::ElectedOpponent => match candidates.as_slice() {
+            // CR 801.5c (C8): no in-range separator under an active snapshot
+            // — the fallback separates with no election prompt. `None` (no
+            // living opponent at all) keeps the no-op.
+            [] if range_snap.is_some() => {
+                match players::closest_chooser_left(state, controller, PlayerRelation::Opponent) {
+                    Some(fallback) => Some(fallback),
+                    None => return Ok(()),
+                }
+            }
             [] => return Ok(()),
             [player] => Some(*player),
             _ => None,
@@ -135,13 +153,28 @@ fn election_candidates(state: &GameState) -> Vec<PlayerId> {
     let controller = frame.context.controller;
     match frame.substitute_for {
         Some(original) => {
-            players::substitute_chooser_election_for_controller(
+            let election = players::substitute_chooser_election_for_controller(
                 state,
                 controller,
                 SubstituteChooserPreference::PreserveOpponentRelation { original },
                 players::player_exists_for_choice,
-            )
-            .candidates
+            );
+            // CR 801.5a + CR 801.10 (C8): the substitute is chosen BY the
+            // elector FOR the controller's piles — the 800.4g set narrows to
+            // the elector's range AND the controller's range (call-site
+            // filtering; the election shape itself is unchanged).
+            election
+                .candidates
+                .into_iter()
+                .filter(|&candidate| {
+                    let range_snap =
+                        crate::game::range::snapshot_for_source(state, frame.context.source_id);
+                    crate::game::range::player_in_range_opt(range_snap, election.elector, candidate)
+                        && crate::game::range::player_in_range_opt(
+                            range_snap, controller, candidate,
+                        )
+                })
+                .collect()
         }
         None => players::choosable_opponents(state, controller),
     }
@@ -404,6 +437,7 @@ fn partition(
     }
     let frame = frame_mut(state);
     let controller = frame.context.controller;
+    let source_id = frame.context.source_id;
     frame.partition = Some(PileResult {
         subject: player,
         pile_a: pile_a.iter().copied().collect(),
@@ -415,8 +449,26 @@ fn partition(
     match frame.chooser {
         PileChooser::Controller => bind_chooser(state, controller),
         PileChooser::ElectedOpponent => {
-            let candidates = players::choosable_opponents(state, controller);
+            let range_snap = crate::game::range::snapshot_for_source(state, source_id);
+            let candidates = if range_snap.is_none() {
+                players::opponents_unlimited(state, controller)
+                    .into_iter()
+                    .filter(|&id| players::player_exists_for_choice(state, id))
+                    .collect()
+            } else {
+                players::choosable_opponents(state, controller)
+            };
             match candidates.as_slice() {
+                // CR 801.5c (C8): same fallback as the separator election —
+                // the fallback chooses the pile with no prompt; `None`
+                // finishes as before.
+                [] if range_snap.is_some() => {
+                    match players::closest_chooser_left(state, controller, PlayerRelation::Opponent)
+                    {
+                        Some(fallback) => bind_chooser(state, fallback),
+                        None => finish(state, events),
+                    }
+                }
                 [] => {
                     finish(state, events);
                 }
@@ -1049,7 +1101,20 @@ pub(crate) fn reconcile_departure(
         SubstituteChooserPreference::PreserveOpponentRelation { original },
         players::player_exists_for_choice,
     );
-    match election.candidates.as_slice() {
+    // CR 801.5a + CR 801.10 (C8): same elector ∩ controller narrowing as
+    // `election_candidates` — the departure settle mints from the same
+    // authority, so it narrows identically.
+    let source_id = frame.context.source_id;
+    let candidates: Vec<PlayerId> = election
+        .candidates
+        .into_iter()
+        .filter(|&candidate| {
+            let range_snap = crate::game::range::snapshot_for_source(state, source_id);
+            crate::game::range::player_in_range_opt(range_snap, election.elector, candidate)
+                && crate::game::range::player_in_range_opt(range_snap, controller, candidate)
+        })
+        .collect();
+    match candidates.as_slice() {
         [] => {
             finish(state, events);
             DepartureSettlement::Settled
@@ -1062,7 +1127,7 @@ pub(crate) fn reconcile_departure(
             DepartureSettlement::NotSettled
         }
         _ => {
-            offer_election(state, purpose, Some(original), election.candidates);
+            offer_election(state, purpose, Some(original), candidates);
             DepartureSettlement::NotSettled
         }
     }

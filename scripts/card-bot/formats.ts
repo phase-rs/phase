@@ -29,6 +29,8 @@ export const FORMATS: readonly LfgFormat[] = [
   { format: "TwoHeadedGiantCommander", label: "Two-Headed Giant Commander", min_players: 4, max_players: 4 },
   { format: "ArchenemyCommander", label: "Archenemy Commander", min_players: 3, max_players: 6 },
   { format: "PlanechaseCommander", label: "Planechase Commander", min_players: 2, max_players: 6 },
+  { format: "StarCommander", label: "Star Commander", min_players: 5, max_players: 6 },
+  { format: "EmperorCommander", label: "Emperor Commander", min_players: 6, max_players: 6 },
   { format: "DuelCommander", label: "Duel Commander", min_players: 2, max_players: 2 },
   { format: "PauperCommander", label: "Pauper Commander", min_players: 2, max_players: 6 },
   { format: "TinyLeaders", label: "Tiny Leaders: Reborn", min_players: 2, max_players: 2 },
@@ -45,6 +47,10 @@ export const FORMATS: readonly LfgFormat[] = [
   { format: "Momir", label: "Momir's Madness", min_players: 2, max_players: 2 },
   { format: "Horde", label: "Horde", min_players: 2, max_players: 6 },
   { format: "Dandan", label: "Dandân", min_players: 2, max_players: 2 },
+  { format: "Star", label: "Star", min_players: 5, max_players: 6 },
+  { format: "ThreeHeadedGiant", label: "Three-Headed Giant", min_players: 6, max_players: 6 },
+  { format: "FourHeadedGiant", label: "Four-Headed Giant", min_players: 8, max_players: 8 },
+  { format: "Emperor", label: "Emperor", min_players: 6, max_players: 6 },
 ];
 
 export function findFormat(key: string): LfgFormat | undefined {
