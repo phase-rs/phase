@@ -94,7 +94,7 @@ pub(crate) fn combat_step_allows_protection(state: &GameState) -> bool {
 /// "save yourself / your permanents."
 pub(crate) fn is_self_protection_effect(effect: &Effect) -> bool {
     match effect {
-        Effect::PhaseOut { target } => target_filter_self_scoped(target),
+        Effect::PhaseOut { target, .. } => target_filter_self_scoped(target),
         Effect::Regenerate { .. } => effect
             .target_filter()
             .is_some_and(target_filter_self_scoped),

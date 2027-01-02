@@ -10,10 +10,10 @@ use crate::game::functioning_abilities::{game_active_statics, static_kind_presen
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, CastingPermission, ChoiceType, ChosenAttribute, CoinFlipRun,
-    ContinuousModification, ControllerRef, CopyTargetPurpose, DamageInstructionResult,
-    DamageModification, DamagePortionGate, DamageRedirectTarget, DamageTargetFilter,
-    DamageTargetPlayerScope, DrawReplacementScope, Duration, Effect, EffectScope,
-    EntryAttackDestination, LibraryPosition, LibraryShuffleMode, ManaSpendPermission,
+    ContinuousModification, ControllerRef, CopyTargetPurpose, DamageBatchSplit,
+    DamageInstructionResult, DamageModification, DamagePortionGate, DamageRedirectTarget,
+    DamageTargetFilter, DamageTargetPlayerScope, DrawReplacementScope, Duration, Effect,
+    EffectScope, EntryAttackDestination, LibraryPosition, LibraryShuffleMode, ManaSpendPermission,
     PermissionGrantee, PlayerFilter, PostReplacementContinuation, PreventionAmount,
     PreventionApplicationScope, PreventionFormula, QuantityExpr, QuantityModification, QuantityRef,
     RedirectionLifetime, ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition,
@@ -31,7 +31,7 @@ use super::effects::deal_damage::{
 use super::filter::{
     matches_target_filter, matches_target_filter_on_battlefield_entry,
     matches_target_filter_on_damage_record_source, matches_target_filter_on_event_snapshot,
-    FilterContext,
+    EntryScan, FilterContext,
 };
 use crate::types::ability::{
     DamageConsult, DamageDecision, DamageOccurrence, DamageOperation, DeferredDamageChoice,
@@ -166,6 +166,9 @@ const GRANTED_DREDGE_INDEX: u64 = u64::MAX - 9;
 /// the latched rider in `GameObject::cast_permission_enter_tapped` until it
 /// leaves the stack.
 const CAST_PERMISSION_ENTER_TAPPED_INDEX: u64 = u64::MAX - 11;
+/// CR 616.1: candidate id for [`super::stack::stack_exit_exile_applies`], keyed on
+/// the spell leaving the stack.
+const STACK_EXIT_EXILE_INDEX: u64 = u64::MAX - 12;
 
 /// CR 109.4 + CR 108.4a: Cards outside the battlefield/stack have no
 /// controller; if an effect asks for a card's controller, use its owner
@@ -354,6 +357,49 @@ fn finality_counter_replacement_id(object_id: ObjectId) -> ReplacementId {
 
 fn is_finality_counter_replacement(rid: ReplacementId) -> bool {
     rid.index == FINALITY_COUNTER_INDEX
+}
+
+fn stack_exit_exile_replacement_id(object_id: ObjectId) -> ReplacementId {
+    ReplacementId {
+        source: object_id,
+        index: STACK_EXIT_EXILE_INDEX,
+    }
+}
+
+pub(super) fn is_stack_exit_exile_replacement(rid: ReplacementId) -> bool {
+    rid.index == STACK_EXIT_EXILE_INDEX
+}
+
+pub(super) fn pending_has_stack_exit_replacement(state: &GameState) -> bool {
+    let has_stack_exit_replacement = |pending: &PendingReplacement| {
+        pending
+            .candidates
+            .iter()
+            .copied()
+            .any(is_stack_exit_exile_replacement)
+    };
+    matches!(
+        state.waiting_for,
+        WaitingFor::ReplacementChoice { .. } | WaitingFor::ReplacementDecisionOrder { .. }
+    ) && (state
+        .pending_replacement
+        .as_ref()
+        .is_some_and(has_stack_exit_replacement)
+        || state
+            .active_batch_delivery()
+            .or_else(|| {
+                state
+                    .resolution_stack
+                    .batch_delivery_below_ready_post_replacement()
+            })
+            .and_then(|owner| owner.staged.as_ref())
+            .is_some_and(|staged| {
+                staged
+                    .members
+                    .iter()
+                    .filter_map(|member| member.held_decision.as_deref())
+                    .any(|decision| has_stack_exit_replacement(&decision.pending))
+            }))
 }
 
 fn commander_hand_or_library_return_replacement_id(object_id: ObjectId) -> ReplacementId {
@@ -2499,7 +2545,7 @@ fn replacement_choice_label_for_rid(state: &GameState, rid: ReplacementId) -> St
             GrantedEtbKeyword::Bloodthirst => "Bloodthirst: enter with +1/+1 counters".to_string(),
         };
     }
-    if is_finality_counter_replacement(rid) {
+    if is_finality_counter_replacement(rid) || is_stack_exit_exile_replacement(rid) {
         return "Exile it instead".to_string();
     }
     // CR 614.1d: the cast-this-way rider ("that artifact enters tapped").
@@ -4432,6 +4478,13 @@ fn redirect_damage_event(
             let share = damage_amount.min(n);
             let child = split_redirect(&mut original, destination, share);
             debit_redirect(state, rid, recipient, lifetime, n, share);
+            // CR 614.9: moving the whole hit changes only its recipient.
+            // Record a residual now, even if a later shield prevents it.
+            if share < damage_amount {
+                if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+                    ledger.damage_partition = DamageBatchSplit::Split;
+                }
+            }
             if let Some(portions) = state
                 .damage_batch_ledger
                 .as_mut()
@@ -5306,6 +5359,7 @@ fn with_settled_damage_guards<T>(
             combat_may_coalesce_prevention_riders: false,
             damage_instruction_result: None,
             split_portions: None,
+            damage_partition: DamageBatchSplit::Intact,
             joined_damage_run: None,
         }));
     let result = body(state);
@@ -5961,6 +6015,39 @@ fn apply_finality_counter_replacement(
                         .get(&CounterType::Finality)
                         .is_some_and(|count| *count > 0)
             })
+        {
+            *to = Zone::Exile;
+            *library_placement = None;
+            applied.insert(AppliedReplacementKey::object(rid.source, rid.index));
+            events.push(GameEvent::ReplacementApplied {
+                source_id: rid.source,
+                event_type: ReplacementEvent::Moved.to_string(),
+            });
+        }
+    }
+    Ok(event)
+}
+
+/// CR 614.5 + CR 614.6: deliver the modified move once. CR 701.24c: a
+/// library shuffle still happens when the card moves elsewhere.
+#[allow(clippy::result_large_err)]
+fn apply_stack_exit_exile_replacement(
+    state: &GameState,
+    mut event: ProposedEvent,
+    rid: ReplacementId,
+    events: &mut Vec<GameEvent>,
+) -> Result<ProposedEvent, ApplyResult> {
+    if let ProposedEvent::ZoneChange {
+        object_id,
+        from: Zone::Stack,
+        to,
+        library_placement,
+        applied,
+        ..
+    } = &mut event
+    {
+        if *object_id == rid.source
+            && super::stack::stack_exit_exile_applies(state, *object_id, *to)
         {
             *to = Zone::Exile;
             *library_placement = None;
@@ -10343,6 +10430,12 @@ fn commit_redirect_with_credit(
     for (index, share, applied, depth) in residuals {
         let residual = &mut legs[index];
         residual.amount -= share;
+        // CR 614.9: a single whole transfer keeps one unambiguous origin.
+        if residual.amount > 0 || lineage.len() > 1 {
+            if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+                ledger.damage_partition = DamageBatchSplit::Split;
+            }
+        }
         residual.applied = applied;
         residual.depth = depth;
         residual.candidates.clear();
@@ -11982,34 +12075,84 @@ fn damage_prevention_disabled_with_statics(
             state,
             prepared,
             StaticModeKind::DamagePreventionDisabled,
-            |(host, definition)| {
-                let StaticMode::DamagePreventionDisabled { combat_scope } = &definition.mode else {
-                    return false;
-                };
-                combat_scope
-                    .as_ref()
-                    .is_none_or(|scope| scope.matches(is_combat))
-                    && definition.affected.as_ref().is_none_or(|filter| {
-                        // CR 400.7: The static refers to its current carrier's incarnation.
-                        let carrier =
-                            super::triggers::trigger_source_context_for_latch(state, host);
-                        let context = FilterContext::from_trigger_source_with_controller(
-                            &carrier,
-                            definition.source_controller.unwrap_or(host.controller),
-                        );
-                        match source_incarnation {
-                            Some(incarnation) => super::filter::source_incarnation_matches_filter(
-                                state,
-                                source,
-                                incarnation,
-                                filter,
-                                &context,
-                            ),
-                            None => matches_target_filter(state, source, filter, &context),
-                        }
-                    })
+            |damage_static| {
+                damage_prevention_static_applies(
+                    state,
+                    damage_static,
+                    source,
+                    source_incarnation,
+                    is_combat,
+                )
             },
         )
+        || source_spell_disables_prevention(state, source, source_incarnation, is_combat)
+}
+
+/// CR 615.12: whether this functioning static makes `source`'s damage of this kind
+/// unpreventable.
+fn damage_prevention_static_applies(
+    state: &GameState,
+    (host, definition): DamageStatic<'_>,
+    source: ObjectId,
+    source_incarnation: Option<u64>,
+    is_combat: bool,
+) -> bool {
+    let StaticMode::DamagePreventionDisabled { combat_scope } = &definition.mode else {
+        return false;
+    };
+    combat_scope
+        .as_ref()
+        .is_none_or(|scope| scope.matches(is_combat))
+        && definition.affected.as_ref().is_none_or(|filter| {
+            // CR 400.7: The static refers to its current carrier's incarnation.
+            let carrier = super::triggers::trigger_source_context_for_latch(state, host);
+            let context = FilterContext::from_trigger_source_with_controller(
+                &carrier,
+                definition.source_controller.unwrap_or(host.controller),
+            );
+            match source_incarnation {
+                Some(incarnation) => super::filter::source_incarnation_matches_filter(
+                    state,
+                    source,
+                    incarnation,
+                    filter,
+                    &context,
+                ),
+                None => matches_target_filter(state, source, filter, &context),
+            }
+        })
+}
+
+/// CR 113.6 + CR 604.2 + CR 615.12: a spell's own "the damage can't be prevented"
+/// (Banefire, Demonfire) functions while that spell is on the stack, so it is read from
+/// the damage source itself and ends when the spell leaves the stack (CR 608.2n).
+/// CR 400.7: a later object on the same card is a different source.
+fn source_spell_disables_prevention(
+    state: &GameState,
+    source: ObjectId,
+    source_incarnation: Option<u64>,
+    is_combat: bool,
+) -> bool {
+    state
+        .objects
+        .get(&source)
+        .filter(|spell| {
+            spell.zone == Zone::Stack
+                && source_incarnation.is_none_or(|incarnation| incarnation == spell.incarnation)
+        })
+        .is_some_and(|spell| {
+            super::functioning_abilities::active_static_definitions(state, spell).any(
+                |definition| {
+                    damage_prevention_static_applies(
+                        state,
+                        (spell, definition),
+                        source,
+                        source_incarnation,
+                        is_combat,
+                    )
+                },
+            )
+        })
 }
 
 /// CR 702.16e + CR 615.12: check whether protection prevents pending damage
@@ -12144,6 +12287,7 @@ pub(crate) fn damage_may_have_unpreventable_rider(
                 GameRestriction::DamagePreventionDisabled { .. }
             )
         })
+        && !source_spell_disables_prevention(state, source, source_incarnation, false)
     {
         return false;
     }
@@ -12843,12 +12987,12 @@ pub(crate) fn copy_entrant_has_own_entry_roll(
 /// entry-snapshot paths.
 fn replacement_valid_card_matches(
     repl_def: &ReplacementDefinition,
-    event: &ProposedEvent,
-    state: &GameState,
+    scan: &EntryScan<'_>,
     filter: &TargetFilter,
     source_id: ObjectId,
     controller: Option<PlayerId>,
 ) -> bool {
+    let (state, event) = (scan.state(), scan.event());
     // CR 400.7 + CR 614.1c: a cast-triggered rider modifies only its pinned
     // spell's entry. Check the pre-move object, not a future incarnation or a
     // stack entry that resolution may already have removed. Never refresh a
@@ -12909,9 +13053,7 @@ fn replacement_valid_card_matches(
         return if own_entry {
             matches_target_filter_on_battlefield_entry(state, event, filter, ctx)
         } else {
-            super::filter::matches_target_filter_on_projected_battlefield_entry(
-                state, event, filter, ctx,
-            )
+            super::filter::matches_target_filter_on_projected_battlefield_entry(scan, filter, ctx)
         };
     }
     // CR 614.1a: a counter replacement can name a player among its recipients
@@ -13768,21 +13910,15 @@ fn evaluate_replacement_condition_on(
 /// controller-relative filters/conditions. Returns `true` when all gates pass.
 fn apply_state_level_gates(
     repl_def: &ReplacementDefinition,
-    event: &ProposedEvent,
+    scan: &EntryScan<'_>,
     source: ObjectId,
     source_controller: PlayerId,
-    state: &GameState,
 ) -> bool {
+    let (state, event) = (scan.state(), scan.event());
     // CR 614.1: valid_card filter — the event's affected object must match.
     if let Some(ref filter) = repl_def.valid_card {
-        let matches = replacement_valid_card_matches(
-            repl_def,
-            event,
-            state,
-            filter,
-            source,
-            Some(source_controller),
-        );
+        let matches =
+            replacement_valid_card_matches(repl_def, scan, filter, source, Some(source_controller));
         if !matches {
             return false;
         }
@@ -14117,7 +14253,7 @@ fn object_replacement_candidate_applies_on_entry_board(
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
     rid: ReplacementId,
-    entry_board: Option<&GameState>,
+    scan: &EntryScan<'_>,
     spent_by_event: &[ReplacementId],
     damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> bool {
@@ -14393,8 +14529,7 @@ fn object_replacement_candidate_applies_on_entry_board(
     if let Some(ref filter) = repl_def.valid_card {
         let matches = replacement_valid_card_matches(
             repl_def,
-            event,
-            state,
+            scan,
             filter,
             obj.id,
             Some(replacement_player),
@@ -14760,7 +14895,7 @@ fn object_replacement_candidate_applies_on_entry_board(
                         replacement_player,
                         None,
                         event_co_entrants,
-                        entry_board,
+                        scan.entry_board(),
                     )
                     .is_empty()
                 {
@@ -14842,7 +14977,7 @@ fn object_replacement_candidate_applies_on_entry_board(
             state,
             event,
             repl_def,
-            entry_board,
+            scan.entry_board(),
         )
     {
         return false;
@@ -15157,7 +15292,14 @@ fn legacy_object_replacement_candidates(
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
 ) -> Vec<ReplacementId> {
-    legacy_object_replacement_candidates_on_entry_board(state, event, registry, None, &[], None)
+    legacy_object_replacement_candidates_on_entry_board(
+        state,
+        event,
+        registry,
+        &EntryScan::new(state, event, None),
+        &[],
+        None,
+    )
 }
 
 /// CR 614.5 + CR 707.5: a staged copy that exposes its acquired replacements keeps the
@@ -15216,7 +15358,7 @@ fn liminal_entry_replacement_candidates<'a>(
     state: &'a GameState,
     event: &'a ProposedEvent,
     registry: &'a IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
-    entry_board: Option<&'a GameState>,
+    scan: &'a EntryScan<'a>,
     spent_by_event: &'a [ReplacementId],
     damage_statics: Option<&'a [DamageStatic<'a>]>,
 ) -> impl Iterator<Item = ReplacementId> + 'a {
@@ -15240,7 +15382,7 @@ fn liminal_entry_replacement_candidates<'a>(
                 event,
                 registry,
                 rid,
-                entry_board,
+                scan,
                 spent_by_event,
                 damage_statics,
             )
@@ -15251,7 +15393,7 @@ fn legacy_object_replacement_candidates_on_entry_board(
     state: &GameState,
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
-    entry_board: Option<&GameState>,
+    scan: &EntryScan<'_>,
     spent_by_event: &[ReplacementId],
     damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
@@ -15272,7 +15414,7 @@ fn legacy_object_replacement_candidates_on_entry_board(
                 event,
                 registry,
                 rid,
-                entry_board,
+                scan,
                 spent_by_event,
                 damage_statics,
             )
@@ -15283,7 +15425,7 @@ fn legacy_object_replacement_candidates_on_entry_board(
         state,
         event,
         registry,
-        entry_board,
+        scan,
         spent_by_event,
         damage_statics,
     ));
@@ -15306,7 +15448,7 @@ fn indexed_object_replacement_candidates_from_index(
         state,
         event,
         registry,
-        None,
+        &EntryScan::new(state, event, None),
         &[],
         None,
     )
@@ -15316,7 +15458,7 @@ fn indexed_object_replacement_candidates_from_index_on_entry_board(
     state: &GameState,
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
-    entry_board: Option<&GameState>,
+    scan: &EntryScan<'_>,
     spent_by_event: &[ReplacementId],
     damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
@@ -15342,7 +15484,7 @@ fn indexed_object_replacement_candidates_from_index_on_entry_board(
                 event,
                 registry,
                 entry.id,
-                entry_board,
+                scan,
                 spent_by_event,
                 damage_statics,
             )
@@ -15354,7 +15496,7 @@ fn indexed_object_replacement_candidates_from_index_on_entry_board(
         state,
         event,
         registry,
-        entry_board,
+        scan,
         spent_by_event,
         damage_statics,
     ));
@@ -15368,14 +15510,21 @@ fn indexed_object_replacement_candidates(
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
 ) -> Vec<ReplacementId> {
-    indexed_object_replacement_candidates_on_entry_board(state, event, registry, None, &[], None)
+    indexed_object_replacement_candidates_on_entry_board(
+        state,
+        event,
+        registry,
+        &EntryScan::new(state, event, None),
+        &[],
+        None,
+    )
 }
 
 fn indexed_object_replacement_candidates_on_entry_board(
     state: &GameState,
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
-    entry_board: Option<&GameState>,
+    scan: &EntryScan<'_>,
     spent_by_event: &[ReplacementId],
     damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
@@ -15388,7 +15537,7 @@ fn indexed_object_replacement_candidates_on_entry_board(
         state,
         event,
         registry,
-        entry_board,
+        scan,
         spent_by_event,
         damage_statics,
     );
@@ -15399,7 +15548,7 @@ fn indexed_object_replacement_candidates_on_entry_board(
             state,
             event,
             registry,
-            entry_board,
+            scan,
             spent_by_event,
             damage_statics,
         );
@@ -15413,7 +15562,7 @@ fn indexed_object_replacement_candidates_on_entry_board(
             state,
             event,
             registry,
-            entry_board,
+            scan,
             spent_by_event,
             damage_statics,
         );
@@ -15430,7 +15579,7 @@ fn object_replacement_candidates_on_entry_board(
     state: &GameState,
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
-    entry_board: Option<&GameState>,
+    scan: &EntryScan<'_>,
     spent_by_event: &[ReplacementId],
     damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
@@ -15442,7 +15591,7 @@ fn object_replacement_candidates_on_entry_board(
             state,
             event,
             registry,
-            entry_board,
+            scan,
             spent_by_event,
             damage_statics,
         )
@@ -15454,7 +15603,7 @@ fn object_replacement_candidates_on_entry_board(
             state,
             event,
             registry,
-            entry_board,
+            scan,
             spent_by_event,
             damage_statics,
         )
@@ -15891,6 +16040,21 @@ fn find_applicable_replacements_for_batch(
         }
     }
 
+    if let ProposedEvent::ZoneChange {
+        object_id,
+        from: Zone::Stack,
+        to,
+        ..
+    } = event
+    {
+        let rid = stack_exit_exile_replacement_id(*object_id);
+        if !event.already_applied(&rid)
+            && super::stack::stack_exit_exile_applies(state, *object_id, *to)
+        {
+            candidates.push(rid);
+        }
+    }
+
     // CR 614.1d + CR 607.1c + CR 616.1: a spell cast through a graveyard
     // permission with an enters-tapped rider (Edgar, Master Machinist) carries
     // that rider until it leaves the stack. As it resolves onto the battlefield,
@@ -16208,11 +16372,12 @@ fn find_applicable_replacements_for_batch(
         }
     }
 
+    let scan = EntryScan::new(state, event, entry_board);
     candidates.extend(object_replacement_candidates_on_entry_board(
         state,
         event,
         registry,
-        entry_board,
+        &scan,
         spent_by_event,
         damage_statics,
     ));
@@ -16343,8 +16508,7 @@ fn find_applicable_replacements_for_batch(
                     if let Some(ref vc) = repl_def.valid_card {
                         if !replacement_valid_card_matches(
                             repl_def,
-                            event,
-                            state,
+                            &scan,
                             vc,
                             source_host,
                             repl_def.source_controller,
@@ -16429,13 +16593,7 @@ fn find_applicable_replacements_for_batch(
                             continue;
                         }
                     }
-                    if !apply_state_level_gates(
-                        repl_def,
-                        event,
-                        source_host,
-                        source_controller,
-                        state,
-                    ) {
+                    if !apply_state_level_gates(repl_def, &scan, source_host, source_controller) {
                         continue;
                     }
                 }
@@ -16943,7 +17101,7 @@ pub(crate) fn event_is_accounted(event: &ProposedEvent) -> bool {
 /// Replacement-pipeline work counted by [`measure_replacement_work`]: one
 /// `pipeline_entries` per entry into the replacement loop (a fresh event or an
 /// answered decision continuing it), one `index_rebuilds` per full rebuild
-/// of the active replacement index, which scans every object, and one
+/// of the active replacement index, and one
 /// `blocking_refreshes` per pass of a staged population over its members to
 /// recompute blocking, and one `destroy_stagings` per admitted destruction owner.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -18306,6 +18464,13 @@ fn rule_derived_candidate_executes(
             pending_combat_phase_skip_position(rid) < state.pending_combat_phase_skips.len(),
         );
     }
+    if is_stack_exit_exile_replacement(rid) {
+        return Some(matches!(
+            proposed,
+            ProposedEvent::ZoneChange { object_id, from: Zone::Stack, to, .. }
+                if *object_id == rid.source && super::stack::stack_exit_exile_applies(state, *object_id, *to)
+        ));
+    }
     // CR 614.1d: a parked rider still executes while its spell is on the
     // stack carrying it (the spell hasn't moved; the event is only parked).
     if is_cast_permission_enter_tapped_replacement(rid) {
@@ -18444,6 +18609,10 @@ fn apply_replacement_with(
 
     if is_finality_counter_replacement(rid) {
         return apply_finality_counter_replacement(state, proposed, rid, events);
+    }
+
+    if is_stack_exit_exile_replacement(rid) {
+        return apply_stack_exit_exile_replacement(state, proposed, rid, events);
     }
 
     if is_umbra_armor_replacement(rid) {
@@ -21232,6 +21401,28 @@ fn token_batch_outcomes_equal(
     right.iter().all(|batch| batch.count == 0)
 }
 
+fn is_bare_exile_redirect(state: &GameState, rid: ReplacementId) -> bool {
+    replacement_definition_for_id(state, rid).is_some_and(|definition| {
+        definition.mode == ReplacementMode::Mandatory
+            && definition.runtime_execute.is_none()
+            && definition.shield_kind == ShieldKind::None
+            && definition.execute.as_deref().is_some_and(|execute| {
+                execute.sub_ability.is_none()
+                    && matches!(
+                        execute.effect.as_ref(),
+                        Effect::ChangeZone {
+                            destination: Zone::Exile,
+                            enter_with_counters,
+                            conditional_enter_with_counters,
+                            face_down_profile: None,
+                            ..
+                        } if enter_with_counters.is_empty() && conditional_enter_with_counters.is_empty()
+                    )
+            })
+            && !super::exile_links::source_is_linked_exile_consumer(state, rid.source)
+    })
+}
+
 pub(crate) fn replacement_ordering_is_material(
     state: &GameState,
     candidates: &[ReplacementId],
@@ -21249,6 +21440,19 @@ pub(crate) fn replacement_ordering_is_material(
             let owner = view.affected_player(state);
             token_replacement_ordering_is_material(state, candidates, proposed, owner, registry, 0)
         });
+    }
+    // Skip displaying a choice when the stack-exit rule and every other
+    // redirect deliver the same exile move.
+    if candidates
+        .iter()
+        .copied()
+        .any(is_stack_exit_exile_replacement)
+        && candidates
+            .iter()
+            .copied()
+            .all(|rid| is_stack_exit_exile_replacement(rid) || is_bare_exile_redirect(state, rid))
+    {
+        return false;
     }
     let mut seen_writes: Vec<(EventField, CommuteClass)> = Vec::new();
     for rid in candidates {
@@ -21580,7 +21784,7 @@ fn candidate_materiality(
     // unconditional zone-redirect shape, exactly like the shield-counter destroy,
     // umbra armor, and stored ChangeZone (Rest in Peace) redirects. Two co-firing
     // zone redirects on one event force the CR 616.1e player ordering choice.
-    if is_finality_counter_replacement(rid) {
+    if is_finality_counter_replacement(rid) || is_stack_exit_exile_replacement(rid) {
         return CandidateMateriality::Unconditional;
     }
 
@@ -21999,7 +22203,7 @@ impl CounterPlacementProhibitions {
                         &event,
                         replacement_registry(),
                         *rid,
-                        None,
+                        &EntryScan::new(state, &event, None),
                         &[],
                         None,
                     )
@@ -24484,6 +24688,7 @@ fn run_combat_damage_pass(
             combat_may_coalesce_prevention_riders,
             damage_instruction_result: None,
             split_portions: Some(Vec::new()),
+            damage_partition: pass.split,
             joined_damage_run: None,
         }));
     // AppliedReplacementKey is registry-index based, exactly as combat_prevention_tally's keys are.
@@ -24934,6 +25139,7 @@ fn run_combat_damage_pass(
     pass.tally = state.combat_prevention_tally.take().unwrap_or_default();
     state.combat_prevention_tally = restore_tally;
     if let Some(ledger) = state.damage_batch_ledger.take() {
+        pass.split = ledger.damage_partition;
         pass.one_shot_applications = ledger.applications;
         pass.settled_guards = ledger.settled_guards;
         pass.unpreventable_damage_riders = ledger.unpreventable_combat_riders.unwrap_or_default();
@@ -25493,6 +25699,8 @@ fn repropose_combat_damage_leg(
 #[derive(Debug, Default)]
 pub(crate) struct CombatDamageReplacementPass {
     pub(crate) redirect: Option<Box<DamageConsult>>,
+    /// Delivery can't name individual portions from an allocation.
+    pub(crate) split: DamageBatchSplit,
     pub(crate) entries: Vec<crate::types::game_state::PendingCombatDamageEntry>,
     pub(crate) resolved: Vec<PendingCombatLegProgress>,
     pub(crate) tally: CombatPreventionTally,
@@ -28025,9 +28233,12 @@ mod tests {
                 },
             ),
         ];
-        let CombatDamageBatch::Complete(events) =
-            apply_combat_damage(&mut state, &assignments, CombatDamageSubStep::Regular)
-        else {
+        let CombatDamageBatch::Complete(events) = apply_combat_damage(
+            &mut state,
+            &assignments,
+            CombatDamageSubStep::Regular,
+            crate::game::game_record::DamageAttribution::Unnamed,
+        ) else {
             panic!("the simultaneous damage batch must complete");
         };
         assert_eq!(state.objects[&shielded].damage_marked(Reader::Outside), 0);
@@ -32642,6 +32853,7 @@ mod tests {
             combat_may_coalesce_prevention_riders: false,
             damage_instruction_result: None,
             split_portions: None,
+            damage_partition: DamageBatchSplit::Intact,
             joined_damage_run: None,
         }));
 
@@ -32717,6 +32929,7 @@ mod tests {
             combat_may_coalesce_prevention_riders: false,
             damage_instruction_result: None,
             split_portions: None,
+            damage_partition: DamageBatchSplit::Intact,
             joined_damage_run: None,
         }));
         assert!(consumed_replacement_applies_in_combat_batch(
@@ -36086,7 +36299,12 @@ mod tests {
 
         let first_pass = ReplacementDefinition::new(ReplacementEvent::Connive);
         assert!(
-            apply_state_level_gates(&first_pass, &event, ObjectId(0), PlayerId(0), &state),
+            apply_state_level_gates(
+                &first_pass,
+                &EntryScan::new(&state, &event, None),
+                ObjectId(0),
+                PlayerId(0)
+            ),
             "reach guard: the first Connive replacement pass applies"
         );
 
@@ -36104,7 +36322,12 @@ mod tests {
             TypedFilter::creature().controller(ControllerRef::You),
         ));
         assert!(
-            apply_state_level_gates(&second_pass, &event, ObjectId(0), PlayerId(0), &state),
+            apply_state_level_gates(
+                &second_pass,
+                &EntryScan::new(&state, &event, None),
+                ObjectId(0),
+                PlayerId(0)
+            ),
             "the second pass reads the original P0 creature snapshot, not the P1 same-id return"
         );
     }

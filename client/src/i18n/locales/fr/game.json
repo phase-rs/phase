@@ -1,4 +1,97 @@
 {
+  "triggerContext": {
+    "Hidden": "Une carte cachée",
+    "Unknown": "Un objet",
+    "source": "Une source",
+    "object": "un objet",
+    "zone": {
+      "Battlefield": "{{card}} a rejoint le champ de bataille",
+      "Graveyard": "{{card}} a rejoint le cimetière",
+      "Exile": "{{card}} a rejoint l’exil",
+      "Hand": "{{card}} a rejoint la main de son propriétaire",
+      "Library": "{{card}} a rejoint la bibliothèque",
+      "Command": "{{card}} a rejoint la zone de commandement",
+      "Stack": "{{card}} a rejoint la pile"
+    },
+    "activatedSource": "Une capacité de {{source}} a été activée",
+    "activated": "Une capacité a été activée",
+    "other": {
+      "cast": "{{player}} a lancé {{spell}}",
+      "castSpell": "{{player}} a lancé un sort",
+      "reveal": "{{player}} a révélé {{card}}",
+      "mill": {
+        "Battlefield": "{{player}} a meulé une carte, qui est arrivée sur le champ de bataille",
+        "Graveyard": "{{player}} a meulé une carte",
+        "Exile": "{{player}} a meulé une carte, qui a été exilée",
+        "Hand": "{{player}} a meulé une carte, qui a rejoint la main de son propriétaire",
+        "Library": "{{player}} a meulé une carte, qui a rejoint la bibliothèque",
+        "Command": "{{player}} a meulé une carte, qui a rejoint la zone de commandement",
+        "Stack": "{{player}} a meulé une carte, qui a rejoint la pile"
+      },
+      "Combat_one": "{{source}} a infligé {{amount}} blessure de combat à {{recipient}}",
+      "Combat_few": "{{source}} a infligé {{amount}} blessures de combat à {{recipient}}",
+      "Combat_many": "{{source}} a infligé {{amount}} blessures de combat à {{recipient}}",
+      "Combat_other": "{{source}} a infligé {{amount}} blessures de combat à {{recipient}}",
+      "Noncombat_one": "{{source}} a infligé {{amount}} blessure à {{recipient}}",
+      "Noncombat_few": "{{source}} a infligé {{amount}} blessures à {{recipient}}",
+      "Noncombat_many": "{{source}} a infligé {{amount}} blessures à {{recipient}}",
+      "Noncombat_other": "{{source}} a infligé {{amount}} blessures à {{recipient}}",
+      "revealCards_one": "{{player}} a révélé {{count}} carte",
+      "revealCards_few": "{{player}} a révélé {{count}} cartes",
+      "revealCards_many": "{{player}} a révélé {{count}} cartes",
+      "revealCards_other": "{{player}} a révélé {{count}} cartes"
+    },
+    "self": {
+      "cast": "Vous avez lancé {{spell}}",
+      "castSpell": "Vous avez lancé un sort",
+      "reveal": "Vous avez révélé {{card}}",
+      "mill": {
+        "Battlefield": "Vous avez meulé une carte, qui est arrivée sur le champ de bataille",
+        "Graveyard": "Vous avez meulé une carte",
+        "Exile": "Vous avez meulé une carte, qui a été exilée",
+        "Hand": "Vous avez meulé une carte, qui a rejoint la main de son propriétaire",
+        "Library": "Vous avez meulé une carte, qui a rejoint la bibliothèque",
+        "Command": "Vous avez meulé une carte, qui a rejoint la zone de commandement",
+        "Stack": "Vous avez meulé une carte, qui a rejoint la pile"
+      },
+      "Combat_one": "{{source}} vous a infligé {{amount}} blessure de combat",
+      "Combat_few": "{{source}} vous a infligé {{amount}} blessures de combat",
+      "Combat_many": "{{source}} vous a infligé {{amount}} blessures de combat",
+      "Combat_other": "{{source}} vous a infligé {{amount}} blessures de combat",
+      "Noncombat_one": "{{source}} vous a infligé {{amount}} blessure",
+      "Noncombat_few": "{{source}} vous a infligé {{amount}} blessures",
+      "Noncombat_many": "{{source}} vous a infligé {{amount}} blessures",
+      "Noncombat_other": "{{source}} vous a infligé {{amount}} blessures",
+      "revealCards_one": "Vous avez révélé {{count}} carte",
+      "revealCards_few": "Vous avez révélé {{count}} cartes",
+      "revealCards_many": "Vous avez révélé {{count}} cartes",
+      "revealCards_other": "Vous avez révélé {{count}} cartes"
+    },
+    "VehicleCrewed": {
+      "Permanent": "Un véhicule a été piloté",
+      "CostOnly": "Le coût de pilotage a été payé",
+      "PermanentBy_one": "Un véhicule a été piloté par {{count}} créature",
+      "PermanentBy_few": "Un véhicule a été piloté par {{count}} créatures",
+      "PermanentBy_many": "Un véhicule a été piloté par {{count}} créatures",
+      "PermanentBy_other": "Un véhicule a été piloté par {{count}} créatures",
+      "CostOnlyBy_one": "Le coût de pilotage a été payé avec {{count}} créature",
+      "CostOnlyBy_few": "Le coût de pilotage a été payé avec {{count}} créatures",
+      "CostOnlyBy_many": "Le coût de pilotage a été payé avec {{count}} créatures",
+      "CostOnlyBy_other": "Le coût de pilotage a été payé avec {{count}} créatures"
+    },
+    "Saddled": {
+      "Permanent": "Un permanent a été sellé",
+      "CostOnly": "Le coût de la capacité de selle a été payé",
+      "PermanentBy_one": "Un permanent a été sellé avec {{count}} créature",
+      "PermanentBy_few": "Un permanent a été sellé avec {{count}} créatures",
+      "PermanentBy_many": "Un permanent a été sellé avec {{count}} créatures",
+      "PermanentBy_other": "Un permanent a été sellé avec {{count}} créatures",
+      "CostOnlyBy_one": "Le coût de la capacité de selle a été payé avec {{count}} créature",
+      "CostOnlyBy_few": "Le coût de la capacité de selle a été payé avec {{count}} créatures",
+      "CostOnlyBy_many": "Le coût de la capacité de selle a été payé avec {{count}} créatures",
+      "CostOnlyBy_other": "Le coût de la capacité de selle a été payé avec {{count}} créatures"
+    }
+  },
   "placementOrder": {
     "title": "Ordre de placement",
     "top": "La position 1 se retrouve au-dessus de la bibliothèque.",
@@ -477,11 +570,13 @@
     "splitAttacks": "Répartir les attaques",
     "confirmSplitAttacks": "Confirmer la répartition des attaques",
     "attackWith_one": "Attaquer <name/> avec {{count}} créature",
+    "attackWith_few": "Attaquer <name/> avec {{count}} créatures",
+    "attackWith_many": "Attaquer <name/> avec {{count}} créatures",
     "attackWith_other": "Attaquer <name/> avec {{count}} créatures",
     "allTo": "Tous → <name>{{label}}</name>",
     "creatureFallback": "Créature n°{{id}}",
     "planeswalkerFallback": "Planeswalker n°{{id}}",
-    "objectFallback": "Object #{{id}}",
+    "objectFallback": "Objet #{{id}}",
     "playerTarget": "{{name}} (Joueur — {{life}} points de vie)",
     "playerTargetProjected": "{{name}} (Joueur — {{life}} → {{projectedLife}})",
     "playerTargetLethal": "{{name}} (Joueur — {{life}} → {{projectedLife}} · Létal)",
@@ -511,7 +606,7 @@
     "assignRemaining_other": "Assigner {{count}} de plus",
     "confirmDistribute_one": "Déclarer {{count}} attaquant",
     "confirmDistribute_other": "Déclarer {{count}} attaquants",
-    "noCommonTarget": "No shared target — switch to Distribute to aim each attacker.",
+    "noCommonTarget": "Aucune cible commune — passez à Répartir pour attribuer une cible à chaque attaquant.",
     "totalsHeading": "Totaux d'attaque",
     "targetTotal_few": "{{count}} attaquants · {{damage}} blessures",
     "targetTotal_many": "{{count}} attaquants · {{damage}} blessures",
@@ -620,8 +715,12 @@
   "badges": {
     "hordeRulesAriaLabel": "Règles du deck de la Horde",
     "monarch": "Monarque",
+    "monarchAnnouncement": "{{name}} est maintenant le monarque.",
+    "monarchAnnouncementSelf": "Vous êtes désormais le monarque.",
     "monarchTooltip": "Le Monarque — pioche une carte supplémentaire en fin de tour",
     "initiative": "Initiative",
+    "initiativeAnnouncement": "{{name}} a l’initiative.",
+    "initiativeAnnouncementSelf": "Vous avez l’initiative.",
     "initiativeTooltip": "Détient l'Initiative — s'aventure dans la Ville souterraine au début de l'entretien",
     "cityBlessing": "Bénédiction de la cité",
     "cityBlessingTooltip": "Bénédiction de la cité — contrôle dix permanents ou plus (Ascension)",
@@ -1239,8 +1338,7 @@
     "actions": {
       "returnToMenu": "Retour au menu",
       "returnToMenuLower": "Retour au menu",
-      "concedeGame": "Concéder la partie",
-      "ok": "OK"
+      "concedeGame": "Concéder la partie"
     },
     "toasts": {
       "playerDisconnected": "{{name}} déconnecté",
@@ -1261,9 +1359,6 @@
     "opponentDisconnected": {
       "title": "Adversaire déconnecté",
       "body": "En attente de la reconnexion de l'adversaire..."
-    },
-    "resumeReset": {
-      "message": "{{reason}} Une nouvelle partie a été démarrée."
     },
     "playDraw": {
       "title": "Partie {{gameNumber}} : choisissez Jouer ou Piocher",
@@ -1494,8 +1589,10 @@
       "localSaveFailed": "Impossible d’enregistrer la partie en cours."
     },
     "resumeReset": {
-      "appUpdated": "L'application a été mise à jour et votre partie enregistrée est incompatible avec la nouvelle version.",
-      "restoreFailed": "Impossible de restaurer la partie enregistrée : {{error}}"
+      "restoreFailed": "Impossible de restaurer la partie enregistrée : {{error}}",
+      "saveUnreadable": "Impossible de lire la partie enregistrée.",
+      "restoreUnavailable": "Impossible de restaurer la partie enregistrée.",
+      "cardDataUnavailable": "Impossible de charger les données de cartes nécessaires pour restaurer cette partie."
     },
     "notification": {
       "title": "Adversaire arrivé",
@@ -1676,6 +1773,10 @@
       "subtitleReveal": "Choisissez une carte à révéler, ou refusez",
       "subtitleChoose": "Choisissez une carte",
       "subtitleRevealAnyNumber": "Choisissez un nombre quelconque de cartes à révéler",
+      "subtitleRevealCount_one": "Choisissez {{count}} carte à révéler",
+      "subtitleRevealCount_few": "Choisissez {{count}} cartes à révéler",
+      "subtitleRevealCount_many": "Choisissez {{count}} cartes à révéler",
+      "subtitleRevealCount_other": "Choisissez {{count}} cartes à révéler",
       "subtitleChooseCount": "Choisissez {{count}} cartes"
     },
     "search": {
@@ -2234,7 +2335,9 @@
     "prototypeEyebrow": "Prototype",
     "prototypeNormalLabel": "Lancer normalement",
     "prototypeAltLabel": "Lancer avec Prototype",
-    "prototypeSubtitle": "Lancez {{name}} normalement, ou payez son coût de Prototype pour la lancer avec sa force, son endurance et sa couleur réduites.",
+    "prototypeSubtitle": "Lancez {{name}} normalement, ou lancez-la comme un sort prototype avec son coût de mana, sa force et son endurance réduits et sa couleur.",
+    "resolutionBaseManaCost": "Coût de mana de base :",
+    "resolutionTotalNote": "Les augmentations et réductions de coût peuvent modifier le total que vous payez.",
     "spectacleEyebrow": "Spectacle",
     "spectacleNormalLabel": "Lancer normalement",
     "spectacleAltLabel": "Lancer avec Spectacle",
@@ -2650,6 +2753,7 @@
     "unitCounter": "marqueur {{counter}}",
     "unitDamage": "blessures",
     "unitLife": "points de vie",
+    "unitPrevention": "blessures à prévenir",
     "title": "Répartir {{total}} {{unit}}",
     "subtitle": "Assignez au moins 1 {{unit}} à chaque cible. Restant : {{remaining}}",
     "subtitleAnyNumber": "Assignez au moins 1 {{unit}} à chacun de ceux que vous choisissez, parmi un nombre quelconque d'entre eux. Restant : {{remaining}}"
@@ -2715,7 +2819,9 @@
     "confirm": "Confirmer ({{selected}}/{{count}})",
     "confirmBudget": "Confirmer ({{spent}}/{{budget}} {P})",
     "clear": "Effacer",
-    "alreadyChosen": "(déjà choisi)"
+    "alreadyChosen": "(déjà choisi)",
+    "noLegalTargets": "(aucune cible légale)",
+    "unavailable": "(indisponible)"
   },
   "namedChoice": {
     "title": {
@@ -2874,6 +2980,13 @@
       "lookAtTopPlayer_many": "Regarder {{count}} cartes du dessus de la bibliothèque de {{player}}",
       "lookAtTopPlayer_other": "Regarder {{count}} cartes du dessus de la bibliothèque de {{player}}"
     },
+    "searchQuestion": "Chercher dans votre bibliothèque ?",
+    "searchPlayerQuestion": "Chercher dans la bibliothèque du joueur {{player}} ?",
+    "searchBasicQuestion": "Chercher un terrain de base dans votre bibliothèque ?",
+    "searchBasicPlayerQuestion": "Chercher un terrain de base dans la bibliothèque du joueur {{player}} ?",
+    "search": "Chercher dans votre bibliothèque",
+    "searchPlayer": "Chercher dans la bibliothèque du joueur {{player}}",
+    "dontSearch": "Ne pas chercher",
     "shuffleQuestion": "Mélanger votre bibliothèque ?",
     "shufflePlayerQuestion": "Mélanger la bibliothèque de {{player}} ?",
     "keepOrder": "Garder cet ordre",
@@ -3132,6 +3245,17 @@
     "reportTitle": "WaitingFor non géré : {{type}}",
     "reportWhatHappened": "**Ce qui s'est passé**\n_décrivez brièvement ce que vous faisiez_\n\n**Diagnostic**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "Enchères en points de vie",
+    "opening": "Choisissez votre mise de départ",
+    "substitute": "Choisissez la mise de départ de {{player}}",
+    "high": "Meilleure offre : {{amount}} par {{player}}",
+    "outstanding": "Réponses attendues : {{players}}",
+    "minimum": "Misez au moins {{min}}",
+    "cannotRaise": "Cette offre ne peut pas être dépassée.",
+    "bid": "Enchérir",
+    "decline": "Passer"
+  },
   "voteChoice": {
     "subjectName": "Joueur {{number}}",
     "titleLabel": "Étiqueter le joueur",
@@ -3329,39 +3453,43 @@
     "chooseAttackers": "Choisir attaquants",
     "yourPriority": "Votre priorité",
     "yourPriorityReason": "Votre priorité — {{reason}}",
-    "waitingFor": "Waiting for <player/>",
-    "waitingForReason": "Waiting for <player/> — {{reason}}",
+    "waitingFor": "On attend <player/>",
+    "waitingForReason": "On attend <player/> — {{reason}}",
     "reason": {
-      "declareAttackers": "declaring attackers",
-      "declareBlockers": "declaring blockers",
-      "assigningDamage": "assigning combat damage",
-      "choosingTargets": "choosing targets",
-      "payingCost": "paying a cost",
-      "mulligan": "mulligan decision",
-      "discarding": "discarding",
-      "orderingTriggers": "ordering triggers",
-      "orderingCostReductions": "ordering cost reductions",
-      "respondingToStack": "responding to the stack",
+      "openingBid": "choix de la mise de départ",
+      "bidding": "enchère (meilleure offre : {{amount}})",
+      "declareAttackers": "attaquants à déclarer",
+      "declareBlockers": "bloqueurs à déclarer",
+      "assigningDamage": "assignation des blessures de combat",
+      "choosingTargets": "choix des cibles",
+      "payingCost": "paiement d'un coût",
+      "mulligan": "décision de mulligan",
+      "discarding": "défausse",
+      "orderingTriggers": "capacités déclenchées : ordre",
+      "orderingCostReductions": "réductions de coût : ordre",
+      "respondingToStack": "réponse à la pile",
       "priorityCombat": "combat",
-      "priorityMain": "main phase",
-      "priority": "priority",
-      "thinking": "deciding"
+      "priorityMain": "phase principale",
+      "priority": "priorité",
+      "thinking": "réflexion"
     },
     "seat": {
-      "declareAttackers": "Declaring attackers",
-      "declareBlockers": "Declaring blockers",
-      "assigningDamage": "Assigning damage",
-      "choosingTargets": "Choosing targets",
-      "payingCost": "Paying a cost",
+      "openingBid": "Choix de la mise de départ",
+      "bidding": "Enchère (meilleure offre : {{amount}})",
+      "declareAttackers": "Attaquants",
+      "declareBlockers": "Bloqueurs",
+      "assigningDamage": "Assignation des blessures",
+      "choosingTargets": "Choix des cibles",
+      "payingCost": "Paiement d'un coût",
       "mulligan": "Mulligan",
-      "discarding": "Discarding",
-      "orderingTriggers": "Ordering triggers",
-      "orderingCostReductions": "Ordering cost reductions",
-      "respondingToStack": "Responding",
+      "discarding": "Défausse",
+      "orderingTriggers": "Capacités déclenchées : ordre",
+      "orderingCostReductions": "Réductions de coût : ordre",
+      "respondingToStack": "Réponse à la pile",
       "priorityCombat": "Combat",
-      "priorityMain": "Main phase",
-      "priority": "Priority",
-      "thinking": "Thinking"
+      "priorityMain": "Phase principale",
+      "priority": "Priorité",
+      "thinking": "Réflexion"
     }
   },
   "rippleReveal": {

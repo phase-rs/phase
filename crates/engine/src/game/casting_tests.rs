@@ -5233,6 +5233,7 @@ fn record_one_spell_cast_this_turn(state: &mut GameState, player: PlayerId) {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
+            mana_source_types: None,
         }]),
     );
 }
@@ -13408,6 +13409,7 @@ fn self_cost_reduction_applies_from_graveyard() {
                 spell_object_id: None,
                 from_outside_game: false,
                 prepared_copy_source: None,
+                mana_source_types: None,
             },
             crate::types::SpellCastRecord {
                 linked_exile: Vec::new(),
@@ -13427,6 +13429,7 @@ fn self_cost_reduction_applies_from_graveyard() {
                 spell_object_id: None,
                 from_outside_game: false,
                 prepared_copy_source: None,
+                mana_source_types: None,
             },
         ]),
     );
@@ -32666,6 +32669,7 @@ fn first_qualified_spell_reducer_only_applies_to_first_matching_spell() {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
+            mana_source_types: None,
         }]),
     );
 
@@ -32790,6 +32794,7 @@ fn first_x_spell_reducer_uses_x_filter_dynamic_counter_count_and_first_gate() {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
+            mana_source_types: None,
         }]),
     );
 
@@ -32873,6 +32878,7 @@ fn opponent_first_noncreature_tax_uses_caster_history() {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
+            mana_source_types: None,
         }]),
     );
 
@@ -47601,6 +47607,7 @@ fn bestow_cost_choice_legal_actions_includes_both_paths() {
         alternative_additional_cost: None,
         alternative_additional_cost_description: None,
         payment_mode: CastPaymentMode::Auto,
+        resolution_cost: None,
     };
     let cands = candidate_actions_broad(&state);
     let mut saw_yes = false;
@@ -52690,7 +52697,7 @@ fn valgavoth_alternative_cost_zeroes_mana_but_additional_keeps_it() {
 mod flash_timing_grant_seam {
     use super::*;
     use crate::game::effects::effect::resolve as resolve_effect;
-    use crate::game::turns::execute_untap;
+    use crate::game::turns::{advance_phase, execute_untap};
     use crate::game::zones::move_to_zone;
     use crate::parser::oracle::parse_oracle_text;
     use crate::types::ability::{Duration, PlayerScope, ResolvedAbility, StaticDefinition};
@@ -52849,11 +52856,13 @@ mod flash_timing_grant_seam {
         );
     }
 
-    /// (c) The grant expires at the grantee's next untap step (CR 611.2a:
-    /// `UntilNextTurnOf { Controller }`). It survives the opponent's untap
-    /// step and is pruned on the controller's.
+    /// (c) The grant expires at the grantee's next turn start (CR 611.2a:
+    /// `UntilNextTurnOf { Controller }` is pruned by `finish_enter_phase` at
+    /// natural Untap entry, after the outgoing cleanup's mana drain). It
+    /// survives the opponent's turn and the opponent's untap step and is pruned
+    /// when the controller's next turn begins.
     #[test]
-    fn grant_expires_at_grantee_next_untap() {
+    fn grant_expires_at_grantee_next_turn() {
         let mut state = setup_game_at_main_phase();
         let teferi = teferi_on_battlefield(&mut state, PlayerId(0));
         let sorcery = sorcery_in_hand(&mut state, PlayerId(0), CardId(701));
@@ -52861,22 +52870,39 @@ mod flash_timing_grant_seam {
         grant_teferi_flash(&mut state, PlayerId(0), teferi);
         assert!(sorcery_has_flash(&state, PlayerId(0), sorcery));
 
-        // Opponent (P1) untap step first — the P0-controlled grant survives.
-        state.active_player = PlayerId(1);
+        // P1's turn begins through the committed cleanup→Untap boundary: the
+        // P0-controlled grant survives.
         let mut events = Vec::new();
+        state.phase = Phase::Cleanup;
+        advance_phase(&mut state, &mut events);
+        assert_eq!(
+            state.active_player,
+            PlayerId(1),
+            "reach guard: P1's turn began"
+        );
+        assert!(
+            sorcery_has_flash(&state, PlayerId(0), sorcery),
+            "grant must survive the opponent's turn beginning"
+        );
         execute_untap(&mut state, &mut events);
         assert!(
             sorcery_has_flash(&state, PlayerId(0), sorcery),
             "grant must survive the opponent's untap step"
         );
 
-        // P0's own untap step — the grant expires (CR 611.2a / CR 514.2).
-        state.active_player = PlayerId(0);
+        // P0's next turn begins: natural Untap entry's `finish_enter_phase`
+        // prunes the UntilNextTurnOf grant after the cleanup drain.
         let mut events = Vec::new();
-        execute_untap(&mut state, &mut events);
+        state.phase = Phase::Cleanup;
+        advance_phase(&mut state, &mut events);
+        assert_eq!(
+            state.active_player,
+            PlayerId(0),
+            "reach guard: P0's next turn began"
+        );
         assert!(
             state.transient_continuous_effects.is_empty(),
-            "the UntilNextTurnOf grant must be pruned at the controller's untap step"
+            "the UntilNextTurnOf grant must be pruned when the controller's next turn begins"
         );
         assert!(
             !sorcery_has_flash(&state, PlayerId(0), sorcery),
@@ -55480,6 +55506,7 @@ fn convoke_query_before_record_unaffected_by_snapshot() {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
+            mana_source_types: None,
         }]
         .into(),
     );
@@ -59939,6 +59966,7 @@ fn resolution_spell_face_admission_applies_frozen_constraint_per_private_library
         ResolutionSpellFaceLegality {
             front: true,
             back: false,
+            prototyped: false,
         },
         "the back face has MV equal to Kiora's frozen X and must not be offered"
     );
@@ -59982,6 +60010,162 @@ fn resolution_spell_face_mana_values_are_per_half_and_skip_aftermath_outside_gra
     );
 }
 
+/// Combat Thresher ({7}, prototype {2}{W}) in exile on its owner's main phase.
+fn resolution_test_thresher() -> (GameState, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let thresher = scenario.add_real_card(
+        P0,
+        "Combat Thresher",
+        Zone::Exile,
+        crate::test_support::shared_card_db(),
+    );
+    (scenario.build().state().clone(), thresher)
+}
+
+fn resolution_test_mana_value_cap(value: i32) -> CastPermissionConstraint {
+    CastPermissionConstraint::ManaValue {
+        comparator: Comparator::LE,
+        value: QuantityExpr::Fixed { value },
+    }
+}
+
+/// CR 719.3a: a limit of 3 admits Combat Thresher only as a prototyped spell. A
+/// grant used at a later priority window doesn't offer that form, so
+/// `printed_face_count` leaves it out and the card isn't admitted there.
+#[test]
+fn a_mana_value_limit_judges_the_prototyped_form_apart_from_the_printed_one() {
+    let (state, thresher) = resolution_test_thresher();
+    for (cap, front, printed) in [(3, false, 0), (7, true, 1)] {
+        let policy = crate::types::ability::ResolutionCastFacePolicy::new(
+            TargetFilter::Any,
+            ObjectId(83_021),
+            PlayerId(0),
+            Some(resolution_test_mana_value_cap(cap)),
+        );
+        let legality = resolution_spell_face_admission(&state, thresher, &policy);
+        assert_eq!(
+            legality,
+            ResolutionSpellFaceLegality {
+                front,
+                back: false,
+                prototyped: true,
+            },
+            "cap {cap}"
+        );
+        assert_eq!(legality.printed_face_count(), printed, "cap {cap}");
+        assert_eq!(legality.count(), printed + 1, "cap {cap}");
+    }
+}
+
+/// CR 118.9 + CR 719.3b: an effect that replaces the mana cost sets the price of
+/// a prototyped spell too ("by paying {1} rather than paying its mana cost");
+/// without one the price is the prototype's own {2}{W}.
+#[test]
+fn a_prototyped_resolution_cast_is_priced_by_the_effect_that_allows_it() {
+    use crate::types::ability::ResolutionCastCost;
+
+    let request = |cost| {
+        let mut request = resolution_test_play_request(
+            CardPlayMode::Cast,
+            Some(resolution_test_mana_value_cap(3)),
+        );
+        request.cost = cost;
+        request
+    };
+    let cast = |cost| {
+        let (mut state, thresher) = resolution_test_thresher();
+        add_mana(&mut state, PlayerId(0), ManaType::White, 3);
+        let initiation = initiate_cast_during_resolution(
+            &mut state,
+            PlayerId(0),
+            thresher,
+            request(cost),
+            &mut Vec::new(),
+        )
+        .expect("the prototyped form can be cast");
+        let ResolutionCastInitiation::WaitingFor(waiting_for) = initiation else {
+            panic!("the prototyped form is within the limit");
+        };
+        assert!(state.objects[&thresher].prototype_form.is_some());
+        (state, *waiting_for)
+    };
+
+    let (state, waiting_for) = cast(ResolutionCastCost::Alternative {
+        cost: AbilityCost::Mana {
+            cost: ManaCost::generic(1),
+        },
+    });
+    assert!(matches!(waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(state.players[0].mana_pool.total(), 2, "{{1}} was paid");
+
+    let (state, waiting_for) = cast(ResolutionCastCost::FullCost {
+        mana_spend_permission: None,
+        additional_cost: None,
+    });
+    assert!(matches!(waiting_for, WaitingFor::ManaPayment { .. }));
+    assert_eq!(
+        state.pending_cast.as_ref().expect("a cast is pending").cost,
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 2,
+        }
+    );
+}
+
+/// CR 719.3a: the forms are judged by the permission of the resolving effect, not
+/// by an older one that also lets the player cast the card.
+#[test]
+fn the_form_choice_reads_only_the_resolution_permission() {
+    let cap = || Some(resolution_test_mana_value_cap(3));
+    for (older, newer, asks) in [(None, cap(), false), (cap(), None, true)] {
+        let (mut state, thresher) = resolution_test_thresher();
+        state
+            .objects
+            .get_mut(&thresher)
+            .unwrap()
+            .casting_permissions
+            .push(CastingPermission::ExileWithAltCost {
+                source_id: None,
+                cost_provenance: crate::types::ability::ExileGrantCostProvenance::Alternative,
+                cost: ManaCost::zero(),
+                cast_transformed: false,
+                constraint: older,
+                granted_to: Some(PlayerId(0)),
+                resolution_cleanup: None,
+                duration: Some(Duration::UntilEndOfTurn),
+                graveyard_replacement: None,
+                mana_spend_permission: None,
+                enters_with_counter: None,
+                enters_with_modifications: Default::default(),
+                cast_cost_modifier: None,
+                single_use_group: None,
+                alt_ability_cost: None,
+            });
+        let initiation = initiate_cast_during_resolution(
+            &mut state,
+            PlayerId(0),
+            thresher,
+            resolution_test_play_request(CardPlayMode::Cast, newer),
+            &mut Vec::new(),
+        )
+        .expect("the card can be cast in some form");
+        let ResolutionCastInitiation::WaitingFor(waiting_for) = initiation else {
+            panic!("some form is within the newer limit");
+        };
+        let asked = matches!(
+            *waiting_for,
+            WaitingFor::AlternativeCastChoice {
+                keyword: AlternativeCastKeyword::Prototype,
+                ..
+            }
+        );
+        assert_eq!(asked, asks, "{waiting_for:?}");
+        assert_eq!(state.objects[&thresher].prototype_form.is_some(), !asks);
+        assert_eq!(state.stack.len(), usize::from(!asks));
+    }
+}
+
 /// A frozen resolution policy is applied to each face, rather than to the
 /// card's unchosen front.  Here the policy accepts only the instant back face,
 /// so no choice is issued and that face is announced automatically.
@@ -59997,6 +60181,7 @@ fn resolution_cast_auto_selects_its_only_legal_spell_face() {
         ResolutionSpellFaceLegality {
             front: false,
             back: true,
+            prototyped: false,
         }
     );
     let initiation =
@@ -60079,6 +60264,7 @@ fn resolution_face_legality_admits_the_land_face_only_under_a_play_policy() {
         ResolutionFaceLegality {
             front: Some(Cast),
             back: None,
+            prototyped: false,
         },
         "a Cast policy never admits a land face"
     );
@@ -60089,6 +60275,7 @@ fn resolution_face_legality_admits_the_land_face_only_under_a_play_policy() {
         ResolutionFaceLegality {
             front: Some(Cast),
             back: Some(PlayLand),
+            prototyped: false,
         },
         "a Play policy admits both the spell face and the land face"
     );
@@ -60119,6 +60306,7 @@ fn resolution_face_legality_admits_the_land_face_only_under_a_play_policy() {
         ResolutionFaceLegality {
             front: None,
             back: Some(PlayLand),
+            prototyped: false,
         },
         "an illegal spell face does not suppress the legal land face"
     );
@@ -60760,6 +60948,7 @@ fn resolution_cast_transformed_keeps_front_on_stack_and_enters_back() {
         ResolutionSpellFaceLegality {
             front: true,
             back: false,
+            prototyped: false,
         },
         "a true transform-only DFC never opens the spell-face election"
     );
@@ -60854,6 +61043,7 @@ fn jennifer_walters_modal_resolution_choice_elects_only_the_selected_spell_face(
             ResolutionSpellFaceLegality {
                 front: true,
                 back: true,
+                prototyped: false,
             },
             "Jennifer's Modal layout exposes both independently legal spell faces"
         );
@@ -61142,6 +61332,7 @@ fn resolution_face_projection_rejects_a_zone_prohibited_cast_before_announcement
         ResolutionSpellFaceLegality {
             front: false,
             back: false,
+            prototyped: false,
         }
     );
     let initiation =
@@ -61171,6 +61362,7 @@ fn resolution_face_projection_limits_aftermath_half_to_graveyard() {
             ResolutionSpellFaceLegality {
                 front: true,
                 back: zone == Zone::Graveyard,
+                prototyped: false,
             },
             "the aftermath half must be legal only from the graveyard, not {zone:?}"
         );
@@ -67545,6 +67737,7 @@ fn resolution_spell_face_legality_rejects_mind_grind_for_non_x_alt_costs() {
             ResolutionSpellFaceLegality {
                 front: false,
                 back: false,
+                prototyped: false,
             },
             "CR 107.3b: unconstrained free resolution cast must reject Mind Grind"
         );
@@ -67568,6 +67761,7 @@ fn resolution_spell_face_legality_rejects_mind_grind_for_non_x_alt_costs() {
             ResolutionSpellFaceLegality {
                 front: true,
                 back: false,
+                prototyped: false,
             },
             "reach-guard: floorless Blaze remains legal under unconstrained free cast"
         );
@@ -67591,6 +67785,7 @@ fn resolution_spell_face_legality_rejects_mind_grind_for_non_x_alt_costs() {
             ResolutionSpellFaceLegality {
                 front: false,
                 back: false,
+                prototyped: false,
             },
             "CR 107.3b: PayEnergy {{ SelfManaValue }} alternative cost forces X=0 and rejects Mind Grind"
         );
@@ -67614,6 +67809,7 @@ fn resolution_spell_face_legality_rejects_mind_grind_for_non_x_alt_costs() {
             ResolutionSpellFaceLegality {
                 front: true,
                 back: false,
+                prototyped: false,
             },
             "reach-guard: floorless Blaze remains legal under PayEnergy alternative cost"
         );
@@ -67637,6 +67833,7 @@ fn resolution_spell_face_legality_rejects_mind_grind_for_non_x_alt_costs() {
             ResolutionSpellFaceLegality {
                 front: false,
                 back: false,
+                prototyped: false,
             },
             "CR 107.3b: fixed-mana alternative cost {{2}}{{U}} forces X=0 and rejects Mind Grind"
         );
@@ -67665,6 +67862,7 @@ fn resolution_spell_face_legality_rejects_mind_grind_for_non_x_alt_costs() {
             ResolutionSpellFaceLegality {
                 front: true,
                 back: false,
+                prototyped: false,
             },
             "hostile paid control: FullCost keeps {{X}} in prepared cost so Mind Grind is legal"
         );
@@ -67851,6 +68049,7 @@ fn resolution_cast_adventure_and_omen_faces_preserve_single_restore_on_exit() {
             ResolutionSpellFaceLegality {
                 front: true,
                 back: false,
+                prototyped: false,
             },
             "CR 716.3a: creature-only policy must reject Stomp (Instant — Adventure)"
         );

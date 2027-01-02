@@ -1,4 +1,97 @@
 {
+  "triggerContext": {
+    "Hidden": "非公開のカード",
+    "Unknown": "オブジェクト",
+    "source": "発生源",
+    "object": "オブジェクト",
+    "zone": {
+      "Battlefield": "{{card}}が戦場に出た",
+      "Graveyard": "{{card}}が墓地に置かれた",
+      "Exile": "{{card}}が追放された",
+      "Hand": "{{card}}がオーナーの手札に加わった",
+      "Library": "{{card}}がライブラリーに置かれた",
+      "Command": "{{card}}が統率領域に置かれた",
+      "Stack": "{{card}}がスタックに置かれた"
+    },
+    "activatedSource": "{{source}}の能力が起動された",
+    "activated": "能力が起動された",
+    "other": {
+      "cast": "{{player}}が{{spell}}を唱えた",
+      "castSpell": "{{player}}が呪文を唱えた",
+      "reveal": "{{player}}が{{card}}を公開した",
+      "mill": {
+        "Battlefield": "{{player}}がカードを１枚切削し、そのカードが戦場に出た",
+        "Graveyard": "{{player}}がカードを１枚切削した",
+        "Exile": "{{player}}がカードを１枚切削し、そのカードが追放された",
+        "Hand": "{{player}}がカードを１枚切削し、そのカードがオーナーの手札に加わった",
+        "Library": "{{player}}がカードを１枚切削し、そのカードがライブラリーに置かれた",
+        "Command": "{{player}}がカードを１枚切削し、そのカードが統率領域に置かれた",
+        "Stack": "{{player}}がカードを１枚切削し、そのカードがスタックに置かれた"
+      },
+      "Combat_one": "{{source}}が{{recipient}}に{{amount}}点の戦闘ダメージを与えた",
+      "Combat_few": "{{source}}が{{recipient}}に{{amount}}点の戦闘ダメージを与えた",
+      "Combat_many": "{{source}}が{{recipient}}に{{amount}}点の戦闘ダメージを与えた",
+      "Combat_other": "{{source}}が{{recipient}}に{{amount}}点の戦闘ダメージを与えた",
+      "Noncombat_one": "{{source}}が{{recipient}}に{{amount}}点のダメージを与えた",
+      "Noncombat_few": "{{source}}が{{recipient}}に{{amount}}点のダメージを与えた",
+      "Noncombat_many": "{{source}}が{{recipient}}に{{amount}}点のダメージを与えた",
+      "Noncombat_other": "{{source}}が{{recipient}}に{{amount}}点のダメージを与えた",
+      "revealCards_one": "{{player}}がカード{{count}}枚を公開した",
+      "revealCards_few": "{{player}}がカード{{count}}枚を公開した",
+      "revealCards_many": "{{player}}がカード{{count}}枚を公開した",
+      "revealCards_other": "{{player}}がカード{{count}}枚を公開した"
+    },
+    "self": {
+      "cast": "あなたは{{spell}}を唱えた",
+      "castSpell": "あなたは呪文を唱えた",
+      "reveal": "あなたは{{card}}を公開した",
+      "mill": {
+        "Battlefield": "あなたはカードを１枚切削し、そのカードが戦場に出た",
+        "Graveyard": "あなたはカードを１枚切削した",
+        "Exile": "あなたはカードを１枚切削し、そのカードが追放された",
+        "Hand": "あなたはカードを１枚切削し、そのカードがオーナーの手札に加わった",
+        "Library": "あなたはカードを１枚切削し、そのカードがライブラリーに置かれた",
+        "Command": "あなたはカードを１枚切削し、そのカードが統率領域に置かれた",
+        "Stack": "あなたはカードを１枚切削し、そのカードがスタックに置かれた"
+      },
+      "Combat_one": "{{source}}があなたに{{amount}}点の戦闘ダメージを与えた",
+      "Combat_few": "{{source}}があなたに{{amount}}点の戦闘ダメージを与えた",
+      "Combat_many": "{{source}}があなたに{{amount}}点の戦闘ダメージを与えた",
+      "Combat_other": "{{source}}があなたに{{amount}}点の戦闘ダメージを与えた",
+      "Noncombat_one": "{{source}}があなたに{{amount}}点のダメージを与えた",
+      "Noncombat_few": "{{source}}があなたに{{amount}}点のダメージを与えた",
+      "Noncombat_many": "{{source}}があなたに{{amount}}点のダメージを与えた",
+      "Noncombat_other": "{{source}}があなたに{{amount}}点のダメージを与えた",
+      "revealCards_one": "あなたはカード{{count}}枚を公開した",
+      "revealCards_few": "あなたはカード{{count}}枚を公開した",
+      "revealCards_many": "あなたはカード{{count}}枚を公開した",
+      "revealCards_other": "あなたはカード{{count}}枚を公開した"
+    },
+    "VehicleCrewed": {
+      "Permanent": "機体に搭乗した",
+      "CostOnly": "搭乗コストを支払った",
+      "PermanentBy_one": "クリーチャー{{count}}体で機体に搭乗した",
+      "PermanentBy_few": "クリーチャー{{count}}体で機体に搭乗した",
+      "PermanentBy_many": "クリーチャー{{count}}体で機体に搭乗した",
+      "PermanentBy_other": "クリーチャー{{count}}体で機体に搭乗した",
+      "CostOnlyBy_one": "クリーチャー{{count}}体で搭乗コストを支払った",
+      "CostOnlyBy_few": "クリーチャー{{count}}体で搭乗コストを支払った",
+      "CostOnlyBy_many": "クリーチャー{{count}}体で搭乗コストを支払った",
+      "CostOnlyBy_other": "クリーチャー{{count}}体で搭乗コストを支払った"
+    },
+    "Saddled": {
+      "Permanent": "パーマネントに騎乗した",
+      "CostOnly": "騎乗コストを支払った",
+      "PermanentBy_one": "クリーチャー{{count}}体でパーマネントに騎乗した",
+      "PermanentBy_few": "クリーチャー{{count}}体でパーマネントに騎乗した",
+      "PermanentBy_many": "クリーチャー{{count}}体でパーマネントに騎乗した",
+      "PermanentBy_other": "クリーチャー{{count}}体でパーマネントに騎乗した",
+      "CostOnlyBy_one": "クリーチャー{{count}}体で騎乗コストを支払った",
+      "CostOnlyBy_few": "クリーチャー{{count}}体で騎乗コストを支払った",
+      "CostOnlyBy_many": "クリーチャー{{count}}体で騎乗コストを支払った",
+      "CostOnlyBy_other": "クリーチャー{{count}}体で騎乗コストを支払った"
+    }
+  },
   "placementOrder": {
     "title": "配置順",
     "top": "1番目のカードがライブラリーの一番上になります。",
@@ -516,6 +609,8 @@
     "splitAttacks": "攻撃を分配",
     "confirmSplitAttacks": "攻撃分配を確定",
     "attackWith_one": "<name/>に{{count}}体で攻撃",
+    "attackWith_few": "<name/>に{{count}}体で攻撃",
+    "attackWith_many": "<name/>に{{count}}体で攻撃",
     "attackWith_other": "<name/>に{{count}}体で攻撃",
     "allTo": "すべて → <name>{{label}}</name>",
     "creatureFallback": "クリーチャー #{{id}}",
@@ -658,8 +753,12 @@
   },
   "badges": {
     "monarch": "統治者",
+    "monarchAnnouncement": "現在の統治者は{{name}}です。",
+    "monarchAnnouncementSelf": "現在の統治者はあなたです。",
     "monarchTooltip": "統治者 — ターン終了時に追加のカードを1枚引く",
     "initiative": "イニシアチブ",
+    "initiativeAnnouncement": "{{name}}がイニシアチブを持っています。",
+    "initiativeAnnouncementSelf": "あなたがイニシアチブを持っています。",
     "initiativeTooltip": "イニシアチブを持つ — アップキープ開始時に地下街へ踏み入れる",
     "cityBlessing": "都市の祝福",
     "cityBlessingTooltip": "都市の祝福 — パーマネントを10個以上コントロール（昇殿）",
@@ -1278,8 +1377,7 @@
     "actions": {
       "returnToMenu": "メニューに戻る",
       "returnToMenuLower": "メニューに戻る",
-      "concedeGame": "投了",
-      "ok": "OK"
+      "concedeGame": "投了"
     },
     "toasts": {
       "playerDisconnected": "{{name}}が切断しました",
@@ -1300,9 +1398,6 @@
     "opponentDisconnected": {
       "title": "対戦相手が切断しました",
       "body": "対戦相手の再接続を待っています…"
-    },
-    "resumeReset": {
-      "message": "{{reason}} 新しいゲームを開始しました。"
     },
     "playDraw": {
       "title": "ゲーム{{gameNumber}}：先攻・後攻を選択",
@@ -1538,8 +1633,10 @@
       "localSaveFailed": "現在のゲームを保存できませんでした。"
     },
     "resumeReset": {
-      "appUpdated": "アプリが更新され、保存したゲームは新しいバージョンと互換性がありません。",
-      "restoreFailed": "保存したゲームを復元できませんでした：{{error}}"
+      "restoreFailed": "保存したゲームを復元できませんでした：{{error}}",
+      "saveUnreadable": "保存済みゲームを読み込めませんでした。",
+      "restoreUnavailable": "保存済みゲームを復元できませんでした。",
+      "cardDataUnavailable": "このゲームの復元に必要なカードデータを読み込めませんでした。"
     },
     "notification": {
       "title": "対戦相手が参加しました",
@@ -1720,6 +1817,10 @@
       "subtitleReveal": "公開するカードを選択するか、断る",
       "subtitleChoose": "カードを選択",
       "subtitleRevealAnyNumber": "公開するカードを好きな枚数選択",
+      "subtitleRevealCount_one": "公開するカードを{{count}}枚選択",
+      "subtitleRevealCount_few": "公開するカードを{{count}}枚選択",
+      "subtitleRevealCount_many": "公開するカードを{{count}}枚選択",
+      "subtitleRevealCount_other": "公開するカードを{{count}}枚選択",
       "subtitleChooseCount": "{{count}}枚のカードを選択"
     },
     "search": {
@@ -2278,7 +2379,9 @@
     "prototypeEyebrow": "試作",
     "prototypeNormalLabel": "通常どおり唱える",
     "prototypeAltLabel": "試作で唱える",
-    "prototypeSubtitle": "{{name}}を通常どおり唱えるか、試作コストを支払って、より小さいパワー、タフネス、色で唱える。",
+    "prototypeSubtitle": "{{name}}を通常どおり唱えるか、より小さいマナ・コスト、パワー、タフネスと、その色を持つ試作された呪文として唱える。",
+    "resolutionBaseManaCost": "基本のマナ・コスト：",
+    "resolutionTotalNote": "コストの増加や軽減によって、支払う総コストは変わることがある。",
     "spectacleEyebrow": "絢爛",
     "spectacleNormalLabel": "通常どおり唱える",
     "spectacleAltLabel": "絢爛で唱える",
@@ -2694,6 +2797,7 @@
     "unitCounter": "{{counter}}カウンター",
     "unitDamage": "ダメージ",
     "unitLife": "ライフ",
+    "unitPrevention": "点のダメージ軽減",
     "title": "{{total}}{{unit}}を分配",
     "subtitle": "各対象に少なくとも1{{unit}}を割り当ててください。残り：{{remaining}}",
     "subtitleAnyNumber": "任意の数を選び、選んだそれぞれに少なくとも1{{unit}}を割り当ててください。残り：{{remaining}}"
@@ -2759,7 +2863,9 @@
     "confirm": "確認（{{selected}}/{{count}}）",
     "confirmBudget": "確認（{{spent}}/{{budget}} {P}）",
     "clear": "解除",
-    "alreadyChosen": "（選択済み）"
+    "alreadyChosen": "（選択済み）",
+    "noLegalTargets": "（適正な対象なし）",
+    "unavailable": "（選択不可）"
   },
   "namedChoice": {
     "title": {
@@ -2918,6 +3024,13 @@
       "lookAtTopPlayer_many": "{{player}}のライブラリーの一番上から{{count}}枚を見る",
       "lookAtTopPlayer_other": "{{player}}のライブラリーの一番上から{{count}}枚を見る"
     },
+    "searchQuestion": "あなたのライブラリーを探しますか？",
+    "searchPlayerQuestion": "{{player}}のライブラリーを探しますか？",
+    "searchBasicQuestion": "あなたのライブラリーから基本土地を探しますか？",
+    "searchBasicPlayerQuestion": "{{player}}のライブラリーから基本土地を探しますか？",
+    "search": "あなたのライブラリーを探す",
+    "searchPlayer": "{{player}}のライブラリーを探す",
+    "dontSearch": "探さない",
     "shuffleQuestion": "あなたのライブラリーを切り直しますか？",
     "shufflePlayerQuestion": "{{player}}のライブラリーを切り直しますか？",
     "keepOrder": "この順番を維持する",
@@ -3158,6 +3271,17 @@
     "reportTitle": "未処理のWaitingFor：{{type}}",
     "reportWhatHappened": "**何が起きたか**\n_何をしていたかを簡潔に説明_\n\n**診断**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "ライフの競り",
+    "opening": "最初の入札額を決めてください",
+    "substitute": "{{player}}の最初の入札額を決めてください",
+    "high": "最高入札額：{{amount}}（{{player}}）",
+    "outstanding": "回答待ち：{{players}}",
+    "minimum": "{{min}}以上の数を入力してください",
+    "cannotRaise": "これ以上高い額は入札できません。",
+    "bid": "入札する",
+    "decline": "パスする"
+  },
   "voteChoice": {
     "subjectName": "プレイヤー{{number}}",
     "titleLabel": "プレイヤーにラベルを付ける",
@@ -3314,6 +3438,8 @@
     "waitingFor": "<player/>を待機中",
     "waitingForReason": "<player/>を待機中 — {{reason}}",
     "reason": {
+      "openingBid": "最初の入札額を選択中",
+      "bidding": "入札中（最高額：{{amount}}）",
       "declareAttackers": "攻撃クリーチャーを指定中",
       "declareBlockers": "ブロック・クリーチャーを指定中",
       "assigningDamage": "戦闘ダメージを割り振り中",
@@ -3330,6 +3456,8 @@
       "thinking": "判断中"
     },
     "seat": {
+      "openingBid": "最初の入札額を選択中",
+      "bidding": "入札中（最高額：{{amount}}）",
       "declareAttackers": "攻撃クリーチャーを指定中",
       "declareBlockers": "ブロック・クリーチャーを指定中",
       "assigningDamage": "ダメージを割り振り中",

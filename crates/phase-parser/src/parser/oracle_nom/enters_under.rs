@@ -106,17 +106,6 @@ pub(crate) fn parse_leading_control_clause(i: &str) -> OracleResult<'_, ControlC
     preceded(tag(" "), parse_control_clause).parse(i)
 }
 
-/// CR 108.3: the shared possessive-mark axis. `'s` / `’s` singular, bare `'` /
-/// `’` plural (`"owners'"`). LONGEST-FIRST, so the singular mark is never
-/// short-matched by the bare apostrophe arm.
-fn parse_possessive_mark(i: &str) -> OracleResult<'_, ()> {
-    value(
-        (),
-        alt((tag("'s"), tag("\u{2019}s"), tag("'"), tag("\u{2019}"))),
-    )
-    .parse(i)
-}
-
 fn parse_control_clause_possessor(i: &str) -> OracleResult<'_, ControlClausePossessor> {
     alt((
         // NON-MATCH BY NON-BACKTRACKING, NOT BY ABSENT ARM: on "under your
@@ -137,12 +126,12 @@ fn parse_control_clause_possessor(i: &str) -> OracleResult<'_, ControlClausePoss
                 alt((tag("its"), tag("their"), tag("his"), tag("her"))),
                 tag(" owner"),
                 opt(tag("s")),
-                parse_possessive_mark,
+                nom_primitives::parse_possessive_mark,
             ),
         ),
         value(
             ControlClausePossessor::ThatPlayerDemonstrative,
-            (tag("that player"), parse_possessive_mark),
+            (tag("that player"), nom_primitives::parse_possessive_mark),
         ),
         value(ControlClausePossessor::TheirAnaphor, tag("their")),
         // DEFERRED possessor forms, each a one-arm extension once an antecedent

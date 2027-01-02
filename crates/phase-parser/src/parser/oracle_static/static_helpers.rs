@@ -905,17 +905,20 @@ pub(crate) fn try_parse_cost_modification(
         // Strip trailing period/punctuation
         let count_text = after_for_each.original.trim_end_matches('.');
         let count_lower = count_text.to_ascii_lowercase();
-        // CR 601.2f: "that spell" in a cost modifier is the spell being cast.
-        let named_like_spell =
-            all_consuming(nom_quantity::parse_cards_named_like_cost_modified_spell)
-                .parse(count_lower.as_str())
-                .ok()
-                .map(|(_, qty)| qty);
+        // CR 601.2f: "that spell" in a cost modifier is the spell being cast, and
+        // an "other spell" is any spell cast before its total cost is determined.
+        let cost_modified_spell_count = all_consuming(alt((
+            nom_quantity::parse_cards_named_like_cost_modified_spell,
+            nom_quantity::parse_other_spells_cast_at_cost_determination,
+        )))
+        .parse(count_lower.as_str())
+        .ok()
+        .map(|(_, qty)| qty);
         let population_union = all_consuming(nom_quantity::parse_for_each_population_union)
             .parse(count_lower.as_str())
             .ok()
             .map(|(_, qty)| qty);
-        let count = named_like_spell
+        let count = cost_modified_spell_count
             .or(population_union)
             .or_else(|| super::oracle_quantity::parse_for_each_clause(count_text))
             .or_else(|| {
@@ -1900,14 +1903,15 @@ pub(crate) fn apply_raw_parenthetical_cant_cast_gate(
     }
 }
 
-/// CR 611.3a: Attach an optional parsed static gate to a prohibition static.
-/// When `gate_condition_text` is present but `parse_static_condition` declines,
-/// return `None` so the caller does not enforce the restriction unconditionally.
+/// CR 611.3a: Attach an optional parsed static gate to a static that must never
+/// be published without its printed gate (prohibitions, extra blocks, forced
+/// blocks). When `gate_condition_text` is present but `parse_static_condition` declines,
+/// return `None` so the caller does not enforce the static unconditionally.
 ///
 /// CR 118.12a: a condition this static's ENFORCEMENT POINT can never satisfy
 /// declines the same way — `parse_static_condition` accepts a bare
-/// `"you pay {N}"` as `UnlessPay`, and the prohibition modes this helper serves
-/// have no payment prompt (see [`accept_enforceable_condition`]).
+/// `"you pay {N}"` as `UnlessPay`, and the modes this helper serves have no
+/// payment prompt (see [`accept_enforceable_condition`]).
 pub(crate) fn attach_parsed_static_gate(
     def: StaticDefinition,
     gate_condition_text: Option<&str>,
@@ -1919,6 +1923,39 @@ pub(crate) fn attach_parsed_static_gate(
             let condition = accept_enforceable_condition(&def.mode, condition)?;
             Some(def.condition(condition))
         }
+    }
+}
+
+/// What a line turned out to be to [`parse_optionally_gated_static`].
+pub(crate) enum OptionallyGatedStatic {
+    /// Not the static `parse_body` reads, with or without a gate.
+    NotThisStatic,
+    /// That static behind a gate the engine can't read or enforce. CR 611.3a:
+    /// the caller must decline the line, never publish the static ungated.
+    UnreadableGate,
+    Parsed(Box<StaticDefinition>),
+}
+
+/// CR 611.3a: read a whole-line static that may carry a trailing "as long as
+/// <condition>" / "if <condition>" gate. `parse_body` reads the ungated
+/// sentence and nothing more. A printed leading gate ("As long as <condition>,
+/// …") arrives here already rewritten to the trailing form.
+pub(crate) fn parse_optionally_gated_static(
+    tp: &TextPair<'_>,
+    parse_body: impl Fn(&str) -> Option<StaticDefinition>,
+) -> OptionallyGatedStatic {
+    if let Some(def) = parse_body(tp.original) {
+        return OptionallyGatedStatic::Parsed(Box::new(def));
+    }
+    let Some((body, gate)) = split_trailing_gate_condition_with_body(tp) else {
+        return OptionallyGatedStatic::NotThisStatic;
+    };
+    match parse_body(body) {
+        None => OptionallyGatedStatic::NotThisStatic,
+        Some(def) => match attach_parsed_static_gate(def, Some(gate)) {
+            Some(def) => OptionallyGatedStatic::Parsed(Box::new(def)),
+            None => OptionallyGatedStatic::UnreadableGate,
+        },
     }
 }
 
@@ -2329,10 +2366,8 @@ pub(crate) fn gate_static_condition(
 /// Call sites (all fail-closed prohibition/permission gates):
 ///
 /// - [`attach_parsed_static_gate`] (this module) — the shared trailing-gate
-///   attach for prohibition statics.
+///   attach, which [`parse_optionally_gated_static`] also uses.
 /// - `oracle_static::dispatch`'s `"can't play lands … as long as X"` arm.
-/// - `oracle_static::dispatch`'s `"can block an additional creature … as long
-///   as X"` arm.
 pub(crate) fn accept_enforceable_condition(
     mode: &StaticMode,
     condition: StaticCondition,

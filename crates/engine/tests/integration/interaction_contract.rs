@@ -1942,6 +1942,7 @@ fn alternative_cast_siblings_use_stable_typed_codes() {
         alternative_cost: Some(ManaCost::NoCost),
         alternative_additional_cost: None,
         alternative_additional_cost_description: None,
+        resolution_cost: None,
     };
     bind(runner.state_mut(), "alternative-cast-codes");
 
@@ -2172,6 +2173,7 @@ fn zone_opponent_chooser_exact_choices_surface_distinct_opponents_and_action_cod
         purpose: ZoneOpponentChooserPurpose::Ordinary,
         outside_game_subset: None,
         suspended_vote: None,
+        suspended_auction: None,
     };
     bind(runner.state_mut(), "zone-opponent-chooser");
 

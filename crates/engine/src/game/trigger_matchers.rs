@@ -2702,6 +2702,69 @@ pub(super) fn matching_damage_done_once_by_controller_event(
     }
 }
 
+/// Per-controller buckets of `(source, amount)` pairs, in first-seen order.
+type SourceAmountsByController = Vec<(Option<PlayerId>, Vec<(ObjectId, u32)>)>;
+
+/// CR 603.2c + CR 102.3: "one or more <sources> an opponent controls" makes one
+/// occurrence per opponent (Coveted Jewel ruling: "triggers for each of them").
+/// Splits a controller-batched damage event into one event per source
+/// controller, each keeping only that controller's sources, their summed
+/// amount and their incarnations (CR 400.7). The controller is read through
+/// `targeting::combat_damage_source_controller` (CR 510.2 + CR 603.10), the
+/// authority resolution reads, so each split event names exactly one
+/// "that opponent". Any other event is a single occurrence keyed by its
+/// referent controller.
+pub(super) fn split_damage_event_by_source_controller(
+    state: &GameState,
+    event: GameEvent,
+) -> Vec<(Option<PlayerId>, GameEvent)> {
+    let GameEvent::CombatDamageDealtToPlayer {
+        player_id,
+        source_amounts,
+        source_incarnations,
+        ..
+    } = &event
+    else {
+        let controller = super::targeting::event_referent_controller(state, &event);
+        return vec![(controller, event)];
+    };
+    let mut buckets: SourceAmountsByController = Vec::new();
+    for &(source_id, amount) in source_amounts {
+        let controller = super::targeting::combat_damage_source_controller(
+            state,
+            *player_id,
+            source_incarnations,
+            source_id,
+            amount,
+        );
+        match buckets.iter_mut().find(|(key, _)| *key == controller) {
+            Some((_, sources)) => sources.push((source_id, amount)),
+            None => buckets.push((controller, vec![(source_id, amount)])),
+        }
+    }
+    buckets
+        .into_iter()
+        .map(|(controller, sources)| {
+            let total_damage = sources.iter().map(|(_, amount)| amount).sum();
+            // CR 400.7: keep the incarnations of the sources kept.
+            let source_incarnations = source_incarnations
+                .iter()
+                .filter(|source| sources.iter().any(|(id, _)| *id == source.object_id))
+                .copied()
+                .collect();
+            (
+                controller,
+                GameEvent::CombatDamageDealtToPlayer {
+                    player_id: *player_id,
+                    source_amounts: sources,
+                    total_damage,
+                    source_incarnations,
+                },
+            )
+        })
+        .collect()
+}
+
 /// CR 601.2a vs CR 707.10: whether an event placed a spell on the stack by
 /// *casting* it or by *copying* it. These are distinct game events — a copy
 /// isn't cast — so copy-sensitive and cast-only triggers must be told apart.

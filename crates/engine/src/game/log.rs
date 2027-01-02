@@ -9,7 +9,8 @@ use crate::types::ability::{AbilityTag, EffectKind, KeywordAction, TargetRef};
 use crate::types::card::TokenImageRef;
 use crate::types::contest::{ContestKind, ContestOutcome, ContestResult};
 use crate::types::events::{
-    ConjuredCardAudience, ConjuredCardName, GameEvent, PlayerActionKind, StackResolutionOutcome,
+    ConjuredCardAudience, ConjuredCardName, GameEvent, LifeTotalReading, PlayerActionKind,
+    StackResolutionOutcome,
 };
 use crate::types::game_state::{
     FaceState, GameState, StackEntryKind, StackObjectClass, StackReportDebt, ZoneChangeRecord,
@@ -30,10 +31,10 @@ use crate::types::zones::Zone;
 /// Resolve a batch of events into structured log entries.
 /// Events that could leak hidden information are tagged for an explicit diagnostic opt-in.
 ///
-/// `after` is the state the batch left: every caller passes it, and every
-/// entry is read from it, its game included. `before` is the state the batch
-/// began from where the caller keeps one (the contest hosts pass the stepped
-/// state for both), and seeds the turn, the phase and ability-source names.
+/// `after` supplies the state context, including the game number. Event readings
+/// such as a reported life total come from the event. `before` seeds the turn,
+/// phase and ability-source names where the caller keeps the starting state
+/// (the contest hosts pass the stepped state for both).
 pub fn resolve_log_entries(
     events: &[GameEvent],
     before: &GameState,
@@ -62,11 +63,28 @@ pub fn resolve_log_entries(
     // batch left names the right game at both ends, including a contest
     // settle, whose host passes that state as `before` too.
     let game_number = game_on_board(after);
+    // The gap to a matched hit cannot contain another loss, so one pending pair suffices.
+    let mut pending_loss = None;
     events
         .iter()
         .enumerate()
         .filter_map(|(index, event)| {
             cursor.apply(event);
+            if let GameEvent::LifeChanged {
+                player_id,
+                amount,
+                new_total,
+                ..
+            } = event
+            {
+                if let Some(damage_index) =
+                    matching_player_damage(events, index, *player_id, *amount)
+                {
+                    pending_loss = Some((damage_index, *player_id, *amount, *new_total));
+                    return None;
+                }
+            }
+            let inherited_loss = pending_loss.take_if(|(damage_index, ..)| *damage_index == index);
             (!should_exclude_event(event)
                 && !is_redundant_log_event(events, index)
                 && batch.redundant_losses.binary_search(&index).is_err()
@@ -83,6 +101,10 @@ pub fn resolve_log_entries(
                     } if departed_face_up(*from, record)
                         && arrived_face_down(&batch, *object_id, index, after)
                 );
+                let damage_life_suffix =
+                    inherited_loss.and_then(|(_, player_id, amount, new_total)| {
+                        life_total_suffix(after, player_id, amount, new_total)
+                    });
                 let mut segments = format_segments_inner(
                     event,
                     before,
@@ -90,6 +112,7 @@ pub fn resolve_log_entries(
                     &batch,
                     index,
                     preserve_public_departure_name,
+                    damage_life_suffix,
                 );
                 name_ability_entries_by_source(&mut segments, before, after);
                 // CR 406.3 + CR 701.24a: a later face-down departure of the same
@@ -113,49 +136,47 @@ pub fn resolve_log_entries(
         .collect()
 }
 
-/// Prefer source-aware damage rows over derivative life-loss rows. Toxic's
-/// poison-counter event and its replacement-pipeline bookkeeping may sit between
-/// damage's life-loss consequence and its source-aware event; no effect-resolution
-/// boundary is skipped. `apply_damage_after_replacement` emits this exact sequence,
-/// while separate chained instructions each emit `EffectResolved` before the next
-/// instruction begins, so unrelated life loss is not hidden by later damage. A tagged
-/// activation is narrated once, by its keyword event, which emitters push immediately after
-/// the generic one.
+/// Find the source-aware row that can stand in for a derivative life loss.
+/// Toxic's poison event and its replacement bookkeeping may sit between the
+/// loss and hit; an `EffectResolved` or any other event ends the match.
+fn matching_player_damage(
+    events: &[GameEvent],
+    loss_index: usize,
+    player_id: PlayerId,
+    amount: i32,
+) -> Option<usize> {
+    // CR 120.3a: the loss repeats its damage only when both amounts are exact and
+    // equal. A `LifeChanged` amount at the `i32` clamp may stand for a larger loss.
+    let magnitude = amount.unsigned_abs();
+    if amount >= 0 || magnitude >= i32::MAX.unsigned_abs() {
+        return None;
+    }
+
+    let mut poison_seen = false;
+    for (index, event) in events.iter().enumerate().skip(loss_index + 1) {
+        match event {
+            GameEvent::ReplacementApplied { .. } => {}
+            GameEvent::PlayerCounterChanged {
+                player,
+                counter_kind: PlayerCounterKind::Poison,
+                delta,
+            } if !poison_seen && *player == player_id && *delta > 0 => {
+                poison_seen = true;
+            }
+            GameEvent::DamageDealt {
+                target: TargetRef::Player(damaged_player),
+                amount: damage,
+                ..
+            } if *damaged_player == player_id && *damage == magnitude => return Some(index),
+            _ => break,
+        }
+    }
+    None
+}
+
+/// Suppress rows already narrated by their source-aware hits or specific events.
 fn is_redundant_log_event(events: &[GameEvent], index: usize) -> bool {
     match events.get(index) {
-        Some(GameEvent::LifeChanged {
-            player_id, amount, ..
-        }) if *amount < 0 => {
-            let mut next_index = index + 1;
-            let mut poison_seen = false;
-            loop {
-                match events.get(next_index) {
-                    Some(GameEvent::ReplacementApplied { .. }) => next_index += 1,
-                    Some(GameEvent::PlayerCounterChanged {
-                        player,
-                        counter_kind: crate::types::player::PlayerCounterKind::Poison,
-                        delta,
-                    }) if !poison_seen && player == player_id && *delta > 0 => {
-                        poison_seen = true;
-                        next_index += 1;
-                    }
-                    _ => break,
-                }
-            }
-            // CR 120.3a: the loss repeats its damage only when both amounts are exact and
-            // equal. A `LifeChanged` amount at the `i32` clamp may stand for a larger loss,
-            // so it hides nothing.
-            matches!(
-                events.get(next_index),
-                Some(GameEvent::DamageDealt {
-                    target: TargetRef::Player(damaged_player),
-                    amount: damage,
-                    ..
-                }) if damaged_player == player_id
-                    && *damage == amount.unsigned_abs()
-                    && amount.unsigned_abs() < i32::MAX.unsigned_abs()
-            )
-        }
         Some(GameEvent::CombatDamageDealtToPlayer {
             player_id,
             source_amounts,
@@ -205,6 +226,7 @@ fn is_redundant_log_event(events: &[GameEvent], index: usize) -> bool {
             kind: EffectKind::CreateEmblem,
             ..
         }) => index > 0 && matches!(events[index - 1], GameEvent::EmblemCreated { .. }),
+        // A tagged activation is narrated once, by its immediately following keyword event.
         Some(GameEvent::AbilityActivated {
             player_id,
             source_id,
@@ -1282,6 +1304,48 @@ fn exact_u32_segment(n: u32) -> LogSegment {
     }
 }
 
+struct LifeTotalSuffix {
+    old: Option<i32>,
+    new: i32,
+}
+
+fn life_total_suffix(
+    state: &GameState,
+    player: PlayerId,
+    amount: i32,
+    new_total: LifeTotalReading,
+) -> Option<LifeTotalSuffix> {
+    let new = new_total.total()?;
+    // CR 810.9: a shared seat reports the pool. For an individual seat,
+    // subtraction recovers the previous total only when neither value could be clamped.
+    let old = if amount.unsigned_abs() < i32::MAX.unsigned_abs()
+        && !matches!(new, i32::MIN | i32::MAX)
+        && !super::topology::has_shared_life(state, player)
+    {
+        new.checked_sub(amount)
+    } else {
+        None
+    };
+    Some(LifeTotalSuffix { old, new })
+}
+
+fn with_life_total_suffix<const N: usize>(
+    prefix: [LogSegment; N],
+    suffix: Option<LifeTotalSuffix>,
+) -> Vec<LogSegment> {
+    let Some(LifeTotalSuffix { old, new }) = suffix else {
+        return Vec::from(prefix);
+    };
+    let mut segments = Vec::with_capacity(N + if old.is_some() { 5 } else { 3 });
+    segments.extend(prefix);
+    segments.push(text(" ("));
+    if let Some(old) = old {
+        segments.extend([num(old), text(" → ")]);
+    }
+    segments.extend([num(new), text(")")]);
+    segments
+}
+
 fn phase_label(phase: Phase) -> &'static str {
     match phase {
         Phase::Untap => "Untap step",
@@ -1556,7 +1620,15 @@ fn categorize(event: &GameEvent) -> LogCategory {
 /// Exhaustive segment formatting for all event variants.
 #[cfg(test)]
 fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
-    format_segments_inner(event, state, state, &BatchIndex::new(&[], state), 0, false)
+    format_segments_inner(
+        event,
+        state,
+        state,
+        &BatchIndex::new(&[], state),
+        0,
+        false,
+        None,
+    )
 }
 
 fn format_segments_inner(
@@ -1566,6 +1638,7 @@ fn format_segments_inner(
     batch: &BatchIndex,
     index: usize,
     use_public_departure_name: bool,
+    damage_life_suffix: Option<LifeTotalSuffix>,
 ) -> Vec<LogSegment> {
     match event {
         GameEvent::GameStarted => vec![text("Game started")],
@@ -2020,24 +2093,19 @@ fn format_segments_inner(
         }
 
         GameEvent::LifeChanged {
-            player_id, amount, ..
-        } => {
-            if *amount >= 0 {
-                vec![
-                    player_seg(state, *player_id),
-                    text(" gains "),
-                    num(*amount),
-                    text(" life"),
-                ]
-            } else {
-                vec![
-                    player_seg(state, *player_id),
-                    text(" loses "),
-                    num(amount.abs()),
-                    text(" life"),
-                ]
-            }
-        }
+            player_id,
+            amount,
+            new_total,
+            ..
+        } => with_life_total_suffix(
+            [
+                player_seg(state, *player_id),
+                text(if *amount < 0 { " loses " } else { " gains " }),
+                exact_u32_segment(amount.unsigned_abs()),
+                text(" life"),
+            ],
+            life_total_suffix(state, *player_id, *amount, *new_total),
+        ),
 
         // Names the rule, not just the loss: the `LifeChanged` event that
         // follows says a player lost life, and only this says why.
@@ -2084,13 +2152,16 @@ fn format_segments_inner(
                 TargetRef::Player(pid) => player_seg(state, *pid),
                 TargetRef::Object(oid) => card_seg(state, *oid),
             };
-            vec![
-                card_seg(state, *source_id),
-                text(" deals "),
-                exact_u32_segment(*amount),
-                text(combat_text),
-                target_seg,
-            ]
+            with_life_total_suffix(
+                [
+                    card_seg(state, *source_id),
+                    text(" deals "),
+                    exact_u32_segment(*amount),
+                    text(combat_text),
+                    target_seg,
+                ],
+                damage_life_suffix,
+            )
         }
 
         GameEvent::DamagePrevented {
@@ -2520,6 +2591,13 @@ fn format_segments_inner(
             player_seg(state, *new_controller),
         ],
 
+        GameEvent::EffectResolved {
+            kind: EffectKind::BidLife,
+            source_id,
+            ..
+        } => {
+            vec![text("Bidding ends for "), card_seg(state, *source_id)]
+        }
         GameEvent::EffectResolved { source_id, .. } => {
             vec![card_seg(state, *source_id), text("'s effect resolves")]
         }
@@ -3976,41 +4054,166 @@ mod tests {
         assert_eq!(resolve_object_name(&state, ObjectId(42)), "Grizzly Bears");
     }
 
+    fn decoded_life_change(amount: i32, total: Option<serde_json::Value>) -> GameEvent {
+        let mut data = serde_json::json!({ "player_id": 1, "amount": amount });
+        if let Some(total) = total {
+            data["new_total"] = total;
+        }
+        serde_json::from_value(serde_json::json!({ "type": "LifeChanged", "data": data })).unwrap()
+    }
+
+    fn life_log_snapshot() -> GameState {
+        let mut state = GameState::new_two_player(42);
+        state.players[0].life = 20;
+        state.players[1].life = 17;
+        state
+    }
+
+    fn resolved_test_rows(events: &[GameEvent], state: &GameState) -> Vec<Vec<LogSegment>> {
+        resolve_log_entries(events, state, state)
+            .into_iter()
+            .map(|entry| entry.segments)
+            .collect()
+    }
+
+    fn p1_damage(amount: u32) -> GameEvent {
+        test_damage(TargetRef::Player(PlayerId(1)), amount)
+    }
+
+    fn test_damage(target: TargetRef, amount: u32) -> GameEvent {
+        GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
+            source_id: ObjectId(7),
+            target,
+            amount,
+            is_combat: false,
+            excess: 0,
+            source_incarnation: None,
+            target_incarnation: None,
+        }
+    }
+
+    fn p1_poison() -> GameEvent {
+        GameEvent::PlayerCounterChanged {
+            player: PlayerId(1),
+            counter_kind: PlayerCounterKind::Poison,
+            delta: 1,
+        }
+    }
+
+    fn p1_damage_prefix(state: &GameState, amount: i32) -> Vec<LogSegment> {
+        vec![
+            card_seg(state, ObjectId(7)),
+            text(" deals "),
+            num(amount),
+            text(" damage to "),
+            player_seg(state, PlayerId(1)),
+        ]
+    }
+
+    fn life_arrow(old: i32, new: i32) -> [LogSegment; 5] {
+        [text(" ("), num(old), text(" → "), num(new), text(")")]
+    }
+
     #[test]
     fn life_gained_segments() {
-        let state = GameState::new_two_player(42);
-        let segs = format_segments(
-            &GameEvent::LifeChanged {
-                position: Default::default(),
-                player_id: PlayerId(0),
-                amount: 3,
-                new_total: crate::types::events::LifeTotalReading::default(),
-                damage_source: Default::default(),
-            },
-            &state,
+        let state = life_log_snapshot();
+        let gain = decoded_life_change(3, None);
+        assert!(matches!(&gain, GameEvent::LifeChanged { new_total, .. } if new_total.0.is_none()));
+        assert_eq!(
+            resolved_test_rows(&[gain], &state),
+            [vec![
+                player_seg(&state, PlayerId(1)),
+                text(" gains "),
+                num(3),
+                text(" life"),
+            ]]
         );
-        assert!(segs
-            .iter()
-            .any(|s| matches!(s, LogSegment::Text(t) if t == " gains ")));
     }
 
     #[test]
     fn life_lost_segments() {
-        let state = GameState::new_two_player(42);
-        let segs = format_segments(
-            &GameEvent::LifeChanged {
-                position: Default::default(),
-                player_id: PlayerId(0),
-                amount: -3,
-                new_total: crate::types::events::LifeTotalReading::default(),
-                damage_source: Default::default(),
-            },
-            &state,
+        let state = life_log_snapshot();
+        let loss = decoded_life_change(-3, None);
+        assert!(matches!(&loss, GameEvent::LifeChanged { new_total, .. } if new_total.0.is_none()));
+        assert_eq!(
+            resolved_test_rows(std::slice::from_ref(&loss), &state),
+            [vec![
+                player_seg(&state, PlayerId(1)),
+                text(" loses "),
+                num(3),
+                text(" life"),
+            ]]
         );
-        assert!(segs
-            .iter()
-            .any(|s| matches!(s, LogSegment::Text(t) if t == " loses ")));
-        assert!(segs.iter().any(|s| matches!(s, LogSegment::Number(3))));
+        assert_eq!(
+            resolved_test_rows(&[loss, p1_damage(3)], &state),
+            [p1_damage_prefix(&state, 3)],
+            "an unreported loss still folds into the damage row, which ends at the target"
+        );
+    }
+
+    #[test]
+    fn bare_and_projected_legacy_totals_both_log_the_reported_arrow() {
+        let state = life_log_snapshot();
+        let events = [
+            decoded_life_change(-3, Some(serde_json::json!(31))),
+            decoded_life_change(
+                -3,
+                Some(serde_json::json!({
+                    "total": 31,
+                    "projection": {
+                        "tier": "High",
+                        "bar": { "starting": 40, "filled": 31, "layer": 0, "layer_filled": 0, "surplus": 0 },
+                    },
+                })),
+            ),
+        ];
+        let prefix = [
+            player_seg(&state, PlayerId(1)),
+            text(" loses "),
+            num(3),
+            text(" life"),
+        ];
+        let rows = resolved_test_rows(&events, &state);
+        assert_eq!(rows.len(), 2);
+        for row in &rows {
+            assert_eq!(
+                row.get(..prefix.len()),
+                Some(prefix.as_slice()),
+                "legacy loss prefix"
+            );
+        }
+        let tails: Vec<_> = rows.iter().map(|row| &row[prefix.len()..]).collect();
+        let expected = life_arrow(34, 31);
+        assert_eq!(
+            tails,
+            [expected.as_slice(); 2],
+            "bare and projected loss suffixes"
+        );
+    }
+
+    #[test]
+    fn legacy_loss_rows_keep_the_total_when_subtraction_overflows_or_magnitude_exceeds_i32() {
+        let state = life_log_snapshot();
+        for (amount, total, magnitude) in [
+            (-3, i32::MAX - 1, num(3)),
+            (i32::MIN, -2, text("2147483648")),
+        ] {
+            let event = decoded_life_change(amount, Some(serde_json::json!(total)));
+            assert_eq!(
+                resolved_test_rows(&[event], &state),
+                [vec![
+                    player_seg(&state, PlayerId(1)),
+                    text(" loses "),
+                    magnitude,
+                    text(" life"),
+                    text(" ("),
+                    num(total),
+                    text(")"),
+                ]],
+                "legacy loss {amount} reaching {total}"
+            );
+        }
     }
 
     #[test]
@@ -4129,58 +4332,229 @@ mod tests {
             .any(|segment| matches!(segment, LogSegment::Text(text) if text == " loses ")));
     }
 
+    fn resolved_life_effect() -> GameEvent {
+        GameEvent::EffectResolved {
+            kind: EffectKind::LoseLife,
+            source_id: ObjectId(8),
+            subject: None,
+        }
+    }
+
+    fn resolved_life_effect_row(state: &GameState) -> Vec<LogSegment> {
+        vec![card_seg(state, ObjectId(8)), text("'s effect resolves")]
+    }
+
+    fn p1_loss_with_arrow(state: &GameState, amount: i32, old: i32, new: i32) -> Vec<LogSegment> {
+        let mut row = vec![
+            player_seg(state, PlayerId(1)),
+            text(" loses "),
+            num(amount),
+            text(" life"),
+        ];
+        row.extend(life_arrow(old, new));
+        row
+    }
+
     #[test]
     fn equal_life_loss_from_an_earlier_effect_is_not_folded_into_damage() {
-        let state = GameState::new_two_player(42);
-        let entries = resolve_log_entries(
+        let state = life_log_snapshot();
+        let entries = resolved_test_rows(
             &[
-                GameEvent::LifeChanged {
-                    position: Default::default(),
-                    player_id: PlayerId(1),
-                    amount: -5,
-                    new_total: crate::types::events::LifeTotalReading::default(),
-                    damage_source: Default::default(),
-                },
-                GameEvent::EffectResolved {
-                    kind: crate::types::ability::EffectKind::LoseLife,
-                    source_id: ObjectId(8),
-                    subject: None,
-                },
-                GameEvent::LifeChanged {
-                    position: Default::default(),
-                    player_id: PlayerId(1),
-                    amount: -5,
-                    new_total: crate::types::events::LifeTotalReading::default(),
-                    damage_source: Default::default(),
-                },
-                GameEvent::DamageDealt {
-                    damage_batch_id: Default::default(),
-                    source_id: ObjectId(7),
-                    target: TargetRef::Player(PlayerId(1)),
-                    amount: 5,
-                    is_combat: false,
-                    excess: 0,
-                    source_incarnation: None,
-                    target_incarnation: None,
-                },
+                decoded_life_change(-5, Some(serde_json::json!(15))),
+                resolved_life_effect(),
+                decoded_life_change(-5, Some(serde_json::json!(10))),
+                p1_damage(5),
             ],
-            &state,
             &state,
         );
 
+        let mut damage = p1_damage_prefix(&state, 5);
+        damage.extend(life_arrow(15, 10));
         assert_eq!(
-            entries
-                .iter()
-                .flat_map(|entry| &entry.segments)
-                .filter(|segment| matches!(segment, LogSegment::Text(text) if text == " loses "))
-                .count(),
-            1,
-            "keep the independent life-loss row and hide only damage's derivative row"
+            entries,
+            [
+                p1_loss_with_arrow(&state, 5, 20, 15),
+                resolved_life_effect_row(&state),
+                damage,
+            ],
+            "keep the first loss and attach only the second loss's reading"
         );
-        assert!(entries
-            .iter()
-            .flat_map(|entry| &entry.segments)
-            .any(|segment| matches!(segment, LogSegment::Text(text) if text == " deals ")));
+    }
+
+    fn loss_poison_damage_rows(
+        state: &GameState,
+        boundary: Option<GameEvent>,
+    ) -> Vec<Vec<LogSegment>> {
+        let mut events = vec![decoded_life_change(-1, Some(serde_json::json!(19)))];
+        events.extend(boundary);
+        events.extend([p1_poison(), p1_damage(1)]);
+        resolved_test_rows(&events, state)
+    }
+
+    fn p1_poison_row(state: &GameState) -> Vec<LogSegment> {
+        vec![
+            player_seg(state, PlayerId(1)),
+            text(" gets "),
+            num(1),
+            text(" poison counter"),
+        ]
+    }
+
+    #[test]
+    fn effect_resolution_between_a_loss_and_poison_stops_damage_from_taking_the_reading() {
+        let state = life_log_snapshot();
+        let rows = loss_poison_damage_rows(&state, Some(resolved_life_effect()));
+        assert_eq!(
+            rows,
+            [
+                p1_loss_with_arrow(&state, 1, 20, 19),
+                resolved_life_effect_row(&state),
+                p1_poison_row(&state),
+                p1_damage_prefix(&state, 1),
+            ],
+            "the independent loss keeps its reading and the damage has no suffix"
+        );
+    }
+
+    #[test]
+    fn without_an_effect_boundary_the_unnamed_loss_reading_crosses_the_poison_event() {
+        let state = life_log_snapshot();
+        let rows = loss_poison_damage_rows(&state, None);
+        let mut damage = p1_damage_prefix(&state, 1);
+        damage.extend(life_arrow(20, 19));
+        assert_eq!(
+            rows,
+            [p1_poison_row(&state), damage],
+            "the matched damage gets the suffix"
+        );
+    }
+
+    #[test]
+    fn rejected_life_damage_pairings_leave_independent_rows() {
+        let state = life_log_snapshot();
+        let p0 = PlayerId(0);
+        let p1 = PlayerId(1);
+        let poison = (p1, PlayerCounterKind::Poison, 1);
+        let player_hit = || TargetRef::Player(p1);
+        let cases = [
+            ("gain", 1_i32, player_hit(), &[][..]),
+            ("zero life change", 0, player_hit(), &[][..]),
+            (
+                "different damage recipient",
+                -1,
+                TargetRef::Player(p0),
+                &[][..],
+            ),
+            (
+                "object damage recipient",
+                -1,
+                TargetRef::Object(ObjectId(1)),
+                &[][..],
+            ),
+            (
+                "second poison gain",
+                -1,
+                player_hit(),
+                &[poison, poison][..],
+            ),
+            (
+                "wrong counter kind",
+                -1,
+                player_hit(),
+                &[(p1, PlayerCounterKind::Experience, 1)][..],
+            ),
+            (
+                "another seat's poison",
+                -1,
+                player_hit(),
+                &[(p0, PlayerCounterKind::Poison, 1)][..],
+            ),
+            (
+                "zero poison change",
+                -1,
+                player_hit(),
+                &[(p1, PlayerCounterKind::Poison, 0)][..],
+            ),
+            (
+                "poison removal",
+                -1,
+                player_hit(),
+                &[(p1, PlayerCounterKind::Poison, -1)][..],
+            ),
+        ];
+        for (case, amount, target, counters) in cases {
+            let total = 20 + amount;
+            let magnitude = amount.abs();
+            let mut events = vec![decoded_life_change(amount, Some(serde_json::json!(total)))];
+            let mut life_row = vec![
+                player_seg(&state, p1),
+                text(if amount < 0 { " loses " } else { " gains " }),
+                num(magnitude),
+                text(" life"),
+            ];
+            life_row.extend(life_arrow(20, total));
+            let mut expected = vec![life_row];
+            for &(player, counter_kind, delta) in counters {
+                events.push(GameEvent::PlayerCounterChanged {
+                    player,
+                    counter_kind,
+                    delta,
+                });
+                let count = delta.abs();
+                let plural = if count == 1 { "" } else { "s" };
+                expected.push(vec![
+                    player_seg(&state, player),
+                    text(if delta > 0 { " gets " } else { " loses " }),
+                    num(count),
+                    text(&format!(" {counter_kind} counter{plural}")),
+                ]);
+            }
+            let recipient = match &target {
+                TargetRef::Player(seat) => player_seg(&state, *seat),
+                TargetRef::Object(id) => card_seg(&state, *id),
+            };
+            events.push(test_damage(target, magnitude as u32));
+            expected.push(vec![
+                card_seg(&state, ObjectId(7)),
+                text(" deals "),
+                num(magnitude),
+                text(" damage to "),
+                recipient,
+            ]);
+            assert_eq!(resolved_test_rows(&events, &state), expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn identical_damage_hits_take_only_their_own_occurrence_of_a_loss_reading() {
+        let state = life_log_snapshot();
+        let rows = resolved_test_rows(
+            &[
+                decoded_life_change(-1, Some(serde_json::json!(19))),
+                p1_damage(1),
+                decoded_life_change(-1, Some(serde_json::json!(18))),
+                p1_damage(1),
+                p1_poison(),
+                p1_damage(1),
+            ],
+            &state,
+        );
+        let damage = p1_damage_prefix(&state, 1);
+        let with_arrow = |old, new| {
+            let mut row = damage.clone();
+            row.extend(life_arrow(old, new));
+            row
+        };
+        assert_eq!(
+            rows,
+            [
+                with_arrow(20, 19),
+                with_arrow(19, 18),
+                p1_poison_row(&state),
+                damage,
+            ],
+            "only the two paired hits have suffixes, in occurrence order"
+        );
     }
 
     #[test]
@@ -6155,12 +6529,37 @@ mod counter_count_log_tests {
                 },
             ]
         };
-        assert!(
-            !is_redundant_log_event(&pair(i32::MAX), 0),
+        let damage = |amount| {
+            vec![
+                card_seg(&state, source),
+                text(" deals "),
+                num(amount),
+                text(" damage to "),
+                player_seg(&state, PlayerId(1)),
+            ]
+        };
+        let rows = |amount| {
+            resolve_log_entries(&pair(amount), &state, &state)
+                .into_iter()
+                .map(|entry| entry.segments)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            rows(i32::MAX),
+            [
+                vec![
+                    player_seg(&state, PlayerId(1)),
+                    text(" loses "),
+                    num(i32::MAX),
+                    text(" life"),
+                ],
+                damage(i32::MAX),
+            ],
             "a loss at the clamp keeps its row"
         );
-        assert!(
-            is_redundant_log_event(&pair(i32::MAX - 1), 0),
+        assert_eq!(
+            rows(i32::MAX - 1),
+            [damage(i32::MAX - 1)],
             "an exact loss one below the clamp still folds into its damage row"
         );
     }

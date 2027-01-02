@@ -1,22 +1,17 @@
-//! "Whenever you face a dilemma" (TRK). The face-a-dilemma rule (absent from
-//! the pinned rules edition) counts choosing one or more modes for a spell or
-//! ability as facing a dilemma. The mode choices it reads are CR 700.2a (spells
-//! and activated abilities, CR 601.2b / CR 602.2b), CR 700.2b
-//! (triggered abilities, CR 603.3c) and CR 700.2e (a player other than the
-//! controller chooses).
+//! "Whenever you face a dilemma" (TRK). CR 700.17: a player faces a dilemma
+//! whenever they choose one or more modes for a spell or ability. The mode
+//! choices it reads are CR 700.2a (spells and activated abilities, CR 601.2b /
+//! CR 602.2b), CR 700.2b (triggered abilities, CR 603.3c) and CR 700.2e (a
+//! player other than the controller chooses).
 //!
 //! One dilemma is faced per mode-choice announcement, not per mode. The trigger
 //! event happens as the modes are announced (CR 603.2); the per-turn history is
 //! written once the announcement reaches the stack (CR 601.2i + CR 734.1: an
 //! undone announcement records nothing). A stack copy inherits the chosen
-//! modes and faces no dilemma (CR 707.10 + CR 700.2g). Ruling 2025-06-06
-//! (Umaro, Raging Yeti; Summon: Magus Sisters): "you choose a mode at random",
-//! so a nonempty random draw faces one dilemma.
-//!
-//! These tests exercise the engine paths for ordinary casts, activations,
-//! triggers, and stack copies. The six dilemma observers remain marked
-//! unsupported until casting a fresh modal card copy announces modes
-//! (CR 707.12 + CR 601.2b).
+//! modes, so no player faces a dilemma (CR 707.10 + CR 700.2g). A player who
+//! casts a copy of a modal card and chooses its modes faces one (CR 707.12). Ruling
+//! 2025-06-06 (Umaro, Raging Yeti; Summon: Magus Sisters): "you choose a mode
+//! at random", so a nonempty random draw faces one dilemma.
 //!
 //! Every named card below is the printed card, added from the curated card
 //! database through `add_real_card`; its printed cost is paid with basic lands.
@@ -235,6 +230,10 @@ fn drive_logged(runner: &mut GameRunner, plan: Plan, log: &mut Narration) -> Rec
             WaitingFor::ScryChoice { cards, .. } | WaitingFor::SurveilChoice { cards, .. } => {
                 log.act(runner, GameAction::SelectCards { cards })
                     .expect("keep the cards on top");
+            }
+            WaitingFor::ChooseFromZoneChoice { cards, .. } => {
+                log.act(runner, GameAction::SelectCards { cards })
+                    .expect("cast every offered copy");
             }
             WaitingFor::PayCost {
                 player, choices, ..
@@ -540,6 +539,227 @@ fn a_copy_faces_no_dilemma() {
     assert_eq!(runner.life(P1), p1 - 6, "REACH: the copy resolved");
     assert_eq!(hand_len(&runner, P0), hand - 2 + 1, "Seven drew once");
     assert_eq!(dilemmas(&runner, P0), 1);
+}
+
+/// Seed `player`'s mana pool, once per test, with each `(kind, amount)`.
+fn float_mana(scenario: &mut GameScenario, player: PlayerId, mana: &[(ManaType, usize)]) {
+    let units = mana
+        .iter()
+        .flat_map(|&(kind, amount)| vec![ManaUnit::new(kind, ObjectId(0), false, vec![]); amount])
+        .collect();
+    scenario.with_mana_pool(player, units);
+}
+
+/// Activate `source`'s first ability, paying from the pool.
+#[track_caller]
+fn activate(runner: &mut GameRunner, source: ObjectId) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the ability");
+}
+
+/// R9b — CR 707.12 + CR 601.2b + CR 700.17: the player casting a copy of a
+/// modal card announces its modes and faces one dilemma. Mizzix's Mastery
+/// ("Exile target card that's an instant or sorcery from your graveyard. For
+/// each card exiled this way, copy it, and you may cast the copy without paying
+/// its mana cost.") lets the player cast a copy of Abzan Charm. All seven
+/// "whenever you face a dilemma" cards see that choice once. The Mastery
+/// itself has no modes.
+#[test]
+fn a_cast_copy_of_a_modal_card_triggers_every_dilemma_observer_once() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = board();
+    add_seven(&mut scenario, P0, db);
+    let jett = scenario.add_real_card(P0, "Jett Reno, Problem Solver", Zone::Battlefield, db);
+    let melkotian = scenario.add_real_card(P0, "Melkotian Adjudicator", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Elim Garak, Simple Tailor", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Obsidian Order Operative", Zone::Battlefield, db);
+    let tell_me = scenario.add_real_card(P0, "Tell Me What You See", Zone::Battlefield, db);
+    let lorca = scenario.add_real_card(P0, "Gabriel Lorca, Mirror Menace", Zone::Graveyard, db);
+    let charm = scenario.add_real_card(P0, "Abzan Charm", Zone::Graveyard, db);
+    let mastery = scenario.add_real_card(P0, "Mizzix's Mastery", Zone::Hand, db);
+    // The Mastery's {3}{R}; the Swamp is left for Lorca's {B}.
+    float_mana(&mut scenario, P0, &[(ManaType::Red, 4)]);
+    let swamp = scenario.add_basic_land(P0, ManaColor::Black);
+    let mut runner = scenario.build();
+    let hand = hand_len(&runner, P0);
+    let (p0, p1) = (runner.life(P0), runner.life(P1));
+    cast(&mut runner, mastery);
+    let record = drive(
+        &mut runner,
+        Plan {
+            modes: vec![vec![1]],
+            targets: vec![TargetRef::Object(charm)],
+            // Lorca's payment and Tell Me What You See's return, in either order.
+            optional: vec![true, true],
+            ..Plan::default()
+        },
+    );
+    assert_eq!(
+        record.mode_choosers,
+        vec![P0],
+        "the copy's caster chose its mode"
+    );
+    assert_eq!(dilemmas(&runner, P0), 1);
+    assert_eq!(runner.state().objects[&charm].zone, Zone::Exile);
+    assert_eq!(plus_counters(&runner, jett), 1);
+    assert_eq!(plus_counters(&runner, melkotian), 1);
+    assert_eq!(runner.life(P1), p1 - 2 - 1, "Garak and the Operative");
+    assert_eq!(
+        runner.life(P0),
+        p0 + 2 + 1 - 2,
+        "Garak and the Operative gain 3; the copied charm's draw mode costs 2"
+    );
+    assert_eq!(runner.state().objects[&lorca].zone, Zone::Hand);
+    assert!(runner.state().objects[&swamp].tapped, "Lorca's {{B}}");
+    assert_eq!(runner.state().objects[&tell_me].zone, Zone::Hand);
+    // The Mastery left; the copy drew two, Seven drew one, and Lorca and
+    // Tell Me What You See came back.
+    assert_eq!(hand_len(&runner, P0), hand - 1 + 2 + 1 + 2);
+}
+
+/// R9c — CR 707.12 + CR 700.17: each time the Isochron Scepter's controller
+/// casts a copy of the imprinted Boros Charm and chooses a mode, that player
+/// faces one dilemma. Declining the cast adds none. Voltaic Key
+/// ("{1}, {T}: Untap target artifact.") untaps the Scepter between activations.
+#[test]
+fn each_isochron_scepter_copy_faces_its_own_dilemma() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = board();
+    let seven = add_seven(&mut scenario, P0, db);
+    let keys = [(); 2].map(|()| scenario.add_real_card(P0, "Voltaic Key", Zone::Battlefield, db));
+    let scepter = scenario.add_real_card(P0, "Isochron Scepter", Zone::Hand, db);
+    scenario.add_real_card(P0, "Boros Charm", Zone::Hand, db);
+    // The Scepter's {2}, three activations of it, and one of each Key.
+    float_mana(&mut scenario, P0, &[(ManaType::Colorless, 10)]);
+    let mut runner = scenario.build();
+    let hand = hand_len(&runner, P0);
+    let p1 = runner.life(P1);
+    cast(&mut runner, scepter);
+    drive(
+        &mut runner,
+        Plan {
+            optional: vec![true],
+            ..Plan::default()
+        },
+    );
+    assert_eq!(
+        hand_len(&runner, P0),
+        hand - 2,
+        "REACH: the charm is imprinted"
+    );
+
+    let mut keys = keys.into_iter();
+    // The chosen mode of a cast copy (None declines the cast), its target, and
+    // the totals afterwards: dilemmas, P1's life lost, Seven indestructible.
+    for (mode, target, faced, lost, indestructible) in [
+        (Some(0), Some(TargetRef::Player(P1)), 1, 4, false),
+        (Some(1), None, 2, 4, true),
+        (None, None, 2, 4, true),
+    ] {
+        if runner.state().objects[&scepter].tapped {
+            activate(&mut runner, keys.next().expect("an untapped Key"));
+            drive(
+                &mut runner,
+                Plan {
+                    targets: vec![TargetRef::Object(scepter)],
+                    ..Plan::default()
+                },
+            );
+        }
+        activate(&mut runner, scepter);
+        let record = drive(
+            &mut runner,
+            Plan {
+                modes: mode.map(|mode| vec![mode]).into_iter().collect(),
+                targets: target.into_iter().collect(),
+                optional: vec![true, mode.is_some()],
+                ..Plan::default()
+            },
+        );
+        assert_eq!(
+            record.optional_actors,
+            vec![P0, P0],
+            "REACH: the copy and the cast were both offered"
+        );
+        assert_eq!(
+            record.mode_choosers,
+            mode.map(|_| P0).into_iter().collect::<Vec<_>>(),
+            "each copy that is cast asks its caster for a mode"
+        );
+        assert_eq!(dilemmas(&runner, P0), faced);
+        assert_eq!(runner.life(P1), p1 - lost, "only the damage mode hits P1");
+        assert_eq!(
+            runner.state().objects[&seven].has_keyword(&Keyword::Indestructible),
+            indestructible,
+            "only the second copy's mode grants indestructible"
+        );
+        assert_eq!(hand_len(&runner, P0), hand - 2 + faced, "Seven's draws");
+    }
+    assert!(
+        keys.next().is_none(),
+        "REACH: both Keys untapped the Scepter"
+    );
+}
+
+/// R9d — CR 702.172a (spree) and CR 702.183a (tiered): each of the two casts is
+/// one dilemma, however many spree modes are chosen. The 2026-10-07 ruling:
+/// "Spells with spree or tiered are modal spells."
+#[test]
+fn spree_and_tiered_spells_each_face_one_dilemma() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = board();
+    add_seven(&mut scenario, P0, db);
+    let raid = scenario.add_real_card(P0, "Requisition Raid", Zone::Hand, db);
+    let fire = scenario.add_real_card(P0, "Fire Magic", Zone::Hand, db);
+    let ring = scenario.add_real_card(P1, "Sol Ring", Zone::Battlefield, db);
+    let bear = scenario.add_creature(P1, "P1 Bear", 2, 2).id();
+    // {W} + {1} + {1} for the Raid. {R} + {2} for Fira, so Fire is payable too.
+    float_mana(
+        &mut scenario,
+        P0,
+        &[(ManaType::White, 3), (ManaType::Red, 3)],
+    );
+    let mut runner = scenario.build();
+    let hand = hand_len(&runner, P0);
+    cast(&mut runner, raid);
+    let record = drive(
+        &mut runner,
+        Plan {
+            modes: vec![vec![0, 2]],
+            targets: vec![TargetRef::Object(ring), TargetRef::Player(P1)],
+            ..Plan::default()
+        },
+    );
+    assert_eq!(record.mode_choosers, vec![P0]);
+    assert_eq!(runner.state().objects[&ring].zone, Zone::Graveyard);
+    assert_eq!(
+        plus_counters(&runner, bear),
+        1,
+        "REACH: both modes resolved"
+    );
+    assert_eq!(dilemmas(&runner, P0), 1, "two spree modes, one dilemma");
+    cast(&mut runner, fire);
+    let record = drive(
+        &mut runner,
+        Plan {
+            modes: vec![vec![1]],
+            ..Plan::default()
+        },
+    );
+    assert_eq!(record.mode_choosers, vec![P0], "P0 is asked for the tier");
+    assert_eq!(
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
+        2,
+        "Fira deals 2 damage; Fire would deal 1"
+    );
+    assert_eq!(dilemmas(&runner, P0), 2, "the tier choice is one dilemma");
+    // Both spells left; Seven drew for each.
+    assert_eq!(hand_len(&runner, P0), hand - 2 + 2);
 }
 
 /// R10 — CR 734.1: a cast cancelled after the mode choice faces no dilemma
@@ -874,7 +1094,7 @@ fn random_modes_face_a_dilemma() {
 
 /// R21 — Tell Me What You See: "Whenever you face a dilemma, you may return
 /// this enchantment to its owner's hand." This row witnesses the bounce after
-/// an ordinary cast's mode choice, not fresh modal card-copy casting.
+/// an ordinary cast's mode choice.
 #[test]
 fn tell_me_what_you_see_may_return_to_hand() {
     let Some(db) = shared_card_db() else { return };
