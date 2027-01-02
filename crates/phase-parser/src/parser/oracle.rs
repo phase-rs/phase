@@ -768,8 +768,8 @@ pub fn oracle_text_allows_commander(oracle_text: &str, card_name: &str) -> bool 
 /// may perform that action" is a property of the whole printed ability, and the
 /// shell stamps it unconditionally after lowering. Routing it through clause 0
 /// instead would subject it to `assemble_effect_chain`'s conditional clause→root
-/// mapping (four suppressions plus an up-to `SearchOutsideGame` arm that forces
-/// `optional = false`) and would additionally assume clause 0 becomes the
+/// mapping (four suppressions plus the `SearchOutsideGame` fold, which moves the
+/// flag into an up-to count) and would additionally assume clause 0 becomes the
 /// emitted root, which `ClauseDisposition` does not guarantee. See
 /// `AbilityShellIr::optional`.
 fn try_parse_mulligan_time_ability(line: &str, lower: &str) -> Option<AbilityIr> {
@@ -2571,7 +2571,7 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::CountersOn { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }
@@ -12038,6 +12038,7 @@ fn resolve_guards_in_effect(effect: &mut Effect) {
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -13142,6 +13143,7 @@ fn demote_lifetimes_in_effect(effect: &mut Effect) {
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile

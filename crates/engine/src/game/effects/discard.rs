@@ -1069,14 +1069,21 @@ fn specific_discard_cards(state: &GameState, ability: &ResolvedAbility) -> Optio
     // `GameState::last_parent_target_missing_reason`). So: enter the specific-
     // targets loop (a no-op when `specific_targets` is empty, which IS the
     // desired Thoughtseize behavior) whenever either the original condition
-    // holds, OR the parent reveal-choice explicitly found nothing to choose.
+    // holds, OR the parent choice explicitly found nothing to choose.
+    // CR 608.2c + CR 609.3: `ChooseFromZone` is the same case one node on: "You
+    // choose one of them. That player discards that card." after a reveal of no
+    // cards (Mire's Toll with no Swamps) names no card, so nothing is discarded.
     // Any OTHER empty-`specific_targets`, declared/object-bound discard falls
     // through to the generic hand-choice/random path (`None`), exactly as
     // before #4950's broken fix.
-    let parent_reveal_choice_found_nothing =
-        ability.parent_target_missing_reason == Some(ParentTargetMissingReason::RevealHandChoice);
+    let parent_choice_found_nothing = matches!(
+        ability.parent_target_missing_reason,
+        Some(
+            ParentTargetMissingReason::RevealHandChoice | ParentTargetMissingReason::ChooseFromZone
+        )
+    );
     ((!specific_targets.is_empty() && (declared_target_discard || object_bound_discard))
-        || (object_bound_discard && parent_reveal_choice_found_nothing))
+        || (object_bound_discard && parent_choice_found_nothing))
         .then_some(specific_targets)
 }
 

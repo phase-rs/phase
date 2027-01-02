@@ -13,6 +13,7 @@ import {
   type PoolInput,
 } from "../draft-adapter";
 import * as connection from "../../network/connection";
+import { FIFO_UNSUPPORTED_BY_RUNTIME } from "../../network/draftProtocol";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
 import { loadDraftHostSession } from "../../services/draftPersistence";
 import { useDraftPodStore } from "../../stores/draftPodStore";
@@ -304,6 +305,124 @@ describe("multiplayer draft settings and explicit-time WASM integration", () => 
       ).rejects.toThrow("FIFO drafting is not supported by this runtime");
       expect(await adapter.exportSession()).toBe(baselineJson);
     }
+  });
+
+  it("owns a multiplayer session it creates or restores and keeps the public form public", async () => {
+    const poolJson = JSON.stringify(TEST_SET_POOL_INPUT);
+    const seatsJson = JSON.stringify(FOUR_SEATS);
+    const ownedCreate = (code: string, nowMs: number, settings?: string) =>
+      draftWasm.create_multiplayer_draft(
+        poolJson,
+        seatsJson,
+        1,
+        42,
+        code,
+        "Swiss",
+        "Competitive",
+        2,
+        settings,
+        JSON.stringify({ now_ms: nowMs }),
+      ) as { owner: number; view: { status: string } };
+
+    // The engine owns the session it creates with a context: its live owner
+    // exports the installed session.
+    const first = ownedCreate("OWNED-1", 1_000);
+    expect(draftWasm.export_multiplayer_session(first.owner)).toBe(draftWasm.export_draft_session());
+    expect(Object.keys(first).sort()).toEqual(["owner", "view"]);
+    expect(Number.isInteger(first.owner) && first.owner > 0).toBe(true);
+    expect(first.view.status).toBe("Drafting");
+
+    // A later owned create retires the earlier owner.
+    const second = ownedCreate("OWNED-2", 2_000);
+    expect(() => draftWasm.export_multiplayer_session(first.owner)).toThrow(
+      /no longer the active draft/,
+    );
+    const saved = draftWasm.export_multiplayer_session(second.owner);
+
+    // Public FIFO stays refused on the owned create, and the live session is unchanged.
+    expect(() => ownedCreate("OWNED-FIFO", 3_000, JSON.stringify({ review_seconds: 1 }))).toThrow(
+      "FIFO drafting is not supported by this runtime",
+    );
+    expect(draftWasm.export_multiplayer_session(second.owner)).toBe(saved);
+
+    // The owned restore issues a new owner, whose export is the saved text.
+    const restored = draftWasm.import_multiplayer_session(saved, 2) as { owner: number };
+    expect(restored.owner).not.toBe(second.owner);
+    expect(draftWasm.export_multiplayer_session(restored.owner)).toBe(saved);
+    expect(() => draftWasm.export_multiplayer_session(second.owner)).toThrow(
+      /no longer the active draft/,
+    );
+
+    // Without a context the create returns the public view, with no owner.
+    const bare = draftWasm.create_multiplayer_draft(
+      poolJson,
+      seatsJson,
+      1,
+      42,
+      "BARE-1",
+      "Swiss",
+      "Competitive",
+      2,
+      undefined,
+    ) as Record<string, unknown>;
+    expect(bare).not.toHaveProperty("owner");
+    expect(bare.status).toBe("Drafting");
+
+    // The adapter exports the session it owns, and a create without a context
+    // retires that owner.
+    const adapter = new DraftAdapter();
+    await adapter.createMultiplayerDraft(
+      TEST_SET_POOL_INPUT,
+      FOUR_SEATS,
+      "Premier",
+      42,
+      "ADAPTER-1",
+      "Swiss",
+      "Competitive",
+      2,
+    );
+    expect(await adapter.exportSession()).toBe(draftWasm.export_draft_session());
+    draftWasm.create_multiplayer_draft(poolJson, seatsJson, 1, 42, "BARE-2", "Swiss", "Competitive", 2);
+    await expect(adapter.exportSession()).rejects.toThrow(/no longer the active draft/);
+
+    // End on an adapter create, so the adapter's record names the installed session.
+    await adapter.createMultiplayerDraft(
+      TEST_SET_POOL_INPUT,
+      FOUR_SEATS,
+      "Premier",
+      42,
+      "ADAPTER-2",
+      "Swiss",
+      "Competitive",
+      2,
+    );
+    expect(await adapter.exportSession()).toBe(draftWasm.export_draft_session());
+  });
+
+  it("refuses a FIFO selection on the shared runtime with the text the P2P refusal carries", () => {
+    let threw = false;
+    let thrown: unknown;
+    try {
+      // Core refuses a FIFO-only action before it reads any session.
+      draftWasm.apply_draft_action(JSON.stringify({
+        type: "Select",
+        data: {
+          seat: 0,
+          prompt_id: { session_id: "incarnation-one", seat: 0, generation: 1 },
+          picked_card_instance_ids: [],
+          burned_card_instance_ids: [],
+          effect_card_instance_ids: [],
+        },
+      }));
+    } catch (error) {
+      threw = true;
+      thrown = error;
+    }
+    // Reach: the call threw a non-empty refusal.
+    expect(threw).toBe(true);
+    const message = thrown instanceof Error ? thrown.message : String(thrown);
+    expect(message.length).toBeGreaterThan(0);
+    expect(message).toBe(FIFO_UNSUPPORTED_BY_RUNTIME);
   });
 
   it("captures, clones, persists, forwards, and recovers draftSettings across Set, Chaos, and Cube pods", async () => {

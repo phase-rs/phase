@@ -3293,13 +3293,15 @@ pub(crate) fn parse_static_line_inner(
             );
         } else {
             // CR 101.2 + CR 604.1: a leading "if <cond>," gates the whole static
-            // (Dragonlord's Prerogative, Banefire). A typed condition is attached
-            // through the single gate authority. A condition the static grammar
-            // does not type, or a line with text beyond "<subject> can't be
-            // countered" (Banefire's "and the damage can't be prevented"), keeps the
-            // static but gates it on the always-inert, coverage-visible marker, so
-            // the card reads as an unsupported gap instead of an unconditional
-            // "can't be countered".
+            // (Exquisite Firecraft). A typed condition is attached through the
+            // single gate authority. A condition the static grammar does not type
+            // (Dragonlord's Prerogative), or a line with text beyond "<subject>
+            // can't be countered", keeps the static but gates it on the
+            // always-inert, coverage-visible marker, so the card reads as an
+            // unsupported gap instead of an unconditional "can't be countered".
+            // Banefire's "and the damage can't be prevented" is such a tail here:
+            // this path returns one definition, and the two-clause line is owned by
+            // `parse_self_spell_uncounterable_unpreventable_statics` on the multi path.
             let (gate_text, body) = split_leading_if_gate(&tp);
             let mut def = StaticDefinition::new(StaticMode::CantBeCountered)
                 .affected(parse_cant_be_countered_subject(&body))

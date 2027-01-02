@@ -2711,6 +2711,20 @@ pub(crate) fn resolve_live_declared_player(
     (!illegal && super::players::is_alive(state, player)).then_some(player)
 }
 
+/// CR 608.2b: whether the announced target that named `ability`'s `scoped_player`
+/// (`scoped_player_target_slot`) was illegal as the resolution began. Reads the
+/// verdict the resolution carrier already holds for that declared slot.
+pub(crate) fn scoped_player_target_is_illegal(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> bool {
+    ability.scoped_player_target_slot.is_some_and(|slot| {
+        resolution_carrier_entry(state, ability)
+            .and_then(StackEntry::ability)
+            .is_some_and(|root| root.illegal_target_slots.contains(&slot))
+    })
+}
+
 /// CR 608.2c + CR 608.2b + CR 800.4a: read the local group's announced players
 /// from the resolving root, omitting illegal targets and players who left the game.
 pub(crate) fn live_declared_group_players(

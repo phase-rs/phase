@@ -12076,34 +12076,84 @@ fn damage_prevention_disabled_with_statics(
             state,
             prepared,
             StaticModeKind::DamagePreventionDisabled,
-            |(host, definition)| {
-                let StaticMode::DamagePreventionDisabled { combat_scope } = &definition.mode else {
-                    return false;
-                };
-                combat_scope
-                    .as_ref()
-                    .is_none_or(|scope| scope.matches(is_combat))
-                    && definition.affected.as_ref().is_none_or(|filter| {
-                        // CR 400.7: The static refers to its current carrier's incarnation.
-                        let carrier =
-                            super::triggers::trigger_source_context_for_latch(state, host);
-                        let context = FilterContext::from_trigger_source_with_controller(
-                            &carrier,
-                            definition.source_controller.unwrap_or(host.controller),
-                        );
-                        match source_incarnation {
-                            Some(incarnation) => super::filter::source_incarnation_matches_filter(
-                                state,
-                                source,
-                                incarnation,
-                                filter,
-                                &context,
-                            ),
-                            None => matches_target_filter(state, source, filter, &context),
-                        }
-                    })
+            |damage_static| {
+                damage_prevention_static_applies(
+                    state,
+                    damage_static,
+                    source,
+                    source_incarnation,
+                    is_combat,
+                )
             },
         )
+        || source_spell_disables_prevention(state, source, source_incarnation, is_combat)
+}
+
+/// CR 615.12: whether this functioning static makes `source`'s damage of this kind
+/// unpreventable.
+fn damage_prevention_static_applies(
+    state: &GameState,
+    (host, definition): DamageStatic<'_>,
+    source: ObjectId,
+    source_incarnation: Option<u64>,
+    is_combat: bool,
+) -> bool {
+    let StaticMode::DamagePreventionDisabled { combat_scope } = &definition.mode else {
+        return false;
+    };
+    combat_scope
+        .as_ref()
+        .is_none_or(|scope| scope.matches(is_combat))
+        && definition.affected.as_ref().is_none_or(|filter| {
+            // CR 400.7: The static refers to its current carrier's incarnation.
+            let carrier = super::triggers::trigger_source_context_for_latch(state, host);
+            let context = FilterContext::from_trigger_source_with_controller(
+                &carrier,
+                definition.source_controller.unwrap_or(host.controller),
+            );
+            match source_incarnation {
+                Some(incarnation) => super::filter::source_incarnation_matches_filter(
+                    state,
+                    source,
+                    incarnation,
+                    filter,
+                    &context,
+                ),
+                None => matches_target_filter(state, source, filter, &context),
+            }
+        })
+}
+
+/// CR 113.6 + CR 604.2 + CR 615.12: a spell's own "the damage can't be prevented"
+/// (Banefire, Demonfire) functions while that spell is on the stack, so it is read from
+/// the damage source itself and ends when the spell leaves the stack (CR 608.2n).
+/// CR 400.7: a later object on the same card is a different source.
+fn source_spell_disables_prevention(
+    state: &GameState,
+    source: ObjectId,
+    source_incarnation: Option<u64>,
+    is_combat: bool,
+) -> bool {
+    state
+        .objects
+        .get(&source)
+        .filter(|spell| {
+            spell.zone == Zone::Stack
+                && source_incarnation.is_none_or(|incarnation| incarnation == spell.incarnation)
+        })
+        .is_some_and(|spell| {
+            super::functioning_abilities::active_static_definitions(state, spell).any(
+                |definition| {
+                    damage_prevention_static_applies(
+                        state,
+                        (spell, definition),
+                        source,
+                        source_incarnation,
+                        is_combat,
+                    )
+                },
+            )
+        })
 }
 
 /// CR 702.16e + CR 615.12: check whether protection prevents pending damage
@@ -12238,6 +12288,7 @@ pub(crate) fn damage_may_have_unpreventable_rider(
                 GameRestriction::DamagePreventionDisabled { .. }
             )
         })
+        && !source_spell_disables_prevention(state, source, source_incarnation, false)
     {
         return false;
     }
@@ -17084,7 +17135,7 @@ pub(crate) fn event_is_accounted(event: &ProposedEvent) -> bool {
 /// Replacement-pipeline work counted by [`measure_replacement_work`]: one
 /// `pipeline_entries` per entry into the replacement loop (a fresh event or an
 /// answered decision continuing it), one `index_rebuilds` per full rebuild
-/// of the active replacement index, which scans every object, and one
+/// of the active replacement index, and one
 /// `blocking_refreshes` per pass of a staged population over its members to
 /// recompute blocking, and one `destroy_stagings` per admitted destruction owner.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
