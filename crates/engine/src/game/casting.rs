@@ -1809,8 +1809,9 @@ fn other_half_offered(scratch: &mut GameState, obj_id: ObjectId, player: PlayerI
 }
 
 /// [`spell_objects_available_to_cast`], reading each card as it currently shows.
-/// With `only`, a card in a graveyard or exile, no other card is judged and
-/// nothing else is returned.
+/// With `only`, a card in a graveyard or exile, no other graveyard or exile card
+/// is judged and nothing else is returned. The top of the library is still looked
+/// at.
 fn spell_objects_offered_as_showing(
     state: &GameState,
     player: PlayerId,
