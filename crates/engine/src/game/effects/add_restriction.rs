@@ -35,59 +35,38 @@ pub fn resolve(
     }
 }
 
-/// CR 500.7 + CR 514.2 + CR 109.5: Fan out an "each opponent can't … during that
-/// player's next turn" prohibition (Sphinx's Decree, Azor) into one
-/// `SpecificPlayer` restriction per opponent, each anchored on that opponent's
-/// OWN next turn.
+/// CR 109.5 + CR 611.2a: a restriction on "your opponents" (Silence) lasts on its own, so it names
+/// the opponents of the player who controls the resolving spell or ability, one restriction each.
+/// Its source is no guide: a stolen spell goes to its owner's graveyard, and a permanent can change
+/// controller.
 ///
-/// A single `OpponentsOfSourceController` restriction carrying the pre-armed
-/// `UntilEndOfNextTurnOf` marker cannot express this: `fill_runtime_fields` has
-/// no single restricted player to anchor on, so it falls back to the controller,
-/// and a controller-anchored marker stays dormant through every opponent's turn
-/// (`casting.rs` skips a still-pre-armed `UntilEndOfNextTurnOf`) and only arms on
-/// the controller's own next turn — when no opponent has a turn — so the ban
-/// never takes force. Splitting per opponent lets each marker arm at the start
-/// of its own player's turn (`turns.rs::begin_next_turn`).
-///
-/// CR 109.5 + CR 611.2a: A blocker cap likewise binds each opponent at
-/// resolution and remains in force for its stated duration.
+/// CR 500.7 + CR 514.2: a ban "during that player's next turn" (Sphinx's Decree, Azor) also needs
+/// one each, because every marker arms at the start of its own player's turn
+/// (`turns.rs::begin_next_turn`).
 fn expand_per_opponent(
     state: &GameState,
     restriction: &GameRestriction,
     ability: &ResolvedAbility,
 ) -> Vec<GameRestriction> {
-    use crate::types::ability::{Duration, PlayerScope};
-
-    let is_next_turn = matches!(
-        ability.duration,
-        Some(Duration::UntilEndOfNextTurnOf {
-            player: PlayerScope::Controller,
-        })
-    );
-    if let GameRestriction::ProhibitActivity {
+    let GameRestriction::ProhibitActivity {
         source,
         affected_players: RestrictionPlayerScope::OpponentsOfSourceController,
         expiry,
         activity,
     } = restriction
-    {
-        let is_blocker_cap = matches!(activity, ProhibitedActivity::BlockWithMoreThan { .. });
-        if is_next_turn || is_blocker_cap {
-            let opponents = crate::game::players::opponents(state, ability.controller);
-            if is_blocker_cap || !opponents.is_empty() {
-                return opponents
-                    .into_iter()
-                    .map(|opponent| GameRestriction::ProhibitActivity {
-                        source: *source,
-                        affected_players: RestrictionPlayerScope::SpecificPlayer(opponent),
-                        expiry: expiry.clone(),
-                        activity: activity.clone(),
-                    })
-                    .collect();
-            }
-        }
-    }
-    vec![restriction.clone()]
+    else {
+        return vec![restriction.clone()];
+    };
+    let you = ability.original_controller.unwrap_or(ability.controller);
+    crate::game::players::opponents(state, you)
+        .into_iter()
+        .map(|opponent| GameRestriction::ProhibitActivity {
+            source: *source,
+            affected_players: RestrictionPlayerScope::SpecificPlayer(opponent),
+            expiry: expiry.clone(),
+            activity: activity.clone(),
+        })
+        .collect()
 }
 
 /// Fill runtime-bound fields of a restriction using the resolving ability context.
@@ -479,7 +458,7 @@ mod tests {
             &state.restrictions[0],
             GameRestriction::ProhibitActivity {
                 source: ObjectId(9),
-                affected_players: RestrictionPlayerScope::OpponentsOfSourceController,
+                affected_players: RestrictionPlayerScope::SpecificPlayer(PlayerId(0)),
                 expiry: RestrictionExpiry::UntilPlayerNextTurn { player: PlayerId(1) },
                 activity: ProhibitedActivity::CastOnlyFromZones { allowed_zones },
             } if allowed_zones == &vec![Zone::Hand]

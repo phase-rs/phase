@@ -1131,7 +1131,7 @@ pub(crate) fn protection_prevents_from_source(
 /// scan arm before it reaches this matcher).
 pub enum ProtectionBearer<'a> {
     Object(&'a GameObject),
-    Player { state: &'a GameState, id: PlayerId },
+    Player { id: PlayerId },
 }
 
 /// CR 702.16 + CR 608.2h: the source a protection quality is matched against.
@@ -1275,15 +1275,12 @@ impl<'a> ProtectionBearer<'a> {
     fn controller(&self) -> PlayerId {
         match self {
             Self::Object(object) => object.controller,
-            Self::Player { id, .. } => *id,
+            Self::Player { id } => *id,
         }
     }
 
-    fn is_opponent(&self, player: PlayerId) -> bool {
-        match self {
-            Self::Object(object) => player != object.controller,
-            Self::Player { state, id } => super::players::is_opponent(state, *id, player),
-        }
+    fn is_opponent(&self, state: &GameState, player: PlayerId) -> bool {
+        super::players::is_opponent(state, self.controller(), player)
     }
 
     fn object(&self) -> Option<&'a GameObject> {
@@ -1327,10 +1324,7 @@ pub fn source_matches_protection_target_for_player(
     protection_quality_matches(
         state,
         protection,
-        ProtectionBearer::Player {
-            state,
-            id: player_id,
-        },
+        ProtectionBearer::Player { id: player_id },
         ProtectionSourceRef::Live(source),
         None,
         None,
@@ -1493,26 +1487,28 @@ pub(crate) fn matching_protection_quality_with_controller<'a>(
         // CR 702.16k: "Protection from [a player]" — the source matches if it is
         // controlled by the scoped player(s) relative to the protected side,
         // regardless of the source's characteristics. "Each of your opponents"
-        // (CR 702.16i) uses the bearer player's team relation (CR 102.3).
-        // `SpecificPlayer` is the resolution-time binding of a declared-target
-        // anaphor ("protection from that player", CR 608.2c/608.2h). Player
+        // (CR 702.16i) from a static ability is read against the bearer's
+        // current controller and their team (CR 102.3).
+        // `SpecificPlayer` is a player fixed when a resolving ability granted the
+        // protection: a declared target ("protection from that player", CR
+        // 608.2c/608.2h), or each opponent its controller had then (Cliffside
+        // Rescuer, CR 109.5), whoever controls the bearer later. Player
         // references with no static context fail closed, as does a source
         // with no known controller.
         ProtectionTarget::FromPlayer(scope) => {
             let controller = controller?;
             match scope {
-                crate::types::ability::ControllerRef::Opponent => bearer
-                    .is_opponent(controller)
-                    .then_some(MatchedProtectionQuality::FromPlayer(
-                        ProtectionPlayerScope::Opponent,
-                    )),
+                crate::types::ability::ControllerRef::Opponent => {
+                    bearer.is_opponent(state, controller).then_some(
+                        MatchedProtectionQuality::FromPlayer(ProtectionPlayerScope::Opponent),
+                    )
+                }
                 crate::types::ability::ControllerRef::You => (controller == bearer.controller())
                     .then_some(MatchedProtectionQuality::FromPlayer(
                         ProtectionPlayerScope::You,
                     )),
-                // CR 608.2c/608.2h: `SpecificPlayer` is the resolution-time binding
-                // of a declared-target anaphor ("protection from that player");
-                // the source matches when that player controls (or, off the
+                // CR 608.2c/608.2h: `SpecificPlayer` was fixed as the granting ability
+                // resolved; the source matches when that player controls (or, off the
                 // battlefield, owns) it. The resolved scope is relative to the
                 // bearer, like the arms above.
                 crate::types::ability::ControllerRef::SpecificPlayer { id } => {
@@ -3708,7 +3704,7 @@ mod tests {
     }
 
     /// Issue #767 / CR 702.16k: "protection from each of your opponents"
-    /// (Figure of Fable's Avatar form) — a source controlled by an opponent of
+    /// read against the live controller — a source controlled by an opponent of
     /// the protected permanent's controller matches; a source the protected
     /// permanent's own controller controls does not.
     #[test]

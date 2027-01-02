@@ -981,10 +981,12 @@ pub enum ProtectionTarget {
     /// CR 702.16k: "Protection from [a player]" — protection from each object
     /// controlled by the scoped player(s), relative to the protected object's
     /// controller, regardless of the source's characteristic values. Covers
-    /// "protection from each of your opponents" (Figure of Fable's Avatar form)
-    /// via `ControllerRef::Opponent`. CR 702.16i makes "each of your opponents"
+    /// "protection from each of your opponents" (Absolute Virtue) via
+    /// `ControllerRef::Opponent`. CR 702.16i makes "each of your opponents"
     /// behave as protection from every opponent, which the Opponent scope
-    /// captures in one variant.
+    /// captures in one variant. A resolving ability that grants it (Figure of
+    /// Fable's Avatar form) instead gives one `ControllerRef::SpecificPlayer`
+    /// per opponent its controller has at that moment (CR 608.2h).
     FromPlayer(super::ability::ControllerRef),
     /// CR 702.16i: "protection from each [color in set]" — one separate protection
     /// ability per member color, expanded when the grant is applied
@@ -3982,9 +3984,9 @@ pub fn parse_protection_target(s: &str) -> ProtectionTarget {
         "everything" => ProtectionTarget::Everything,
         // CR 701.54b: "protection from Ring-bearers" names a designation.
         "ring-bearers" => ProtectionTarget::RingBearers,
-        // CR 702.16k: "protection from each of your opponents" (Figure of
-        // Fable's Avatar form) and its phrasings — protection from every
-        // opponent of the protected permanent's controller.
+        // CR 702.16k: "protection from each of your opponents" (Absolute
+        // Virtue) and its phrasings — protection from every opponent of the
+        // protected player or permanent's controller.
         // CR 702.16i: "protection from each ... players" is shorthand for
         // separate protection from each; the Opponent scope captures all of them.
         "each of your opponents" | "your opponents" | "an opponent" | "opponents" => {

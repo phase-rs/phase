@@ -2990,7 +2990,11 @@ fn source_has_attachment_subtype(
 /// CR 102.3 + CR 104.5: only living opponents of the current controller qualify.
 /// CR 122.1f + CR 810.10a: being poisoned uses a threshold of one, and each
 /// head in Two-Headed Giant uses the team's shared poison total.
-fn any_opponent_has_poison_at_least(state: &GameState, controller: PlayerId, count: u32) -> bool {
+pub(crate) fn any_opponent_has_poison_at_least(
+    state: &GameState,
+    controller: PlayerId,
+    count: u32,
+) -> bool {
     crate::game::players::opponents(state, controller)
         .into_iter()
         .any(|opponent| crate::game::players::team_poison_total(state, opponent) >= count)

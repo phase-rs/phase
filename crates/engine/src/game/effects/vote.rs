@@ -740,8 +740,10 @@ pub(crate) fn votes_due(
     let takes_part = match scope {
         VoterScope::AllPlayers => true,
         // CR 109.5: "each opponent" means the opponents of the player who
-        // controls the spell or ability.
-        VoterScope::EachOpponent | VoterScope::AnOpponent => voter != controller,
+        // controls the spell or ability. CR 102.3: a teammate is not an opponent.
+        VoterScope::EachOpponent | VoterScope::AnOpponent => {
+            players::is_opponent(state, controller, voter)
+        }
         // `ControllerLabels` visits each living subject. The spell's controller
         // starts as the labeler, and a substitute can take over (CR 800.4g).
         // The labeler may also be the subject.

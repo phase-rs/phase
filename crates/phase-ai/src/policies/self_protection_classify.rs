@@ -30,6 +30,7 @@ use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::keywords::{object_has_effective_keyword_kind, source_matches_protection_target};
 use engine::game::lethal_damage::is_lethal_damage;
 use engine::game::players;
+use engine::game::stack::stack_object_controller;
 use engine::game::static_abilities::prohibition_scope_matches_player_anchored;
 use engine::game::targeting::find_legal_targets;
 use engine::types::ability::TargetRef;
@@ -267,7 +268,7 @@ fn cost_sacrifices_land(cost: Option<&AbilityCost>) -> bool {
 fn any_stack_has_untargeted_mass_threat(state: &GameState, ai_player: PlayerId) -> bool {
     use engine::types::zones::Zone;
     state.stack.iter().any(|entry| {
-        if entry.controller == ai_player {
+        if stack_object_controller(state, entry) == ai_player {
             return false;
         }
         let Some(ability) = entry.ability() else {
@@ -289,7 +290,7 @@ fn any_stack_has_untargeted_mass_threat(state: &GameState, ai_player: PlayerId) 
 fn any_stack_targets_ai_or_ai_permanent(state: &GameState, ai_player: PlayerId) -> bool {
     use engine::types::ability::TargetRef;
     state.stack.iter().any(|entry| {
-        if entry.controller == ai_player {
+        if stack_object_controller(state, entry) == ai_player {
             return false;
         }
         let Some(ability) = entry.ability() else {
@@ -458,7 +459,7 @@ fn any_stack_harmful_answerable_by_grants(
         return false;
     }
     state.stack.iter().any(|entry| {
-        if entry.controller == ai_player {
+        if stack_object_controller(state, entry) == ai_player {
             return false;
         }
         // Only a harmful node is answered (`harmful_effect_answerable_by_grants`),
@@ -523,7 +524,7 @@ fn harmful_effect_answerable_by_grants(
         return false;
     }
     let source = state.objects.get(&entry.source_id);
-    let threat_controller = entry.controller;
+    let threat_controller = stack_object_controller(state, entry);
     grants
         .iter()
         .filter(|grant| {
@@ -859,8 +860,9 @@ fn stack_payoff_for_opportunity(
     let state = stack.state();
     let mut ambiguous = false;
     for entry in &state.stack {
+        let entry_controller = stack_object_controller(state, entry);
         // The AI's own sweeper destroys its creatures too, and a shield saves them.
-        if entry.controller == ai_player && opportunity.grant != DefensiveGrant::Regeneration {
+        if entry_controller == ai_player && opportunity.grant != DefensiveGrant::Regeneration {
             continue;
         }
         let Some(root) = entry.ability() else {
@@ -882,7 +884,7 @@ fn stack_payoff_for_opportunity(
                             state,
                             *recipient_id,
                             &opportunity.grant,
-                            Some(entry.controller),
+                            Some(entry_controller),
                         )
                     {
                         continue;
@@ -894,7 +896,7 @@ fn stack_payoff_for_opportunity(
                         *recipient_id,
                         source,
                         &declared_targets,
-                        entry.controller,
+                        entry_controller,
                     ) {
                         Some(true) => return Some(true),
                         Some(false) => {}
@@ -907,14 +909,14 @@ fn stack_payoff_for_opportunity(
                     relax_unchosen_number(&mut filter);
                     let ctx = FilterContext::from_source_with_controller(
                         entry.source_id,
-                        entry.controller,
+                        entry_controller,
                     );
                     for recipient_id in &opportunity.recipients {
                         if grant_already_effective(
                             state,
                             *recipient_id,
                             &opportunity.grant,
-                            Some(entry.controller),
+                            Some(entry_controller),
                         ) || !matches_target_filter(state, *recipient_id, &filter, &ctx)
                         {
                             continue;
@@ -1253,19 +1255,45 @@ fn grant_already_effective(
                     .contains(&Keyword::HexproofFrom(filter.clone()))
                 || restriction_blocks_threat(state, object, threat_controller)
         }
-        DefensiveGrant::Protection(protection) => object.keywords.iter().any(|keyword| {
-            matches!(
-                keyword,
-                Keyword::Protection(existing)
-                    if existing == protection || *existing == ProtectionTarget::Everything
-            )
-        }),
+        DefensiveGrant::Protection(protection) => {
+            object.keywords.iter().any(|keyword| {
+                matches!(
+                    keyword,
+                    Keyword::Protection(existing)
+                        if existing == protection || *existing == ProtectionTarget::Everything
+                )
+            }) || (*protection == ProtectionTarget::FromPlayer(ControllerRef::Opponent)
+                && protected_from_opposing_players(state, object, threat_controller))
+        }
         DefensiveGrant::Indestructible => object.has_keyword(&Keyword::Indestructible),
         // One shield is enough: priority returns before a second threat resolves.
         DefensiveGrant::Regeneration => {
             object.has_keyword(&Keyword::Indestructible) || object_has_live_regen_shield(object)
         }
         DefensiveGrant::PreventDamage => false,
+    }
+}
+
+/// CR 702.16i + CR 608.2h: a resolved "protection from each of your opponents" (Cliffside Rescuer)
+/// names the players it is from. Whether `object` has it from `threat_controller`, or from every
+/// opponent where the threat's controller is unknown.
+fn protected_from_opposing_players(
+    state: &GameState,
+    object: &engine::game::game_object::GameObject,
+    threat_controller: Option<PlayerId>,
+) -> bool {
+    let from = |id: PlayerId| {
+        object
+            .keywords
+            .contains(&Keyword::Protection(ProtectionTarget::FromPlayer(
+                ControllerRef::SpecificPlayer { id },
+            )))
+    };
+    match threat_controller {
+        Some(id) => from(id),
+        None => engine::game::players::opponents(state, object.controller)
+            .into_iter()
+            .all(from),
     }
 }
 
@@ -1561,9 +1589,13 @@ fn ability_grants_combat_step_protection(ability: &AbilityDefinition) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
     use engine::types::ability::{AbilityKind, ControllerRef, TypedFilter};
+    use engine::types::actions::GameAction;
     use engine::types::card_type::CoreType;
+    use engine::types::game_state::WaitingFor;
     use engine::types::keywords::ProtectionTarget;
+    use engine::types::mana::ManaCost;
 
     #[test]
     fn surge_engine_reaches_both_defensive_classifiers() {
@@ -2135,6 +2167,33 @@ mod tests {
         ));
     }
 
+    /// CR 702.16i + CR 608.2h: one Cliffside Rescuer's resolved protection makes a second
+    /// activation redundant against a player it names, and against an unknown one only if it names
+    /// every opponent.
+    #[test]
+    fn protection_from_each_opponent_is_redundant_once_resolved() {
+        let mut state = GameState::new_two_player(42);
+        let recipient = create_test_creature(&mut state, PlayerId(0));
+        let grant =
+            DefensiveGrant::Protection(ProtectionTarget::FromPlayer(ControllerRef::Opponent));
+        let redundant =
+            |state: &GameState, threat| grant_already_effective(state, recipient, &grant, threat);
+        let threats = [Some(PlayerId(1)), None];
+        assert_eq!(threats.map(|threat| redundant(&state, threat)), [false; 2]);
+
+        for (id, expected) in [(PlayerId(2), [false; 2]), (PlayerId(1), [true; 2])] {
+            state
+                .objects
+                .get_mut(&recipient)
+                .unwrap()
+                .keywords
+                .push(Keyword::Protection(ProtectionTarget::FromPlayer(
+                    ControllerRef::SpecificPlayer { id },
+                )));
+            assert_eq!(threats.map(|threat| redundant(&state, threat)), expected);
+        }
+    }
+
     #[test]
     fn fight_damage_is_ambiguous_for_indestructible_payoff() {
         let mut state = GameState::new_two_player(42);
@@ -2564,6 +2623,57 @@ mod tests {
             PlayerId(0),
             &[shroud_grant(PlayerId(0))]
         ));
+    }
+
+    /// CR 112.2: a spell the AI cast is a threat to it once an opponent has taken it with
+    /// Aethersnatch.
+    #[test]
+    fn the_ais_own_spell_is_a_threat_once_an_opponent_takes_it() {
+        const AETHERSNATCH: &str = "Gain control of target spell. You may choose new targets for it. (If that spell becomes a permanent, it enters under your control.)";
+        let pass_until = |runner: &mut GameRunner, player, height| loop {
+            let action = match runner.state().waiting_for {
+                WaitingFor::Priority { player: holder }
+                    if holder == player && runner.state().stack.len() == height =>
+                {
+                    break
+                }
+                WaitingFor::OptionalEffectChoice { .. } => {
+                    GameAction::DecideOptionalEffect { accept: false }
+                }
+                _ => GameAction::PassPriority,
+            };
+            runner.act(action).expect("the game goes on");
+        };
+        for (name, oracle, targeted) in [
+            ("Doom Blade", "Destroy target nonblack creature.", true),
+            ("Day of Judgment", "Destroy all creatures.", false),
+        ] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let creature = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+            let mut free_spell = |player, name, instant, oracle| {
+                scenario
+                    .add_spell_to_hand_from_oracle(player, name, instant, oracle)
+                    .with_mana_cost(ManaCost::zero())
+                    .id()
+            };
+            let spell = free_spell(P0, name, targeted, oracle);
+            let snatch = free_spell(P1, "Aethersnatch", true, AETHERSNATCH);
+            let mut runner = scenario.build();
+            let cast = runner.cast(spell);
+            if targeted {
+                cast.target_object(creature).commit();
+            } else {
+                cast.commit();
+            }
+            assert!(!any_immediate_threat(runner.state(), P0), "{name}");
+            pass_until(&mut runner, P1, 1);
+            runner.cast(snatch).target_object(spell).commit();
+            pass_until(&mut runner, P0, 1);
+
+            let state = runner.state();
+            assert!(any_immediate_threat(state, P0), "{name}");
+        }
     }
 
     /// CR 611.2c + CR 109.5 + CR 102.3: after the real Vines of Vastwood resolves

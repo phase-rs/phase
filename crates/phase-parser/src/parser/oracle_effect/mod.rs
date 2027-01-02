@@ -8821,7 +8821,14 @@ fn try_parse_passive_cant_be_cast_effect(tp: TextPair<'_>) -> Option<ParsedEffec
 /// there). A trailing "this turn" resolves to end-of-turn either way — whether
 /// consumed by `opt(tag(" this turn"))` here or by the shell's trailing-duration
 /// strip upstream.
-fn try_parse_cant_play_from_zone(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
+///
+/// `subject_peeled`: the chunk's subject is already its player scope ("other
+/// players" — Shaman's Trance), so the clause starts at the verb and names the
+/// scoped player.
+fn try_parse_cant_play_from_zone(
+    tp: TextPair<'_>,
+    subject_peeled: bool,
+) -> Option<ParsedEffectClause> {
     let (scope_tp, expiry, duration) = if let Some(((expiry, duration), rest_orig)) =
         nom_on_lower(tp.original, tp.lower, |input| {
             alt((
@@ -8851,29 +8858,30 @@ fn try_parse_cant_play_from_zone(tp: TextPair<'_>) -> Option<ParsedEffectClause>
     let ((affected_players, zone), remaining) =
         nom_on_lower(scope_tp.original, scope_tp.lower, |input| {
             let (input, affected_players) = alt((
-                value(
-                    RestrictionPlayerScope::OpponentsOfSourceController,
-                    tag("other players"),
+                terminated(
+                    alt((
+                        value(
+                            RestrictionPlayerScope::OpponentsOfSourceController,
+                            alt((
+                                tag("your opponents"),
+                                tag("each opponent"),
+                                tag("opponents"),
+                            )),
+                        ),
+                        value(
+                            RestrictionPlayerScope::AllPlayers,
+                            alt((tag("each player"), tag("players"), tag("they"))),
+                        ),
+                        value(RestrictionPlayerScope::TargetedPlayer, tag("target player")),
+                    )),
+                    tag(" "),
                 ),
-                value(
-                    RestrictionPlayerScope::OpponentsOfSourceController,
-                    tag("your opponents"),
-                ),
-                value(
-                    RestrictionPlayerScope::OpponentsOfSourceController,
-                    tag("each opponent"),
-                ),
-                value(
-                    RestrictionPlayerScope::OpponentsOfSourceController,
-                    tag("opponents"),
-                ),
-                value(RestrictionPlayerScope::AllPlayers, tag("each player")),
-                value(RestrictionPlayerScope::AllPlayers, tag("players")),
-                value(RestrictionPlayerScope::AllPlayers, tag("they")),
-                value(RestrictionPlayerScope::TargetedPlayer, tag("target player")),
+                verify(success(RestrictionPlayerScope::ScopedPlayer), |_| {
+                    subject_peeled
+                }),
             ))
             .parse(input)?;
-            let (input, _) = alt((tag(" can't "), tag(" cannot "))).parse(input)?;
+            let (input, _) = alt((tag("can't "), tag("cannot "))).parse(input)?;
             // Longest-first: the compound "lands or/and cast spells" verbs must
             // win over the bare "play cards" forms.
             let (input, _) = alt((
@@ -15390,7 +15398,7 @@ fn parse_effect_clause_inner_with_damage_context(
 
     // CR 116.2a + CR 305.1: "[scope] can't play cards from [zone]" prohibition
     // (Shaman's Trance's graveyard clause, Memory Vessel's hand sub-clause).
-    if let Some(clause) = try_parse_cant_play_from_zone(tp) {
+    if let Some(clause) = try_parse_cant_play_from_zone(tp, ctx.clause_player_scope.is_some()) {
         return clause;
     }
 

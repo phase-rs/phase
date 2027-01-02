@@ -8798,7 +8798,8 @@ fn count_scope_actor_matches(
             source_chosen_player_for_context(state, &ctx).is_some_and(|player| actor == player)
         }
         CountScope::All => true,
-        CountScope::Opponents => actor != controller,
+        // CR 102.3: a teammate is not an opponent.
+        CountScope::Opponents => crate::game::players::is_opponent(state, controller, actor),
     }
 }
 
@@ -11320,7 +11321,8 @@ pub(crate) fn resolve_single_player_scope(
 /// - `RecipientController`: returns the controller of the per-recipient object
 ///   supplied by layer evaluation; outside layer scope it falls back to the
 ///   first object target, then the source object.
-/// - `Opponent { aggregate }`: aggregates over `p.id != controller` (CR 102.2).
+/// - `Opponent { aggregate }`: aggregates over the controller's living opponents
+///   (CR 102.2 / CR 102.3).
 /// - `AllPlayers { aggregate, exclude }`: aggregates over every player
 ///   (CR 102.1), optionally excluding the `exclude` anchor ("each other
 ///   player").
@@ -11429,10 +11431,9 @@ where
             distinct_zone_holders(
                 state,
                 zone,
-                state
-                    .players
-                    .iter()
-                    .filter(|p| p.id != controller && !p.is_eliminated),
+                state.players.iter().filter(|p| {
+                    crate::game::players::is_opponent(state, controller, p.id) && !p.is_eliminated
+                }),
             ),
             *aggregate,
             &mut extract,
@@ -11600,10 +11601,9 @@ where
         // aggregate populations, narrowed to players still in the game that
         // actually have the scalar.
         PlayerScope::Opponent { aggregate } => aggregate_over_present_players(
-            state
-                .players
-                .iter()
-                .filter(|p| p.id != controller && !p.is_eliminated),
+            state.players.iter().filter(|p| {
+                crate::game::players::is_opponent(state, controller, p.id) && !p.is_eliminated
+            }),
             *aggregate,
             &mut extract,
         ),
@@ -11720,7 +11720,10 @@ fn resolve_per_team_life(
                 state
                     .players
                     .iter()
-                    .filter(|p| p.id != controller && !p.is_eliminated)
+                    .filter(|p| {
+                        crate::game::players::is_opponent(state, controller, p.id)
+                            && !p.is_eliminated
+                    })
                     .map(|p| p.id),
                 *aggregate,
                 ctx.pre_choice_life,
@@ -11908,7 +11911,11 @@ pub(crate) fn opponent_dealt_damage_matches(
     let kind = *kind;
     let min_sources = *min_sources;
     let relation = *relation;
-    use crate::types::ability::{lifetime_damage_source_name, HistoryWindow, PlayerRelation};
+    use crate::types::ability::{lifetime_damage_source_name, HistoryWindow};
+
+    if !crate::game::players::matches_relation(state, player, controller, relation) {
+        return false;
+    }
 
     // CR 608.2i + CR 201.2a: Read the damage-time creature name and core type
     // directly so the matcher observes only fields retained in lifetime facts.
@@ -11916,21 +11923,12 @@ pub(crate) fn opponent_dealt_damage_matches(
         let Some(name) = lifetime_damage_source_name(source.as_deref(), min_sources) else {
             return false;
         };
-        return crate::game::players::matches_relation(state, player, controller, relation)
-            && state.player_damage_history.iter().any(|record| {
-                record.recipient == player && lifetime_source_matches(record, kind, name)
-            });
+        return state.player_damage_history.iter().any(|record| {
+            record.recipient == player && lifetime_source_matches(record, kind, name)
+        });
     }
 
     let records = &state.damage_dealt_this_turn;
-    let in_relation = match relation {
-        PlayerRelation::All => true,
-        PlayerRelation::Opponent => player != controller,
-        PlayerRelation::Controller => player == controller,
-    };
-    if !in_relation {
-        return false;
-    }
     let ctx = FilterContext::from_source_with_controller(ability_source_id, controller)
         .for_quantity_population();
     let record_matches = |r: &crate::types::game_state::DamageRecord| {
@@ -12454,9 +12452,9 @@ mod tests {
         card_type_set_source_recipient_read, quantity_expr_contains_scope,
         quantity_expr_recipient_read, quantity_expr_uses_recipient, quantity_ref_recipient_read,
         AbilityCondition, AbilityDefinition, AbilityKind, ActivationRestriction, AggregateFunction,
-        ChoiceValue, ChooseOneOfKind, Comparator, ControllerRef, CountScope, DamageChannel,
-        DamageKindFilter, DelayedTriggerCondition, DevotionColors, DieResultBranch, Duration,
-        Effect, FilterProp, KickerVariant, LetterQuery, ModalSelectionCondition,
+        ChoiceValue, ChooseOneOfKind, ChosenAttribute, Comparator, ControllerRef, CountScope,
+        DamageChannel, DamageKindFilter, DelayedTriggerCondition, DevotionColors, DieResultBranch,
+        Duration, Effect, FilterProp, KickerVariant, LetterQuery, ModalSelectionCondition,
         ModalSelectionConstraint, ObjectProperty, ObjectScope, PlayerRelation, RepeatContinuation,
         SharedQuality, StaticCondition, TargetChoiceTiming, TargetFilter, TargetRef, ThisWayCause,
         TypeFilter, TypedFilter,
@@ -16161,23 +16159,12 @@ mod tests {
     /// CR 119 + CR 810.9a + CR 810.9d: in a 2HG game, `LifeTotal { Opponent }`
     /// (Malignus "highest life total among your opponents") folds over each
     /// DISTINCT team's shared total exactly once, rather than over individual
-    /// `Player::life` values. The `Opponent` population is `p.id != controller`
-    /// (mirroring the pre-fix aggregate arm — see NOTE below on teammate
-    /// inclusion), so it spans the controller's teammate AND the opposing team;
-    /// the team dedup collapses each to its shared total.
+    /// `Player::life` values. CR 102.3: the controller's own team is not in the
+    /// `Opponent` population.
     ///
     /// Setup: controller P0 on team A {0,1} at 2 + 3 = 5; opposing team B {2,3}
-    /// at 9 + 5 = 14. The deduped team totals are {A=5, B=14}. Max = 14
-    /// post-fix (pre-fix individual Max{P1=3, P2=9, P3=5} = 9); Min = 5 post-fix
-    /// (pre-fix individual Min{P1=3, P2=9, P3=5} = 3). Both assertions flip if
-    /// Site 1 is reverted to a per-individual fold.
-    ///
-    /// NOTE: `PlayerScope::Opponent` here still includes the controller's
-    /// 2HG teammate (population `p.id != controller`), a PRE-EXISTING population
-    /// quirk this change deliberately preserves (the plan mirrors the existing
-    /// aggregate semantics; CR 102.2 teammate-exclusion is out of scope). With
-    /// team A (5) below team B (14), Max coincides with the opposing-team total,
-    /// which is the Malignus-intended read.
+    /// at 9 + 5 = 14. Max and Min are both 14: a per-individual fold reads 9
+    /// and 5, and a population with the teammate reads a Min of 5.
     #[test]
     fn life_total_opponent_max_reads_team_total_in_2hg() {
         use crate::types::format::FormatConfig;
@@ -16197,11 +16184,10 @@ mod tests {
         assert_eq!(
             resolve_quantity(&state, &max_expr, PlayerId(0), ObjectId(0)),
             14,
-            "deduped team fold Max{{A=5, B=14}} = 14, not the individual max (9)"
+            "the opposing team's total, not the individual max (9)"
         );
 
-        // Sibling: Min over the deduped team totals {A=5, B=14} = 5, not the
-        // individual minimum (3).
+        // Sibling: Min reads the same single opposing team.
         let min_expr = QuantityExpr::Ref {
             qty: QuantityRef::LifeTotal {
                 player: PlayerScope::Opponent {
@@ -16211,8 +16197,8 @@ mod tests {
         };
         assert_eq!(
             resolve_quantity(&state, &min_expr, PlayerId(0), ObjectId(0)),
-            5,
-            "deduped team fold Min{{A=5, B=14}} = 5, not the individual min (3)"
+            14,
+            "the opposing team's total, not the controller's own team (5)"
         );
 
         // Negative: an unresolved single-player Target scope (no player target)
@@ -16360,6 +16346,48 @@ mod tests {
             7,
             "the same exclusion must hold for the Opponent-scoped population"
         );
+    }
+
+    /// CR 102.3: a teammate's number is not one of "your opponents' numbers". No
+    /// printed card reads only opponents' numbers; Menacing Ogre reads every
+    /// player's.
+    #[test]
+    fn player_chosen_number_of_opponents_ignores_a_teammate() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 0);
+        for (player, number) in state.players.iter_mut().zip([5, 2, 7, 9]) {
+            player.chosen_attributes = vec![ChosenAttribute::Number(number)];
+        }
+        let lowest = QuantityExpr::Ref {
+            qty: QuantityRef::PlayerChosenNumber {
+                player: PlayerScope::Opponent {
+                    aggregate: AggregateFunction::Min,
+                },
+            },
+        };
+
+        assert_eq!(
+            resolve_quantity(&state, &lowest, PlayerId(0), ObjectId(0)),
+            7
+        );
+    }
+
+    /// CR 102.3: the actor of an attack or a counter placement is matched by team.
+    /// No printed card counts what opponents did this way; the nearest is Search
+    /// Party Captain ("for each creature you attacked with this turn").
+    #[test]
+    fn count_scope_opponents_skips_a_teammate_actor() {
+        let state = GameState::new(FormatConfig::two_headed_giant(), 4, 0);
+        let admitted = [0, 1, 2, 3].map(|actor| {
+            count_scope_actor_matches(
+                &state,
+                &CountScope::Opponents,
+                QuantityContext::new(ObjectId(0)),
+                PlayerId(0),
+                PlayerId(actor),
+            )
+        });
+
+        assert_eq!(admitted, [false, false, true, true]);
     }
 
     /// CR 104.5 + CR 800.4 + CR 122.1: `CountScope::All` ranges over the LIVE

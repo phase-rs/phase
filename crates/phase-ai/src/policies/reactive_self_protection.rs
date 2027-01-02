@@ -1275,6 +1275,95 @@ mod tests {
         activate_verdict(&state, id)
     }
 
+    /// CR 112.2 + CR 702.16b: the AI's teammate P1 aims Lightning Bolt at the AI's creature and P2
+    /// takes it with Aethersnatch, so the threat is P2's. Cliffside Rescuer answers it, and once one
+    /// has resolved, a second one adds nothing.
+    #[test]
+    fn a_taken_bolt_is_answered_by_one_cliffside_rescuer() {
+        const AETHERSNATCH: &str = "Gain control of target spell. You may choose new targets for it. (If that spell becomes a permanent, it enters under your control.)";
+        const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
+        const RESCUER: &str = "Vigilance\n{T}, Sacrifice this creature: Target permanent you control gains protection from each of your opponents until end of turn. (It can't be blocked, targeted, dealt damage, enchanted, or equipped by anything controlled by those players.)";
+        let (teammate, thief) = (PlayerId(1), PlayerId(2));
+
+        let mut scenario = GameScenario::new_with_format(
+            engine::types::format::FormatConfig::two_headed_giant(),
+            4,
+            42,
+        );
+        scenario.at_phase(Phase::PreCombatMain);
+        let bear = scenario.add_creature(AI, "Grizzly Bears", 2, 2).id();
+        let rescuers = [(); 2].map(|()| {
+            scenario
+                .add_creature_from_oracle(AI, "Cliffside Rescuer", 2, 2, RESCUER)
+                .id()
+        });
+        let mut free_instant = |player, name, oracle| {
+            scenario
+                .add_spell_to_hand_from_oracle(player, name, true, oracle)
+                .with_mana_cost(ManaCost::zero())
+                .id()
+        };
+        let bolt = free_instant(teammate, "Lightning Bolt", LIGHTNING_BOLT);
+        let snatch = free_instant(thief, "Aethersnatch", AETHERSNATCH);
+        let mut runner = scenario.build();
+        // Passes priority, keeping Lightning Bolt's target, until `player` holds it over a stack
+        // of `height`.
+        let pass_to = |runner: &mut engine::game::scenario::GameRunner, player, height| loop {
+            let action = match runner.state().waiting_for {
+                WaitingFor::Priority { player: holder }
+                    if holder == player && runner.state().stack.len() == height =>
+                {
+                    break
+                }
+                WaitingFor::OptionalEffectChoice { .. } => {
+                    GameAction::DecideOptionalEffect { accept: false }
+                }
+                _ => GameAction::PassPriority,
+            };
+            runner.act(action).expect("the game goes on");
+        };
+
+        pass_to(&mut runner, teammate, 0);
+        runner.cast(bolt).target_object(bear).commit();
+        pass_to(&mut runner, thief, 1);
+        runner.cast(snatch).target_object(bolt).commit();
+        pass_to(&mut runner, AI, 1);
+        let state = runner.state();
+        assert_eq!(
+            (state.stack[0].controller, state.objects[&bolt].controller),
+            (teammate, thief)
+        );
+        match activate_verdict(state, rescuers[0]) {
+            PolicyVerdict::Score { reason, .. } => {
+                assert_eq!(reason.kind, "reactive_self_protection_exact_payoff");
+            }
+            PolicyVerdict::Reject { reason } => panic!("the Bolt can be answered: {reason:?}"),
+        }
+
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: rescuers[0],
+                ability_index: 0,
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            })
+            .expect("the Rescuer is activated");
+        runner
+            .act(GameAction::SelectTargets {
+                targets: vec![TargetRef::Object(bear)],
+            })
+            .expect("the creature is a legal target");
+        pass_to(&mut runner, AI, 1);
+        assert_eq!(runner.state().stack[0].id, bolt);
+        match activate_verdict(runner.state(), rescuers[1]) {
+            PolicyVerdict::Reject { reason } => {
+                assert_eq!(reason.kind, "reactive_self_protection_no_payoff");
+            }
+            PolicyVerdict::Score { reason, .. } => {
+                panic!("the creature is already protected: {reason:?}")
+            }
+        }
+    }
+
     // CR 109.5 + CR 702.18a: Vines of Vastwood cast by the threat's controller
     // anchors "your opponents" to that player, so it does not stop that
     // player's Doom Blade; untargeted shroud still does (CR 608.2b).

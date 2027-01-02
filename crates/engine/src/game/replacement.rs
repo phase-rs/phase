@@ -17,8 +17,8 @@ use crate::types::ability::{
     PermissionGrantee, PlayerFilter, PostReplacementContinuation, PreventionAmount,
     PreventionApplicationScope, PreventionFormula, QuantityExpr, QuantityModification, QuantityRef,
     RedirectionLifetime, ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition,
-    ReplacementMode, ResolvedAbility, RoundingMode, SacrificeSelection, ShieldKind,
-    SplitDamagePortion, StaticDefinition, TapStateChange, TargetFilter, TargetRef,
+    ReplacementMode, ReplacementPlayerScope, ResolvedAbility, RoundingMode, SacrificeSelection,
+    ShieldKind, SplitDamagePortion, StaticDefinition, TapStateChange, TargetFilter, TargetRef,
 };
 use crate::types::actions::ReplacementAutoChoice;
 use crate::types::card_type::CoreType;
@@ -12762,6 +12762,25 @@ fn is_damage_prevention_replacement(repl: &ReplacementDefinition) -> bool {
     })
 }
 
+/// CR 614.1a: whether `player` is in the player scope of a replacement effect
+/// whose "you" is `controller`. A replacement effect with no scope applies to its
+/// controller.
+fn replacement_player_scope_matches(
+    state: &GameState,
+    scope: Option<&ReplacementPlayerScope>,
+    controller: PlayerId,
+    player: PlayerId,
+) -> bool {
+    match scope {
+        // CR 102.3: a teammate is not an opponent.
+        Some(ReplacementPlayerScope::Opponent) => {
+            super::players::is_opponent(state, controller, player)
+        }
+        Some(ReplacementPlayerScope::You) | None => player == controller,
+        Some(ReplacementPlayerScope::AnyPlayer) => true,
+    }
+}
+
 /// CR 614.1a: Check if a damage target matches the replacement's target filter.
 fn matches_damage_target_filter(
     filter: &DamageTargetFilter,
@@ -12779,7 +12798,10 @@ fn matches_damage_target_filter(
     ) -> bool {
         match scope {
             DamageTargetPlayerScope::Any => true,
-            DamageTargetPlayerScope::Opponent => player != repl_controller,
+            // CR 102.3: a teammate is not an opponent.
+            DamageTargetPlayerScope::Opponent => {
+                super::players::is_opponent(state, repl_controller, player)
+            }
             DamageTargetPlayerScope::Controller => player == repl_controller,
             DamageTargetPlayerScope::SourceChosenPlayer => {
                 // CR 607.2d + CR 614.1a: A damage replacement can scope
@@ -13416,14 +13438,9 @@ fn evaluate_replacement_condition_on(
             });
             !any_player_low
         }
-        // CR 614.1d: Battlebond lands — "unless you have two or more opponents"
+        // CR 614.1d + CR 102.3: Battlebond lands — "unless you have two or more opponents"
         ReplacementCondition::UnlessMultipleOpponents => {
-            let opponent_count = state
-                .players
-                .iter()
-                .filter(|p| p.id != controller && !p.is_eliminated)
-                .count();
-            opponent_count < 2
+            super::players::opponents(state, controller).len() < 2
         }
         // CR 614.1d — "unless you control N or more [type]" → suppressed if controller
         // has at least `minimum` matching permanents on the battlefield.
@@ -13971,7 +13988,8 @@ fn apply_state_level_gates(
                 // replacement settles the event under a departed player, an
                 // opponent-scoped redirect is no longer applicable.
                 crate::types::ability::ControllerRef::Opponent => {
-                    *owner != source_controller && crate::game::players::is_alive(state, *owner)
+                    crate::game::players::is_opponent(state, source_controller, *owner)
+                        && crate::game::players::is_alive(state, *owner)
                 }
                 crate::types::ability::ControllerRef::ScopedPlayer
                 | crate::types::ability::ControllerRef::TargetPlayer
@@ -14661,7 +14679,8 @@ fn object_replacement_candidate_applies_on_entry_board(
                 // opponent, so this scope no longer applies to an event an
                 // earlier replacement settled under them.
                 crate::types::ability::ControllerRef::Opponent => {
-                    *owner != replacement_player && crate::game::players::is_alive(state, *owner)
+                    crate::game::players::is_opponent(state, replacement_player, *owner)
+                        && crate::game::players::is_alive(state, *owner)
                 }
                 crate::types::ability::ControllerRef::ScopedPlayer
                 | crate::types::ability::ControllerRef::TargetPlayer
@@ -14704,34 +14723,14 @@ fn object_replacement_candidate_applies_on_entry_board(
     | ProposedEvent::Planeswalk { player_id, .. } = event
     {
         // CR 614.1a: player-scoped replacements apply only to matching player events.
-        let player_ok = match &repl_def.valid_player {
-            Some(crate::types::ability::ReplacementPlayerScope::Opponent) => {
-                *player_id != replacement_player
-            }
-            Some(crate::types::ability::ReplacementPlayerScope::You) => {
-                *player_id == replacement_player
-            }
-            Some(crate::types::ability::ReplacementPlayerScope::AnyPlayer) => true,
-            None => *player_id == replacement_player,
-        };
-        if !player_ok {
+        let scope = repl_def.valid_player.as_ref();
+        if !replacement_player_scope_matches(state, scope, replacement_player, *player_id) {
             return false;
         }
     }
     if let ProposedEvent::SearchFound { searcher, .. } = event {
-        let player_ok = match &repl_def.valid_player {
-            Some(crate::types::ability::ReplacementPlayerScope::Opponent) => {
-                // CR 102.3: SearchFound "opponent" scope excludes teammates
-                // in team games; use the engine's canonical team-aware relation.
-                crate::game::players::is_opponent(state, replacement_player, *searcher)
-            }
-            Some(crate::types::ability::ReplacementPlayerScope::You) => {
-                *searcher == replacement_player
-            }
-            Some(crate::types::ability::ReplacementPlayerScope::AnyPlayer) => true,
-            None => *searcher == replacement_player,
-        };
-        if !player_ok {
+        let scope = repl_def.valid_player.as_ref();
+        if !replacement_player_scope_matches(state, scope, replacement_player, *searcher) {
             return false;
         }
     }
@@ -14796,17 +14795,12 @@ fn object_replacement_candidate_applies_on_entry_board(
                 CounterReplacementSubject::Actor => actor,
                 CounterReplacementSubject::Recipient => player_id,
             };
-            let player_ok = match valid_player {
-                // CR 102.3: a teammate is not an opponent.
-                crate::types::ability::ReplacementPlayerScope::Opponent => {
-                    crate::game::players::is_opponent(state, obj.controller, scope_player)
-                }
-                crate::types::ability::ReplacementPlayerScope::You => {
-                    scope_player == obj.controller
-                }
-                crate::types::ability::ReplacementPlayerScope::AnyPlayer => true,
-            };
-            if !player_ok {
+            if !replacement_player_scope_matches(
+                state,
+                Some(valid_player),
+                obj.controller,
+                scope_player,
+            ) {
                 return false;
             }
         } else if let Some(valid_player) = &repl_def.valid_player {
@@ -14839,17 +14833,12 @@ fn object_replacement_candidate_applies_on_entry_board(
                     }
                 }
             };
-            let player_ok = match valid_player {
-                // CR 102.3: a teammate is not an opponent.
-                crate::types::ability::ReplacementPlayerScope::Opponent => {
-                    crate::game::players::is_opponent(state, obj.controller, scope_player)
-                }
-                crate::types::ability::ReplacementPlayerScope::You => {
-                    scope_player == obj.controller
-                }
-                crate::types::ability::ReplacementPlayerScope::AnyPlayer => true,
-            };
-            if !player_ok {
+            if !replacement_player_scope_matches(
+                state,
+                Some(valid_player),
+                obj.controller,
+                scope_player,
+            ) {
                 return false;
             }
         }
@@ -16551,17 +16540,12 @@ fn find_applicable_replacements_for_batch(
                     // captured at resolution, not the source permanent's live
                     // controller.
                     if let ProposedEvent::Draw { player_id, .. } = event {
-                        let player_ok = match &repl_def.valid_player {
-                            Some(crate::types::ability::ReplacementPlayerScope::Opponent) => {
-                                *player_id != source_controller
-                            }
-                            Some(crate::types::ability::ReplacementPlayerScope::You) => {
-                                *player_id == source_controller
-                            }
-                            Some(crate::types::ability::ReplacementPlayerScope::AnyPlayer) => true,
-                            None => *player_id == source_controller,
-                        };
-                        if !player_ok {
+                        if !replacement_player_scope_matches(
+                            state,
+                            repl_def.valid_player.as_ref(),
+                            source_controller,
+                            *player_id,
+                        ) {
                             continue;
                         }
                     }
@@ -16579,17 +16563,12 @@ fn find_applicable_replacements_for_batch(
                         if !planeswalk_replacement_scope_matches(repl_def, *cause) {
                             continue;
                         }
-                        let player_ok = match &repl_def.valid_player {
-                            Some(crate::types::ability::ReplacementPlayerScope::Opponent) => {
-                                *player_id != source_controller
-                            }
-                            Some(crate::types::ability::ReplacementPlayerScope::You) => {
-                                *player_id == source_controller
-                            }
-                            Some(crate::types::ability::ReplacementPlayerScope::AnyPlayer) => true,
-                            None => *player_id == source_controller,
-                        };
-                        if !player_ok {
+                        if !replacement_player_scope_matches(
+                            state,
+                            repl_def.valid_player.as_ref(),
+                            source_controller,
+                            *player_id,
+                        ) {
                             continue;
                         }
                     }
@@ -16877,18 +16856,17 @@ fn visit_draw_fanout_choosers(
     drawer: PlayerId,
     visit: &mut impl FnMut(PlayerId),
 ) -> bool {
-    use crate::types::ability::OpponentMayScope;
     if let Some(scope) = ability.optional_for.filter(|_| ability.optional) {
-        let excluded = match scope {
-            OpponentMayScope::AnyOpponent => Some(ability.controller),
-            OpponentMayScope::AnyPlayer => None,
-            OpponentMayScope::AnyOtherPlayer => Some(drawer),
-        };
         if let Some(player) = super::players::apnap_order(state)
             .into_iter()
             .find(|&player| {
-                Some(player) != excluded
-                    && !super::effects::offered_seat_cannot_accept(state, ability, player)
+                super::effects::optional_offer_admits(
+                    state,
+                    scope,
+                    ability.controller,
+                    Some(drawer),
+                    player,
+                ) && !super::effects::offered_seat_cannot_accept(state, ability, player)
             })
         {
             visit(player);
@@ -28038,6 +28016,35 @@ mod tests {
 
     fn make_repl(event: ReplacementEvent) -> ReplacementDefinition {
         ReplacementDefinition::new(event)
+    }
+
+    /// CR 102.3: the "opponent" scope of a replacement effect leaves teammates out.
+    /// Bruvac the Grandiloquent prints it for milling; no printed card reads it on a
+    /// floating replacement.
+    #[test]
+    fn replacement_player_scope_opponent_skips_a_teammate() {
+        let state = GameState::new(
+            crate::types::format::FormatConfig::two_headed_giant(),
+            4,
+            42,
+        );
+        let matched = |scope: Option<ReplacementPlayerScope>| {
+            [0, 1, 2, 3].map(|seat| {
+                replacement_player_scope_matches(
+                    &state,
+                    scope.as_ref(),
+                    PlayerId(0),
+                    PlayerId(seat),
+                )
+            })
+        };
+
+        assert_eq!(
+            matched(Some(ReplacementPlayerScope::Opponent)),
+            [false, false, true, true]
+        );
+        assert_eq!(matched(None), [true, false, false, false]);
+        assert_eq!(matched(Some(ReplacementPlayerScope::AnyPlayer)), [true; 4]);
     }
 
     /// R-U4 — CR 306.5b + CR 613.1f + CR 611.2e: an entrant entering as a copy of a

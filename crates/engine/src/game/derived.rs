@@ -456,9 +456,9 @@ pub fn continuously_revealed_cards(state: &GameState) -> HashSet<ObjectId> {
                 .filter(|player| {
                     reveal_hand_all
                         || reveal_hand_controllers.contains(&player.id)
-                        || reveal_hand_opponents_of
-                            .iter()
-                            .any(|controller| player.id != *controller)
+                        || reveal_hand_opponents_of.iter().any(|controller| {
+                            super::players::is_opponent(state, *controller, player.id)
+                        })
                 })
                 .flat_map(|player| player.hand.iter().copied()),
         );

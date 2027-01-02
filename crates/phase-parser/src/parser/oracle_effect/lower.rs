@@ -8516,6 +8516,24 @@ fn strip_each_player_subject_fallback(
     }
 
     let lower = text.to_lowercase();
+    // CR 102.3: "other players" includes teammates, so "other players can't play
+    // …" names every player except the controller. It returns here because the
+    // "can't" guard below keeps the subject on for the static parser.
+    if let Some((scope, rest)) = nom_on_lower(text, &lower, |i| {
+        value(
+            PlayerFilter::AllExcept {
+                exclude: Box::new(PlayerFilter::Controller),
+                relation: PlayerRelation::All,
+            },
+            terminated(
+                tag("other players "),
+                peek(alt((tag("can't play "), tag("cannot play ")))),
+            ),
+        )
+        .parse(i)
+    }) {
+        return (Some(scope), rest.to_string());
+    }
     // CR 115.1a + CR 601.2c: "each player other than <declaring anchor>" names
     // its exclusion through a cast-time player target ("target player" /
     // "target opponent" — Death by Dragons), which this

@@ -47,6 +47,7 @@ use engine::game::game_object::GameObject;
 use engine::game::keywords::{effective_keyword_instances, object_has_effective_keyword_kind};
 use engine::game::max_x_value;
 use engine::game::object_reads::Reader;
+use engine::game::players::is_opponent;
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ContinuousModification, ControllerRef, Effect,
     QuantityExpr, QuantityRef, ReplacementDefinition, ReplacementMode, TargetChoiceTiming,
@@ -775,7 +776,11 @@ fn cost_may_be_reduced(state: &GameState, caster: PlayerId, spell: &GameObject) 
             StaticMode::DefilerCostReduction { .. } => source.controller == caster,
             _ => definition.board_wide_cost_modifier().is_some_and(|modifier| {
                 modifier.mode == CostModifyMode::Reduce
-                    && modifier.caster_scope.admits(caster, source.controller)
+                    && modifier
+                        .caster_scope
+                        .admits(caster, source.controller, || {
+                            is_opponent(state, source.controller, caster)
+                        })
                     && !modifier.spell_filter.is_some_and(|filter| {
                         target_filter_is_proven_disjoint_from_spell(filter, spell)
                     })

@@ -2183,10 +2183,7 @@ fn transient_player_protection_from(
             if crate::game::keywords::protection_quality_matches(
                 state,
                 quality,
-                crate::game::keywords::ProtectionBearer::Player {
-                    state,
-                    id: player_id,
-                },
+                crate::game::keywords::ProtectionBearer::Player { id: player_id },
                 source,
                 None,
                 stack_ability_controller,
@@ -2558,10 +2555,7 @@ fn player_protection_from_source(
                 | ProtectionTarget::EachColor(_) => protection_quality_matches(
                     state,
                     target,
-                    ProtectionBearer::Player {
-                        state,
-                        id: player_id,
-                    },
+                    ProtectionBearer::Player { id: player_id },
                     source,
                     source_name,
                     stack_ability_controller,
@@ -2723,10 +2717,7 @@ fn all_matching_player_protections(
                 crate::game::keywords::matching_protection_quality_with_controller(
                     state,
                     quality,
-                    crate::game::keywords::ProtectionBearer::Player {
-                        state,
-                        id: player_id,
-                    },
+                    crate::game::keywords::ProtectionBearer::Player { id: player_id },
                     Some(source_ref),
                     source_name,
                     hidden_zone_owner.or_else(|| source_ref.controller()),
@@ -2849,10 +2840,7 @@ fn all_matching_player_protections(
                     crate::game::keywords::matching_protection_quality(
                         state,
                         target,
-                        crate::game::keywords::ProtectionBearer::Player {
-                            state,
-                            id: player_id,
-                        },
+                        crate::game::keywords::ProtectionBearer::Player { id: player_id },
                         source_ref,
                         source_name,
                     )

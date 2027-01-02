@@ -17,7 +17,7 @@ use crate::types::zones::Zone;
 ///
 /// - `You` (or no controller clause): only the ability controller sacrifices
 ///   (the historical default).
-/// - `Opponent`: each player other than the ability controller may be asked to
+/// - `Opponent`: each opponent of the ability controller (CR 102.3) may be asked to
 ///   sacrifice. Per CR 701.21a, each affected player can only sacrifice their
 ///   own permanent; this resolver handles the single-opponent two-player case
 ///   by routing both filter scope and chooser to that opponent.
@@ -41,7 +41,7 @@ fn resolve_sacrifice_scope(
             .players
             .iter()
             .map(|p| p.id)
-            .filter(|&id| id != ability.controller)
+            .filter(|&id| crate::game::players::is_opponent(state, ability.controller, id))
             .collect(),
         // CR 109.4: TargetOpponent reads identically to TargetPlayer.
         Some(ControllerRef::TargetPlayer | ControllerRef::TargetOpponent) => ability
@@ -1383,6 +1383,26 @@ mod tests {
             PlayerId(0),
         );
         (state, named, ability)
+    }
+
+    /// CR 102.3: a teammate is not among the opponents asked. Every printed card
+    /// with this scope is an "any opponent may sacrifice" (Desecration Demon), which
+    /// binds the accepting opponent first.
+    #[test]
+    fn opponent_sacrifice_scope_skips_a_teammate() {
+        let state = GameState::new(
+            crate::types::format::FormatConfig::two_headed_giant(),
+            4,
+            42,
+        );
+        let ability = make_sacrifice_ability(ObjectId(1));
+        let filter =
+            TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::Opponent));
+
+        assert_eq!(
+            resolve_sacrifice_scope(&state, &ability, &filter),
+            [PlayerId(2), PlayerId(3)]
+        );
     }
 
     /// CR 608.2c + CR 701.21a: the actor leg names the object's controller, with

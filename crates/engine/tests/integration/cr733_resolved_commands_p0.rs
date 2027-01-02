@@ -514,6 +514,19 @@ fn authority_matrix() -> Value {
         .push(serde_json::json!(
             "crates/engine/src/types/game_state.rs:56455:normalize_for_loop_with_rank:clone:mut_method:iter_mut"
         ));
+    // It also predates the restore repair that binds an older save's "protection from each of
+    // your opponents" to the players it means.
+    let row = matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .iter_mut()
+        .find(|row| row["field"] == "transient_continuous_effects")
+        .expect("CR733 authority matrix must list transient_continuous_effects");
+    let authority = row["final_authority"]
+        .as_str()
+        .expect("the row names its authority");
+    row["final_authority"] =
+        serde_json::json!(authority.replacen('}', ", bind_restored_protection_from_opponents}", 1));
     // The resolution_stack row owns the rules operands of frame transitions.
     // The nested pending_look, predecessor_look and completed_look are derived
     // DisplayOnly values. record_frame_transition omits them from the journal

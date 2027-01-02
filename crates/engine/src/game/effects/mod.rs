@@ -25968,11 +25968,19 @@ pub(crate) fn opponent_may_selection_pool(
 /// The only per-seat feasibility judgment, asked when a seat is offered
 /// (through `next_offerable_seat`) and again when it accepts. `ability` is the
 /// unbound offer; the seat is bound on a clone.
+///
+/// CR 102.3: "any opponent may" is also closed to a teammate here, because a saved
+/// queue of seats can come from a version that offered them one.
 pub(crate) fn offered_seat_cannot_accept(
     state: &GameState,
     ability: &ResolvedAbility,
     seat: PlayerId,
 ) -> bool {
+    if ability.optional_for == Some(OpponentMayScope::AnyOpponent)
+        && !crate::game::players::is_opponent(state, ability.controller, seat)
+    {
+        return true;
+    }
     let mut bound = ability.clone();
     bind_accepting_seat(&mut bound, seat);
     change_zone::exact_scoped_graveyard_exile_is_infeasible(state, &bound) == Some(true)
@@ -34003,18 +34011,37 @@ impl Drop for HeadPaymentLatch<'_> {
     }
 }
 
-/// CR 608.2d + CR 101.4: offer an any-player "may" to each living seat in APNAP
-/// order, binding and judging each seat when it is offered; with no seat able to
-/// take it, the all-declined completion runs. `progress` is the chain's progress
-/// so far, returned unchanged when no seat is offerable and no all-declined
-/// branch exists. Kept out of line so the frame of `resolve_chain_body`, which
-/// the recursive chain walk stacks once per instruction, doesn't carry this
-/// branch's locals.
+/// CR 608.2d: whether an any-player "may" with this `scope` is offered to `seat`.
+/// `affected` is the affected player of the replaced event, whom only
+/// `AnyOtherPlayer` reads; without one that scope is offered to no one.
+pub(crate) fn optional_offer_admits(
+    state: &GameState,
+    scope: OpponentMayScope,
+    controller: PlayerId,
+    affected: Option<PlayerId>,
+    seat: PlayerId,
+) -> bool {
+    match scope {
+        // CR 102.3: a teammate is not an opponent.
+        OpponentMayScope::AnyOpponent => crate::game::players::is_opponent(state, controller, seat),
+        OpponentMayScope::AnyPlayer => true,
+        OpponentMayScope::AnyOtherPlayer => affected.is_some_and(|player| player != seat),
+    }
+}
+
+/// CR 608.2d + CR 101.4: offer an any-player "may" to each living seat its
+/// `scope` admits ([`optional_offer_admits`]) in APNAP order, binding and judging
+/// each seat when it is offered; with no seat able to take it, the all-declined
+/// completion runs. `progress` is the chain's progress so far, returned unchanged
+/// when no seat is offerable and no all-declined branch exists. Kept out of line
+/// so the frame of `resolve_chain_body`, which the recursive chain walk stacks
+/// once per instruction, doesn't carry this branch's locals.
 #[inline(never)]
 fn offer_optional_in_apnap_order(
     state: &mut GameState,
     ability: &ResolvedAbility,
-    excluded: Option<PlayerId>,
+    scope: OpponentMayScope,
+    affected: Option<PlayerId>,
     events: &mut Vec<GameEvent>,
     depth: u32,
     progress: ResolutionProgress,
@@ -34024,7 +34051,7 @@ fn offer_optional_in_apnap_order(
     // (CR 101.4), so the controller lands in its correct slot.
     let opponent_order: Vec<PlayerId> = crate::game::players::apnap_order(state)
         .into_iter()
-        .filter(|p| Some(*p) != excluded)
+        .filter(|&seat| optional_offer_admits(state, scope, ability.controller, affected, seat))
         .collect();
     let hydrated_ability = ability_with_event_context_targets(state, ability);
     // CR 608.2d + CR 701.68b + CR 101.4: each seat is bound and judged when it
@@ -36258,9 +36285,10 @@ fn resolve_chain_body(
 
     // CR 608.2d + CR 101.4: "Any opponent may" / "Any player may" / "Any other
     // player may" — prompt the eligible players in APNAP order. The scope decides
-    // who is excluded: AnyOpponent excludes the controller (unchanged); AnyPlayer
-    // (group bargain / punisher) excludes no one; AnyOtherPlayer excludes the
-    // affected player of the resolving replaced event (Zur's Weirding).
+    // who is offered (`optional_offer_admits`): AnyOpponent offers only the
+    // controller's opponents; AnyPlayer (group bargain / punisher) excludes no
+    // one; AnyOtherPlayer excludes the affected player of the resolving replaced
+    // event (Zur's Weirding).
     if ability.optional {
         if let Some(scope) = ability.optional_for {
             // COUPLING, recorded: `upfront_optional_gate` encodes this same fan-out
@@ -36270,16 +36298,12 @@ fn resolve_chain_body(
             // means at the gate below (CR 608.2d + CR 101.4). The `debug_assert!` at
             // the gate is the executable half of this note.
             //
-            // Exhaustive match: there is no compiler exhaustiveness guard at the
-            // other OpponentMayScope consumers, so this serves as the manual
-            // guard. Adding a variant forces a decision here.
-            // CR 608.2d + CR 101.4: which single player (if any) is excluded from
-            // the APNAP fan-out. AnyOpponent excludes the controller; AnyPlayer
-            // excludes no one; AnyOtherPlayer excludes the affected player of the
-            // resolving replaced event (see the per-arm note below).
-            let excluded: Option<PlayerId> = match scope {
-                OpponentMayScope::AnyOpponent => Some(ability.controller),
-                OpponentMayScope::AnyPlayer => None,
+            // Exhaustive match, like `optional_offer_admits`: adding a variant forces
+            // a decision here.
+            // CR 608.2d + CR 101.4: the affected player of the resolving replaced
+            // event, for the one scope that reads it (see the per-arm note below).
+            let affected: Option<PlayerId> = match scope {
+                OpponentMayScope::AnyOpponent | OpponentMayScope::AnyPlayer => None,
                 // CR 608.2d: "any other player" excludes the affected player of the
                 // resolving replaced event (Zur's Weirding — the drawing player),
                 // which the resident post-replacement drain carries as its event
@@ -36288,9 +36312,7 @@ fn resolve_chain_body(
                 // without a resident Draw drain is a binding error. Fail closed —
                 // prompt no one rather than silently offering the "may" to every
                 // player (which would let the drawing player pay to bin their own
-                // draw, changing the card's rules). `None` (exclude no one) is
-                // reserved for AnyPlayer and must NOT be the missing-context
-                // fallback here.
+                // draw, changing the card's rules).
                 OpponentMayScope::AnyOtherPlayer => match state.post_replacement_event_target() {
                     Some(crate::types::ability::TargetRef::Player(p)) => Some(*p),
                     _ => {
@@ -36304,7 +36326,7 @@ fn resolve_chain_body(
                 },
             };
             return offer_optional_in_apnap_order(
-                state, ability, excluded, events, depth, progress,
+                state, ability, scope, affected, events, depth, progress,
             );
         }
     }
@@ -76909,9 +76931,8 @@ mod tests {
     /// opponent it takes the immediate-clash path and publishes NOTHING, so an
     /// exclusion-only assertion would pass vacuously on a narrower board.
     ///
-    /// REVERT-PROBE: restore HEAD's `.filter(|p| p.id != controller && !p.is_eliminated)`
-    /// at this site ⇒ candidates become `[P1, P3, P4]` ⇒ the total-equality assertion
-    /// FAILS. That isolates exactly the conjunct this change adds.
+    /// REVERT-PROBE: replace `choosable_opponents` with `opponents` at this site ⇒
+    /// candidates become `[P1, P3, P4]` ⇒ the total-equality assertion FAILS.
     #[test]
     fn clash_offer_excludes_a_phased_out_opponent_and_still_offers_the_rest() {
         let mut state = GameState::new(FormatConfig::standard(), 5, 42);

@@ -2398,7 +2398,7 @@ fn evaluate_condition_for_granter(
         ParsedCondition::OpponentSearchedLibraryThisTurn => state
             .players_who_searched_library_this_turn
             .iter()
-            .any(|searched| *searched != player),
+            .any(|searched| crate::game::players::is_opponent(state, player, *searched)),
         ParsedCondition::BeenAttackedThisStep => state.players_attacked_this_step.contains(&player),
         ParsedCondition::ZoneCardCountAtLeast { zone, count } => {
             player_zone_ids(state, player, *zone).count() >= *count
@@ -2438,10 +2438,9 @@ fn evaluate_condition_for_granter(
                 .count()
                 >= *count
         }
-        ParsedCondition::OpponentPoisonAtLeast { count } => state
-            .players
-            .iter()
-            .any(|candidate| candidate.id != player && candidate.poison_counters >= *count),
+        ParsedCondition::OpponentPoisonAtLeast { count } => {
+            crate::game::layers::any_opponent_has_poison_at_least(state, player, *count)
+        }
         ParsedCondition::HandSizeExact { count } => player_hand_size(state, player) == *count,
         ParsedCondition::HandSizeOneOf { counts } => {
             counts.contains(&player_hand_size(state, player))
@@ -3604,6 +3603,30 @@ mod tests {
     use crate::types::game_state::{ArrivalIdentity, WaitingFor, ZoneChangeRecord};
     use crate::types::identifiers::CardId;
     use crate::types::zones::Zone;
+
+    /// CR 102.3: a teammate's search is not an opponent's. Archive Trap prints the
+    /// condition.
+    #[test]
+    fn opponent_searched_library_ignores_a_teammate() {
+        let holds = [0, 1, 2].map(|searcher| {
+            let mut state = crate::types::game_state::GameState::new(
+                crate::types::format::FormatConfig::two_headed_giant(),
+                4,
+                42,
+            );
+            state
+                .players_who_searched_library_this_turn
+                .insert(PlayerId(searcher));
+            evaluate_condition(
+                &state,
+                PlayerId(0),
+                ObjectId(0),
+                &ParsedCondition::OpponentSearchedLibraryThisTurn,
+            )
+        });
+
+        assert_eq!(holds, [false, false, true]);
+    }
 
     #[test]
     fn suspended_source_restriction_reads_the_grant_on_the_exiled_card() {

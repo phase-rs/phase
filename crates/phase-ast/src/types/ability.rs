@@ -1356,15 +1356,15 @@ pub struct SearchDestinationSplit {
 pub enum OpponentMayScope {
     /// "any opponent may" — each opponent in APNAP order gets the chance; first accept wins.
     AnyOpponent,
-    /// CR 608.2d + CR 101.4: "any player may" — every player INCLUDING the controller is offered in APNAP order; first accept wins (distinct from AnyOpponent which excludes the controller).
+    /// CR 608.2d + CR 101.4: "any player may" — every player INCLUDING the controller is offered in APNAP order; first accept wins (distinct from AnyOpponent, which offers only opponents).
     AnyPlayer,
     /// CR 608.2d + CR 101.4: "any other player may" — every player EXCEPT the
     /// affected player of the currently-resolving replaced event is offered in
     /// APNAP order; first accept wins. This is affected-player-relative, not
     /// controller-relative: for Zur's Weirding the excluded player is whoever
     /// would have drawn (the drain's stashed event target), which need not be
-    /// the ability's controller. Distinct from `AnyOpponent` (excludes the
-    /// controller) and `AnyPlayer` (excludes no one).
+    /// the ability's controller. Distinct from `AnyOpponent` (offers only
+    /// opponents) and `AnyPlayer` (excludes no one).
     AnyOtherPlayer,
 }
 
@@ -17741,9 +17741,8 @@ pub enum PlayerFilter {
     /// opponent word ("a player who was dealt …", Beckett; "whose controller
     /// was dealt …", Steel Hellkite — CR 608.2c reads the English as written)
     /// emit `All`, so a damaged player who later gains control of the source
-    /// still qualifies. The name stays `OpponentDealtDamage` (and the
-    /// historical `player != controller` gate stays for turn-scoped `Opponent`)
-    /// for compatibility with existing card data and saves.
+    /// still qualifies. The name stays `OpponentDealtDamage` for
+    /// compatibility with existing card data and saves.
     #[serde(
         alias = "OpponentDealtCombatDamage",
         deserialize_with = "deserialize_opponent_dealt_damage"
@@ -27385,7 +27384,7 @@ pub enum Effect {
         /// classics ("starting with you, each player votes...") use
         /// `VoterScope::AllPlayers`; "each opponent chooses..." patterns
         /// (Master of Ceremonies) use `VoterScope::EachOpponent`, which
-        /// excludes the controller from the voter queue. CR 800.4g handles the
+        /// asks only the controller's opponents (CR 102.3). CR 800.4g handles the
         /// edge case where every opponent has been eliminated — the resolver
         /// emits `EffectResolved` with no tally and the chain continues.
         #[serde(default = "default_voter_scope_all")]
@@ -49176,7 +49175,8 @@ pub enum ProtectionDoesNotRemove {
 pub enum CostModifierCasterScope {
     /// "Spells you cast" — applies only when the caster controls the source.
     You,
-    /// "Spells your opponents cast" — applies only when the caster does not.
+    /// "Spells your opponents cast" — applies only when the caster is an opponent
+    /// of the source's controller (CR 102.3).
     Opponent,
     /// Unscoped — applies to every caster.
     Any,
@@ -49306,10 +49306,17 @@ impl StaticDefinition {
 
 impl CostModifierCasterScope {
     /// CR 601.2f: does this scope admit `caster`, given who controls the source?
-    pub fn admits(self, caster: PlayerId, source_controller: PlayerId) -> bool {
+    /// `caster_is_opponent` answers the team relation (CR 102.3), which needs the
+    /// game state.
+    pub fn admits(
+        self,
+        caster: PlayerId,
+        source_controller: PlayerId,
+        caster_is_opponent: impl FnOnce() -> bool,
+    ) -> bool {
         match self {
             CostModifierCasterScope::You => caster == source_controller,
-            CostModifierCasterScope::Opponent => caster != source_controller,
+            CostModifierCasterScope::Opponent => caster_is_opponent(),
             CostModifierCasterScope::Any => true,
         }
     }
