@@ -60,6 +60,7 @@ import { CounterTooltip } from "../ui/CounterTooltip.tsx";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
 import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
+import { BlockDrag, type BlockDragHandle } from "./BlockDrag.tsx";
 import { KeywordStrip } from "./KeywordStrip.tsx";
 import { PermanentStatuses } from "./PermanentStatuses.tsx";
 import { PhasingDecoration } from "./PhasingDecoration.tsx";
@@ -574,10 +575,13 @@ export const PermanentCard = memo(function PermanentCard({
   const leaveInspect = useUiStore((s) => s.leaveInspect);
   const retainTouchPreview = useUiStore((s) => s.retainTouchPreview);
   const { handlers: clickHandlers, takePointerType } = useClickPointerType();
-  const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(
+  const blockDragRef = useRef<BlockDragHandle | null>(null);
+  const pressBlockDrag = (event: React.PointerEvent) => blockDragRef.current?.press(event) ?? null;
+  const { handlers: longPressHandlers, firedRef: longPressFired, consumeDragClick } = useLongPress(
     useCallback((pointerType: string) => {
       inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId), pointerType);
     }, [inspectObjectSticky, objectId]),
+    { drag: pressBlockDrag },
   );
 
   // Gate on the event's own `pointerType`, not on a `(any-hover: hover)` media
@@ -1158,6 +1162,7 @@ export const PermanentCard = memo(function PermanentCard({
 
   const handleClick = (e: React.MouseEvent) => {
     const pointerType = takePointerType(e);
+    if (consumeDragClick(e)) return;
     if (longPressFired.current) { longPressFired.current = false; return; }
     if (useUiStore.getState().debugInteractionMode) {
       e.stopPropagation();
@@ -1331,6 +1336,7 @@ export const PermanentCard = memo(function PermanentCard({
       ref={cardRef}
       data-object-id={objectId}
       data-permanent-card={objectId}
+      data-click-opens={onPrimaryClickOverride ? "" : undefined}
       // Keep the host from recapturing a mouse press on the attachment's peek.
       // Touch already delivers the tap to the attachment, so leave its press alone.
       {...(isAttachment ? { [OWNS_TAP_ATTRIBUTE]: "mouse" } : {})}
@@ -1766,6 +1772,9 @@ export const PermanentCard = memo(function PermanentCard({
         </button>
       )}
       {controlGlow && <span key={controlGlow.key} aria-hidden data-live-mark="" className="control-glow" ref={controlGlow.start} style={controlGlow.style} />}
+      {canBlockNow && !onPrimaryClickOverride && (
+        <BlockDrag ref={blockDragRef} objectId={objectId} />
+      )}
     </motion.div>
   );
   if (!countBadge || countBadge === "fan") return face;

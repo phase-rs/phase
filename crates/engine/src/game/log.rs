@@ -17,8 +17,8 @@ use crate::types::game_state::{
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::log::{
-    GameLogEntry, LogBoundary, LogCategory, LogImportance, LogPresentation, LogSegment, LogTone,
-    LogVisibility,
+    GameLogEntry, LogBoundary, LogCategory, LogImportance, LogPresentation, LogRowKind, LogSegment,
+    LogTone, LogVisibility,
 };
 use crate::types::mana::{ManaColor, ManaType};
 use crate::types::phase::Phase;
@@ -601,6 +601,7 @@ fn presentation(event: &GameEvent) -> LogPresentation {
         tone: tone(event),
         boundary: boundary(event),
         visibility: visibility(event),
+        kind: row_kind(event),
     }
 }
 
@@ -962,6 +963,27 @@ fn boundary(event: &GameEvent) -> LogBoundary {
         GameEvent::TurnStarted { .. } => LogBoundary::Turn,
         GameEvent::PhaseChanged { .. } => LogBoundary::Phase,
         _ => LogBoundary::None,
+    }
+}
+
+fn row_kind(event: &GameEvent) -> Option<LogRowKind> {
+    match event {
+        GameEvent::SpellCast { .. } => Some(LogRowKind::Cast),
+        GameEvent::LandPlayed { .. } => Some(LogRowKind::LandPlay),
+        GameEvent::AttackersDeclared {
+            attacker_ids,
+            attacks,
+            ..
+        } => {
+            let (_, recipient) = attacks.first()?;
+            (attacker_ids.len() == attacks.len()
+                && attacker_ids
+                    .iter()
+                    .zip(attacks)
+                    .all(|(id, (attacker, target))| id == attacker && target == recipient))
+            .then_some(LogRowKind::Attack)
+        }
+        _ => None,
     }
 }
 
