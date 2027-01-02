@@ -1700,6 +1700,14 @@ fn damage_card_a_census_rows_are_retired() {
     }
 }
 
+/// Runtime witnesses live in `chosen_group_damage.rs`.
+#[test]
+fn chosen_group_damage_census_rows_are_retired() {
+    for key in ["mega flare", "shellshock"] {
+        assert_released_census_row_retired(key, MisparseClass::WrongPlayer);
+    }
+}
+
 /// Runtime witnesses live in `memory_jar_delayed_end_step.rs`.
 #[test]
 fn jar_census_rows_are_retired() {

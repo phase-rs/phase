@@ -90,7 +90,7 @@ describe("ZoneOpponentChooserModalContent", () => {
     prompt.data.prior_choices = [{ player: 1, chosen: { id: 37, public_name: null } }];
     const dispatch = renderModal(prompt);
 
-    expect(screen.getByText("Choose whose selection comes next.")).toBeInTheDocument();
+    expect(screen.getByText("Choose which player goes next.")).toBeInTheDocument();
     expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Seat 3", "You"]);
     const prior = screen.getByRole("list", { name: "Previous choices" });
     expect(within(prior).getByRole("listitem")).toHaveTextContent("Seat 2 — Object #37");

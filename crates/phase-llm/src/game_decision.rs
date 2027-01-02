@@ -2300,6 +2300,8 @@ mod tests {
             actor: VoteActor::SubjectActs,
             tally_mode: VoteTally::PerVote,
             candidate_objects: candidates.into_iter().collect(),
+            candidate_players: Default::default(),
+            player_filter: None,
             outcome_template: None,
             visibility: VoteVisibility::Open,
             chain_root_targets: Vec::new(),

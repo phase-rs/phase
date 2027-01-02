@@ -23,6 +23,7 @@ use serde::Serialize;
 use crate::game::ability_utils::{choose_target_for_ability, TargetSelectionAdvance};
 use crate::game::casting;
 use crate::game::derived::continuously_revealed_cards;
+use crate::game::effects::reveal_hand;
 use crate::game::functioning_abilities::static_kind_present;
 use crate::game::game_object::GameObject;
 use crate::game::layers;
@@ -371,6 +372,40 @@ pub(crate) fn structurally_valid_search_selection(state: &GameState, action: &Ga
     crate::game::effects::search_library::selection_satisfies_constraint(state, chosen, constraint)
 }
 
+/// CR 608.2d: whether the reducer's submission guard admits a `SelectCards`
+/// answering a hand reveal or look (`validate_reveal_selection`, or
+/// `declines_reveal_choice` for an optional prompt). Without this arm, a hand
+/// published as one answer per card resolves the spell once per card.
+///
+/// The verdict is the submission guard's, not the apply's: an admitted answer
+/// can still fail later in the same action.
+///
+/// CR 601.2h + CR 602.2b + CR 605.3b: while a cast or an activation is in
+/// progress (a Metalworker reveal included), the answer resumes work that can
+/// still fail for that answer, so the simulation decides.
+pub(crate) fn structurally_valid_reveal_selection(state: &GameState, action: &GameAction) -> bool {
+    let (
+        WaitingFor::RevealChoice {
+            cards,
+            optional,
+            cardinality,
+            purpose,
+            ..
+        },
+        GameAction::SelectCards { cards: chosen },
+    ) = (&state.waiting_for, action)
+    else {
+        return false;
+    };
+
+    if state.withholds_priority() {
+        return false;
+    }
+
+    reveal_hand::declines_reveal_choice(*optional, *cardinality, *purpose, chosen)
+        || reveal_hand::validate_reveal_selection(cards, *cardinality, chosen).is_ok()
+}
+
 /// CR 702.51a / 702.66a / 702.126a: During `ManaPayment`, every structurally
 /// valid `TapForConvoke` candidate is accepted by `apply_as_current` — skip the
 /// full-state clone in `SimulationFilter` (issue #3663 Treasure Cruise / Delve).
@@ -522,7 +557,8 @@ pub(crate) fn structurally_valid_named_choice_answer(
 
 /// CR 608.2d + CR 614.12a + CR 701.23a + CR 733.2a + CR 733.2b: Whether the pending prompt's
 /// submission guard admits `action`, decided without mutating the game, for a library
-/// search selection ([`structurally_valid_search_selection`]), a named choice from the
+/// search selection ([`structurally_valid_search_selection`]), a hand-reveal selection
+/// ([`structurally_valid_reveal_selection`]), a named choice from the
 /// prompt's enumerated domain ([`structurally_valid_named_choice_answer`]), or a declaration or answer
 /// to a loop-shortcut offer ([`structurally_valid_shortcut_response`]).
 /// `true` means the guard admits the answer; `false` means it rejects it or the
@@ -546,6 +582,7 @@ pub(crate) fn structurally_valid_named_choice_answer(
 /// Conservative by design: `false` only costs a simulation.
 pub fn structurally_valid_prompt_answer(state: &GameState, action: &GameAction) -> bool {
     structurally_valid_search_selection(state, action)
+        || structurally_valid_reveal_selection(state, action)
         || structurally_valid_named_choice_answer(state, action)
         || structurally_valid_shortcut_response(state, action)
 }

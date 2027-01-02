@@ -171,6 +171,10 @@ pub fn preview_action(
     let before = crate::game::visibility::filter_state_for_viewer(state, actor);
     let mut projected = state.clone();
     apply_for_simulation(&mut projected, actor, action.clone())?;
+    // The result of a secret vote would give away the ballots already cast.
+    if crate::game::effects::vote::hides_ballots(state) {
+        return Ok(PreviewDiff::default());
+    }
     let after = crate::game::visibility::filter_state_for_viewer(&projected, actor);
     Ok(compute_preview_diff(&before, &after))
 }

@@ -1076,8 +1076,20 @@ pub(crate) fn optional_exact_graveyard_exile_is_infeasible(
 /// the chain root: a `ContinuationStep` self-exile to exile with no condition,
 /// no cardinality and no optionality of its own. A follow-up sentence would be
 /// a `SequentialSibling` and is therefore never absorbed.
-pub(crate) fn absorbed_self_move_member(ability: &ResolvedAbility) -> Option<ObjectId> {
-    is_committed_source_exile_continuation(ability).then_some(ability.source_id)
+pub(crate) fn consume_absorbed_self_move(state: &mut GameState) -> Option<ObjectId> {
+    let chain = &mut state.active_ability_continuation_frame_mut()?.pending.chain;
+    if !is_committed_source_exile_continuation(chain) {
+        return None;
+    }
+    let source = chain.source_id;
+    if let Some(next) = chain.sub_ability.take() {
+        *chain = next;
+    } else {
+        state
+            .clear_active_ability_continuation()
+            .expect("the continuation is active");
+    }
+    Some(source)
 }
 
 /// CR 608.2c + CR 118.12: a `ContinuationStep` self-exile with no condition and
@@ -3959,7 +3971,7 @@ fn merged_departure_of(state: &GameState, id: ObjectId) -> Option<ObjectIncarnat
 /// mass library-order prompt may arrange. This is deliberately captured before
 /// the first selection is published; a later zone change creates a distinct
 /// object even when the engine retains its object id.
-fn snapshot_mass_library_order_batch(
+pub(super) fn snapshot_mass_library_order_batch(
     state: &GameState,
     owner: PlayerId,
     arranger: Option<PlayerId>,

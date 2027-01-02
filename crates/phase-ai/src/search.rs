@@ -760,8 +760,9 @@ fn choose_action_with_session_inner(
 
     // The scored path, as one step this decision may take twice. Under
     // `PromptAnswerValidation::AtSubmission` the legality gate admits, without
-    // simulating them, the named-choice answers, library search selections and
-    // loop-shortcut answers `structurally_valid_prompt_answer` admits. The root search simulates the
+    // simulating them, the named-choice answers, library search selections,
+    // hand-reveal selections and loop-shortcut answers
+    // `structurally_valid_prompt_answer` admits. The root search simulates the
     // ones in its beam on its first rung, in beam order, and at the first that
     // fails the scorer scores the decision again under `EachCandidate`, the
     // gate that simulates every answer, before returning, so nothing here
@@ -3180,22 +3181,23 @@ fn fallback_with_deadline(
             actor,
             controller,
             candidate_objects,
+            candidate_players,
             withdrawn_candidates,
             ..
         } => {
-            // CR 701.38b: object-pool votes (Council's Judgment, Prime
-            // Minister's Cabinet Room) submit a ballot by candidate index, not
-            // by option word — the engine's `handle_resolution_choice` rejects
-            // `ChooseOption` whenever `candidate_objects` is non-empty. The
-            // deadlock-safety fallback must mirror that shape, so vote for the
-            // first candidate object that can still be voted for rather than
-            // emitting an action the engine would reject.
-            if !candidate_objects.is_empty() {
-                return gate(
-                    (0..candidate_objects.len() as u32)
-                        .find(|index| !withdrawn_candidates.contains(index))
-                        .map(|candidate_index| GameAction::SubmitVoteCandidate { candidate_index }),
-                );
+            let count = engine::types::game_state::vote_candidate_count(
+                candidate_objects,
+                candidate_players,
+            );
+            if count > 0 {
+                // Prefer ourselves, then a seat other than the controller. Object ties keep list order.
+                return gate((0..count as u32)
+                    .filter(|index| !withdrawn_candidates.contains(index))
+                    .min_by_key(|&index| {
+                        let seat = candidate_players.get(index as usize);
+                        (seat != Some(player), seat == Some(controller))
+                    })
+                    .map(|candidate_index| GameAction::SubmitVoteCandidate { candidate_index }));
             }
             // The friend-or-foe heuristic only fires when the controller is
             // labeling other players (the delegated shape) — matching
@@ -6409,6 +6411,7 @@ pub(crate) fn deterministic_choice_with_deadline(
             })
         });
         if let Some((chosen, _)) = scored.first() {
+            let chosen = best_reveal_order(state, actions, chosen);
             return Some(GameAction::SelectCards {
                 cards: chosen.to_vec(),
             });
@@ -7331,6 +7334,63 @@ fn issued_selections(actions: &[GameAction]) -> impl Iterator<Item = &Vec<Object
         GameAction::SelectCards { cards } => Some(cards),
         _ => None,
     })
+}
+
+/// Keep the winning set fixed, then compare its issued orders from the
+/// first draw onward. Equal values preserve the engine's stable ordering.
+fn best_reveal_order<'a>(
+    state: &GameState,
+    actions: &'a [GameAction],
+    chosen: &'a [ObjectId],
+) -> &'a [ObjectId] {
+    let WaitingFor::RevealChoice {
+        library_arranger: Some(arranger),
+        ..
+    } = &state.waiting_for
+    else {
+        return chosen;
+    };
+    if !state.waiting_for.reveal_choice_is_ordered() {
+        return chosen;
+    }
+    // CR 400.3: the cards go to their common owner's library.
+    let Some(owner) = chosen
+        .first()
+        .and_then(|id| state.objects.get(id))
+        .map(|obj| obj.owner)
+    else {
+        return chosen;
+    };
+    if !chosen
+        .iter()
+        .all(|id| state.objects.get(id).is_some_and(|obj| obj.owner == owner))
+    {
+        return chosen;
+    }
+    let opponent = engine::game::players::is_opponent(state, *arranger, owner);
+    let mut members = chosen.to_vec();
+    members.sort_unstable();
+    let mut best = chosen;
+    for candidate in issued_selections(actions) {
+        let mut ids = candidate.clone();
+        ids.sort_unstable();
+        if ids != members {
+            continue;
+        }
+        let better = candidate.iter().zip(best).find_map(|(&next, &current)| {
+            let next = intrinsic_value(state, next);
+            let current = intrinsic_value(state, current);
+            (next != current).then_some(if opponent {
+                next < current
+            } else {
+                next > current
+            })
+        });
+        if better == Some(true) {
+            best = candidate;
+        }
+    }
+    best
 }
 
 /// The issued selection of searched cards that `player` values most, or `None`
@@ -8502,6 +8562,82 @@ mod tests {
             runner.state().waiting_for
         );
         runner
+    }
+
+    /// CR 101.1 + CR 608.2c: the caster arranges the two cards for either library.
+    #[test]
+    fn ai_orders_agonizing_memories_by_the_destination_library() {
+        use engine::types::ability::ObjectSelectionCardinality;
+        use engine::types::mana::parse_mtgjson_mana_cost;
+
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        for target in [P0, P1] {
+            let mut scenario = GameScenario::new_n_player(3, 17);
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.with_mana_pool(
+                P0,
+                vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]); 4],
+            );
+            let spell = scenario.add_spell_to_hand_from_oracle(P0, "Agonizing Memories", false,
+                "Look at target player's hand and choose two cards from it. Put them on top of that player's library in any order.")
+                .with_mana_cost(parse_mtgjson_mana_cost("{2}{B}{B}")).id();
+            let tops = [
+                scenario.add_land_to_library_top(P0, "Island").id(),
+                scenario.add_land_to_library_top(P1, "Forest").id(),
+            ];
+            let a = scenario.add_land_to_hand(target, "Swamp").id();
+            let b = scenario
+                .add_spell_to_hand_from_oracle(target, "Murder", true, "Destroy target creature.")
+                .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}{B}"))
+                .id();
+            let mut runner = scenario.build();
+            runner.cast(spell).target_player(target).resolve();
+            let state = runner.state();
+            assert!(a < b && intrinsic_value(state, a) > intrinsic_value(state, b));
+            assert!(matches!(&state.waiting_for, WaitingFor::RevealChoice {
+                player: P0, optional: false, cards, library_arranger: Some(P0),
+                cardinality: ObjectSelectionCardinality::Exactly { count: 2 }, ..
+            } if cards.as_slice() == [a,b]));
+            assert!(!state.waiting_for.is_forced_one_option_choice());
+            let contract = AiDecisionContract::issue(state, P0);
+            let issued: Vec<_> = contract
+                .candidates
+                .iter()
+                .map(|candidate| candidate.action.clone())
+                .collect();
+            assert_eq!(
+                issued,
+                [
+                    GameAction::SelectCards { cards: vec![a, b] },
+                    GameAction::SelectCards { cards: vec![b, a] }
+                ]
+            );
+            let action = choose_action(state, P0, &config, &mut SmallRng::seed_from_u64(9497))
+                .expect("AI answers the hand choice");
+            assert_eq!(action, issued[usize::from(target == P1)]);
+            runner.act(action).expect("issued order accepted");
+            let state = runner.state();
+            let expected = if target == P0 { [a, b] } else { [b, a] };
+            for (i, top) in tops.iter().enumerate() {
+                let prefix: &[ObjectId] = if i == target.0 as usize {
+                    &expected
+                } else {
+                    &[]
+                };
+                assert!(state.players[i]
+                    .library
+                    .iter()
+                    .eq(prefix.iter().chain([top])));
+            }
+            assert!(state.players[target.0 as usize].hand.is_empty());
+            assert!(state.players[0].graveyard.contains(&spell));
+            assert!(state.private_look_ids.is_empty() && state.private_look_player.is_none());
+            assert!(state.stack.is_empty());
+            assert!(matches!(
+                state.waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+        }
     }
 
     /// CR 605.3b + CR 107.1c + CR 701.20a: Metalworker (verified Oracle text,
@@ -18772,6 +18908,8 @@ mod tests {
             actor: engine::types::game_state::VoteActor::Delegated(controller),
             tally_mode: engine::types::ability::VoteTally::PerVote,
             candidate_objects: engine::im::Vector::new(),
+            candidate_players: Default::default(),
+            player_filter: None,
             outcome_template: None,
             visibility: engine::types::ability::VoteVisibility::Open,
             chain_root_targets: Vec::new(),
@@ -19226,6 +19364,39 @@ mod tests {
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     }
 
+    #[test]
+    fn player_vote_fallback_is_legal_and_prefers_self() {
+        // The active player is listed first, so an index isn't a seat number.
+        for active in [P0, P1] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let id = scenario.add_creature_to_hand_from_oracle(active, "Círdan the Shipwright", 3, 4, "Vigilance\nSecret council — Whenever Círdan enters or attacks, each player secretly votes for a player, then those votes are revealed. Each player draws a card for each vote they received. Each player who received no votes may put a permanent card from their hand onto the battlefield.").id();
+            for player in [P0, P1] {
+                scenario.add_land_to_library_top(player, "Island");
+            }
+            let mut runner = scenario.build();
+            let state = runner.state_mut();
+            state.active_player = active;
+            state.priority_player = active;
+            state.waiting_for = WaitingFor::Priority { player: active };
+            runner.cast(id).commit();
+            runner.advance_until_stack_empty();
+            for candidate_index in [0, 1] {
+                let action = GameAction::SubmitVoteCandidate { candidate_index };
+                assert_eq!(
+                    fallback_action_default(runner.state()),
+                    Some(action.clone())
+                );
+                assert!(engine::ai_support::legal_actions(runner.state()).contains(&action));
+                runner.act(action).unwrap();
+            }
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+        }
+    }
+
     /// CR 608.2d: the object-vote fallback skips a candidate that can no longer
     /// be voted for, which the engine would reject.
     #[test]
@@ -19270,6 +19441,8 @@ mod tests {
             actor: engine::types::game_state::VoteActor::SubjectActs,
             tally_mode: engine::types::ability::VoteTally::PerVote,
             candidate_objects: engine::im::Vector::new(),
+            candidate_players: Default::default(),
+            player_filter: None,
             outcome_template: None,
             visibility: engine::types::ability::VoteVisibility::Open,
             chain_root_targets: Vec::new(),
@@ -24683,6 +24856,7 @@ mod tests {
             filter: TargetFilter::Any,
             optional: false,
             decline_runs_continuation: false,
+            library_arranger: None,
             cardinality: engine::types::ability::ObjectSelectionCardinality::SINGLE,
             purpose: engine::types::game_state::RevealChoicePurpose::PickFromRevealed,
             pending_mana_ability: None,

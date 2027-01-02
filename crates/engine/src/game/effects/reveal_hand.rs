@@ -4,8 +4,9 @@ use rand::seq::SliceRandom;
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::types::ability::{
-    reveal_hand_parks_card_choice, Effect, EffectError, EffectKind, ObjectSelectionCardinality,
-    ParentTargetMissingReason, ResolvedAbility, TargetFilter, TargetRef, ZoneChoiceCandidateSource,
+    reveal_hand_parks_card_choice, Effect, EffectError, EffectKind, LibraryPosition,
+    ObjectSelectionCardinality, ParentTargetMissingReason, ResolvedAbility, TargetFilter,
+    TargetRef, ZoneChoiceCandidateSource,
 };
 use std::collections::HashSet;
 
@@ -40,6 +41,28 @@ fn publish_whole_hand(state: &mut GameState, ability: &ResolvedAbility, hand: Ve
     // departure under the same storage id can describe a different object.
     let set = super::publish_reveal_result(state, hand);
     super::stamp_member_observations(state, set);
+}
+
+/// CR 701.20e + CR 109.5: only the chooser's decision audience sees the hand.
+pub(crate) fn publish_private_look(state: &mut GameState, chooser: PlayerId, hand: &[ObjectId]) {
+    state.remember_card_identities(
+        crate::game::turn_control::decision_audience_for_player(state, chooser),
+        hand,
+    );
+    state.private_look_ids = hand.to_vec();
+    state.private_look_player = Some(chooser);
+}
+
+pub(super) fn controller_arranges_hand_pick(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::PutAtLibraryPosition {
+            target: TargetFilter::ParentTarget,
+            position: LibraryPosition::Top,
+            arranger: Some(TargetFilter::Controller),
+            ..
+        }
+    )
 }
 
 /// CR 701.20a / CR 701.20e: RevealHand — reveal or privately look at a target
@@ -223,6 +246,7 @@ pub fn resolve(
                 cardinality,
                 purpose: RevealChoicePurpose::SelectCardsToReveal,
                 pending_mana_ability: None,
+                library_arranger: None,
             });
         }
         events.push(GameEvent::EffectResolved {
@@ -266,6 +290,7 @@ pub fn resolve(
                 },
                 purpose: RevealChoicePurpose::SelectCardsToReveal,
                 pending_mana_ability: None,
+                library_arranger: None,
             });
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::Reveal,
@@ -344,6 +369,7 @@ pub fn resolve(
                 cardinality: effective_cardinality,
                 purpose: RevealChoicePurpose::PickFromRevealed,
                 pending_mana_ability: None,
+                library_arranger: None,
             });
         }
         events.push(GameEvent::EffectResolved {
@@ -385,13 +411,7 @@ pub fn resolve(
             card_names,
         });
     } else {
-        // CR 701.20e + CR 109.5: "Look at" privately shows the hand to the printed controller (the chooser) — inside a player-scope fan-out `controller` is the iterating player.
-        state.remember_card_identities(
-            crate::game::turn_control::decision_audience_for_player(state, chooser),
-            &hand,
-        );
-        state.private_look_ids = hand.clone();
-        state.private_look_player = Some(chooser);
+        publish_private_look(state, chooser, &hand);
     }
 
     if !needs_reveal_choice {
@@ -450,6 +470,7 @@ pub fn resolve(
                 cardinality: effective_cardinality,
                 purpose: RevealChoicePurpose::PickFromRevealed,
                 pending_mana_ability: None,
+                library_arranger: None,
             });
         }
         events.push(GameEvent::EffectResolved {
@@ -460,9 +481,18 @@ pub fn resolve(
         return Ok(());
     }
 
+    // CR 101.1 + CR 401.4 + CR 608.2c: an explicit controller arrangement
+    // uses this choice's order when the next instruction puts the pick on top.
+    let library_arranger = (!choice_optional
+        && ability
+            .sub_ability
+            .as_ref()
+            .is_some_and(|sub| controller_arranges_hand_pick(&sub.effect)))
+    .then_some(chooser);
     state.set_waiting_for(WaitingFor::RevealChoice {
         player: chooser,
         cards: eligible,
+        library_arranger,
         filter: card_filter,
         optional: choice_optional,
         decline_runs_continuation: false,
@@ -512,6 +542,17 @@ pub(crate) fn validate_reveal_selection(
         }
     }
     Ok(())
+}
+
+/// CR 608.2d: whether `chosen` declines an optional reveal or pick. A selection
+/// that is itself the reveal has no separate decline.
+pub(crate) fn declines_reveal_choice(
+    optional: bool,
+    cardinality: ObjectSelectionCardinality,
+    purpose: RevealChoicePurpose,
+    chosen: &[ObjectId],
+) -> bool {
+    optional && chosen.is_empty() && !purpose.selection_is_the_reveal(cardinality)
 }
 
 /// CR 701.20a + CR 701.20b: reveal the cards a player selected from their hand
@@ -565,7 +606,7 @@ fn matching_hand_cards(
 
 /// CR 609.3: an exact selection asking for more cards than are eligible takes
 /// all that are eligible, so the published prompt is always satisfiable.
-fn achievable_cardinality(
+pub(crate) fn achievable_cardinality(
     cardinality: ObjectSelectionCardinality,
     available: usize,
 ) -> ObjectSelectionCardinality {
@@ -1607,6 +1648,7 @@ mod tests {
             cardinality: ObjectSelectionCardinality::SINGLE,
             purpose: RevealChoicePurpose::PickFromRevealed,
             pending_mana_ability: None,
+            library_arranger: None,
         };
         let mut continuation = ResolvedAbility::new(
             Effect::GainLife {
@@ -1632,6 +1674,7 @@ mod tests {
                 cardinality: ObjectSelectionCardinality::SINGLE,
                 purpose: RevealChoicePurpose::PickFromRevealed,
                 pending_mana_ability: None,
+                library_arranger: None,
             },
             GameAction::SelectCards { cards: vec![] },
             &mut events,

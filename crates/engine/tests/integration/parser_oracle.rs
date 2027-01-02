@@ -810,7 +810,7 @@ fn render_net_effect_carrier_census() {
         ("pub enum CastingPermission {", 7, "ExileWithAltCost"),
         ("pub enum ExiledSpellRider {", 2, "ReturnTo"),
         ("pub enum CounterSourceRider {", 2, "LosesAbilities"),
-        ("pub enum VoteSubject {", 2, "Objects"),
+        ("pub enum VoteSubject {", 3, "Objects"),
     ];
     const RENDER_DESCEND: &[&str] = &[
         "AddPendingEntersModifications",
