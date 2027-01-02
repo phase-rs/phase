@@ -59635,11 +59635,15 @@ fn parse_effect_chain_ir_body(
         // Celestial's compound arm still wins first) and before the general
         // handler (which would drop the target-hoist). Rewrites the body to
         // declare the target as slot 0. "If target player has exactly 10 life,
-        // … that player" (Hidetsugu's Second Rite) hoists a player the same way.
+        // … that player" (Hidetsugu's Second Rite) hoists a player the same way,
+        // and "If target spell has only one target and that target is ~, …
+        // that spell's target" (Quicksilver Dragon, Meddle) hoists a spell.
         let (condition, text) = if condition.is_none() {
             match conditions::strip_target_declaring_chosen_type_conditional(&text)
                 .or_else(|| conditions::strip_target_declaring_player_conditional(&text, ctx))
-            {
+                .or_else(|| {
+                    conditions::strip_target_declaring_single_target_spell_conditional(&text, ctx)
+                }) {
                 Some((cond, body)) => (Some(cond), body),
                 None => (None, text),
             }
@@ -68266,14 +68270,6 @@ fn constrain_filter_to_stack(filter: TargetFilter) -> TargetFilter {
     }
 }
 
-/// CR 115.7: Parse "change the/a target of [spell]" and "you may choose new targets for [spell]".
-///
-/// Covers Oracle text patterns:
-/// - "change the target of [spell phrase]" → scope: `Single` (CR 115.7a)
-/// - "change a target of [spell phrase]" → scope: `OneOf` (CR 115.7b — Spellskite, Mizzium Meddler)
-/// - "you may choose new targets for [spell phrase]" → scope: `All` (CR 115.7d)
-///
-/// An optional trailing "to [target phrase]" sets `forced_to`.
 fn starts_with_you_may_choose_new_targets(text: &str) -> bool {
     let lower = text.to_lowercase();
     nom_on_lower(text, &lower, |input| {
@@ -68292,31 +68288,22 @@ fn starts_with_you_may_choose_new_targets(text: &str) -> bool {
     .is_some()
 }
 
+/// CR 115.7: Parse "change the/a target of [spell]", "change [spell]'s target" and
+/// "you may choose new targets for [spell]".
+///
+/// Covers Oracle text patterns:
+/// - "change the target of [spell phrase]" → scope: `Single` (CR 115.7a)
+/// - "change [spell phrase]'s target" → scope: `Single` (CR 115.7a — Meddle, Quicksilver Dragon)
+/// - "change a target of [spell phrase]" → scope: `OneOf` (CR 115.7b — Spellskite, Mizzium Meddler)
+/// - "you may choose new targets for [spell phrase]" → scope: `All` (CR 115.7d)
+///
+/// An optional trailing "to [target phrase]" sets `forced_to`.
 fn try_parse_change_targets(lower: &str, ctx: &mut ParseContext) -> Option<Effect> {
-    type E<'a> = OracleError<'a>;
+    let (spell_phrase, scope, destination) =
+        parse_retarget_of_phrase(lower).or_else(|| parse_possessive_retarget_phrase(lower))?;
 
-    let (rest, scope) = alt((
-        value(
-            RetargetScope::Single,
-            tag::<_, _, E>("change the target of "),
-        ),
-        value(RetargetScope::OneOf, tag("change a target of ")),
-        value(RetargetScope::All, tag("you may choose new targets for ")),
-        // Peeled form for call sites that have already recorded the governing
-        // "you may" modal before dispatching the retarget body.
-        value(RetargetScope::All, tag("choose new targets for ")),
-    ))
-    .parse(lower)
-    .ok()?;
-
-    // Split off trailing "to [target]" — forced retarget destination.
-    let (spell_phrase, forced_to) =
-        if let Ok((_, (before, after))) = nom_primitives::split_once_on(rest, " to ") {
-            let (filter, _) = parse_target(after);
-            (before, Some(filter))
-        } else {
-            (rest, None)
-        };
+    // "to [target]" names or describes the new target.
+    let forced_to = destination.map(|destination| parse_target(destination).0);
 
     // CR 115.7: Parse the spell phrase to extract a stack-entry filter.
     // Strip "with a single target" qualifier before parsing the type.
@@ -68363,6 +68350,48 @@ fn try_parse_change_targets(lower: &str, ctx: &mut ParseContext) -> Option<Effec
         scope,
         forced_to,
     })
+}
+
+/// The "[verb] … of/for [spell phrase]" heads: the spell phrase, how many targets
+/// change, and the text after " to ".
+fn parse_retarget_of_phrase(lower: &str) -> Option<(&str, RetargetScope, Option<&str>)> {
+    let (rest, scope) = alt((
+        value(
+            RetargetScope::Single,
+            tag::<_, _, OracleError<'_>>("change the target of "),
+        ),
+        value(RetargetScope::OneOf, tag("change a target of ")),
+        value(RetargetScope::All, tag("you may choose new targets for ")),
+        // Peeled form for call sites that have already recorded the governing
+        // "you may" modal before dispatching the retarget body.
+        value(RetargetScope::All, tag("choose new targets for ")),
+    ))
+    .parse(lower)
+    .ok()?;
+    Some(match nom_primitives::split_once_on(rest, " to ") {
+        Ok((_, (spell_phrase, destination))) => (spell_phrase, scope, Some(destination)),
+        Err(_) => (rest, scope, None),
+    })
+}
+
+/// CR 115.7a: "change [spell phrase]'s target [to …]". The phrase has to name a
+/// spell or ability; nothing else has a target to change.
+fn parse_possessive_retarget_phrase(lower: &str) -> Option<(&str, RetargetScope, Option<&str>)> {
+    let (_, (spell_phrase, destination)) = (
+        preceded(
+            tag::<_, _, OracleError<'_>>("change "),
+            terminated(take_until("'s target"), tag("'s target")),
+        ),
+        alt((
+            map(preceded(tag(" to "), rest), Some),
+            value(None, all_consuming(opt(tag(".")))),
+        )),
+    )
+        .parse(lower)
+        .ok()?;
+    (scan_stack_object_target(spell_phrase).is_some()
+        || scan_contains_phrase(spell_phrase, "spell"))
+    .then_some((spell_phrase, RetargetScope::Single, destination))
 }
 
 /// Add a `HasSingleTarget` property to a stack-entry filter.

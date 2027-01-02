@@ -3078,6 +3078,7 @@ fn restore_engine_derived_retarget_prompts(
         stack_entry_index,
         stack_entry_id,
         scope,
+        new_target,
         ..
     } = state.waiting_for.clone()
     {
@@ -3091,9 +3092,13 @@ fn restore_engine_derived_retarget_prompts(
                 "retarget prompt stack entry identity no longer matches".into(),
             ));
         }
-        if let Some(prompt) =
-            effects::change_targets::retarget_prompt(state, stack_entry_index, &scope, player)
-        {
+        if let Some(prompt) = effects::change_targets::retarget_prompt(
+            state,
+            stack_entry_index,
+            &scope,
+            player,
+            new_target.as_ref(),
+        ) {
             state.set_waiting_for(prompt);
         } else {
             let mut events = Vec::new();
@@ -21114,6 +21119,7 @@ fn dispatch_remaining_action(
                 slot_pools,
                 keep_is_distinct: _,
                 legal_new_targets,
+                new_target: _,
             },
             GameAction::RetargetSpell { new_targets },
         ) => apply_retarget(
@@ -21147,6 +21153,7 @@ fn dispatch_remaining_action(
                 slot_pools,
                 keep_is_distinct: _,
                 legal_new_targets,
+                new_target: _,
             },
             GameAction::ChooseTarget { target: Some(t) },
         ) => apply_retarget(

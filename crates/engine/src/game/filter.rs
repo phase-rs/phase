@@ -14916,6 +14916,9 @@ fn matches_filter_prop(
                 });
             comparator.evaluate(i32::try_from(total).unwrap_or(i32::MAX), *count as i32)
         }
+        // CR 115.9a / CR 115.9c: always true here. Which of the two rules counts depends on the
+        // sibling properties, and casting reads filters before any target is announced. A caller
+        // that asks about a spell on the stack adds `stack_object_meets_single_target_count`.
         FilterProp::HasSingleTarget => true,
         // CR 700.2: The object is modal iff its printed modality is present. Read
         // from the static printed characteristic populated at object creation,
@@ -15043,6 +15046,20 @@ pub(crate) fn matches_stack_entry_object_target(
         && matches_target_filter(state, object_id, filter, ctx)
 }
 
+/// Whether `target`, an object or player a spell or ability targets or could
+/// target, matches `filter`. A type description needs a permanent (CR 109.2).
+pub(crate) fn target_ref_matches(
+    state: &GameState,
+    target: &TargetRef,
+    filter: &TargetFilter,
+    ctx: &FilterContext<'_>,
+) -> bool {
+    match target {
+        TargetRef::Object(id) => matches_stack_entry_object_target(state, *id, filter, ctx),
+        TargetRef::Player(pid) => player_matches_target_filter_in_context(state, filter, *pid, ctx),
+    }
+}
+
 /// CR 115.9b/115.9c: [`stack_entry_targets_satisfy`] for a given entry, with
 /// "you" read from `ctx` — the looking ability's controller (CR 109.5), not
 /// its source's current controller.
@@ -15054,10 +15071,7 @@ pub(crate) fn entry_targets_satisfy(
     require_all: bool,
 ) -> bool {
     let slots = stack_entry_counted_targets(state, entry);
-    let check = |t: &TargetRef| match t {
-        TargetRef::Object(id) => matches_stack_entry_object_target(state, *id, filter, ctx),
-        TargetRef::Player(pid) => player_matches_target_filter_in_context(state, filter, *pid, ctx),
-    };
+    let check = |target: &TargetRef| target_ref_matches(state, target, filter, ctx);
     if require_all {
         // CR 115.9c + CR 115.9b: exactly one different object or player was chosen,
         // and it still counts; a departed target is ignored, so it cannot be the "only" one.
@@ -17068,6 +17082,36 @@ impl SingleTargetCount {
                 .is_some_and(|first| targets.iter().all(|t| t == first)),
         }
     }
+}
+
+/// CR 115.9a / CR 115.9c: whether `entry` has the single target `filter` asks
+/// for, counted as [`single_target_count`] says from what was chosen as a target
+/// (CR 115.10a). True when `filter` asks for none.
+pub(crate) fn entry_meets_single_target_count(
+    entry: &crate::types::game_state::StackEntry,
+    filter: &TargetFilter,
+) -> bool {
+    single_target_count(filter).is_none_or(|count| {
+        entry.ability().is_some_and(|ability| {
+            count.admits(&crate::game::ability_utils::declared_targets_in_chain(
+                ability,
+            ))
+        })
+    })
+}
+
+/// [`entry_meets_single_target_count`] for the spell on the stack with `id`.
+/// When `filter` asks for a single target and `id` is not on the stack, nothing
+/// meets it.
+pub(crate) fn stack_object_meets_single_target_count(
+    state: &GameState,
+    id: ObjectId,
+    filter: &TargetFilter,
+) -> bool {
+    single_target_count(filter).is_none()
+        || crate::game::targeting::targetable_stack_spell_entries(state)
+            .find(|entry| entry.id == id)
+            .is_some_and(|entry| entry_meets_single_target_count(entry, filter))
 }
 
 /// The `HasSingleTarget` requirement anywhere in `filter`'s tree, if any. It

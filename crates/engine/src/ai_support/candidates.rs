@@ -4085,6 +4085,7 @@ pub fn candidate_actions_broad_with_probe(
             slot_pools,
             keep_is_distinct: _,
             legal_new_targets,
+            new_target: _,
         } => retarget_actions(
             state,
             *stack_entry_index,
@@ -4773,7 +4774,12 @@ fn retarget_proposals(
         // (CR 115.9c). An effect that names the new target has no such gap:
         // `change_targets::resolve` changes every target or none (Muck Drubb), and
         // "change a target of" (`OneOf`, CR 115.7b, Spellskite) asks with `ForcedTo`,
-        // whose answer has one entry per position.
+        // whose answer has one entry per position. An effect that describes the new
+        // target ("to another creature": Meddle, Quicksilver Dragon) is still asked
+        // with this one-element answer. Both cards first require the spell to have
+        // exactly one target (CR 115.9a), so the answer covers its whole
+        // declaration. A card that describes the new target of a spell it finds by
+        // CR 115.9c (Silver Wyvern) needs one answer per position.
         //
         // The one-element answer on a multi-target entry is pinned by
         // `retarget_prompt_softlock.rs` row 2e and `phase-ai`'s

@@ -43552,6 +43552,106 @@ fn change_targets_operation_follows_the_wording_not_the_selection() {
     }
 }
 
+/// CR 115.7a + CR 115.10a: Quicksilver Dragon and Meddle describe the new target. The spell they
+/// target is any spell: how many targets it has, and what that target is, are asked on resolution
+/// (CR 608.2c).
+#[test]
+fn change_that_spells_target_to_another_creature_whole_cards() {
+    let dragon = parse_oracle_text(
+        "Flying\n{U}: If target spell has only one target and that target is this creature, change that spell's target to another creature.\nMorph {4}{U} (You may cast this card face down as a 2/2 creature for {3}. Turn it face up any time for its morph cost.)",
+        "Quicksilver Dragon",
+        &["Flying".to_string(), "Morph".to_string()],
+        &["Creature".to_string()],
+        &["Dragon".to_string()],
+    );
+    let meddle = parse_oracle_text(
+        "If target spell has only one target and that target is a creature, change that spell's target to another creature.",
+        "Meddle",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    for (card, parsed, current) in [
+        ("Quicksilver Dragon", dragon, TargetFilter::SelfRef),
+        (
+            "Meddle",
+            meddle,
+            TargetFilter::Typed(TypedFilter::creature()),
+        ),
+    ] {
+        let [ability] = parsed.abilities.as_slice() else {
+            panic!("{card}: expected one ability, got {:?}", parsed.abilities);
+        };
+        assert_eq!(
+            *ability.effect,
+            Effect::ChangeTargets {
+                target: TargetFilter::StackSpell,
+                scope: RetargetScope::Single,
+                forced_to: Some(TargetFilter::Typed(
+                    TypedFilter::creature().properties(vec![FilterProp::Another]),
+                )),
+            },
+            "{card}"
+        );
+        assert_eq!(
+            ability.condition,
+            Some(AbilityCondition::TargetMatchesFilter {
+                filter: TargetFilter::Typed(TypedFilter {
+                    properties: vec![
+                        FilterProp::HasSingleTarget,
+                        FilterProp::Targets {
+                            filter: Box::new(current),
+                        },
+                    ],
+                    ..TypedFilter::default()
+                }),
+                use_lki: false,
+                subject_slot: Some(0),
+                subject: ObjectScope::Target,
+            }),
+            "{card}"
+        );
+        assert!(ability.sub_ability.is_none(), "{card}");
+        assert!(
+            parsed.parse_warnings.is_empty(),
+            "{card}: {:?}",
+            parsed.parse_warnings
+        );
+    }
+}
+
+/// CR 115.7a: the possessive wording names a spell or ability and one target. Synthetic texts;
+/// Meddle's "change that spell's target to another creature" is the nearest printed wording.
+#[test]
+fn possessive_retarget_wording_needs_a_spell_or_ability_with_one_target() {
+    for (text, new_target) in [
+        ("change target spell's target", None),
+        (
+            "change target spell's target to ~",
+            Some(TargetFilter::SelfRef),
+        ),
+    ] {
+        assert_eq!(
+            parse_effect(text),
+            Effect::ChangeTargets {
+                target: TargetFilter::StackSpell,
+                scope: RetargetScope::Single,
+                forced_to: new_target,
+            },
+            "{text}"
+        );
+    }
+    for text in [
+        "change target spell's targets to ~",
+        "change target creature's target to ~",
+    ] {
+        assert!(
+            !matches!(parse_effect(text), Effect::ChangeTargets { .. }),
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn change_targets_spell_or_ability_with_single_target() {
     let e = parse_effect("change the target of target spell or ability with a single target");

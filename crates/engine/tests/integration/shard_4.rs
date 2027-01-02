@@ -792,6 +792,7 @@ mod queen_velocity_skip_turns;
 mod queen_velocity_upkeep;
 mod quest_counter_sacrifice_it_cost;
 mod quick_draw_target_opponent;
+mod quicksilver_dragon_retarget;
 mod quirion_ranger_activation;
 mod radiant_strike;
 mod raffine_informant_departed_connive;

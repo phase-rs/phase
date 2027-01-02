@@ -2,6 +2,7 @@ use crate::game::ability_utils;
 use crate::game::ability_utils::{RetargetSlotBinding, SlotEnforcement};
 use crate::game::engine::{validate_retarget_submission, RetargetProposal};
 use crate::game::engine_resolution_choices::DepartureSettlement;
+use crate::game::filter::{target_ref_matches, FilterContext};
 use crate::game::retarget_completion::{RetargetPick, RetargetSearch};
 use crate::game::targeting;
 use crate::types::ability::{
@@ -9,7 +10,8 @@ use crate::types::ability::{
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    CopyChoiceMode, GameState, RetargetScope, StackEntry, StackEntryKind, WaitingFor,
+    CopyChoiceMode, GameState, NewTargetRestriction, RetargetScope, StackEntry, StackEntryKind,
+    WaitingFor,
 };
 use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
@@ -17,12 +19,16 @@ use crate::types::ObjectId;
 
 /// CR 115.7: Change the target(s) of a spell or ability on the stack.
 ///
-/// Resolves in two modes:
+/// Resolves in three modes:
 /// - `forced_to` is `None`: set `WaitingFor::RetargetChoice` so the player selects the new target.
-/// - `forced_to` is `Some`: the effect names the new target, and `scope` says how many targets
+/// - `forced_to` names the new target ("to this creature"), and `scope` says how many targets
 ///   change to it. All of them do, or none, without a choice (CR 115.7a), or one of them does. That
 ///   one is written when no other could change; otherwise `WaitingFor::RetargetChoice` asks which
 ///   (CR 115.7b + CR 608.2d).
+/// - `forced_to` describes the new target ("to another creature", `RetargetScope::Single`): the
+///   player chooses among the spell or ability's own legal targets that match (CR 115.7a +
+///   CR 608.2d). The effect doesn't target the new target (CR 115.10a), so only the changed spell
+///   or ability has to be able to. When just one matches, it is written without asking.
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -76,48 +82,49 @@ pub fn resolve(
                 RetargetScope::OneOf => &RetargetScope::Single,
                 RetargetScope::Single | RetargetScope::All | RetargetScope::ForcedTo(_) => scope,
             };
-            retarget_prompt(state, stack_entry_index, asked, ability.controller)
+            retarget_prompt(state, stack_entry_index, asked, ability.controller, None)
         }
-        Some(filter) => {
-            let trigger_context = Some(crate::game::targeting::StackTriggerContext::for_entry(
+        Some(filter) => match scope {
+            // CR 115.7a + CR 608.2d: "change that spell's target to another
+            // creature" (Meddle) describes the new target; its controller chooses.
+            RetargetScope::Single if !filter.is_context_ref() => retarget_prompt(
                 state,
-                &state.stack[stack_entry_index],
-            ));
-            let new_targets =
-                targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
-                    state,
-                    filter,
-                    ability,
-                    ability.controller,
-                    trigger_context,
-                );
-            match scope {
-                // CR 115.7a + CR 115.9c: "change the target of target spell that
-                // targets only a single creature" (Muck Drubb) also finds a spell
-                // that targets that creature several times (Seeds of Strength).
-                // Each of those targets changes, or none does.
-                RetargetScope::Single => {
-                    for new_target in new_targets {
-                        if change_every_target(state, stack_entry_index, &new_target) {
-                            break;
-                        }
+                stack_entry_index,
+                &RetargetScope::Single,
+                ability.controller,
+                Some(&NewTargetRestriction {
+                    filter: filter.clone(),
+                    source_id: ability.source_id,
+                }),
+            ),
+            // CR 115.7a + CR 115.9c: "change the target of target spell that
+            // targets only a single creature" (Muck Drubb) also finds a spell
+            // that targets that creature several times (Seeds of Strength).
+            // Each of those targets changes, or none does.
+            RetargetScope::Single => {
+                for new_target in named_new_targets(state, stack_entry_index, filter, ability) {
+                    if change_every_target(state, stack_entry_index, &new_target) {
+                        break;
                     }
-                    None
                 }
-                // CR 115.7b: "change a target" (Spellskite) changes one of them. No
-                // printed card says "choose new targets" and names the new one.
-                RetargetScope::OneOf | RetargetScope::All | RetargetScope::ForcedTo(_) => {
-                    new_targets.into_iter().find_map(|new_target| {
+                None
+            }
+            // CR 115.7b: "change a target" (Spellskite) changes one of them. No
+            // printed card says "choose new targets" and names the new one.
+            RetargetScope::OneOf | RetargetScope::All | RetargetScope::ForcedTo(_) => {
+                named_new_targets(state, stack_entry_index, filter, ability)
+                    .into_iter()
+                    .find_map(|new_target| {
                         retarget_prompt(
                             state,
                             stack_entry_index,
                             &RetargetScope::ForcedTo(new_target),
                             ability.controller,
+                            None,
                         )
                     })
-                }
             }
-        }
+        },
     };
     if let Some(prompt) = prompt {
         // CR 800.4a: an instruction can still be waiting when its controller
@@ -137,6 +144,26 @@ pub fn resolve(
         subject: None,
     });
     Ok(())
+}
+
+/// What `forced_to` names as the new target ("to this creature").
+fn named_new_targets(
+    state: &GameState,
+    stack_entry_index: usize,
+    forced_to: &TargetFilter,
+    ability: &ResolvedAbility,
+) -> Vec<TargetRef> {
+    let trigger_context = Some(targeting::StackTriggerContext::for_entry(
+        state,
+        &state.stack[stack_entry_index],
+    ));
+    targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
+        state,
+        forced_to,
+        ability,
+        ability.controller,
+        trigger_context,
+    )
 }
 
 /// Write `picks`, one per position, to the stack entry when the retarget
@@ -174,17 +201,35 @@ fn change_every_target(
     )
 }
 
-/// CR 115.7b: when just one target can be changed to the named object, there is
-/// nothing to choose and it changes. `false` when the prompt has to be answered.
+/// When there is nothing to choose, make the change. `false` when the prompt has
+/// to be answered.
+///
+/// - CR 115.7a: the effect describes the new target, and just one legal target
+///   matches ("to another creature").
+/// - CR 115.7b: just one target can be changed to the named object.
+///
+/// An effect that says nothing about the new target asks even when one legal
+/// target is left.
 fn change_only_replaceable_target(state: &mut GameState, prompt: &WaitingFor) -> bool {
     let WaitingFor::RetargetChoice {
         stack_entry_index,
-        scope: RetargetScope::ForcedTo(new_target),
+        scope,
         slot_pools,
+        new_target: restriction,
         ..
     } = prompt
     else {
         return false;
+    };
+    let new_target = match scope {
+        RetargetScope::ForcedTo(new_target) => new_target,
+        RetargetScope::Single if restriction.is_some() => {
+            return match slot_pools.first().map(Vec::as_slice) {
+                Some([only]) => change_every_target(state, *stack_entry_index, only),
+                _ => false,
+            };
+        }
+        RetargetScope::Single | RetargetScope::OneOf | RetargetScope::All => return false,
     };
     let mut replaceable = (0..slot_pools.len()).filter(|&i| !slot_pools[i].is_empty());
     let (Some(position), None) = (replaceable.next(), replaceable.next()) else {
@@ -209,12 +254,15 @@ pub(crate) fn one_new_target(
 }
 
 /// CR 115.7a + CR 115.7d: construct an answerable prompt from the live
-/// entry. Both resolution and restore use this authority; no target is elected.
+/// entry. Resolution, restore and a player leaving all use this authority; no
+/// target is elected. `new_target` is the instruction's description of the new
+/// target, if it gives one: `chooser` is offered only what matches it.
 pub(crate) fn retarget_prompt(
     state: &GameState,
     stack_entry_index: usize,
     scope: &RetargetScope,
     chooser: PlayerId,
+    new_target: Option<&NewTargetRestriction>,
 ) -> Option<WaitingFor> {
     let entry = state.stack.get(stack_entry_index)?;
     let stack_ability = entry.ability()?;
@@ -250,7 +298,7 @@ pub(crate) fn retarget_prompt(
     let trigger_context = Some(crate::game::targeting::StackTriggerContext::for_entry(
         state, entry,
     ));
-    let slot_pools: Vec<Vec<TargetRef>> = match scope {
+    let mut slot_pools: Vec<Vec<TargetRef>> = match scope {
         // CR 115.7e: only the final set of targets is evaluated, so a position
         // offers the targets that some legal final set holds there, as far as
         // that is known without trying every combination.
@@ -299,6 +347,14 @@ pub(crate) fn retarget_prompt(
                 .collect()
         }
     };
+    // CR 115.7a + CR 608.2d: the new target has to match the description as well as
+    // be legal for this spell or ability. "You" there is the chooser (CR 109.5).
+    if let Some(NewTargetRestriction { filter, source_id }) = new_target {
+        let ctx = FilterContext::from_source_with_controller(*source_id, chooser);
+        for pool in &mut slot_pools {
+            pool.retain(|target| target_ref_matches(state, target, filter, &ctx));
+        }
+    }
     let mut legal_new_targets: Vec<TargetRef> = Vec::new();
     for target in slot_pools.iter().flatten() {
         if !legal_new_targets.contains(target) {
@@ -354,6 +410,7 @@ pub(crate) fn retarget_prompt(
         slot_pools,
         keep_is_distinct,
         legal_new_targets,
+        new_target: new_target.cloned(),
     })
 }
 
@@ -484,6 +541,7 @@ pub(crate) fn reconcile_retarget_prompt_after_departure(
         stack_entry_index,
         stack_entry_id,
         scope,
+        new_target,
         ..
     } = state.waiting_for.clone()
     else {
@@ -503,7 +561,8 @@ pub(crate) fn reconcile_retarget_prompt_after_departure(
         finish_retarget_instruction(state, events, next);
         return DepartureSettlement::Settled;
     };
-    let rebuilt = live_index.and_then(|index| retarget_prompt(state, index, &scope, chooser));
+    let rebuilt = live_index
+        .and_then(|index| retarget_prompt(state, index, &scope, chooser, new_target.as_ref()));
     match rebuilt {
         Some(prompt) => {
             state.set_waiting_for(prompt);

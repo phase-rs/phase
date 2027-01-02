@@ -1932,6 +1932,7 @@ fn a_spell_given_new_targets_at_a_prompt_without_slot_addresses_targets_the_new_
         slot_pools: Vec::new(),
         legal_new_targets: vec![TargetRef::Object(first), TargetRef::Object(other)],
         keep_is_distinct: Vec::new(),
+        new_target: None,
     };
     runner
         .act(GameAction::RetargetSpell {

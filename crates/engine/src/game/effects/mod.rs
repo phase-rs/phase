@@ -42763,7 +42763,12 @@ fn evaluate_target_matches_filter(
         }
     }
     // CR 107.3a + CR 601.2b: ability-context filter evaluation on the live object.
-    let live = || crate::game::filter::matches_target_filter(state, id, filter, &ctx);
+    // CR 115.9a + CR 608.2c: "if target spell has only one target" counts that spell's targets as
+    // the instruction is followed; the filter alone doesn't count them.
+    let live = || {
+        crate::game::filter::matches_target_filter(state, id, filter, &ctx)
+            && crate::game::filter::stack_object_meets_single_target_count(state, id, filter)
+    };
     let id_keyed_chain = || {
         if use_lki {
             // CR 400.7: Check last-known information for past-tense conditions.
