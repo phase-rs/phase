@@ -426,8 +426,8 @@ function meets(shape: readonly Point[], curve: Curve): boolean {
   return inside || shape.some((p, i) => reachesEdge(p, next(i), curve));
 }
 
-/** The outline of each covering panel, made for the first label that needs it and reused
- *  for the rest, by every arrow born while the panel's rect is the same. */
+/** The outline of each covering panel, made for the first label that needs it and reused by
+ *  every label and arrow of the same measurement of the panel. */
 const outlines = new WeakMap<LiveRect, Polygon>();
 
 function outlineOf(cover: LiveRect): Polygon {
