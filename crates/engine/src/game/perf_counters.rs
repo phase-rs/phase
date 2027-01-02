@@ -181,6 +181,27 @@ pub fn reset_mana_tail_replacement_walks() {
 
 #[cfg(feature = "test-support")]
 thread_local! {
+    static MANA_ACTION_SOURCE_SCANS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// One admitted source, even when it yields no actions.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_mana_action_source_scan() {
+    MANA_ACTION_SOURCE_SCANS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(feature = "test-support")]
+pub fn mana_action_source_scans() -> u64 {
+    MANA_ACTION_SOURCE_SCANS.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub fn reset_mana_action_source_scans() {
+    MANA_ACTION_SOURCE_SCANS.with(|count| count.set(0));
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
     static BLOCKER_REQUIREMENT_SEARCH_NODES: Cell<u64> = const { Cell::new(0) };
 }
 
