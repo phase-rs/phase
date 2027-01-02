@@ -7,7 +7,7 @@
 use nom::branch::alt;
 use nom::bytes::complete::tag;
 use nom::character::complete::{alphanumeric1, space0, space1};
-use nom::combinator::{map, not, opt, value};
+use nom::combinator::{map, map_res, not, opt, value};
 use nom::sequence::{delimited, preceded, terminated};
 use nom::Parser;
 
@@ -478,18 +478,20 @@ pub(crate) fn parse_mana_value_comparison_tail(input: &str) -> OracleResult<'_, 
     let after_num = after_num_raw.trim_start();
     // CR 202.3: a trailing "plus N" offsets the bound ("mana value X plus 1" —
     // Sidisi, Regent of the Mire; Next Iteration). Composes over any head the
-    // quantity grammar reads; absent or non-numeric → falls through untouched
-    // and the comparator arms below see today's input byte-for-byte.
-    let (after_offset, value) = match opt(preceded(tag("plus "), parse_number)).parse(after_num)? {
-        (rest, Some(offset)) => (
-            rest,
-            QuantityExpr::Offset {
-                inner: Box::new(value),
-                offset: offset as i32,
-            },
-        ),
-        (rest, None) => (rest, value),
-    };
+    // quantity grammar reads; absent, non-numeric, or out of `i32` range →
+    // falls through untouched and the comparator arms below see today's input
+    // byte-for-byte.
+    let (after_offset, value) =
+        match opt(preceded(tag("plus "), map_res(parse_number, i32::try_from))).parse(after_num)? {
+            (rest, Some(offset)) => (
+                rest,
+                QuantityExpr::Offset {
+                    inner: Box::new(value),
+                    offset,
+                },
+            ),
+            (rest, None) => (rest, value),
+        };
     let after_num = after_offset.trim_start();
     let (after, (comparator, value)) = alt((
         map(terminated(tag("or greater"), not(alphanumeric1)), {
@@ -2032,6 +2034,18 @@ mod tests {
             parse_mana_value_comparison_tail("x plus the sacrificedMV, rest"),
             Ok((
                 "plus the sacrificedMV, rest",
+                FilterProp::Cmc {
+                    comparator: Comparator::EQ,
+                    value: x(),
+                },
+            ))
+        );
+        // Out-of-`i32`-range offsets fall through the same way instead of
+        // wrapping to a negative bound.
+        assert_eq!(
+            parse_mana_value_comparison_tail("x plus 4294967295, rest"),
+            Ok((
+                "plus 4294967295, rest",
                 FilterProp::Cmc {
                     comparator: Comparator::EQ,
                     value: x(),
