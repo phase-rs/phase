@@ -4390,16 +4390,13 @@ fn parse_unique_property_lead_tail(input: &str) -> OracleResult<'_, StaticCondit
     ))
 }
 
-/// CR 208.1 + CR 603.4 + CR 109.3:
-/// Parse superlative-comparison conditions of the form
-/// "its <property> is <comparator> each other <type>'s <property>" and the
-/// equivalent surface forms "it has the [greatest|lowest] <property> among
-/// <filter>" / "...or is tied for [greatest|lowest] <property> among
-/// <filter>". The subject anaphor ("its" / "it") binds to the triggering
-/// object (CR 603.4 + CR 109.3), the right-hand side aggregates the same
-/// property across every OTHER object of the filtered class via
-/// `FilterProp::OtherThanTriggerObject` (CR 603.4 + CR 109.3 — see the
-/// `OtherThanTriggerObject` doc on `FilterProp`). The comparator-aggregate
+/// CR 608.2c + CR 608.2h: Parse superlative comparisons evaluated as the
+/// effect applies. The forms are
+/// "its <property> is <comparator> each other <type>'s <property>" and
+/// "it has the [greatest|lowest] <property> among <filter>", with or without
+/// a tie. "Its" and "it" refer to the triggering object. The comparison
+/// aggregates the other objects in the class using
+/// `FilterProp::OtherThanTriggerObject`. The comparator-aggregate
 /// pairing (Max for "greater than"/"greatest"; Min for "less than"/"lowest")
 /// is grammatical coupling, not a CR-defined rule. Used by Selvala, Heart of
 /// the Wilds' ETB draw gate.
@@ -29034,7 +29031,7 @@ mod tests {
         comparison.clone()
     }
 
-    /// CR 208.1 + CR 603.4 + CR 109.3: Selvala-class superlative-comparison
+    /// CR 208.1 + CR 608.2h: Selvala-class superlative-comparison
     /// gate — "its power is greater than each other creature's power" must
     /// emit a `QuantityComparison` whose RHS is an aggregate (Max, Power)
     /// over creatures excluding the triggering object.
