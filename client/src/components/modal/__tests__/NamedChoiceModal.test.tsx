@@ -83,7 +83,7 @@ describe("NamedChoiceModal", () => {
     render(<NamedChoiceModal data={data} />);
 
     expect(screen.getByText("Choose Next Player")).toBeInTheDocument();
-    expect(screen.getByText("Choose whose selection comes next.")).toBeInTheDocument();
+    expect(screen.getByText("Choose which player goes next.")).toBeInTheDocument();
     const teammate = screen.getByRole("button", { name: "Seat 2" });
     expect(teammate).toHaveTextContent("Seat 2");
     expect(screen.queryByText("Opp 2")).not.toBeInTheDocument();

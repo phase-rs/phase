@@ -19299,6 +19299,7 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
         | QuantityRef::LifeGained { .. }
+        | QuantityRef::VotesReceived { .. }
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -29105,6 +29106,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::EnergyPaidOrLostThisTurn
             | QuantityRef::BendTypesThisTurn
             | QuantityRef::LifeGained { .. }
+            | QuantityRef::VotesReceived { .. }
             | QuantityRef::CardsDrawnThisTurn { .. }
             | QuantityRef::CardsDrawnLastTurn { .. }
             | QuantityRef::OpponentSpellsCastSinceLastTurn { .. }
@@ -36627,33 +36629,36 @@ fn lift_tracked_population_choices(clauses: &mut [ClauseIr]) {
 fn bind_chosen_target_list_readers(clauses: &mut [ClauseIr]) {
     fn reads_plural_chosen_object(text: &str) -> bool {
         let lower = text.to_ascii_lowercase();
-        nom_primitives::scan_at_word_boundaries(&lower, |input| {
-            let (input, _) = tag("the chosen ").parse(input)?;
-            let (input, _) = alt((
-                tag("artifacts"),
-                tag("creatures"),
-                tag("lands"),
-                tag("permanents"),
-            ))
-            .parse(input)?;
-            Ok((input, ()))
-        })
-        .is_some()
+        nom_primitives::scan_at_word_boundaries(&lower, super::oracle_target::plural_chosen_object)
+            .is_some()
     }
 
     let mut nearest_declaration = None;
     let mut graveyard_declaration = None;
     for clause in clauses.iter_mut() {
         if let Some((group, per_player_fanout)) = nearest_declaration {
-            let reads_group = clause.reads_chosen_clause.is_none()
-                && (clause_refs_parent_target(clause)
-                    || (per_player_fanout
-                        && clause_nodes(clause).any(|(effect, _, _)| {
-                            matches!(effect, Effect::GenericEffect { .. })
-                                && effect_is_parent_target_carrier(effect)
-                        })))
-                && reads_plural_chosen_object(clause.source.fragment().unwrap_or_default());
-            if reads_group {
+            // CR 115.10a: "each of those" also excludes the seat headers.
+            let group_damage = per_player_fanout
+                && matches!(
+                    clause.parsed.effect,
+                    Effect::DealDamage {
+                        target: TargetFilter::ParentTarget,
+                        ..
+                    }
+                );
+            let parent_reader = clause_refs_parent_target(clause)
+                || (per_player_fanout
+                    && clause_nodes(clause).any(|(effect, _, _)| {
+                        matches!(effect, Effect::GenericEffect { .. })
+                            && effect_is_parent_target_carrier(effect)
+                    }));
+            if clause.reads_chosen_clause.is_none()
+                && (group_damage
+                    || (parent_reader
+                        && reads_plural_chosen_object(
+                            clause.source.fragment().unwrap_or_default(),
+                        )))
+            {
                 clause.reads_chosen_clause = Some(group);
             }
         }
@@ -36695,17 +36700,28 @@ fn bind_chosen_target_list_readers(clauses: &mut [ClauseIr]) {
         // still establishes the nearest group for the following clauses, but
         // must not bind its own plural reader to itself.
         if let Some(group) = clause.declares_chosen_clause {
+            let maximum = clause
+                .multi_target
+                .as_ref()
+                .and_then(|spec| spec.max.as_ref());
             let per_player_fanout = matches!(clause.parsed.effect, Effect::TargetOnly { .. })
                 && matches!(
-                    clause
-                        .multi_target
-                        .as_ref()
-                        .and_then(|spec| spec.max.as_ref()),
-                    Some(QuantityExpr::Ref {
-                        qty: QuantityRef::PlayerCount {
-                            filter: PlayerFilter::All
-                        }
-                    })
+                    (maximum, clause.repeat_for.as_ref()),
+                    (
+                        Some(QuantityExpr::Ref {
+                            qty: QuantityRef::PlayerCount {
+                                filter: PlayerFilter::All | PlayerFilter::Opponent
+                            }
+                        }),
+                        _
+                    ) | (
+                        Some(QuantityExpr::Fixed { value: 1 }),
+                        Some(QuantityExpr::Ref {
+                            qty: QuantityRef::PlayerCount {
+                                filter: PlayerFilter::Opponent
+                            }
+                        })
+                    )
                 );
             nearest_declaration = Some((group, per_player_fanout));
             graveyard_declaration = match &clause.parsed.effect {

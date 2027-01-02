@@ -141,7 +141,17 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// and Mages' Contest also require targets (CR 601.2c). Earlier recordings
 /// skipped bidding and cast these spells without targets. `ReplayPlayer`
 /// rejects them at the first changed cast, offer, priority stop, or bid.
-/// Version 25 leaves "you don't lose unspent mana" (Omnath, Locus of Mana) out of the choice
+/// Version 25 adds player votes and starts secret votes in APNAP order.
+/// When players draw one after another for one instruction, it settles every
+/// count before the first draw (CR 608.2h); older recordings read each count as
+/// that player draws. Draws dealt at once from a shared library already settled
+/// them.
+/// It also lets teammates order their draws during resolution. Earlier
+/// recordings stop at that decision, at a player vote, or at a secret vote whose order of
+/// voters changed. Version 25 also goes on with a resolution when the player
+/// choosing an exact number of cards to move leaves the game (CR 800.4a); earlier
+/// recordings stop at that concession.
+/// Version 26 leaves "you don't lose unspent mana" (Omnath, Locus of Mana) out of the choice
 /// between replacements as a step or phase ends (CR 614.17c), and takes a departed player's
 /// replacements out of it (CR 800.4a). The options after one that is gone move up, and with
 /// one option left nothing is asked. `ReplayPlayer` rejects earlier recordings at the step
@@ -149,7 +159,10 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 pub const REPLAY_FORMAT_VERSION: u32 = UNSPENT_MANA_CHOICE_FORMAT_VERSION;
 
 /// First format version whose unspent-mana choices hold only replacements that apply.
-pub const UNSPENT_MANA_CHOICE_FORMAT_VERSION: u32 = 25;
+pub const UNSPENT_MANA_CHOICE_FORMAT_VERSION: u32 = 26;
+
+/// First format version with player votes and with teammates ordering their draws.
+pub const PLAYER_VOTE_FORMAT_VERSION: u32 = 25;
 
 /// First format version with life auctions and their targets.
 pub const LIFE_AUCTION_FORMAT_VERSION: u32 = 24;

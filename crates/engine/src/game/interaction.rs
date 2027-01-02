@@ -7884,6 +7884,7 @@ fn project_prompt_payload(
             WaitingFor::VoteChoice {
                 option_labels,
                 candidate_objects,
+                candidate_players,
                 ..
             },
             GameAction::SubmitVoteCandidate { candidate_index },
@@ -7891,6 +7892,9 @@ fn project_prompt_payload(
             let index = *candidate_index as usize;
             if let Some(label) = option_labels.get(index) {
                 push_value_surface(surfaces, InteractionRoleCode::VoteOption, label);
+            }
+            if let Some(player) = candidate_players.get(index) {
+                push_player_surface(surfaces, *player, InteractionRoleCode::VoteCandidate);
             }
             if let Some(object_id) = candidate_objects.get(index) {
                 push_object_surface(
@@ -13343,7 +13347,8 @@ fn preview_outcome(
 /// What committing `action` would do, read off a throwaway authoritative clone. A loop-shortcut
 /// answer is read from the offer's measured evidence instead, so a preview never
 /// performs a repetition or takes the shortcut; it reports a take as advancing past the window,
-/// since only performing the take tells a game it ends from one it returns to priority.
+/// since only performing the take tells a game it ends from one it returns to priority. A
+/// secret ballot also reports advancing: what the last one leads to would give the others away.
 fn preview_action_outcome(
     state: &GameState,
     actor: PlayerId,
@@ -13364,6 +13369,9 @@ fn preview_action_outcome(
     }
     let mut projected = state.clone();
     apply_interaction_for_simulation(&mut projected, actor, semantic_owner, action)?;
+    if super::effects::vote::hides_ballots(state) {
+        return Ok(InteractionOutcomeCode::Advanced);
+    }
     Ok(preview_outcome(state, &projected, interaction_id))
 }
 

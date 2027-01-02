@@ -9,18 +9,13 @@
 //! such as Tivit's "While voting, you may vote an additional time") makes
 //! those choices at the same time they would otherwise have voted.
 //!
-//! The resolver entry point sets `WaitingFor::VoteChoice` for the starting
-//! voter, embeds `per_choice_effect` directly on the `WaitingFor` (so the
-//! tally flows through state filtering and live multiplayer echoes without
-//! reaching back into the source ability), and stashes only the parent's
-//! post-Vote sub_ability on a pending continuation. The
-//! `engine_resolution_choices.rs` handler tallies each vote, advances voters
-//! in APNAP order, and finally calls `resolve_tally_step` to fan out the per-choice
-//! sub-effects.
+//! The opening prompt holds the round while the parent continuation waits.
+//! Once voting ends, `resolve_tally_step` applies the per-choice effects.
 
 use crate::types::ability::{
     AbilityDefinition, ControllerRef, Effect, EffectError, EffectKind, QuantityExpr,
-    ResolvedAbility, TargetFilter, TargetRef, TieResolution, VoteSubject, VoteTally, VoterScope,
+    ResolvedAbility, TargetFilter, TargetRef, TieResolution, VoteSubject, VoteTally,
+    VoteVisibility, VoterScope,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
@@ -40,7 +35,7 @@ use crate::game::players;
 /// CR 701.38a + CR 101.4: Initiate a vote. Builds the APNAP voter queue
 /// starting from `starting_with` (resolved against the ability controller),
 /// computes each voter's total votes ([`votes_due`]), and parks on
-/// `WaitingFor::VoteChoice` for the first voter.
+/// the first ballot or team order prompt.
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -72,8 +67,23 @@ pub fn resolve(
     // Room) enumerate matching battlefield objects at resolution: the options
     // are those objects' names, `candidate_objects` holds their ids, and the
     // winner(s) drive `outcome_template` once each.
+    let mut candidate_players = crate::im::Vector::new();
+    let mut player_filter = None;
     let (options, option_labels, candidate_objects, outcome_template, per_choice_effect) =
         match subject {
+            VoteSubject::Players { candidates } => {
+                state.votes_received_this_resolution.clear();
+                candidate_players = players::apnap_order(state)
+                    .into_iter()
+                    .filter(|&id| players::player_exists_for_choice(state, id))
+                    .collect();
+                player_filter = Some(candidates.clone());
+                let labels: Vec<_> = candidate_players
+                    .iter()
+                    .map(|id| format!("Player {}", id.0 + 1))
+                    .collect();
+                (labels.clone(), labels, Default::default(), None, Vec::new())
+            }
             VoteSubject::Named => {
                 // Parser invariant: one sub-effect per choice. Surfaced as a
                 // hard error so misparses fail fast rather than silently
@@ -102,50 +112,33 @@ pub fn resolve(
                     per_choice_effect.clone(),
                 )
             }
+            // CR 701.38b: seating the first voter below lists the permanents.
             VoteSubject::Objects {
-                candidate_filter,
-                outcome_template,
-            } => {
-                // CR 701.38b: enumerate the candidate objects relative to the
-                // vote's controller ("a permanent you don't control" is the
-                // controller's perspective). CR 608.2c: with no eligible
-                // objects there is nothing to vote for, so the effect does as
-                // much as possible — no vote occurs.
-                let candidates =
-                    vote_candidates(state, ability.source_id, controller, candidate_filter);
-                if candidates.is_empty() {
-                    events.push(GameEvent::EffectResolved {
-                        kind: EffectKind::Vote,
-                        source_id: ability.source_id,
-                        subject: None,
-                    });
-                    return Ok(());
-                }
-                let option_labels: Vec<String> = candidates
-                    .iter()
-                    .map(|id| candidate_label(state, *id))
-                    .collect();
-                let options: Vec<String> = option_labels.iter().map(|n| n.to_lowercase()).collect();
-                let candidate_objects: crate::im::Vector<ObjectId> =
-                    candidates.iter().copied().collect();
-                (
-                    options,
-                    option_labels,
-                    candidate_objects,
-                    Some(outcome_template.clone()),
-                    Vec::new(),
-                )
-            }
+                outcome_template, ..
+            } => (
+                Vec::new(),
+                Vec::new(),
+                Default::default(),
+                Some(outcome_template.clone()),
+                Vec::new(),
+            ),
         };
 
-    let starting_player = resolve_starting_voter(state, controller, starting_with.clone());
+    // CR 701.38a: an open vote starts with the player it names. CR 101.4: secret
+    // votes name none and are made at the same time, so the active player is first.
+    let order = match visibility {
+        VoteVisibility::Open => {
+            let start = resolve_starting_voter(state, controller, starting_with.clone());
+            apnap_order_from(state, start)
+        }
+        VoteVisibility::Secret => players::apnap_order(state),
+    };
 
-    // CR 101.4 + CR 701.38a: Build APNAP voter order from the starting player.
     // CR 800.4g: For `EachOpponent`, the controller is excluded from the
     // voter queue. If every opponent has left the game, the queue is empty
     // and the resolver emits `EffectResolved` with no tally so the chain
     // continues — there is no choice for the controller to delegate.
-    let voter_queue: Vec<(PlayerId, u32)> = apnap_order_from(state, starting_player)
+    let voter_queue: Vec<(PlayerId, u32)> = order
         .into_iter()
         .map(|voter| (voter, votes_due(state, scope, controller, voter)))
         .filter(|(_, votes)| *votes > 0)
@@ -180,13 +173,15 @@ pub fn resolve(
     };
 
     let candidate_filter = match subject {
-        VoteSubject::Named => None,
+        VoteSubject::Named | VoteSubject::Players { .. } => None,
         VoteSubject::Objects {
             candidate_filter, ..
         } => Some(Box::new(candidate_filter.clone())),
     };
 
-    state.set_waiting_for(WaitingFor::VoteChoice {
+    let round = crate::types::game_state::VoteRoundState {
+        candidate_players,
+        player_filter,
         player: first_player,
         remaining_votes: first_votes,
         options,
@@ -213,7 +208,18 @@ pub fn resolve(
         voter_scope: scope,
         candidate_filter,
         withdrawn_candidates: Vec::new(),
-    });
+    };
+    // CR 608.2d + CR 609.3: with nobody or nothing to vote for, the effect does as much as
+    // possible, and no vote occurs.
+    let Ok(prompt) = round.next_prompt(state, None) else {
+        events.push(GameEvent::EffectResolved {
+            kind: EffectKind::Vote,
+            source_id: ability.source_id,
+            subject: None,
+        });
+        return Ok(());
+    };
+    state.set_waiting_for(prompt);
 
     // Stash the parent's sub_ability tail so it resumes after the tally fans
     // out. The Vote effect itself does NOT belong on the continuation — the
@@ -252,6 +258,20 @@ pub(crate) fn candidate_label(state: &GameState, id: ObjectId) -> String {
         .get(&id)
         .map(|object| object.name.clone())
         .unwrap_or_default()
+}
+
+/// Whether the pending vote's ballots are still hidden, so nothing computed from them may
+/// reach a player before the reveal.
+pub(crate) fn hides_ballots(state: &GameState) -> bool {
+    matches!(
+        state.waiting_for,
+        WaitingFor::VoteChoice {
+            visibility: VoteVisibility::Secret,
+            ..
+        }
+    ) || matches!(&state.waiting_for, WaitingFor::ChooseFromZoneOpponentChooser {
+        suspended_vote: Some(round), ..
+    } if round.visibility == VoteVisibility::Secret)
 }
 
 /// CR 701.38: After every voter has cast all their votes, fan out the per-choice
@@ -295,6 +315,7 @@ pub fn resolve_tally(
         ballots,
         tally_mode,
         candidate_objects,
+        None,
         outcome_template,
         chain_root_targets,
         events,
@@ -320,10 +341,24 @@ pub(crate) fn resolve_tally_step(
     ballots: &crate::im::Vector<(PlayerId, u32)>,
     tally_mode: VoteTally,
     candidate_objects: &[ObjectId],
+    candidate_players: Option<&crate::im::Vector<PlayerId>>,
     outcome_template: Option<&AbilityDefinition>,
     chain_root_targets: &[TargetRef],
     events: &mut Vec<GameEvent>,
 ) -> Result<ResolutionProgress, EffectError> {
+    // CR 701.38b + CR 800.4i: keep every recipient, including ballots cast before departure.
+    if let Some(players) = candidate_players {
+        state.votes_received_this_resolution = ballots
+            .iter()
+            .map(|&(_, index)| players[index as usize])
+            .collect();
+        events.push(GameEvent::EffectResolved {
+            kind: EffectKind::Vote,
+            source_id,
+            subject: None,
+        });
+        return Ok(ResolutionProgress::Complete);
+    }
     // For named votes the per-choice slots are parallel to `options`; object
     // votes carry an empty `per_choice_effect` (winners drive
     // `outcome_template` instead), so only assert the parallel invariant when
@@ -672,7 +707,7 @@ fn resolve_starting_voter(
 /// CR 101.4 + CR 103.1: Build a turn-order voter sequence beginning with
 /// `start`, walking in the current turn-order direction and skipping eliminated
 /// players. Supports arbitrary player counts (multiplayer).
-fn apnap_order_from(state: &GameState, start: PlayerId) -> Vec<PlayerId> {
+pub(crate) fn apnap_order_from(state: &GameState, start: PlayerId) -> Vec<PlayerId> {
     let seat_order = &state.seat_order;
     let n = seat_order.len();
     if n == 0 {
@@ -1005,7 +1040,7 @@ mod tests {
     use crate::game::effects::resolve_ability_chain;
     use crate::game::zones::create_object;
     use crate::types::ability::{
-        AbilityKind, CardSelectionMode, Chooser, PerPlayerScope, VoteVisibility, ZoneOwner,
+        AbilityKind, CardSelectionMode, Chooser, PerPlayerScope, ZoneOwner,
     };
     use crate::types::actions::GameAction;
     use crate::types::identifiers::{CardId, ObjectId};
@@ -2099,6 +2134,8 @@ mod tests {
             actor: VoteActor::Delegated(controller),
             tally_mode: VoteTally::PerVote,
             candidate_objects: crate::im::Vector::new(),
+            candidate_players: Default::default(),
+            player_filter: None,
             outcome_template: None,
             visibility: VoteVisibility::Open,
             chain_root_targets: Vec::new(),
@@ -2146,6 +2183,8 @@ mod tests {
             actor: VoteActor::Delegated(controller),
             tally_mode: VoteTally::PerVote,
             candidate_objects: crate::im::Vector::new(),
+            candidate_players: Default::default(),
+            player_filter: None,
             outcome_template: None,
             visibility: VoteVisibility::Open,
             chain_root_targets: Vec::new(),
@@ -2262,6 +2301,7 @@ mod tests {
             VoteTally::PerVote,
             &[],
             None,
+            None,
             &[],
             &mut events,
         )
@@ -2375,6 +2415,7 @@ mod tests {
                 tie: TieResolution::Breaker(0),
             },
             &[],
+            None,
             None,
             &[],
             &mut events,
@@ -2608,6 +2649,7 @@ mod tests {
             },
             &[],
             None,
+            None,
             &[],
             &mut events,
         )
@@ -2779,7 +2821,7 @@ mod tests {
     }
 
     /// WS-D runtime — secret ballot (Truth or Consequences): a secret vote
-    /// emits NO per-ballot `VoteCast` event (the choice is withheld until the
+    /// withholds each `VoteCast` event (the choice is withheld until the
     /// reveal), and `filter_state_for_viewer` returns zeroed `tallies` mid-vote
     /// for every viewer. A single `VoteResolved` is the simultaneous reveal.
     ///
@@ -2820,6 +2862,9 @@ mod tests {
         )
         .expect("first secret ballot");
         ballot_events.extend(res.events.iter().cloned());
+        assert!(!ballot_events
+            .iter()
+            .any(|e| matches!(e, GameEvent::VoteCast { .. })));
 
         // Mid-vote scrub: opponent (and controller) see zeroed tallies.
         let filtered = filter_state_for_viewer(&state, opp);
@@ -2846,12 +2891,18 @@ mod tests {
         .expect("second secret ballot");
         ballot_events.extend(res2.events.iter().cloned());
 
-        // No per-ballot VoteCast was ever emitted; exactly one VoteResolved.
-        assert!(
-            !ballot_events
+        assert_eq!(
+            ballot_events
                 .iter()
-                .any(|e| matches!(e, GameEvent::VoteCast { .. })),
-            "secret ballots must not emit per-ballot VoteCast events"
+                .filter_map(|e| {
+                    if let GameEvent::VoteCast { voter, choice, .. } = e {
+                        Some((*voter, choice.as_str()))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>(),
+            [(first, "truth"), (second, "consequences")]
         );
         assert_eq!(
             ballot_events
