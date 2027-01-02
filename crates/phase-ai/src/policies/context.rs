@@ -7,7 +7,9 @@ use engine::game::effects::deal_damage::DivisionDamage;
 use engine::game::game_object::GameObject;
 use engine::game::players::is_opponent;
 use engine::game::targeting::find_legal_targets;
-use engine::types::ability::{AbilityDefinition, Effect, ResolvedAbility, TargetFilter, TargetRef};
+use engine::types::ability::{
+    AbilityDefinition, Effect, ResolvedAbility, TargetFilter, TargetRef, TriggerDefinition,
+};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{GameState, WaitingFor};
@@ -89,6 +91,17 @@ pub(crate) struct SacrificePayment<'a> {
     pub(crate) appraisal: BenefitAppraisal,
 }
 
+/// Live targeting payoffs shared by all choices for the current slot.
+#[derive(Default)]
+pub(super) struct TargetingWatchers<'a> {
+    /// Only the subject filter still needs to be tested against each pick.
+    pub(super) becomes_target: Vec<(ObjectId, &'a TriggerDefinition)>,
+    /// A friendly watcher that can still pay for this announcement's crime.
+    pub(super) crime: Option<ObjectId>,
+    /// An opposing target that commits the crime without helping its bearer.
+    pub(super) harmless: Option<ObjectId>,
+}
+
 /// Scratch space for one candidate sweep on an immutable board. Each dealer
 /// shares a single bounded forecast memo and prepared replacement index.
 pub struct PolicySweep<'a> {
@@ -96,6 +109,9 @@ pub struct PolicySweep<'a> {
     pub(crate) decision: &'a AiDecisionContext,
     pub(crate) stack: super::stack_awareness::StackForecast<'a>,
     pub(crate) land_preference: Option<LandPreference>,
+    /// Filled by the first target that needs it; the battlefield does not change
+    /// within one decision.
+    pub(super) targeting_watchers: Option<TargetingWatchers<'a>>,
     /// Filled by the first option of a sacrifice payment; one sweep is one
     /// decision, so the rest reuse it.
     pub(crate) sacrifice_payment: Option<SacrificePayment<'a>>,
@@ -112,6 +128,7 @@ impl<'a> PolicySweep<'a> {
             decision,
             stack: super::stack_awareness::StackForecast::new(state),
             land_preference: None,
+            targeting_watchers: None,
             sacrifice_payment: None,
             dealers: Default::default(),
             announced_costs: Default::default(),
