@@ -40,7 +40,9 @@ const BOLT_BEND: &str =
      Change the target of target spell or ability with a single target.";
 const PYROMANCER: &str = "{T}: This creature deals 1 damage to any target.";
 const SPELLSKITE: &str = "{U/P}: Change a target of target spell or ability to this creature.";
-const ABOMINATION: &str = "Whenever The Howling Abomination becomes the target of a spell, \
+const ABOMINATION: &str = "Haste\n\
+     The Howling Abomination has trample as long as you've cast three or more spells this turn.\n\
+     Whenever The Howling Abomination becomes the target of a spell, \
      it gets +2/+2 until end of turn and deals 2 damage to each opponent.";
 
 #[derive(Default)]
@@ -162,7 +164,7 @@ fn redirected_growth(starts_on_abomination: bool, moves_to: Option<bool>) -> i32
     scenario.at_phase(Phase::PreCombatMain);
     let vanilla = scenario.add_vanilla(P1, 2, 2);
     let abomination = scenario
-        .add_creature(P1, "The Howling Abomination", 3, 3)
+        .add_creature(P1, "The Howling Abomination", 5, 5)
         .from_oracle_text(ABOMINATION)
         .id();
     let growth = spell(&mut scenario, "Giant Growth", GIANT_GROWTH);
@@ -349,30 +351,43 @@ fn ward_triggers_when_a_later_prompt_follows_the_change() {
     assert_eq!(runner.state().objects[&copys_victim].zone, Zone::Graveyard);
 }
 
+// CR 115.3 + CR 603.2e: a spell can name the same object in separate
+// target clauses, but a target that remains in the set does not become a
+// target again when other positions change.
 #[test]
-fn a_creature_named_by_every_position_becomes_a_target_once() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let vanilla = scenario.add_vanilla(P1, 2, 2);
-    let abomination = scenario
-        .add_creature(P1, "The Howling Abomination", 3, 3)
-        .from_oracle_text(ABOMINATION)
-        .id();
-    let seeds = spell(&mut scenario, "Seeds of Strength", SEEDS_OF_STRENGTH);
-    let redirect = spell(&mut scenario, "Redirect", REDIRECT);
-    let mut runner = scenario.build();
-    let life = runner.life(P0);
-    runner
-        .cast(seeds)
-        .target_objects(&[vanilla, vanilla, vanilla])
-        .commit();
-    runner.cast(redirect).target_object(seeds).commit();
+fn retargeting_every_position_triggers_once_only_for_a_new_target() {
+    for already_targeted in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let abomination = scenario
+            .add_creature(P1, "The Howling Abomination", 5, 5)
+            .from_oracle_text(ABOMINATION)
+            .id();
+        let seeds = spell(&mut scenario, "Seeds of Strength", SEEDS_OF_STRENGTH);
+        let redirect = spell(&mut scenario, "Redirect", REDIRECT);
+        let mut runner = scenario.build();
+        let life = runner.life(P0);
+        let first = if already_targeted { abomination } else { bears };
+        runner
+            .cast(seeds)
+            .target_objects(&[first, bears, bears])
+            .commit();
+        runner.cast(redirect).target_object(seeds).commit();
 
-    let trace = drive(&mut runner, Some(abomination));
+        let trace = drive(&mut runner, Some(abomination));
 
-    assert_eq!(trace.retarget_prompts, 1);
-    assert_eq!(trace.times_targeted(abomination, seeds), 1);
-    assert_eq!(life - runner.life(P0), 2);
+        assert_eq!(trace.retarget_prompts, 1);
+        assert_eq!(
+            trace.times_targeted(abomination, seeds),
+            usize::from(!already_targeted)
+        );
+        assert_eq!(life - runner.life(P0), 2);
+        assert_eq!(
+            runner.state().objects[&abomination].power(Reader::Outside),
+            Some(10)
+        );
+    }
 }
 
 /// A target that left and came back is a new object (CR 400.7): keeping the
@@ -384,7 +399,7 @@ fn a_returned_creature_becomes_a_target_only_when_chosen_again() {
         scenario.at_phase(Phase::PreCombatMain);
         scenario.add_vanilla(P1, 2, 2);
         let abomination = scenario
-            .add_creature(P1, "The Howling Abomination", 3, 3)
+            .add_creature(P1, "The Howling Abomination", 5, 5)
             .from_oracle_text(ABOMINATION)
             .id();
         let growth = spell(&mut scenario, "Giant Growth", GIANT_GROWTH);
