@@ -1782,12 +1782,19 @@ pub fn spell_objects_available_to_cast(state: &GameState, player: PlayerId) -> V
     // its prepared permanent's `CastPreparedCopy` action, the one route that
     // unprepares the permanent as the spell becomes cast and rolls that back on
     // cancel; both exile passes exclude it.
+    // One copy of the game serves every card asked about its other face.
+    let mut scratch: Option<Box<GameState>> = None;
     objects.extend(state.exile.iter().copied().filter(|&obj_id| {
         state.objects.get(&obj_id).is_some_and(|obj| {
             // CR 716.3a: a grant may admit only the Adventure's characteristics.
             !crate::game::effects::prepare::is_linked_prepared_copy(obj)
                 && (exile_object_castable_by_permission(state, obj, player)
-                    || exile_alternative_face_offered(state, obj, player))
+                    || (may_offer_exile_alternative_face(obj, player)
+                        && alternative_face_grant_admits(
+                            scratch.get_or_insert_with(|| Box::new(state.clone())),
+                            obj_id,
+                            player,
+                        )))
         })
     }));
 
@@ -21100,6 +21107,13 @@ fn graveyard_aftermath_half_offered(state: &GameState, obj: &GameObject, player:
 /// permission an Adventure grants as it resolves never admits them, and plotted
 /// and foretold cards are cast through their own casting methods.
 fn exile_alternative_face_offered(state: &GameState, obj: &GameObject, player: PlayerId) -> bool {
+    may_offer_exile_alternative_face(obj, player)
+        && alternative_face_grant_admits(&mut state.clone(), obj.id, player)
+}
+
+/// Whether `obj` is an exiled Adventure or Omen card with a permission naming
+/// `player` that could admit its other face. Needs no copy of the game.
+fn may_offer_exile_alternative_face(obj: &GameObject, player: PlayerId) -> bool {
     let may_admit_player = |permission: &CastingPermission| match permission {
         CastingPermission::PlayFromExile { granted_to, .. } => *granted_to == player,
         CastingPermission::ExileWithAltCost { granted_to, .. }
@@ -21111,32 +21125,38 @@ fn exile_alternative_face_offered(state: &GameState, obj: &GameObject, player: P
         | CastingPermission::Plotted { .. }
         | CastingPermission::Foretold { .. } => false,
     };
-    if obj.zone != Zone::Exile
-        || !obj.casting_permissions.iter().any(may_admit_player)
-        || alternative_spell_layout(obj).is_none()
-    {
-        return false;
-    }
-    let mut sim = state.clone();
-    let Some(face) = sim.objects.get_mut(&obj.id) else {
+    obj.zone == Zone::Exile
+        && obj.casting_permissions.iter().any(may_admit_player)
+        && alternative_spell_layout(obj).is_some()
+}
+
+/// Ask `obj_id`'s permissions about its other face on `scratch`, a copy of the
+/// game, and turn the card back so the copy can answer for the next one.
+fn alternative_face_grant_admits(
+    scratch: &mut GameState,
+    obj_id: ObjectId,
+    player: PlayerId,
+) -> bool {
+    let Some(face) = scratch.objects.get_mut(&obj_id) else {
         return false;
     };
+    let showing = face.clone();
     swap_to_alternative_spell_face(face);
-    let Some(face) = sim.objects.get(&obj.id) else {
-        return false;
-    };
-    face.casting_permissions
-        .iter()
-        .enumerate()
-        .any(|(index, permission)| {
+    let admitted = scratch.objects.get(&obj_id).is_some_and(|face| {
+        (0..face.casting_permissions.len()).any(|index| {
             let index = CastingPermissionIndex(index);
-            match permission {
+            match face.casting_permissions[index.0] {
                 CastingPermission::WarpExile { .. } => {
-                    object_permission_grants_cast(&sim, face, player, index, sim.turn_number)
+                    object_permission_grants_cast(scratch, face, player, index, scratch.turn_number)
                 }
-                _ => indexed_object_grant_supports_normal_cast(&sim, face, player, index),
+                _ => indexed_object_grant_supports_normal_cast(scratch, face, player, index),
             }
         })
+    });
+    if let Some(face) = scratch.objects.get_mut(&obj_id) {
+        *face = showing;
+    }
+    admitted
 }
 
 /// CR 716.3a / CR 721.3a: A library permission can admit either face

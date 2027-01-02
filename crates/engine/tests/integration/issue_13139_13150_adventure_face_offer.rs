@@ -8,6 +8,8 @@
 //! it may allow them to.
 
 use engine::ai_support::legal_actions;
+use engine::game::casting::spell_objects_available_to_cast;
+use engine::game::perf_counters::take_cost_snapshot;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -109,10 +111,11 @@ fn add_red(runner: &mut GameRunner, player: PlayerId, count: usize) {
     }
 }
 
-/// Cast Stomp from exile after `object_id` was exiled by another card's effect.
-fn assert_stomp_castable_from_exile(runner: &mut GameRunner, giant: ObjectId) {
+/// Cast Stomp from exile after `object_id` was exiled by another card's effect,
+/// paying its {1}{R} with `mana`.
+fn assert_stomp_castable_from_exile(runner: &mut GameRunner, giant: ObjectId, mana: [ManaType; 2]) {
     assert_eq!(zone_of(runner, giant), Zone::Exile, "reach: giant exiled");
-    set_mana(runner, &[ManaType::Red, ManaType::Red]);
+    set_mana(runner, &mana);
     assert!(cast_listed(runner, giant), "Stomp costs {{1}}{{R}}");
     let faces = begin_cast(runner, giant);
     assert!(face_prompt_open(runner), "{:?}", runner.state().waiting_for);
@@ -169,7 +172,7 @@ fn retrieve_prey_grant_offers_the_adventure_face() {
         .adventure_face(false)
         .target_object(giant)
         .resolve();
-    assert_stomp_castable_from_exile(&mut runner, giant);
+    assert_stomp_castable_from_exile(&mut runner, giant, [ManaType::Red, ManaType::Red]);
 }
 
 #[test]
@@ -189,7 +192,7 @@ fn savvy_trader_grant_offers_the_adventure_face() {
         ],
     );
     runner.cast(trader).target_object(giant).resolve();
-    assert_stomp_castable_from_exile(&mut runner, giant);
+    assert_stomp_castable_from_exile(&mut runner, giant, [ManaType::Red, ManaType::Red]);
 }
 
 #[test]
@@ -216,10 +219,7 @@ fn author_of_shadows_grant_offers_the_adventure_face() {
     assert_eq!(zone_of(&runner, giant), Zone::Exile, "reach: giant exiled");
     // The grant's any-color permission covers the Adventure too: {1}{R} from
     // black mana.
-    set_mana(&mut runner, &[ManaType::Black, ManaType::Black]);
-    set_mana(&mut runner, &[ManaType::Black, ManaType::Black]);
-    assert!(cast_listed(&runner, giant));
-    assert_stomp_castable_from_exile(&mut runner, giant);
+    assert_stomp_castable_from_exile(&mut runner, giant, [ManaType::Black, ManaType::Black]);
 }
 
 /// CR 716.3d: the permission the Adventure itself grants casts only the creature.
@@ -575,8 +575,7 @@ fn stomp_cast_from_an_opponents_card_leaves_the_creature_to_the_caster() {
     runner
         .act(GameAction::SelectCards { cards: vec![giant] })
         .expect("choose the exiled giant");
-    set_mana(&mut runner, &[ManaType::Black; 2]);
-    assert_stomp_castable_from_exile(&mut runner, giant);
+    assert_stomp_castable_from_exile(&mut runner, giant, [ManaType::Black, ManaType::Black]);
     runner.advance_until_stack_empty();
     assert_eq!(
         zone_of(&runner, giant),
@@ -680,6 +679,46 @@ fn losing_the_only_mana_at_the_face_prompt_ends_the_prompt() {
     runner
         .act(GameAction::PassPriority)
         .expect("play continues");
+}
+
+/// However many exiled cards are asked about their other face, listing what can
+/// be cast copies the game once.
+#[test]
+fn many_exiled_adventure_cards_share_one_copy_of_the_game() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    for count in [1, 6] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let giants: Vec<ObjectId> = (0..count)
+            .map(|_| scenario.add_real_card(P0, "Bonecrusher Giant", Zone::Exile, db))
+            .collect();
+        let mut runner = build(scenario, db);
+        // A grant for instants admits only Stomp, so each card has to be turned
+        // over to be listed.
+        for giant in &giants {
+            runner
+                .state_mut()
+                .objects
+                .get_mut(giant)
+                .expect("giant exists")
+                .casting_permissions = vec![impulse_grant(TargetFilter::Typed(TypedFilter::new(
+                TypeFilter::Instant,
+            )))];
+        }
+        let before = take_cost_snapshot();
+        let offered = spell_objects_available_to_cast(runner.state(), P0);
+        assert_eq!(
+            take_cost_snapshot().since(before).state_copies,
+            1,
+            "{count}"
+        );
+        assert!(
+            giants.iter().all(|giant| offered.contains(giant)),
+            "{count}"
+        );
+    }
 }
 
 /// CR 716.3d: "that player" is whoever controls the spell as it resolves.
