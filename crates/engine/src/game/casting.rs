@@ -41,7 +41,7 @@ use crate::types::game_state::{
     StackEntryKind, TargetEffectDetail, TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TrackedSetId};
-use crate::types::keywords::{FlashbackCost, Keyword, KeywordKind, SuspendCount};
+use crate::types::keywords::{FlashbackCost, Keyword, KeywordKind, KeywordMatch, SuspendCount};
 use crate::types::mana::{
     ActivationManaColorConstraint, CostXSymbol, ManaColor, ManaCost, ManaCostShard,
     ManaSourceOutput, ManaSourceSelection, ManaSpellGrant, ManaType, ManaUnit, PaymentContext,
@@ -27293,7 +27293,10 @@ fn transient_preserves_cast_offer_targets(
             // CR 400.7: Only the bound battlefield incarnation loses the
             // keywords. The flushed view already reflects that removal.
             RemoveKeyword { keyword } => {
-                matches!(keyword, Keyword::Hexproof | Keyword::Indestructible)
+                matches!(
+                    keyword,
+                    KeywordMatch::Concrete(Keyword::Hexproof | Keyword::Indestructible)
+                )
                     && matches!(effect.duration, Duration::UntilEndOfTurn)
                     && matches!(effect.affected, TargetFilter::SpecificObject { id }
                         if stays_on_battlefield(id)

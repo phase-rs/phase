@@ -64,7 +64,7 @@ use crate::types::game_state::{
     TransientContinuousEffect, TransientContinuousEffectBindings,
 };
 use crate::types::identifiers::{ExtraTurnId, ObjectId, ObjectIncarnationRef};
-use crate::types::keywords::{Keyword, ProtectionTarget};
+use crate::types::keywords::{Keyword, KeywordMatch, ProtectionTarget};
 use crate::types::layers::{
     ActiveContinuousEffect, Layer, ProtectionGrantOccurrence, ProtectionRiderGrant,
 };
@@ -15759,12 +15759,19 @@ fn apply_continuous_effect_filtered(
             // hexproof family by CR 702.11e. Chosen-keyword loss below stays exact.
             ContinuousModification::RemoveKeyword { keyword } => {
                 obj.retain_keywords(|k| !super::keywords::keyword_matches_removal(k, keyword));
-                obj.trigger_definitions.retain(|entry| {
-                    !KeywordTriggerInstaller::trigger_matches_keyword_kind(
-                        entry.definition(),
-                        keyword,
-                    )
-                });
+                match keyword {
+                    KeywordMatch::Concrete(keyword) => {
+                        obj.trigger_definitions.retain(|entry| {
+                            !KeywordTriggerInstaller::trigger_matches_keyword_kind(
+                                entry.definition(),
+                                keyword,
+                            )
+                        });
+                    }
+                    // No family the parser names by kind (protection, ward,
+                    // landwalk) installs a companion trigger.
+                    KeywordMatch::Kind(_) => {}
+                }
             }
             // CR 608.2d + CR 613.1f + CR 702.14: Strip the *exact* keyword
             // chosen at resolution time (read off the source's
@@ -36546,7 +36553,7 @@ mod tests {
         let remove = StaticDefinition::continuous()
             .affected(TargetFilter::SpecificObject { id: bear })
             .modifications(vec![ContinuousModification::RemoveKeyword {
-                keyword: Keyword::Undying,
+                keyword: Keyword::Undying.into(),
             }]);
         state
             .objects
@@ -37409,7 +37416,7 @@ mod tests {
             StaticDefinition::continuous()
                 .affected(TargetFilter::Typed(TypedFilter::creature()))
                 .modifications(vec![ContinuousModification::RemoveKeyword {
-                    keyword: Keyword::Flying,
+                    keyword: Keyword::Flying.into(),
                 }]),
         );
 
@@ -40797,7 +40804,7 @@ mod tests {
                 keyword: Keyword::Flying,
             },
             ContinuousModification::RemoveKeyword {
-                keyword: Keyword::Flying,
+                keyword: Keyword::Flying.into(),
             },
             ContinuousModification::AddChosenKeyword,
             ContinuousModification::RemoveChosenKeyword,

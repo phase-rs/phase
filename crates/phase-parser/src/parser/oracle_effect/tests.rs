@@ -24305,9 +24305,11 @@ fn walking_sponge_three_way_keyword_choice_removal_is_generic() {
             static_abilities[0].affected,
             Some(TargetFilter::ParentTarget)
         );
-        assert!(static_abilities[0]
-            .modifications
-            .contains(&ContinuousModification::RemoveKeyword { keyword }));
+        assert!(static_abilities[0].modifications.contains(
+            &ContinuousModification::RemoveKeyword {
+                keyword: keyword.into()
+            }
+        ));
     }
 }
 

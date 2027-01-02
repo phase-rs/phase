@@ -16,9 +16,11 @@ use crate::parser::oracle_nom::defender_exception::DefenderExceptionSegment;
 use crate::types::ability::spell_history_filter_is_evaluable;
 use crate::types::ability::PlayerFilter;
 use crate::types::ability::TurnWindow;
+use crate::types::keywords::KeywordMatch;
+use crate::types::text_grammar::keyword_family_kind;
 use nom::bytes::complete::is_not;
 use nom::character::complete::{alphanumeric1, char, digit1, one_of, satisfy};
-use nom::combinator::{all_consuming, map_res, not, opt, peek, recognize, verify};
+use nom::combinator::{all_consuming, map_opt, map_res, not, opt, peek, recognize, verify};
 use nom::sequence::{delimited, pair, terminated};
 
 /// CR 509.1b: "can't block X" is the whitelist "can block only attackers that
@@ -2346,9 +2348,6 @@ pub(crate) fn is_all_creature_types_phrase(text: &str) -> bool {
 /// Map a keyword grant to its typed form, declining unsupported payloads.
 pub(crate) fn map_keyword(text: &str) -> Option<Keyword> {
     let word = text.trim().trim_end_matches('.').trim();
-    if word.is_empty() {
-        return None;
-    }
     // CR 702.34a (Flashback) / CR 702.128a (Embalm) / CR 702.180a (Harmonize):
     // a bare graveyard alt-cost keyword granted by an effect ("target ... gains
     // flashback/embalm/harmonize until end of turn. The [keyword] cost is equal
@@ -2359,8 +2358,14 @@ pub(crate) fn map_keyword(text: &str) -> Option<Keyword> {
     // by keyword over one self-cost representation rather than baking a concrete
     // cost. The trailing "the [keyword] cost is equal to its mana cost" sentence
     // is therefore redundant reminder text (dropped by the effect-chain parser).
-    if let Some(keyword) = map_self_cost_graveyard_keyword(word) {
-        return Some(keyword);
+    map_self_cost_graveyard_keyword(word).or_else(|| map_printed_keyword(word))
+}
+
+/// Decode a recognized keyword operand using the existing keyword parsers.
+/// This does not infer a cost specific to a grant.
+fn map_printed_keyword(word: &str) -> Option<Keyword> {
+    if word.is_empty() {
+        return None;
     }
     // "all creature types" is NOT a keyword: it is a layer-4 type grant
     // (`ContinuousModification::AddAllCreatureTypes`). Callers that accept the
@@ -2376,6 +2381,41 @@ pub(crate) fn map_keyword(text: &str) -> Option<Keyword> {
         }
         keyword => keyword,
     }
+}
+
+/// Parse one member of a "lose(s) ..." keyword list. A supported family name
+/// becomes `Kind`. Other recognized operands use the existing keyword parsers
+/// and become `Concrete`. A loss never infers a grant-only cost.
+pub(crate) fn map_lost_keyword(text: &str) -> Option<KeywordMatch> {
+    let word = text.trim().trim_end_matches('.').trim();
+    nom_parse_lower(&word.to_lowercase(), |input| {
+        all_consuming(parse_lost_keyword_family).parse(input)
+    })
+    .map(KeywordMatch::Kind)
+    .or_else(|| map_printed_keyword(word).map(KeywordMatch::Concrete))
+}
+
+/// CR 113.10b: "lose [family]" and "lose all [family] abilities" both remove
+/// every instance of the family. `keyword_family_kind` reads the name; this
+/// clause owns the wrapper and the families a loss supports: protection
+/// (CR 702.16a), landwalk (CR 702.14a) and ward (CR 702.21a). Bare "hexproof"
+/// stays concrete, and its removal covers the variants (CR 702.11e).
+fn parse_lost_keyword_family(input: &str) -> OracleResult<'_, KeywordKind> {
+    map_opt(
+        alt((
+            delimited(tag("all "), take_until(" abilities"), tag(" abilities")),
+            rest,
+        )),
+        |name: &str| {
+            keyword_family_kind(name).filter(|kind| {
+                matches!(
+                    kind,
+                    KeywordKind::Protection | KeywordKind::Landwalk | KeywordKind::Ward
+                )
+            })
+        },
+    )
+    .parse(input)
 }
 
 pub(crate) fn parse_landwalk_keyword(text: &str) -> Option<Keyword> {

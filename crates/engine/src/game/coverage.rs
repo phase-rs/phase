@@ -57,7 +57,9 @@ use crate::types::card_type::{CoreType, SubtypeSet};
 use crate::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::events::ActivatedAbilityKind;
-use crate::types::keywords::{protection_card_type_is_satisfiable, Keyword, ProtectionTarget};
+use crate::types::keywords::{
+    protection_card_type_is_satisfiable, Keyword, KeywordMatch, ProtectionTarget,
+};
 use crate::types::mana::{CouldProduceMeasure, ManaColor, ManaCost, ManaCostShard, ManaSpellGrant};
 use crate::types::phase::Phase;
 use crate::types::replacements::ReplacementEvent;
@@ -6224,9 +6226,10 @@ fn fmt_modification(m: &crate::types::ability::ContinuousModification) -> String
         ContinuousModification::AddKeyword { keyword } => {
             format!("grant {}", keyword_label(keyword))
         }
-        ContinuousModification::RemoveKeyword { keyword } => {
-            format!("remove {}", keyword_label(keyword))
-        }
+        ContinuousModification::RemoveKeyword { keyword } => match keyword {
+            KeywordMatch::Concrete(keyword) => format!("remove {}", keyword_label(keyword)),
+            KeywordMatch::Kind(kind) => format!("remove all {kind:?}"),
+        },
         ContinuousModification::GrantAbility { .. } => "grant ability".into(),
         ContinuousModification::GrantAllActivatedAbilitiesOf { source, cap, kind } => {
             // Blind spot (same class as #5492/#5495/#5501/#5507): this rendered

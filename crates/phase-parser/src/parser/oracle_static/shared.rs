@@ -13,6 +13,7 @@ use crate::types::ability::AttachmentReferent;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{cost_modifier_caster_scope, CostModifierCasterScope};
 use crate::types::ability::{BlockPairDirection, PlayerScope, ThisWayCause};
+use crate::types::keywords::KeywordMatch;
 use crate::types::source_zone::{
     collect_named_zones, prop_zone_truth, source_zone_truth, SourceZoneTruth,
 };
@@ -3929,7 +3930,12 @@ fn append_cant_have_keyword_denials(text: &str, defs: &mut Vec<StaticDefinition>
         // Reuse the affected/condition scope of the continuous static that strips
         // the denied keyword now, so the forward denial covers identical objects.
         let strips_denied = def.modifications.iter().any(|m| {
-            matches!(m, ContinuousModification::RemoveKeyword { keyword } if *keyword == denied)
+            matches!(
+                m,
+                ContinuousModification::RemoveKeyword {
+                    keyword: KeywordMatch::Concrete(removed),
+                } if *removed == denied
+            )
         });
         if strips_denied {
             siblings.push(StaticDefinition {

@@ -23,7 +23,7 @@ use super::identifiers::{
     EpicEffectId, ExtraPhaseId, ExtraTurnId, ObjectId, ObjectIncarnationRef,
     ReplacementContinuationId, TrackedSetId,
 };
-use super::keywords::{Keyword, KeywordKind};
+use super::keywords::{Keyword, KeywordKind, KeywordMatch};
 use super::mana::{
     AbilityActivationScope, CouldProduceMeasure, ManaColor, ManaCost, ManaType, SpellCostCriterion,
     SpellProperty, ZoneSpend,
@@ -51168,8 +51168,16 @@ pub enum ContinuousModification {
     AddKeyword {
         keyword: Keyword,
     },
+    /// CR 113.10 + CR 113.10b + CR 613.1f: the affected object loses the named
+    /// keyword. `KeywordMatch::Kind` removes a whole family ("loses
+    /// protection"). `Concrete` removes every keyword of the operand's `Keyword`
+    /// variant and does not compare the payload, so "loses protection from
+    /// black" also removes protection from other qualities, which is wider than
+    /// the printed text.
+    /// CR 702.11d + CR 702.11e: bare hexproof also removes each "hexproof from
+    /// [quality]". `game::keywords::keyword_matches_removal` decides the match.
     RemoveKeyword {
-        keyword: Keyword,
+        keyword: KeywordMatch,
     },
     GrantAbility {
         definition: Box<AbilityDefinition>,
@@ -58182,7 +58190,10 @@ mod tests {
                 keyword: Keyword::Flying,
             },
             ContinuousModification::RemoveKeyword {
-                keyword: Keyword::Defender,
+                keyword: Keyword::Defender.into(),
+            },
+            ContinuousModification::RemoveKeyword {
+                keyword: KeywordMatch::Kind(KeywordKind::Protection),
             },
             ContinuousModification::GrantAbility {
                 definition: Box::new(AbilityDefinition::new(

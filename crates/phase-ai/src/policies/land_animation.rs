@@ -929,7 +929,7 @@ mod tests {
             &mut runner,
             nexus,
             vec![ContinuousModification::RemoveKeyword {
-                keyword: Keyword::Flying,
+                keyword: Keyword::Flying.into(),
             }],
         );
         let state = runner.state();

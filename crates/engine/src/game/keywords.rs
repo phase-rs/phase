@@ -13,7 +13,7 @@ use crate::types::game_state::{CastingVariant, GameState, WaitingFor};
 use crate::types::identifiers::{CardId, ObjectId};
 use crate::types::keywords::{
     BestowCost, BlitzCost, EmbalmCost, EmergeCost, EternalizeCost, EvokeCost, FlashbackCost,
-    GiftKind, Keyword, KeywordGrantPolicy, KeywordKind, MatchedProtectionQuality,
+    GiftKind, Keyword, KeywordGrantPolicy, KeywordKind, KeywordMatch, MatchedProtectionQuality,
     ProtectionColorSet, ProtectionColorlessness, ProtectionPlayerScope, ProtectionTarget,
     SuspendCount,
 };
@@ -122,10 +122,17 @@ pub(crate) fn enchant_restrictions(
 
 /// Whether generic keyword removal strips this candidate.
 /// CR 702.11d + CR 702.11e: losing hexproof removes all qualified hexproof
-/// abilities. Other removal operands keep their existing same-variant scope.
-pub(crate) fn keyword_matches_removal(candidate: &Keyword, removed: &Keyword) -> bool {
-    std::mem::discriminant(candidate) == std::mem::discriminant(removed)
-        || (removed == &Keyword::Hexproof && candidate.kind() == KeywordKind::Hexproof)
+/// abilities. Other concrete operands keep their existing same-variant scope.
+/// CR 113.10b: a family operand strips every instance of that family.
+pub(crate) fn keyword_matches_removal(candidate: &Keyword, removed: &KeywordMatch) -> bool {
+    match removed {
+        KeywordMatch::Concrete(removed) => {
+            std::mem::discriminant(candidate) == std::mem::discriminant(removed)
+                || (removed == &Keyword::Hexproof && candidate.kind() == KeywordKind::Hexproof)
+        }
+        // `Unknown` is a shared bucket, not a family.
+        KeywordMatch::Kind(kind) => *kind != KeywordKind::Unknown && candidate.kind() == *kind,
+    }
 }
 
 /// CR 603.10 + CR 608.2i + CR 400.7: what a filter door holds when it asks
@@ -2664,7 +2671,7 @@ mod tests {
     use crate::types::counter::CounterType;
     use crate::types::game_state::WaitingFor;
     use crate::types::identifiers::{CardId, ObjectId};
-    use crate::types::keywords::HexproofFilter;
+    use crate::types::keywords::{HexproofFilter, WardCost};
     use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
@@ -2906,7 +2913,7 @@ mod tests {
             Keyword::HexproofFrom(HexproofFilter::ChosenColor),
         ] {
             assert!(
-                keyword_matches_removal(&candidate, &Keyword::Hexproof),
+                keyword_matches_removal(&candidate, &Keyword::Hexproof.into()),
                 "lose hexproof must remove {candidate:?}"
             );
         }
@@ -2919,10 +2926,16 @@ mod tests {
         let qualified = Keyword::HexproofFrom(HexproofFilter::Color(ManaColor::Black));
         assert!(keyword_matches_removal(
             &Keyword::Hexproof,
-            &Keyword::Hexproof
+            &Keyword::Hexproof.into()
         ));
-        assert!(keyword_matches_removal(&qualified, &qualified));
-        assert!(!keyword_matches_removal(&Keyword::Hexproof, &qualified));
+        assert!(keyword_matches_removal(
+            &qualified,
+            &qualified.clone().into()
+        ));
+        assert!(!keyword_matches_removal(
+            &Keyword::Hexproof,
+            &qualified.into()
+        ));
         for candidate in [
             Keyword::Shroud,
             Keyword::Ward(WardCost::Mana(ManaCost::generic(2))),
@@ -2930,7 +2943,10 @@ mod tests {
             Keyword::Indestructible,
             Keyword::Flying,
         ] {
-            assert!(!keyword_matches_removal(&candidate, &Keyword::Hexproof));
+            assert!(!keyword_matches_removal(
+                &candidate,
+                &Keyword::Hexproof.into()
+            ));
         }
     }
 
@@ -2940,22 +2956,54 @@ mod tests {
 
         assert!(keyword_matches_removal(
             &Keyword::Ward(WardCost::PayLife(3)),
-            &Keyword::Ward(WardCost::Mana(ManaCost::generic(2))),
+            &Keyword::Ward(WardCost::Mana(ManaCost::generic(2))).into(),
         ));
         assert_eq!(Keyword::Banding.kind(), KeywordKind::Unknown);
         assert_eq!(Keyword::Toxic(1).kind(), KeywordKind::Unknown);
         assert!(keyword_matches_removal(
             &Keyword::Toxic(2),
-            &Keyword::Toxic(1)
+            &Keyword::Toxic(1).into()
         ));
         assert!(!keyword_matches_removal(
             &Keyword::Banding,
-            &Keyword::Toxic(1)
+            &Keyword::Toxic(1).into()
         ));
         assert!(!keyword_matches_removal(
             &Keyword::Toxic(1),
-            &Keyword::Banding
+            &Keyword::Banding.into()
         ));
+    }
+
+    /// CR 113.10b: a family operand strips every instance, whatever its quality
+    /// (CR 702.16a) or cost (CR 702.21a), and nothing outside the family.
+    #[test]
+    fn family_removal_matches_every_payload_and_no_other_family() {
+        let protection = KeywordMatch::Kind(KeywordKind::Protection);
+        let ward = KeywordMatch::Kind(KeywordKind::Ward);
+        for candidate in [
+            Keyword::Protection(ProtectionTarget::Color(ManaColor::Black)),
+            Keyword::Protection(ProtectionTarget::CardType("Artifact".into())),
+            Keyword::Protection(ProtectionTarget::Everything),
+            Keyword::Protection(ProtectionTarget::Multicolored),
+        ] {
+            assert!(keyword_matches_removal(&candidate, &protection));
+            assert!(!keyword_matches_removal(&candidate, &ward));
+        }
+        for candidate in [
+            Keyword::Ward(WardCost::Mana(ManaCost::generic(2))),
+            Keyword::Ward(WardCost::PayLife(3)),
+        ] {
+            assert!(keyword_matches_removal(&candidate, &ward));
+            assert!(!keyword_matches_removal(&candidate, &protection));
+        }
+        // `Unknown` holds unrelated keywords, so naming it names no family.
+        for candidate in [Keyword::Banding, Keyword::Toxic(1)] {
+            assert_eq!(candidate.kind(), KeywordKind::Unknown);
+            assert!(!keyword_matches_removal(
+                &candidate,
+                &KeywordMatch::Kind(KeywordKind::Unknown)
+            ));
+        }
     }
 
     #[test]

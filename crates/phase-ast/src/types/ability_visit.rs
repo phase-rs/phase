@@ -1317,7 +1317,7 @@ use crate::types::ability::{
     StaticCondition, TargetFilter, TriggerCondition,
 };
 use crate::types::identifiers::ObjectIncarnationRef;
-use crate::types::keywords::{Keyword, ReplicateCost};
+use crate::types::keywords::{Keyword, KeywordMatch, ReplicateCost};
 use crate::types::statics::{BlockExceptionKind, StaticMode};
 use super::{$Node, $nodes};
 use std::ops::ControlFlow;
@@ -1704,7 +1704,9 @@ pub(crate) fn modification(m: &$($mut_)? ContinuousModification, v: &mut impl Fn
         | ContinuousModification::AddDynamicToughness { value } => quantity(value, v),
         ContinuousModification::AddStaticMode { mode } => static_mode(mode, v),
         ContinuousModification::AddKeyword { keyword: granted }
-        | ContinuousModification::RemoveKeyword { keyword: granted } => keyword(granted, v),
+        | ContinuousModification::RemoveKeyword {
+            keyword: KeywordMatch::Concrete(granted),
+        } => keyword(granted, v),
         _ => {}
     }
 }

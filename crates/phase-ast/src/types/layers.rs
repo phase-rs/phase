@@ -424,7 +424,7 @@ mod tests {
         );
         assert_eq!(
             ContinuousModification::RemoveKeyword {
-                keyword: Keyword::Defender
+                keyword: Keyword::Defender.into()
             }
             .layer(),
             Layer::Ability
