@@ -17,7 +17,9 @@ use engine::types::card_type::CoreType;
 use engine::types::confirmed_misparse::ConfirmedMisparses;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
-use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, PayCostKind, PersistedGameState, PersistedRestoreFinalization, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
@@ -45,8 +47,12 @@ fn card(scenario: &mut GameScenario, name: &str, zone: Zone) -> ObjectId {
 }
 
 fn add_picard(scenario: &mut GameScenario) -> ObjectId {
+    add_picard_for(scenario, P0)
+}
+
+fn add_picard_for(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
     scenario
-        .add_creature(P0, "Captain Jean-Luc Picard", 2, 3)
+        .add_creature(player, "Captain Jean-Luc Picard", 2, 3)
         .as_legendary()
         .with_subtypes(vec!["Human", "Officer"])
         .from_oracle_text(PICARD)
@@ -357,29 +363,268 @@ fn containment_priest_lets_ninjutsu_put_kaito() {
     assert!(is_creature(&runner, kaito));
 }
 
-/// Containment Priest ruling (2021-03-19): Heliod, Sun-Crowned with too little devotion enters as a noncreature
-/// permanent, so it isn't exiled. Centaur Courser is.
+/// Containment Priest ruling (2021-03-19): Heliod, Sun-Crowned with too little devotion enters as
+/// a noncreature permanent, so he isn't exiled. God ruling (2020-01-24): his own mana cost isn't
+/// counted yet, so with devotion four he is let in, and his own {W} then makes him a creature.
 #[test]
-fn containment_priest_lets_neoform_put_an_undevoted_god() {
-    for (name, expected, held) in [
-        ("Heliod, Sun-Crowned", Zone::Battlefield, plus_one(1)),
-        ("Centaur Courser", Zone::Exile, HashMap::new()),
+fn containment_priest_reads_the_cards_neoform_puts_before_they_enter() {
+    const PRAYER: &str = "Orim's Prayer";
+    for (sacrificed, others, name, enters, creature) in [
+        ("Grizzly Bears", &[][..], "Heliod, Sun-Crowned", true, false),
+        (
+            "Grizzly Bears",
+            &[PRAYER, PRAYER],
+            "Heliod, Sun-Crowned",
+            true,
+            true,
+        ),
+        (
+            "Grizzly Bears",
+            &[PRAYER, PRAYER, "Honor of the Pure"],
+            "Heliod, Sun-Crowned",
+            false,
+            true,
+        ),
+        ("Grizzly Bears", &[], "Centaur Courser", false, true),
     ] {
         let mut scenario = table();
-        let bears = card(&mut scenario, "Grizzly Bears", Zone::Battlefield);
-        card(&mut scenario, "Containment Priest", Zone::Battlefield);
+        let sacrificed = card(&mut scenario, sacrificed, Zone::Battlefield);
+        for other in others {
+            card(&mut scenario, other, Zone::Battlefield);
+        }
+        let db = shared_card_db().expect("printed fixture");
+        scenario.add_real_card(P1, "Containment Priest", Zone::Battlefield, db);
         let neoform = add_neoform(&mut scenario);
         let found = card(&mut scenario, name, Zone::Library);
         let mut runner = scenario.build();
-        cast_neoform(&mut runner, neoform, bears);
+        cast_neoform(&mut runner, neoform, sacrificed);
         finish_search(&mut runner, found, Some(found));
-        assert_eq!(zone(&runner, found), expected, "{name}");
-        assert_eq!(counters(&runner, found), held, "{name}");
-        assert!(!is_creature(&runner, found) || expected == Zone::Exile);
+        let (expected, held) = if enters {
+            (Zone::Battlefield, plus_one(1))
+        } else {
+            (Zone::Exile, HashMap::new())
+        };
+        assert_eq!(zone(&runner, found), expected, "{name}, {others:?}");
+        assert_eq!(counters(&runner, found), held, "{name}, {others:?}");
+        assert_eq!(is_creature(&runner, found), creature, "{name}, {others:?}");
     }
 }
 
-/// Arixmethes ruling (2018-07-27): replacement effects that modify how creatures enter see
+/// Arixmethes ruling (2020-08-07): it would enter as a creature, so the Priest exiles it, even
+/// when P0 applies its own "enters tapped with five slumber counters" first (CR 616.1f).
+#[test]
+fn containment_priest_exiles_arixmethes_in_either_order() {
+    for index in [0, 1] {
+        let mut scenario = table();
+        let courser = card(&mut scenario, "Centaur Courser", Zone::Battlefield);
+        let db = shared_card_db().expect("printed fixture");
+        scenario.add_real_card(P1, "Containment Priest", Zone::Battlefield, db);
+        let neoform = add_neoform(&mut scenario);
+        let arixmethes = card(&mut scenario, "Arixmethes, Slumbering Isle", Zone::Library);
+        let mut runner = scenario.build();
+        cast_neoform(&mut runner, neoform, courser);
+        pass_until_prompt(&mut runner);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::SearchChoice { player: P0, .. }
+        ));
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![arixmethes],
+            })
+            .expect("search choice");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice {
+                player: P0,
+                candidate_count: 2,
+                ..
+            }
+        ));
+        runner
+            .act(GameAction::ChooseReplacement { index })
+            .expect("choose the first effect");
+        assert_complete(runner.state());
+        assert_eq!(zone(&runner, arixmethes), Zone::Exile);
+        assert_eq!(counters(&runner, arixmethes), HashMap::new());
+    }
+}
+
+/// CR 614.12: a permanent's own ability can also make it a creature as it would enter. Gideon
+/// Blackblade is one only during his controller's turn. Kodama of the East Tree puts P0's on P0's
+/// turn, and Containment Priest exiles him; Divine Gambit puts P1's on P0's turn, and he stays.
+#[test]
+fn containment_priest_exiles_gideon_only_on_his_controllers_turn() {
+    for player in [P0, P1] {
+        let mut scenario = table();
+        let db = shared_card_db().expect("printed fixture");
+        card(&mut scenario, "Kodama of the East Tree", Zone::Battlefield);
+        let ornithopter = scenario.add_real_card(P1, "Ornithopter", Zone::Battlefield, db);
+        scenario.add_real_card(P1, "Containment Priest", Zone::Battlefield, db);
+        let gideon = scenario.add_real_card(player, "Gideon Blackblade", Zone::Hand, db);
+        let courser = card(&mut scenario, "Centaur Courser", Zone::Hand);
+        let gambit = card(&mut scenario, "Divine Gambit", Zone::Hand);
+        let mut runner = scenario.build();
+        if player == P0 {
+            fund(&mut runner, &[ManaType::Green; 3]);
+            runner.cast(courser).commit();
+        } else {
+            fund(&mut runner, &[ManaType::White; 2]);
+            runner.cast(gambit).target_object(ornithopter).commit();
+        }
+        pass_until_prompt(&mut runner);
+        // Gideon is the only card that fits, so he isn't asked for by name.
+        assert!(
+            matches!(
+                &runner.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { player: asked, .. } if *asked == player
+            ),
+            "expected the offer: {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("put Gideon");
+        assert_complete(runner.state());
+        let expected = if player == P0 {
+            Zone::Exile
+        } else {
+            Zone::Battlefield
+        };
+        assert_eq!(zone(&runner, gideon), expected, "{player:?}");
+        assert!(!is_creature(&runner, gideon));
+    }
+}
+
+/// Grist, the Hunger Tide is a creature card anywhere but on the battlefield, so Neoform finds it
+/// for mana value three, and as it would enter it isn't one: Containment Priest lets it in.
+#[test]
+fn containment_priest_lets_neoform_put_grist() {
+    let mut scenario = table();
+    let bears = card(&mut scenario, "Grizzly Bears", Zone::Battlefield);
+    let db = shared_card_db().expect("printed fixture");
+    scenario.add_real_card(P1, "Containment Priest", Zone::Battlefield, db);
+    let neoform = add_neoform(&mut scenario);
+    let grist = card(&mut scenario, "Grist, the Hunger Tide", Zone::Library);
+    let mut runner = scenario.build();
+    cast_neoform(&mut runner, neoform, bears);
+    finish_search(&mut runner, grist, Some(grist));
+    assert_eq!(zone(&runner, grist), Zone::Battlefield);
+    let mut held = plus_one(1);
+    held.insert(CounterType::Loyalty, 3);
+    assert_eq!(counters(&runner, grist), held);
+    assert!(!is_creature(&runner, grist));
+}
+
+/// CR 614.12: as it would enter, the Seedship isn't a creature, so Renata, Called to the Hunt
+/// gives it no counter, though the seven charge counters make it one on the battlefield.
+#[test]
+fn renata_adds_no_counter_to_the_spacecraft_picard_finds() {
+    let mut scenario = table();
+    let picard = add_picard(&mut scenario);
+    let mut officers = add_officers(&mut scenario, P0, 6);
+    officers.push(picard);
+    card(
+        &mut scenario,
+        "Renata, Called to the Hunt",
+        Zone::Battlefield,
+    );
+    let seedship = card(&mut scenario, "Sledge-Class Seedship", Zone::Library);
+    let mut runner = scenario.build();
+    runner.activate(picard, 0).pay_with(&officers).resolve();
+    finish_search(&mut runner, seedship, Some(seedship));
+    assert_eq!(counters(&runner, seedship), charge(7));
+    assert!(is_creature(&runner, seedship));
+}
+
+/// CR 113.7a: the ability resolves without its source. Swords to Plowshares exiles Picard while
+/// the search waits, and the Seedship still gets seven counters, but no longer his +1/+1.
+#[test]
+fn picard_gone_before_the_search_still_gives_seven_counters() {
+    let mut scenario = table();
+    let picard = add_picard(&mut scenario);
+    let mut officers = add_officers(&mut scenario, P0, 6);
+    officers.push(picard);
+    let swords = card(&mut scenario, "Swords to Plowshares", Zone::Hand);
+    let seedship = card(&mut scenario, "Sledge-Class Seedship", Zone::Library);
+    let mut runner = scenario.build();
+    fund(&mut runner, &[ManaType::White]);
+    runner.act(begin_activation(picard)).expect("activation");
+    runner
+        .act(GameAction::SelectCards { cards: officers })
+        .expect("tap seven");
+    runner.cast(swords).target_object(picard).commit();
+    finish_search(&mut runner, seedship, Some(seedship));
+    assert_eq!(zone(&runner, picard), Zone::Exile);
+    assert_eq!(counters(&runner, seedship), charge(7));
+    assert_eq!(power_toughness(&runner, seedship), (Some(4), Some(5)));
+}
+
+/// CR 109.5: "you" is the player who activated the ability. P0 takes P1's Picard with Act of
+/// Treason and searches P0's library, not that of Picard's owner.
+#[test]
+fn a_stolen_picard_searches_the_library_of_the_player_who_stole_him() {
+    let mut scenario = table();
+    let picard = add_picard_for(&mut scenario, P1);
+    let mut officers = add_officers(&mut scenario, P0, 6);
+    officers.push(picard);
+    let treason = card(&mut scenario, "Act of Treason", Zone::Hand);
+    let seedship = card(&mut scenario, "Sledge-Class Seedship", Zone::Library);
+    let db = shared_card_db().expect("printed fixture");
+    scenario.add_real_card(P1, "Sledge-Class Seedship", Zone::Library, db);
+    let mut runner = scenario.build();
+    fund(&mut runner, &[ManaType::Red; 3]);
+    runner.cast(treason).target_object(picard).resolve();
+    runner.activate(picard, 0).pay_with(&officers).resolve();
+    finish_search(&mut runner, seedship, Some(seedship));
+    assert_eq!(runner.state().objects[&seedship].controller, P0);
+    assert_eq!(counters(&runner, seedship), charge(7));
+}
+
+/// CR 707.10: a copy of Neoform has the same sacrificed creature, so both search for mana value
+/// three, and both creatures get a counter.
+#[test]
+fn a_copied_neoform_adds_its_counter_too() {
+    let mut scenario = table();
+    let bears = card(&mut scenario, "Grizzly Bears", Zone::Battlefield);
+    let neoform = add_neoform(&mut scenario);
+    let twincast = card(&mut scenario, "Twincast", Zone::Hand);
+    let mut coursers = [
+        card(&mut scenario, "Centaur Courser", Zone::Library),
+        card(&mut scenario, "Centaur Courser", Zone::Library),
+    ];
+    coursers.sort_unstable();
+    card(&mut scenario, "Hill Giant", Zone::Library);
+    let mut runner = scenario.build();
+    cast_neoform(&mut runner, neoform, bears);
+    fund(&mut runner, &[ManaType::Blue; 2]);
+    runner.cast(twincast).target_object(neoform).commit();
+    pass_until_prompt(&mut runner);
+    let WaitingFor::SearchChoice {
+        player: P0, cards, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected the copy's search: {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let mut offered = cards.clone();
+    offered.sort_unstable();
+    assert_eq!(offered, coursers);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![coursers[0]],
+        })
+        .expect("the copy's search");
+    finish_search(&mut runner, coursers[1], Some(coursers[1]));
+    for courser in coursers {
+        assert_eq!(zone(&runner, courser), Zone::Battlefield);
+        assert_eq!(counters(&runner, courser), plus_one(1));
+    }
+}
+
+/// Arixmethes ruling (2020-08-07): replacement effects that modify how creatures enter see
 /// Arixmethes entering as a creature rather than a land. So Renata's counter always applies, no
 /// order matters, and P0 isn't asked for one.
 #[test]
@@ -406,44 +651,83 @@ fn arixmethes_enters_with_renatas_counter_and_its_own() {
     assert_eq!(object.card_types.core_types, [CoreType::Land]);
 }
 
+/// Cast Painter's Servant and expect the order of its color choice and Curator Beastie's counters.
+fn cast_servant_to_the_order(runner: &mut GameRunner, servant: ObjectId) {
+    fund(runner, &[ManaType::Blue; 2]);
+    runner.cast(servant).commit();
+    pass_until_prompt(runner);
+    let WaitingFor::ReplacementChoice {
+        player: P0,
+        candidates,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected the order: {:?}", runner.state().waiting_for);
+    };
+    assert_eq!(candidates.len(), 2);
+}
+
+fn choose_first(runner: &mut GameRunner, first: ObjectId) {
+    let WaitingFor::ReplacementChoice { candidates, .. } = &runner.state().waiting_for else {
+        panic!("expected the order: {:?}", runner.state().waiting_for);
+    };
+    let index = candidates
+        .iter()
+        .position(|candidate| candidate.source_id == first)
+        .expect("both effects are offered");
+    runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("choose the first effect");
+}
+
+fn choose_blue(runner: &mut GameRunner) {
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::NamedChoice { player: P0, .. }
+        ),
+        "expected the color: {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseOption {
+            choice: "Blue".to_string(),
+        })
+        .expect("choose the color");
+}
+
+/// The engine's own save and restore.
+fn save_and_restore(runner: &GameRunner) -> GameRunner {
+    let json = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
+        .expect("state serializes");
+    let state = serde_json::from_str::<PersistedGameState>(&json)
+        .expect("save decodes")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .expect("save is admissible")
+        .finalize_after_rehydration(|_| Ok(()))
+        .expect("restored state is publishable");
+    GameRunner::from_state(state)
+}
+
 /// CR 614.12 + CR 616.1e: once Painter's Servant's color is chosen it enters with that color, so
-/// Curator Beastie's counters for colorless creatures apply only if P0 chooses them first.
+/// Curator Beastie's counters for colorless creatures apply only if P0 chooses them first. A save
+/// made at either prompt goes on the same way.
 #[test]
 fn painters_servant_gets_curator_beasties_counters_only_if_they_are_chosen_first() {
-    for beastie_first in [false, true] {
+    for (beastie_first, saved) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut scenario = table();
         let beastie = card(&mut scenario, "Curator Beastie", Zone::Battlefield);
         let servant = card(&mut scenario, "Painter's Servant", Zone::Hand);
         let mut runner = scenario.build();
-        fund(&mut runner, &[ManaType::Blue; 2]);
-        runner.cast(servant).commit();
-        pass_until_prompt(&mut runner);
-        let WaitingFor::ReplacementChoice {
-            player: P0,
-            candidates,
-            ..
-        } = &runner.state().waiting_for
-        else {
-            panic!("expected the order: {:?}", runner.state().waiting_for);
-        };
-        assert_eq!(candidates.len(), 2);
-        let first = if beastie_first { beastie } else { servant };
-        let index = candidates
-            .iter()
-            .position(|candidate| candidate.source_id == first)
-            .expect("both effects are offered");
-        runner
-            .act(GameAction::ChooseReplacement { index })
-            .expect("choose the first effect");
-        assert!(matches!(
-            &runner.state().waiting_for,
-            WaitingFor::NamedChoice { player: P0, .. }
-        ));
-        runner
-            .act(GameAction::ChooseOption {
-                choice: "Blue".to_string(),
-            })
-            .expect("choose the color");
+        cast_servant_to_the_order(&mut runner, servant);
+        if saved {
+            runner = save_and_restore(&runner);
+        }
+        choose_first(&mut runner, if beastie_first { beastie } else { servant });
+        if saved {
+            runner = save_and_restore(&runner);
+        }
+        choose_blue(&mut runner);
         assert_complete(runner.state());
         assert_eq!(zone(&runner, servant), Zone::Battlefield);
         assert!(runner.state().objects[&servant]
@@ -455,6 +739,110 @@ fn painters_servant_gets_curator_beasties_counters_only_if_they_are_chosen_first
             HashMap::new()
         };
         assert_eq!(counters(&runner, servant), expected);
+    }
+}
+
+/// CR 614.12: no order is asked where Curator Beastie can't apply. The first Servant already makes
+/// the second one blue as it would enter, and P1's Beastie only helps P1's creatures.
+#[test]
+fn painters_servant_asks_no_order_when_curator_beastie_cant_apply() {
+    for opposing in [false, true] {
+        let mut scenario = table();
+        let db = shared_card_db().expect("printed fixture");
+        let owner = if opposing { P1 } else { P0 };
+        let beastie = scenario.add_real_card(owner, "Curator Beastie", Zone::Battlefield, db);
+        let first = card(&mut scenario, "Painter's Servant", Zone::Hand);
+        let second = card(&mut scenario, "Painter's Servant", Zone::Hand);
+        let mut runner = scenario.build();
+        if !opposing {
+            cast_servant_to_the_order(&mut runner, first);
+            choose_first(&mut runner, beastie);
+            choose_blue(&mut runner);
+        }
+        fund(&mut runner, &[ManaType::Blue; 2]);
+        runner.cast(second).commit();
+        pass_until_prompt(&mut runner);
+        choose_blue(&mut runner);
+        assert_complete(runner.state());
+        assert_eq!(zone(&runner, second), Zone::Battlefield);
+        assert_eq!(counters(&runner, second), HashMap::new());
+    }
+}
+
+/// CR 708.2a: a manifested Painter's Servant is a colorless 2/2 with no color to choose, so
+/// Curator Beastie's counters apply and nothing is asked.
+#[test]
+fn a_manifested_painters_servant_gets_curator_beasties_counters() {
+    let mut scenario = table();
+    card(&mut scenario, "Curator Beastie", Zone::Battlefield);
+    let summons = card(&mut scenario, "Soul Summons", Zone::Hand);
+    let servant = card(&mut scenario, "Painter's Servant", Zone::Library);
+    let mut runner = scenario.build();
+    fund(&mut runner, &[ManaType::White; 2]);
+    runner.cast(summons).commit();
+    pass_until_prompt(&mut runner);
+    assert_complete(runner.state());
+    assert_eq!(zone(&runner, servant), Zone::Battlefield);
+    assert!(runner.state().objects[&servant].face_down);
+    assert_eq!(counters(&runner, servant), plus_one(2));
+}
+
+/// CR 800.4a: P0 leaves a three-player game at the order, at the color or at Picard's search. The
+/// entering card leaves too, and the other two play on.
+#[test]
+fn a_player_may_concede_at_the_order_the_color_or_the_search() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum At {
+        Order,
+        Color,
+        Search,
+    }
+    for at in [At::Order, At::Color, At::Search] {
+        let mut scenario = GameScenario::new_n_player(3, 7);
+        scenario.at_phase(Phase::PreCombatMain);
+        let picard = add_picard(&mut scenario);
+        let mut officers = add_officers(&mut scenario, P0, 6);
+        officers.push(picard);
+        card(&mut scenario, "Curator Beastie", Zone::Battlefield);
+        let servant = card(&mut scenario, "Painter's Servant", Zone::Hand);
+        let seedship = card(&mut scenario, "Sledge-Class Seedship", Zone::Library);
+        let mut runner = scenario.build();
+        let entrant = if at == At::Search {
+            runner.activate(picard, 0).pay_with(&officers).resolve();
+            pass_until_prompt(&mut runner);
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::SearchChoice { player: P0, .. }
+            ));
+            seedship
+        } else {
+            cast_servant_to_the_order(&mut runner, servant);
+            if at == At::Color {
+                choose_first(&mut runner, servant);
+                assert!(matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::NamedChoice { player: P0, .. }
+                ));
+            }
+            servant
+        };
+        runner
+            .act(GameAction::Concede { player_id: P0 })
+            .expect("concede");
+        let state = runner.state();
+        assert!(state.players[0].is_eliminated, "{at:?}");
+        assert!(!state.battlefield.contains(&entrant), "{at:?}");
+        assert!(state.stack.is_empty(), "{at:?}");
+        for _ in 0..4 {
+            let WaitingFor::Priority { player } = runner.state().waiting_for else {
+                panic!(
+                    "{at:?}: expected priority: {:?}",
+                    runner.state().waiting_for
+                );
+            };
+            assert_ne!(player, P0, "{at:?}");
+            runner.act(GameAction::PassPriority).expect("pass priority");
+        }
     }
 }
 

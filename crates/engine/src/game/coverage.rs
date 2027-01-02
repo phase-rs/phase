@@ -9424,9 +9424,10 @@ fn for_each_ability_tree_node(
 /// consumers read and the allowlisted entry projection doesn't apply
 /// (`filter::entry_projection_proven_for` against `filter::ENTRY_CONSUMER_READS`).
 /// Entry replacements that read a type or color see such a write through the full
-/// projection (CR 614.12, `filter::EntryScan::own_static_can_change_entry_match`). A
-/// write of another kind, such as an ability or a controller, may still go unseen, so
-/// the face is unsupported and fails closed.
+/// projection (CR 614.12, `filter::EntryScan::own_static_can_change_entry_match`).
+/// Another consumer, such as an "enters with an additional counter" static applied at
+/// delivery, or a write of another kind, such as an ability or a controller, may still
+/// miss it, so the face is unsupported and fails closed.
 pub const ENTRY_PROJECTION_GAP: &str = "Replacement:as_enters_projection";
 
 /// The coverage label for a face whose battlefield-entry replacement or "enters

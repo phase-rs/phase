@@ -6740,7 +6740,7 @@ impl BattlefieldEntrantProjection {
     /// the carried effect installed on it, and the
     /// full layer pass run (CR 613.1, 613.3, 613.6, 613.7), which a detached applier cannot reproduce.
     /// The counters the event carries are left out on purpose: the entrant has them only once it has
-    /// entered, so an effect conditional on them doesn't apply yet. By the 2018-07-27 ruling,
+    /// entered, so an effect conditional on them doesn't apply yet. By the 2020-08-07 ruling,
     /// replacement effects see Arixmethes, Slumbering Isle "entering as a creature rather than a
     /// land", whatever slumber counters it will have. The tapped status isn't staged either.
     /// `None` when the event carries no such effect, is not a battlefield entry, or its entrant can't
