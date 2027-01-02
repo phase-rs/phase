@@ -26,6 +26,7 @@ use crate::types::keywords::{protection_card_type_is_satisfiable, KeywordKind, P
 use crate::types::mana::ManaColor;
 use crate::types::zones::Zone;
 
+use super::oracle_effect::lower::parse_bounded_target_cardinality;
 use super::oracle_effect::{
     is_bare_object_pronoun, parse_multi_target_count_expr, parse_search_name_reference_suffix,
     resolve_it_pronoun,
@@ -1193,6 +1194,16 @@ pub fn parse_target_with_syntax<'a>(
     parse_target_with_referent(text, ctx, ThresholdReferent::Candidate)
 }
 
+/// CR 115.4 + CR 601.2c: a count of "targets" with no noun ("any number of
+/// targets", "one or two targets"), which declares targets of its own.
+pub(crate) fn parse_counted_bare_targets(input: &str) -> OracleResult<'_, ()> {
+    alt((
+        value((), (parse_bounded_target_cardinality, tag(" targets"))),
+        value((), tag("any number of targets")),
+    ))
+    .parse(input)
+}
+
 fn parse_target_with_referent<'a>(
     text: &'a str,
     ctx: &mut ParseContext,
@@ -1368,21 +1379,11 @@ fn parse_target_with_referent<'a>(
         }
     }
 
-    // CR 115.1d: bare bounded-count target arms ("one or two targets", "one,
-    // two, or three targets") share the single `BOUNDED_TARGET_CARDINALITIES`
-    // authority (composing the plural noun off the stem); the unbounded forms
-    // ("any number of targets", bare "targets") stay inline.
-    for &(stem, _, _) in crate::parser::oracle_effect::lower::BOUNDED_TARGET_CARDINALITIES {
-        if let Ok((rest, _)) =
-            (tag::<_, _, OracleError<'_>>(stem), tag(" targets")).parse(lower.as_str())
-        {
-            return (TargetFilter::Any, &text[lower.len() - rest.len()..], syntax);
-        }
-    }
-    for phrase in ["any number of targets", "targets"] {
-        if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>(phrase).parse(lower.as_str()) {
-            return (TargetFilter::Any, &text[lower.len() - rest.len()..], syntax);
-        }
+    // CR 115.4: "targets" with no noun, with or without its count.
+    if let Ok((rest, _)) =
+        alt((parse_counted_bare_targets, value((), tag("targets")))).parse(lower.as_str())
+    {
+        return (TargetFilter::Any, &text[lower.len() - rest.len()..], syntax);
     }
 
     // CR 608.2c + CR 608.2k: Bare anaphoric object pronouns ("it", "them", "him",

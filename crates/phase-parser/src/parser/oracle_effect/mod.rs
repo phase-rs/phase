@@ -117,10 +117,10 @@ use super::oracle_quantity::{
 use super::oracle_target::{
     exiled_caused_tracked_set, exiled_caused_tracked_set_matching, history_clause_subject,
     parse_anaphoric_target_ref, parse_block_history_clause, parse_chosen_target_with_ctx,
-    parse_definite_anaphor, parse_definite_parent_reference, parse_event_context_ref,
-    parse_exiled_card_anaphor, parse_fight_target, parse_parent_target_controller_population,
-    parse_return_target_with_syntax, parse_target, parse_target_with_ctx,
-    parse_target_with_disjunctive_restriction, parse_type_phrase_folding,
+    parse_counted_bare_targets, parse_definite_anaphor, parse_definite_parent_reference,
+    parse_event_context_ref, parse_exiled_card_anaphor, parse_fight_target,
+    parse_parent_target_controller_population, parse_return_target_with_syntax, parse_target,
+    parse_target_with_ctx, parse_target_with_disjunctive_restriction, parse_type_phrase_folding,
     parse_type_phrase_folding_with_ctx, parse_your_hand_or_graveyard_origin,
     population_drops_block_history_clause, resolve_demonstrative_target,
     resolve_singular_exiled_card_target, strip_block_history_clauses, unique_slot_for_anaphor,
@@ -32281,9 +32281,15 @@ fn has_they_pronoun(lower: &str) -> bool {
     .is_some()
 }
 
+/// CR 115.4 + CR 601.2c: the clause declares noun-less targets of its own ("any
+/// target", "any number of targets"), so an anaphor in it ("it deals") does not
+/// name its recipients.
 fn explicit_any_target_clause(effect: &Effect, lower: &str) -> bool {
     matches!(effect.target_filter(), Some(TargetFilter::Any))
-        && nom_primitives::scan_contains(lower, "any target")
+        && nom_primitives::scan_at_word_boundaries(lower, |input| {
+            alt((value((), tag("any target")), parse_counted_bare_targets)).parse(input)
+        })
+        .is_some()
 }
 
 /// CR 115.1d + CR 608.2c: the clause itself announces an explicit typed target

@@ -25755,6 +25755,9 @@ fn announce_spell_on_stack(
     let announcement = state.mint_spell_announcement();
     crate::game::zones::stamp_cast(state, prepared.object_id, |stamp| {
         stamp.spell_announcement = Some(announcement);
+        // CR 400.7 + CR 601.2b: a new spell has no X until one is announced, whatever
+        // X its card was last cast with.
+        stamp.cost_x_paid = None;
     });
 
     // CR 601.2a + CR 611.3a: the provisional stack entry changes the zone

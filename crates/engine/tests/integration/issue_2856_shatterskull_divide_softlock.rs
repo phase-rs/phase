@@ -177,8 +177,8 @@ fn shatterskull_x6_instead_division_is_not_rechosen_at_resolution() {
                 runner
                     .act(GameAction::DistributeAmong {
                         distribution: vec![
-                            (TargetRef::Object(wall_a), 3),
-                            (TargetRef::Object(wall_b), 3),
+                            (TargetRef::Object(wall_a), 6),
+                            (TargetRef::Object(wall_b), 6),
                         ],
                     })
                     .expect("the announced division is legal");
@@ -215,8 +215,8 @@ fn shatterskull_x6_instead_division_is_not_rechosen_at_resolution() {
 
     let damage_of = |id: ObjectId| runner.state().objects[&id].damage_marked(Reader::Outside);
     assert!(
-        damage_of(wall_a) + damage_of(wall_b) > 6,
-        "reach guard: the X >= 6 swap fired (combined damage {} + {})",
+        damage_of(wall_a) == 6 && damage_of(wall_b) == 6,
+        "the X >= 6 swap deals the announced shares (got {} and {})",
         damage_of(wall_a),
         damage_of(wall_b)
     );

@@ -46904,6 +46904,7 @@ impl GameStateDecode {
         normalize_damage_delivery_owners(&mut state)?;
         validate_or_recover_legacy_damage_each_player_source(&mut state)?;
         normalize_parked_pay_amount_max(&mut state)?;
+        crate::game::ability_utils::restore_override_divisions(&mut state)?;
         normalize_restored_loop_shortcut_offer(&mut state);
         // The PERSISTED half of the projection gate; `decode` below carries the other.
         // See the pairing comment there for why one site is not enough.

@@ -88,6 +88,7 @@ const ALLOWLIST: &[(&str, &str)] = &[
         "types/game_state.rs",
         "resolve_legacy_give_control_recipients_untargeted",
     ),
+    ("game/ability_utils.rs", "restore_override_divisions"),
 ];
 
 fn is_cfg_test(attrs: &[Attribute]) -> bool {

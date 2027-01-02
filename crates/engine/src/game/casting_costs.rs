@@ -7232,6 +7232,11 @@ pub(super) fn continue_deferred_target_selection(
     // Defense in depth: nest-propagate SpellContext before building slots so
     // GiftDelivery → AdditionalCostPaidInstead sees additional_cost_paid.
     stamp_pending_ability_context_recursive(&mut pending);
+    // CR 601.2d + CR 702.33g: a paid "instead" override with its own targets has its
+    // own division (Fight with Fire).
+    if let Some(node) = super::ability_utils::paid_override_with_targets(&pending.ability) {
+        pending.distribute = node.distribute.clone();
+    }
 
     // CR 601.2c + CR 115.1: If an "of an opponent's choice" slot group still needs
     // its announcing opponent chosen (and the controller has ≥2 opponents to pick

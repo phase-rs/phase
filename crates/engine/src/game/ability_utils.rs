@@ -29,15 +29,16 @@ use crate::types::ability::{
     CountBinding, CounterMoveSelection, DamageSource, PlayerScope, QuantitySlotDerivation,
     TapStateChange,
 };
-use crate::types::game_state::RandomDraw;
+use crate::types::game_state::{RandomDraw, WaitingFor};
 // CR 601.2c: mana recipient / count-source role slot gate.
+use super::game_object::GameObject;
 use super::target_occurrences::OccurrenceVerdict;
 use crate::types::ability::mana_multi_role;
 #[cfg(test)]
 use crate::types::counter::CounterType;
 use crate::types::game_state::{
     ChainStep, DamageRow, DistributionScope, DistributionUnit, GameState, PtDirection,
-    RetargetSlotAddress, StackEntryKind, TargetEffectDetail, TargetSelectionConstraint,
+    RetargetSlotAddress, StackEntry, StackEntryKind, TargetEffectDetail, TargetSelectionConstraint,
     TargetSelectionProgress, TargetSelectionSlot, UnavailableMode,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
@@ -383,6 +384,12 @@ fn instead_override_reads_parent_targets(sub: &ResolvedAbility) -> bool {
             && crate::game::effects::can_inherit_parent_targets(sub))
 }
 
+/// CR 601.2d + CR 608.2c: Whether an "instead" override divides its amount among the
+/// targets of the clause it replaces ("divided as you choose among them instead").
+fn override_divides_among_parent_targets(sub: &ResolvedAbility) -> bool {
+    sub.distribute.is_some() && instead_override_reads_parent_targets(sub)
+}
+
 /// CR 608.2c: Apply an "instead" swap from a sub-ability override
 /// onto a parent `ResolvedAbility`. Produces a new `ResolvedAbility` whose
 /// **identity / runtime context** comes from the parent (controller, source,
@@ -405,6 +412,9 @@ fn instead_override_reads_parent_targets(sub: &ResolvedAbility) -> bool {
 /// Fields preserved from `parent`: controller, source_id, kind, context,
 /// original_controller, scoped_player, chosen_x, cost_paid_object,
 /// ability_index, may_trigger_origin, illegal_targets_disposition.
+///
+/// `distribution`: an override that divides among the parent's targets keeps the
+/// division announced for them (see `override_divides_among_parent_targets`).
 ///
 /// `targets`: an override with its own declared target filter takes its
 /// independently resolution-validated target list from `sub`; an override
@@ -460,8 +470,11 @@ pub(crate) fn apply_instead_swap(
     overridden.min_x_value = sub.min_x_value;
     overridden.forward_result = sub.forward_result;
     overridden.unless_pay = sub.unless_pay.clone();
-    overridden.distribution = sub.distribution.clone();
-    overridden.distribution_order = sub.distribution_order;
+    // CR 601.2d: the division announced among the parent's targets still applies.
+    if !override_divides_among_parent_targets(sub) {
+        overridden.distribution = sub.distribution.clone();
+        overridden.distribution_order = sub.distribution_order;
+    }
     overridden.distribute = sub.distribute.clone();
     overridden.target_selection_mode = sub.target_selection_mode;
     overridden.target_chooser = sub.target_chooser.clone();
@@ -5003,7 +5016,7 @@ pub(super) fn divided_pool(effect: &Effect) -> Option<QuantityExpr> {
 
 /// CR 601.2c + CR 702.33g: The paid "instead" override of `ability` that declares
 /// its own targets (kicked Pollen Remedy).
-fn paid_override_with_targets(ability: &ResolvedAbility) -> Option<&ResolvedAbility> {
+pub(super) fn paid_override_with_targets(ability: &ResolvedAbility) -> Option<&ResolvedAbility> {
     paid_instead_delegate(ability).filter(|sub| node_has_stack_target_declaration(sub))
 }
 
@@ -5014,6 +5027,195 @@ fn paid_override_with_targets(ability: &ResolvedAbility) -> Option<&ResolvedAbil
 pub(super) fn distributing_node(ability: &ResolvedAbility) -> Option<&ResolvedAbility> {
     let node = paid_override_with_targets(ability).unwrap_or(ability);
     divided_pool(&node.effect).is_some().then_some(node)
+}
+
+/// CR 601.2d + CR 608.2c: The node whose amount is divided: `distributing_node`, or
+/// the "instead" sub that divides another amount among that node's targets, when it
+/// applies as the spell is announced (Shatterskull Smashing with X of 6 or more).
+pub(super) fn division_amount_node<'a>(
+    state: &GameState,
+    ability: &'a ResolvedAbility,
+) -> Option<&'a ResolvedAbility> {
+    let node = distributing_node(ability)?;
+    Some(
+        node.sub_ability
+            .as_deref()
+            .filter(|sub| {
+                override_divides_among_parent_targets(sub)
+                    && crate::game::effects::instead_swap_applies(state, node, sub)
+            })
+            .unwrap_or(node),
+    )
+}
+
+/// CR 601.2d + CR 608.2c: The amount an "instead" sub divides among the targets of the
+/// clause it replaces, when it applies.
+fn override_division_total(state: &GameState, ability: &ResolvedAbility) -> Option<u32> {
+    let node = division_amount_node(state, ability)?;
+    if std::ptr::eq(node, distributing_node(ability)?) {
+        return None;
+    }
+    let total = distribution_pool_cap(state, ability, node.distribute.as_ref())?;
+    u32::try_from(total).ok()
+}
+
+/// CR 601.2d: The division to store instead of one v0.153.0 made of the replaced
+/// clause's amount where an "instead" sub's applied (X, not twice X, for Shatterskull
+/// Smashing). A single target gets the whole amount; several shares are refused.
+fn corrected_override_division(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Result<Option<Vec<(TargetRef, u32)>>, String> {
+    let Some(division) = distributing_node(ability).and_then(|node| node.distribution.as_deref())
+    else {
+        return Ok(None);
+    };
+    let Some(expected) = override_division_total(state, ability).filter(|&total| {
+        checked_division_total(division.iter().map(|(_, share)| *share)) != Some(total)
+    }) else {
+        return Ok(None);
+    };
+    match division {
+        [(target, _)] => Ok(Some(vec![(target.clone(), expected)])),
+        _ => Err(
+            "RESTORE_INCOMPATIBLE_DIVIDED_SHARES: an earlier version divided the wrong \
+             amount among this spell's targets"
+                .into(),
+        ),
+    }
+}
+
+/// `corrected_override_division` for a spell kept off the stack to be copied. An "instead"
+/// condition reads the X of the spell's own `object` (CR 608.2h), not of what has its id now.
+fn correct_copied_division(
+    state: &GameState,
+    entry: &mut StackEntry,
+    object: Option<&GameObject>,
+) -> Result<(), String> {
+    let Some(ability) = entry.ability_mut().filter(|ability| {
+        distributing_node(ability)
+            .and_then(|node| node.sub_ability.as_deref())
+            .is_some_and(override_divides_among_parent_targets)
+    }) else {
+        return Ok(());
+    };
+    let mut view = Box::new(state.clone());
+    if let Some(object) = object {
+        view.objects.insert(object.id, object.clone());
+    }
+    if let Some(division) = corrected_override_division(&view, ability)? {
+        record_announced_division(ability, division);
+    }
+    Ok(())
+}
+
+/// CR 608.2h + CR 707.10: `restore_override_divisions` for the spells that a pending copy
+/// effect reads: copies staged by an effect that is resolving, the spells it copies, and
+/// spells that left the stack.
+fn restore_copied_override_divisions(state: &mut GameState) -> Result<(), String> {
+    let mut resolving = std::mem::take(&mut state.resolution_stack);
+    for repeat in resolving.repeat_fors_mut() {
+        for copy in repeat.staged_copies.iter_mut().flatten() {
+            correct_copied_division(state, &mut copy.entry, copy.object.as_deref())?;
+        }
+        for source in &mut repeat.spell_copy_sources {
+            correct_copied_division(state, &mut source.entry, Some(&source.object))?;
+        }
+    }
+    state.resolution_stack = resolving;
+
+    let mut departed = std::mem::take(&mut state.departed_stack_spells);
+    let mut refused = Vec::new();
+    for (&spell, records) in departed.iter_mut() {
+        for (&incarnation, record) in records.iter_mut() {
+            if let Err(error) =
+                correct_copied_division(state, &mut record.entry, Some(&record.object))
+            {
+                refused.push((spell, incarnation, error));
+            }
+        }
+    }
+    state.departed_stack_spells = departed;
+    if refused.is_empty() {
+        return Ok(());
+    }
+    // A spell that no trigger names any more can't be copied, so its shares don't matter.
+    let mut named = Box::new(state.clone());
+    named.retain_trigger_referenced_departed_stack_records();
+    refused
+        .into_iter()
+        .find(|(spell, incarnation, _)| {
+            named
+                .departed_stack_spells
+                .get(spell)
+                .is_some_and(|records| records.contains_key(incarnation))
+        })
+        .map_or(Ok(()), |(_, _, error)| Err(error))
+}
+
+/// CR 601.2d: Corrects or refuses what v0.153.0 saved of a division of the wrong amount
+/// (`corrected_override_division`): the prompt asking for it, the spell being cast,
+/// spells on the stack, the spell resolving, and spells that are still to be copied.
+pub(crate) fn restore_override_divisions(state: &mut GameState) -> Result<(), String> {
+    let owners = state.live_pending_cast_owners();
+    if let Some(&owner) = owners.first() {
+        // That release kept the X of the card's previous cast until this one was paid.
+        let spell = state
+            .pending_cast_at(owner)
+            .filter(|pending| pending.activation_ability_index.is_none())
+            .map(|pending| (pending.object_id, pending.ability.chosen_x));
+        if let Some((spell, chosen_x)) = spell {
+            if let Some(object) = state.objects.get_mut(&spell) {
+                object.cost_x_paid = object.cost_x_paid.filter(|&paid| Some(paid) == chosen_x);
+            }
+        }
+        let expected = state
+            .pending_cast_at(owner)
+            .and_then(|pending| override_division_total(state, &pending.ability));
+        let mut prompt = state.waiting_for.clone();
+        if let (
+            Some(expected),
+            WaitingFor::DistributeAmong {
+                total,
+                scope: DistributionScope::AnnouncedTargets,
+                ..
+            },
+        ) = (expected, &mut prompt)
+        {
+            *total = expected;
+            state.set_decoded_journaled_prompt(prompt)?;
+        }
+    }
+    for owner in owners {
+        let Some(pending) = state.pending_cast_at(owner) else {
+            continue;
+        };
+        if let Some(division) = corrected_override_division(state, &pending.ability)? {
+            state.edit_pending_cast_at(owner, |pending| {
+                record_announced_division(&mut pending.ability, division);
+            });
+        }
+    }
+    for index in 0..state.stack.len() {
+        let Some(ability) = state.stack[index].ability() else {
+            continue;
+        };
+        if let Some(division) = corrected_override_division(state, ability)? {
+            if let Some(ability) = state.stack[index].ability_mut() {
+                record_announced_division(ability, division);
+            }
+        }
+    }
+    // A spell paused while it deals its damage: a single target is already dealt the whole
+    // amount, and that release dealt it to each of several.
+    if let Some(ability) = state
+        .resolving_stack_entry
+        .as_ref()
+        .and_then(StackEntry::ability)
+    {
+        corrected_override_division(state, ability)?;
+    }
+    restore_copied_override_divisions(state)
 }
 
 /// CR 601.2d: Stores an announced division on the node that divides, where
@@ -5066,8 +5268,7 @@ pub fn distribution_targets(ability: &ResolvedAbility) -> Vec<TargetRef> {
 /// population bound earlier in this resolution ("any number of those Wolves" —
 /// a tracked set, [`TargetFilter::is_tracked_set_population`]) is untargeted and
 /// chosen on resolution. Every other division — including one whose recipient
-/// is `ParentTarget` after an "instead" swap or on a reflexive "when you do"
-/// node (Shatterskull Smashing, Fight with Fire, Death to Our Enemies) — is
+/// is `ParentTarget` after an "instead" swap (Shatterskull Smashing) — is
 /// among targets and was announced when the spell/ability was put on the stack
 /// (CR 601.2d; CR 603.12). An even split has no choice.
 pub(crate) fn resolution_time_division(
@@ -5119,9 +5320,9 @@ impl<'a> DistributionCoverage<'a> {
 
 /// The total of a submitted division's portions, or `None` if it exceeds
 /// `u32::MAX`. The combat-damage (CR 510.1e) and distribution (CR 601.2d /
-/// CR 608.2d) validators of client-submitted divisions sum through this, so
-/// a crafted portion cannot wrap the total onto the required amount in a
-/// build without overflow checks.
+/// CR 608.2d) validators of client-submitted divisions and the decoding of saved
+/// ones (`normalize_decoded_division`) sum through this, so a crafted portion cannot
+/// wrap the total onto the required amount in a build without overflow checks.
 pub(crate) fn checked_division_total(amounts: impl IntoIterator<Item = u32>) -> Option<u32> {
     amounts.into_iter().try_fold(0u32, u32::checked_add)
 }
@@ -7717,7 +7918,7 @@ pub(crate) fn distribution_pool_cap(
     distribute: Option<&crate::types::game_state::DistributionUnit>,
 ) -> Option<usize> {
     distribute?;
-    let node = distributing_node(ability)?;
+    let node = division_amount_node(state, ability)?;
     let amount = divided_pool(&node.effect)?;
     // CR 601.2d: "up to N divided as you choose" still divides the *resolved*
     // amount; peel the cap so the pool is the concrete number to distribute.
@@ -35933,7 +36134,7 @@ mod tests {
             Some(DistributionUnit::Damage),
         );
         parent.targets = vec![TargetRef::Object(ObjectId(7))];
-        parent.distribution = Some(vec![(TargetRef::Object(ObjectId(7)), 6)]);
+        parent.distribution = Some(vec![(TargetRef::Object(ObjectId(7)), 12)]);
         let mut sub = ResolvedAbility::new(
             Effect::DealDamage {
                 amount: QuantityExpr::Fixed { value: 12 },
@@ -35948,8 +36149,8 @@ mod tests {
         sub.distribute = Some(DistributionUnit::Damage);
         let swapped = apply_instead_swap(&parent, &sub);
         assert!(
-            swapped.distribute.is_some() && swapped.distribution.is_none(),
-            "premise: the swap keeps `distribute` and drops the announced split"
+            swapped.distribute.is_some() && swapped.distribution == parent.distribution,
+            "premise: the swap keeps `distribute` and the announced split"
         );
         assert_eq!(resolution_time_division(&swapped), None);
 
