@@ -198,6 +198,7 @@ fn public_choice(player: PlayerId, id: ObjectId, public_name: Option<&str>) -> P
             id,
             public_name: public_name.map(str::to_owned),
         }),
+        additional_cards: Vec::new(),
     }
 }
 
