@@ -992,23 +992,34 @@ pub(super) fn split_player_scope_type_return(
 
 /// CR 101.4b + CR 608.2c: The live named-choice chain ends at this
 /// resolution's picker. A substitute answers for the original seat.
+pub(crate) fn graveyard_return_type_picker_depth(state: &GameState) -> Option<usize> {
+    let frame = state.active_ability_continuation_frame()?;
+    let mut node = frame.pending.chain.as_ref();
+    let mut depth = 0;
+    while node.context.table_quality_choice_seat.is_some() {
+        node = node.sub_ability.as_deref()?;
+        depth += 1;
+    }
+    super::choose_from_zone::is_graveyard_type_picker(&node.effect).then_some(depth)
+}
+
 pub(crate) fn record_graveyard_return_type(
     state: &mut GameState,
     seat: PlayerId,
     answer: &str,
 ) -> bool {
-    let Some(frame) = state.active_ability_continuation_frame_mut() else {
+    let Some(depth) = graveyard_return_type_picker_depth(state) else {
         return false;
     };
+    let frame = state
+        .active_ability_continuation_frame_mut()
+        .expect("picker has a frame");
     let mut node = frame.pending.chain.as_mut();
-    while node.context.table_quality_choice_seat.is_some() {
-        let Some(next) = node.sub_ability.as_deref_mut() else {
-            return false;
-        };
-        node = next;
-    }
-    if !super::choose_from_zone::is_graveyard_type_picker(&node.effect) {
-        return false;
+    for _ in 0..depth {
+        node = node
+            .sub_ability
+            .as_deref_mut()
+            .expect("picker chain exists");
     }
     node.context
         .graveyard_return_types

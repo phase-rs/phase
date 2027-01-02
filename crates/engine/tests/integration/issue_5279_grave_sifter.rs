@@ -345,6 +345,49 @@ fn grave_sifter_each_player_creature_type_return_from_graveyard() {
 }
 
 #[test]
+fn grave_sifter_offers_empty_and_all_seven_cards_within_candidate_cap() {
+    let mut scenario = GameScenario::new();
+    let sifter = add_grave_sifter(&mut scenario, P0);
+    let db = shared_card_db().unwrap();
+    let elves: Vec<_> = (0..7)
+        .map(|_| scenario.add_real_card(P0, "Llanowar Elves", Zone::Graveyard, db))
+        .collect();
+    let mut runner = build(scenario);
+    cast_sifter(&mut runner, sifter);
+    choose_type(&mut runner, P0, "Elf");
+    choose_type(&mut runner, P1, "Giant");
+    assert_pool(&runner, P0, &elves);
+
+    let actions = legal_actions(runner.state());
+    assert!(actions.len() <= 64);
+    for (index, action) in actions.iter().enumerate() {
+        assert!(
+            !actions[..index].contains(action),
+            "duplicate action: {action:?}"
+        );
+    }
+    assert!(actions
+        .iter()
+        .any(|action| matches!(action, GameAction::SelectCards { cards } if cards.is_empty())));
+    let all = actions
+        .iter()
+        .find_map(|action| match action {
+            GameAction::SelectCards { cards }
+                if cards.len() == elves.len() && elves.iter().all(|id| cards.contains(id)) =>
+            {
+                Some(cards.clone())
+            }
+            _ => None,
+        })
+        .expect("the complete selection must be offered");
+    select(&mut runner, &all);
+    for id in elves {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Hand);
+    }
+    assert_settled(&runner);
+}
+
+#[test]
 fn grave_sifter_allows_two_when_only_the_last_seat_has_a_pool() {
     let mut scenario = GameScenario::new();
     let sifter = add_grave_sifter(&mut scenario, P0);
