@@ -335,6 +335,7 @@ mod gain_control_multi_target_6205;
 mod galactus_forced_attack_most_life;
 mod game_end_blocks_exile_returns;
 mod game_log_correctness;
+mod game_log_rows;
 mod game_object_wire_shape;
 mod game_over_starting_life_cost;
 mod game_record_results;
