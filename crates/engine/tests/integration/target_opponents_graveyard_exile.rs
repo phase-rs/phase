@@ -217,6 +217,32 @@ fn three_players_with_graveyards() -> (GameScenario, ObjectId, ObjectId) {
     (scenario, spared, taken)
 }
 
+/// Start casting `spell` and return the targets offered at its prompt.
+fn cast_and_read_offer(runner: &mut GameRunner, spell: ObjectId) -> Vec<TargetRef> {
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast the spell");
+    offered_targets(runner)
+}
+
+fn offered_targets(runner: &GameRunner) -> Vec<TargetRef> {
+    let WaitingFor::TargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected a target prompt: {:?}", runner.state().waiting_for);
+    };
+    target_slots[selection.current_slot].legal_targets.clone()
+}
+
 /// CR 115.1 + CR 102.3: a teammate is not an opponent, so only the other team's
 /// players are offered, and only the chosen one's graveyard moves.
 #[test]
@@ -233,25 +259,8 @@ fn two_headed_giant_offers_only_the_other_team() {
         .id();
     let mut runner = scenario.build();
 
-    let card_id = runner.state().objects[&spell].card_id;
-    runner
-        .act(GameAction::CastSpell {
-            object_id: spell,
-            card_id,
-            targets: vec![],
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("cast Release to Memory");
-    let WaitingFor::TargetSelection {
-        target_slots,
-        selection,
-        ..
-    } = runner.state().waiting_for.clone()
-    else {
-        panic!("expected a target prompt: {:?}", runner.state().waiting_for);
-    };
     assert_eq!(
-        target_slots[selection.current_slot].legal_targets,
+        cast_and_read_offer(&mut runner, spell),
         vec![TargetRef::Player(P2), TargetRef::Player(P3)]
     );
     runner
@@ -344,6 +353,33 @@ fn the_targeted_player_conceding_spares_the_other_graveyard() {
     assert_eq!(state.objects[&spared].zone, Zone::Graveyard);
     assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
     assert!(state.battlefield.is_empty(), "no Spirit tokens");
+}
+
+/// CR 800.4a: the same while the spell's target is being chosen.
+#[test]
+fn conceding_at_the_spell_target_prompt_leaves_the_other_opponent() {
+    let (mut scenario, spared, _) = three_players_with_graveyards();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Release to Memory", true, RELEASE_TO_MEMORY)
+        .id();
+    let mut runner = scenario.build();
+
+    assert_eq!(
+        cast_and_read_offer(&mut runner, spell),
+        vec![TargetRef::Player(P1), TargetRef::Player(P2)]
+    );
+    runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("concede");
+    assert_eq!(offered_targets(&runner), vec![TargetRef::Player(P1)]);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("target the remaining opponent");
+    pass_until_stack_is_empty(&mut runner);
+
+    assert_eq!(runner.state().objects[&spared].zone, Zone::Exile);
 }
 
 /// CR 800.4a: an opponent leaving while the trigger's target is being chosen
