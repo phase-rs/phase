@@ -2573,7 +2573,7 @@ pub(crate) fn stack_spell_casting_variant(
 
 /// Whether the spell's own static ability exiles it instead of putting it anywhere
 /// else any time it would leave the stack: CR 702.34a, CR 702.127a, CR 702.133a,
-/// CR 702.180a.
+/// CR 702.180a, CR 702.196a.
 pub fn spell_is_exiled_on_leaving_stack(
     state: &GameState,
     object_id: ObjectId,
@@ -2583,9 +2583,9 @@ pub fn spell_is_exiled_on_leaving_stack(
         || super::casting::aftermath_spell_cast_from_graveyard(state, object_id)
 }
 
-/// CR 702.34a, CR 702.127a, CR 702.133a, and CR 702.180a: these keywords exile
-/// the card as it leaves the stack. CR 614.1a: a graveyard permission's rider
-/// replaces a move to the graveyard only.
+/// CR 702.34a, CR 702.127a, CR 702.133a, CR 702.180a, and CR 702.196a: these
+/// keywords exile the card as it leaves the stack. CR 614.1a: a graveyard
+/// permission's rider replaces a move to the graveyard only.
 /// CR 108.2 + CR 707.10: a copy of a spell isn't a card and wasn't cast, so
 /// neither wording applies to it, although it copies the casting variant.
 pub(crate) fn stack_exit_exile_applies(state: &GameState, object_id: ObjectId, to: Zone) -> bool {

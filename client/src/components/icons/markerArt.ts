@@ -107,6 +107,7 @@ export const MARKER_ART = {
   Emerge: { path: "M3 11L8 14L12 10L16 14L21 10Q23 21 13 22Q4 23 3 11Z M7 9Q7 4 12 2Q16 3 18 7L15 10L12 7L9 10Z", concept: "A cracked egg, its upper shell lifting away.", offset: { x: -0.17, y: -0.04 } },
   Escape: { path: "M4 21V3H19V7L16 9V6H8V17H11V21Z M11 12H16V9L23 14L16 20V16H11Z", evenOdd: true, concept: "An exit door with an arrow passing through it.", offset: { x: -1.5, y: 0 }, diamondOffset: { x: -0.01, y: 0 } },
   Harmonize: { path: "M4 2H8V10C8 15 16 15 16 10V2H20V10Q20 16 14 18V23H10V18Q4 16 4 10Z", concept: "A two-pronged tuning fork on a short handle.", offset: { x: 0, y: -0.5 }, diamondOffset: { x: 0, y: -0.01 } },
+  BeamMeUp: { path: "M8 1H16V3L19 18H5L8 3Z M11 6H13V8H11Z M9 11H11V13H9Z M13 13H15V15H13Z M2 20H22V23H2Z", evenOdd: true, concept: "A column of sparkling light rising from a transporter pad." },
   Evoke: { path: "M2 13H6L8 9H16L17 12Q21 8 23 8Q22 15 17 16Q16 20 10 20H6L5 17Q1 17 1 14Z M10 7Q8 4 12 1Q11 4 15 5L13 8Z", evenOdd: true, concept: "A spirit lamp with a wisp above its lid.", offset: { x: 0, y: 1.5 }, diamondOffset: { x: 0, y: 0.72 } },
   Foretell: { path: "M12 2A8 8 0 1 1 12 18A8 8 0 1 1 12 2Z M6 19H18L21 22H3Z M7 10H10Q10 7 13 6V4Q8 4 7 10Z", evenOdd: true, concept: "A crystal ball resting on a separate low stand." },
   Mutate: { path: "M1 7L5 3L10 5L9 9L12 12L15 9L14 5L19 2L23 7L19 8L18 12L14 15Q17 23 6 22Q11 20 10 16L6 12L5 8Z", concept: "A two-headed snake with one common curling tail.", offset: { x: 0, y: -0.06 }, diamondOffset: { x: 0, y: -0.01 } },

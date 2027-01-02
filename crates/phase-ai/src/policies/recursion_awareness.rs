@@ -44,7 +44,7 @@ impl RecursionAwarenessPolicy {
             return 0.0;
         }
 
-        let has_recursion = crate::zone_eval::has_recursion_keyword(target);
+        let has_recursion = crate::zone_eval::has_recursion_keyword(ctx.state, target);
         let has_death = has_death_trigger(target);
 
         if !has_recursion && !has_death {

@@ -118,6 +118,7 @@ export const KEYWORD_ICONS = {
   Emerge: MARKER_ART.Emerge,
   Escape: MARKER_ART.Escape,
   Harmonize: MARKER_ART.Harmonize,
+  BeamMeUp: MARKER_ART.BeamMeUp,
   Evoke: MARKER_ART.Evoke,
   Foretell: MARKER_ART.Foretell,
   Mutate: MARKER_ART.Mutate,

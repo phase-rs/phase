@@ -92,6 +92,18 @@ pub fn has_keyword_kind(obj: &GameObject, kind: KeywordKind) -> bool {
     obj.keywords.iter().any(|keyword| keyword.kind() == kind)
 }
 
+/// CR 709.4c + CR 113.10: `obj`'s keywords, with the other half's while a split
+/// card has both halves' abilities and no effect strips them in the graveyard.
+pub fn keywords_with_split_half<'a>(
+    state: &GameState,
+    obj: &'a GameObject,
+) -> impl Iterator<Item = &'a Keyword> {
+    let half = obj
+        .split_half_to_combine(obj.zone)
+        .filter(|_| !super::casting::graveyard_abilities_removed(state, obj));
+    (obj.keywords.iter()).chain(half.into_iter().flat_map(|half| &half.keywords))
+}
+
 /// Count instances of a keyword kind on a battlefield object's post-layer list.
 pub(crate) fn battlefield_keyword_instance_count(obj: &GameObject, kind: KeywordKind) -> usize {
     obj.keywords
@@ -484,9 +496,10 @@ fn effective_keyword_for_object(
 /// keeps its single-instance read.
 pub fn instance_elected_kind(variant: CastingVariant) -> Option<KeywordKind> {
     match variant {
-        CastingVariant::Flashback | CastingVariant::Escape | CastingVariant::Warp => {
-            variant.cast_keyword()
-        }
+        CastingVariant::Flashback
+        | CastingVariant::Escape
+        | CastingVariant::Warp
+        | CastingVariant::BeamMeUp => variant.cast_keyword(),
         CastingVariant::Normal
         | CastingVariant::Adventure
         | CastingVariant::Omen
@@ -575,6 +588,7 @@ pub fn has_alternative_cost_instance_choice(state: &GameState, object_id: Object
         CastingVariant::Flashback,
         CastingVariant::Escape,
         CastingVariant::Warp,
+        CastingVariant::BeamMeUp,
     ]
     .into_iter()
     .filter_map(instance_elected_kind)
@@ -2081,6 +2095,7 @@ fn protection_prop_matches(
         | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
+        | FilterProp::CanBeBeamedUp
         | FilterProp::HasXInManaCost
         | FilterProp::HasXInActivationCost
         | FilterProp::WasKicked

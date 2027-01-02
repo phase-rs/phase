@@ -285,6 +285,7 @@ pub fn prop_zone_truth(prop: &FilterProp, zone: Option<Zone>) -> SourceZoneTruth
         | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
+        | FilterProp::CanBeBeamedUp
         | FilterProp::HasXInManaCost
         | FilterProp::HasXInActivationCost
         | FilterProp::WasKicked

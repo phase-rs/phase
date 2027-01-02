@@ -6197,6 +6197,7 @@ fn filter_prop_reads_player_state(
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::CouldBeTargetedByTriggeringSpell
+        | FilterProp::CanBeBeamedUp
         | FilterProp::HasXInManaCost
         | FilterProp::HasXInActivationCost
         | FilterProp::WasKicked
@@ -6450,7 +6451,7 @@ fn static_definition_reads_player_state(
 /// may be exactly what flips one). Mirrors `any_active_static_reads_top_of_library`.
 /// NOT indexed into `StaticSourceIndex` bits by design: an off-zone generator arm
 /// is unindexed, so an indexed guard could under-include (unsound).
-fn any_active_static_reads_player_state(
+pub(super) fn any_active_static_reads_player_state(
     state: &GameState,
     dimension: LayerInvalidationDimension,
 ) -> bool {
@@ -12007,6 +12008,7 @@ impl<'a> FilterTypeLineReads<'a> {
             | FilterProp::CastWithManaFrom { .. }
             | FilterProp::Targets { .. }
             | FilterProp::CouldBeTargetedByTriggeringSpell
+            | FilterProp::CanBeBeamedUp
             | FilterProp::HasXInManaCost
             | FilterProp::HasXInActivationCost
             | FilterProp::WasKicked

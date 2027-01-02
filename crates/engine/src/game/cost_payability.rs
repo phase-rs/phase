@@ -2192,6 +2192,11 @@ impl AbilityCostLegPayability for AbilityCost {
                     return true;
                 }
                 if matches!(filter, Some(TargetFilter::SelfRef)) {
+                    // CR 118.3: a source held for another leg of a cost can't pay
+                    // this one.
+                    if super::casting::is_held_by_payment_probe(state, source) {
+                        return false;
+                    }
                     // CR 118.3 + CR 602.1a: "Exile this <self>" as an
                     // activation cost needs the source available to pay that
                     // cost. An explicit zone ("from your graveyard/hand")

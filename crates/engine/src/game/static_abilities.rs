@@ -2040,17 +2040,44 @@ pub(crate) fn player_cant_pay_sacrifice_cost(
     player_id: PlayerId,
     object_id: ObjectId,
 ) -> bool {
+    cant_pay_cost_prohibits_object(state, player_id, object_id, |cost| match cost {
+        CostPaymentProhibition::Sacrifice { filter } => Some(filter),
+        CostPaymentProhibition::PayLife | CostPaymentProhibition::BeamUp { .. } => None,
+    })
+}
+
+/// CR 702.196b: Whether a `CantPayCost` static forbids `player_id` from
+/// returning `object_id` to pay a beam me up cost.
+pub(crate) fn player_cant_pay_beam_up_cost(
+    state: &GameState,
+    player_id: PlayerId,
+    object_id: ObjectId,
+) -> bool {
+    cant_pay_cost_prohibits_object(state, player_id, object_id, |cost| match cost {
+        CostPaymentProhibition::BeamUp { filter } => Some(filter),
+        CostPaymentProhibition::PayLife | CostPaymentProhibition::Sacrifice { .. } => None,
+    })
+}
+
+/// CR 118.3 + CR 601.2h: Whether an active `CantPayCost` static bars
+/// `player_id` from paying with `object_id`; `select` picks the object filter
+/// of the prohibited cost, if this is one.
+fn cant_pay_cost_prohibits_object(
+    state: &GameState,
+    player_id: PlayerId,
+    object_id: ObjectId,
+    select: impl Fn(&CostPaymentProhibition) -> Option<&TargetFilter>,
+) -> bool {
     // CR 604.1: O(1) presence gate — no CantPayCost static means no prohibition.
     if !static_kind_present(state, StaticModeKind::CantPayCost) {
         return false;
     }
     crate::game::perf_counters::record_static_full_scan();
     battlefield_active_statics(state).any(|(source_obj, def)| {
-        let StaticMode::CantPayCost {
-            who,
-            cost: CostPaymentProhibition::Sacrifice { filter },
-        } = &def.mode
-        else {
+        let StaticMode::CantPayCost { who, cost } = &def.mode else {
+            return false;
+        };
+        let Some(filter) = select(cost) else {
             return false;
         };
         if !prohibition_scope_matches_player(who, player_id, source_obj.id, state) {

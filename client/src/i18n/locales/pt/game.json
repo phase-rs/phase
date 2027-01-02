@@ -2372,6 +2372,8 @@
     "mtmteSubtitle": "Cast {{name}} normally, or pay its More Than Meets the Eye cost to cast it converted (transformed, back face up).",
     "additionalExile": "+ Exile uma carta",
     "additionalSacrifice": "+ Sacrifique um permanente",
+    "additionalReturnToHand": "+ Devolva um permanente à mão do dono",
+    "additionalReturnCreatureToHand": "+ Devolva uma criatura que você controla à mão do dono",
     "additionalPayLife": "+ Pague vida",
     "additionalPayLifeAmount": "+ Pague {{amount}} de vida",
     "additionalCollectEvidence": "+ Coletar evidências {{amount}}",
@@ -2664,6 +2666,7 @@
     "variantEscape": "Conjurar com Escapar",
     "variantRetrace": "Conjurar com Refazer",
     "variantHarmonize": "Conjurar com Harmonizar",
+    "variantBeamMeUp": "Conjurar com Beam me up",
     "variantMayhem": "Conjurar com Mayhem",
     "variantFlashback": "Conjurar com Flashback",
     "variantAftermath": "Conjurar com Sequência",
@@ -3033,6 +3036,7 @@
     "dontAskAgainForSameCard": "Usar esta escolha para cada cópia desta carta neste jogo"
   },
   "keywordDetail": {
+    "beamMeUpReminder": "Conjure do seu cemitério pelo custo de Beam me up devolvendo também uma criatura que você controla à mão do dono e depois exile-a.",
     "protectionOr": " ou ",
     "protectionYouControl": "{{quality}} que você controla",
     "protectionOpponentsControl": "{{quality}} que seus oponentes controlam",

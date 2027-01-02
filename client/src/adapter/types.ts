@@ -1498,6 +1498,7 @@ export type CastingVariant =
   | { type: "Escape" }
   | { type: "Retrace" }
   | { type: "Harmonize" }
+  | { type: "BeamMeUp" }
   | { type: "Mayhem" }
   | { type: "Flashback" }
   | { type: "Aftermath" }

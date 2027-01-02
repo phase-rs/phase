@@ -59807,10 +59807,10 @@ mod malcolm_cost_selection {
         }
     }
 
-    // CR 601.2g: two sacrifices to Phyrexian Altar make {B}{B}, but the estimate
-    // plans one of them for colored symbols.
+    // CR 601.2g: a "no" for a cost with two colored symbols isn't final beside an
+    // altar that can be used twice.
     #[test]
-    fn mana_estimate_plans_an_altar_once_for_colored_symbols() {
+    fn mana_coverage_stays_open_for_an_altar_and_two_colored_symbols() {
         use crate::game::mana_sources::{reserved_offer_coverage, ManaCoverage};
 
         let db = crate::test_support::shared_card_db();

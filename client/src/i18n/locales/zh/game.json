@@ -187,6 +187,8 @@
     "additionalGeneric": "+ {{type}}",
     "additionalPayLife": "+ 支付生命",
     "additionalPayLifeAmount": "+ 支付{{amount}}点生命",
+    "additionalReturnCreatureToHand": "+ 将一个由你操控的生物移回其拥有者手上",
+    "additionalReturnToHand": "+ 将一个永久物移回其拥有者手上",
     "additionalSacrifice": "+ 牺牲一个永久物",
     "additionalTapCreatures": "+ 横置生物",
     "additionalUntapCreatures": "+ 重置生物",
@@ -1257,6 +1259,7 @@
     "variantGraveyardPermission": "从坟墓场施放",
     "variantHandPermission": "从手牌施放",
     "variantHarmonize": "以谐颂施放",
+    "variantBeamMeUp": "以Beam me up施放",
     "variantImpending": "以隐现施放",
     "variantMadness": "以疯魔施放",
     "variantMayhem": "以疯乱施放",
@@ -2070,6 +2073,7 @@
     "summary": "⚔×{{count}}来自{{name}}的攻击"
   },
   "keywordDetail": {
+    "beamMeUpReminder": "支付其Beam me up费用，并将一个由你操控的生物移回其拥有者手上，从你的坟墓场施放此牌，然后将其放逐。",
     "protectionOr": "或",
     "protectionYouControl": "由你操控的{{quality}}",
     "protectionOpponentsControl": "由对手操控的{{quality}}",

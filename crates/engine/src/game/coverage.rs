@@ -1457,6 +1457,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
             FilterProp::CouldBeTargetedByTriggeringSpell => {
                 parts.push("that the spell could target".into())
             }
+            FilterProp::CanBeBeamedUp => parts.push("that can be beamed up".into()),
         }
     }
     if let Some(ctrl) = &tf.controller {
@@ -16742,6 +16743,7 @@ fn is_keyword_line(lower: &str) -> bool {
         "flashback ",
         "flashback\u{2014}",
         "retrace ",
+        "beam me up ",
         "adapt ",
         "crew ",
         "reconfigure ",
@@ -30082,6 +30084,14 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         assert!(is_keyword_line(
             "firebending x, where x is this creature's power."
         ));
+    }
+
+    /// CR 702.196a: Transporter Malfunction's printed line is a keyword, not a
+    /// dropped effect.
+    #[test]
+    fn test_audit_treats_beam_me_up_as_keyword_line() {
+        assert!(is_keyword_line("beam me up {3}{r}{r}{r}"));
+        assert!(!is_keyword_line("can't be beamed up"));
     }
 
     #[test]

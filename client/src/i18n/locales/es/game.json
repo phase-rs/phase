@@ -2372,6 +2372,8 @@
     "mtmteSubtitle": "Cast {{name}} normally, or pay its More Than Meets the Eye cost to cast it converted (transformed, back face up).",
     "additionalExile": "+ Exiliar una carta",
     "additionalSacrifice": "+ Sacrificar un permanente",
+    "additionalReturnToHand": "+ Devolver un permanente a la mano de su propietario",
+    "additionalReturnCreatureToHand": "+ Devolver una criatura que controlas a la mano de su propietario",
     "additionalPayLife": "+ Pagar vidas",
     "additionalPayLifeAmount": "+ Pagar {{amount}} vidas",
     "additionalCollectEvidence": "+ Reunir pruebas {{amount}}",
@@ -2664,6 +2666,7 @@
     "variantEscape": "Lanzar con Evadir",
     "variantRetrace": "Lanzar con Retrazar",
     "variantHarmonize": "Lanzar con Armonizar",
+    "variantBeamMeUp": "Lanzar con Beam me up",
     "variantMayhem": "Lanzar con Mayhem",
     "variantFlashback": "Lanzar con Flashback",
     "variantAftermath": "Lanzar con Secuela",
@@ -3033,6 +3036,7 @@
     "dontAskAgainForSameCard": "Usar esta elección para cada copia de esta carta en esta partida"
   },
   "keywordDetail": {
+    "beamMeUpReminder": "Lánzala desde tu cementerio por su coste de Beam me up devolviendo además una criatura que controlas a la mano de su propietario, y luego exíliala.",
     "protectionOr": " o ",
     "protectionYouControl": "{{quality}} que controlas",
     "protectionOpponentsControl": "{{quality}} que controlan tus oponentes",

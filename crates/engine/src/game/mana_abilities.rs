@@ -2906,7 +2906,7 @@ pub(crate) fn mana_ability_ready_without_simulation_gated(
             }
         }
     }
-    true
+    !super::casting::mana_ability_would_sacrifice_held_source(state, player, source_id, ability_def)
 }
 
 /// CR 605.3a + CR 106.12 + CR 107.6 + CR 701.21a: True when the full-state
@@ -7842,7 +7842,7 @@ fn removable_counter_count_for_mana_cost(
 /// leaf as removals from `source_id`, before any counter moves. `Any` takes
 /// counters type by type, in `CounterType` order (issue #4878: the counter map
 /// is a default-RandomState HashMap, so its own order is per-process).
-fn plan_counter_removals_for_mana_cost(
+pub(super) fn plan_counter_removals_for_mana_cost(
     state: &GameState,
     source_id: ObjectId,
     counter_type: &CounterMatch,

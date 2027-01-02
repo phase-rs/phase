@@ -175,7 +175,7 @@ fn detect_graveyard(deck: &[DeckEntry], scores: &mut HashMap<String, f64>) {
         if fills_graveyard(&entry.card) {
             fillers.push(entry.card.name.as_str());
         }
-        if has_recursion(&entry.card) {
+        if has_recursion(entry) {
             recursion.push(entry.card.name.as_str());
         }
     }
@@ -246,13 +246,11 @@ fn fills_graveyard(card: &CardFace) -> bool {
     })
 }
 
-fn has_recursion(card: &CardFace) -> bool {
-    card.keywords.iter().any(|kw| {
-        matches!(
-            kw,
-            Keyword::Flashback(..) | Keyword::Escape(_) | Keyword::Unearth(..)
-        )
-    })
+fn has_recursion(entry: &DeckEntry) -> bool {
+    entry
+        .off_stack_keywords()
+        .iter()
+        .any(crate::zone_eval::is_graveyard_recursion_keyword)
 }
 
 fn has_spellcast_trigger(card: &CardFace) -> bool {
@@ -517,5 +515,31 @@ mod tests {
             bonus_2 > bonus_1,
             "More synergy partners should increase bonus: {bonus_2} > {bonus_1}"
         );
+    }
+
+    #[test]
+    fn beam_me_up_card_synergizes_with_graveyard_fillers() {
+        let db = crate::test_support::shared_integration_card_db();
+        let entry = |name: &str| {
+            let face = db
+                .get_face_by_name(name)
+                .unwrap_or_else(|| panic!("{name}"));
+            DeckEntry::from_resolved_face(db, face, 4)
+        };
+        let score_beside_mill = |name: &str| {
+            let deck = [entry("Dream Twist"), entry(name)];
+            SynergyGraph::build(&deck).card_score(&deck[1].card.name)
+        };
+        assert!(score_beside_mill("Think Twice") > 0.0);
+        assert_eq!(score_beside_mill("Divination"), 0.0);
+        for name in crate::zone_eval::PRINTED_BEAM_ME_UP_CARDS {
+            assert!(score_beside_mill(name) > 0.0, "{name}");
+        }
+        for name in ["Commit // Memory", "Commit", "Memory"] {
+            assert!(score_beside_mill(name) > 0.0, "{name}");
+        }
+        assert_eq!(score_beside_mill("Fire // Ice"), 0.0);
+        // CR 712.6a: a deck naming the back face of Lunarch Veteran holds its disturb.
+        assert!(has_recursion(&entry("Luminous Phantom")));
     }
 }

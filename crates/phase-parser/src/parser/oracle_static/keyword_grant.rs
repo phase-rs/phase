@@ -16,6 +16,7 @@ pub(crate) enum RuleStaticPredicate {
     CantCrew,
     CantBeActivated,
     CantBeSacrificed,
+    CantBeBeamedUp,
     MustAttack,
     MustBlock,
     MustBeBlocked,

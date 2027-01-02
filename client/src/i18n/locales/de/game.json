@@ -2372,6 +2372,8 @@
     "mtmteSubtitle": "Cast {{name}} normally, or pay its More Than Meets the Eye cost to cast it converted (transformed, back face up).",
     "additionalExile": "+ Eine Karte ins Exil schicken",
     "additionalSacrifice": "+ Eine bleibende Karte opfern",
+    "additionalReturnToHand": "+ Eine bleibende Karte auf die Hand ihres Besitzers zurückgeben",
+    "additionalReturnCreatureToHand": "+ Eine Kreatur, die du kontrollierst, auf die Hand ihres Besitzers zurückgeben",
     "additionalPayLife": "+ Leben bezahlen",
     "additionalPayLifeAmount": "+ {{amount}} Leben bezahlen",
     "additionalCollectEvidence": "+ Beweise sammeln {{amount}}",
@@ -2664,6 +2666,7 @@
     "variantEscape": "Mit Entrinnen wirken",
     "variantRetrace": "Mit Zurückverfolgen wirken",
     "variantHarmonize": "Mit Harmonisieren wirken",
+    "variantBeamMeUp": "Mit Beam me up wirken",
     "variantMayhem": "Mit Mayhem wirken",
     "variantFlashback": "Mit Flashback wirken",
     "variantAftermath": "Mit Nachwirkung wirken",
@@ -3033,6 +3036,7 @@
     "dontAskAgainForSameCard": "Diese Entscheidung für jede Kopie dieser Karte in diesem Spiel verwenden"
   },
   "keywordDetail": {
+    "beamMeUpReminder": "Wirke diese Karte aus deinem Friedhof für ihre Beam-me-up-Kosten, indem du zusätzlich eine Kreatur, die du kontrollierst, auf die Hand ihres Besitzers zurückgibst. Schicke sie danach ins Exil.",
     "protectionOr": " oder ",
     "protectionYouControl": "{{quality}}, die du kontrollierst",
     "protectionOpponentsControl": "{{quality}}, die deine Gegner kontrollieren",

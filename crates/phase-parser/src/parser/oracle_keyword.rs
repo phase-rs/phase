@@ -2161,6 +2161,12 @@ pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
         return Some((Keyword::LevelUp(cost), remainder));
     }
 
+    // CR 702.196a: "beam me up {cost}" — the parameter is always a mana cost.
+    if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("beam me up ").parse(text) {
+        let (cost, remainder) = parse_leading_mana_cost(rest.trim())?;
+        return Some((Keyword::BeamMeUp(cost), remainder));
+    }
+
     // CR 702.162a: "more than meets the eye {cost}" — alternative cost to cast the
     // card converted (back face up). The Oracle line supplies the alternative cost.
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("more than meets the eye ").parse(text) {
@@ -3075,6 +3081,7 @@ pub fn keyword_display_name(keyword: &Keyword) -> String {
         Keyword::Emerge(_) => "emerge".to_string(),
         Keyword::Escape(_) => "escape".to_string(),
         Keyword::Harmonize(_) => "harmonize".to_string(),
+        Keyword::BeamMeUp(_) => "beam me up".to_string(),
         Keyword::Mayhem(_) => "mayhem".to_string(),
         Keyword::Evoke(_) => "evoke".to_string(),
         Keyword::Foretell(_) => "foretell".to_string(),
@@ -3309,7 +3316,7 @@ fn type_filter_subject_name(tf: &TypeFilter) -> String {
 ///
 /// CR 702.29e adds the one NON-fixed rule (typecycling, single-word and
 /// multi-word), handled separately below.
-pub(crate) const KEYWORD_COST_PREFIXES: [&str; 98] = [
+pub(crate) const KEYWORD_COST_PREFIXES: [&str; 99] = [
     "cycling",
     "flashback",
     "crew",
@@ -3385,6 +3392,7 @@ pub(crate) const KEYWORD_COST_PREFIXES: [&str; 98] = [
     "gift",
     "discover",
     "harmonize",
+    "beam me up",
     "collect evidence",
     "mayhem",
     "more than meets the eye",
@@ -4059,6 +4067,14 @@ mod tests {
                 .is_none(),
             "a semantic suffix must remain unconsumed so the strict router declines the line"
         );
+    }
+
+    #[test]
+    fn parse_router_keyword_line_beam_me_up_requires_a_mana_cost() {
+        assert!(parse_router_keyword_line("Beam me up a creature").is_none());
+        assert!(parse_router_keyword_line("Beam me up {1}{G} if you control a creature").is_none());
+        let routed = parse_router_keyword_line("Beam me up {3}{R}{R}{R}").expect("routes");
+        assert_eq!(routed.keyword, Some(Keyword::BeamMeUp(mc("{3}{R}{R}{R}"))));
     }
 
     #[test]
@@ -7885,6 +7901,11 @@ mod router_registry_tests {
         RouterKeywordCase {
             prefix: "harmonize",
             valid_line: "Harmonize {4}{G}",
+            reach: ProductionReach::KeywordCostLine,
+        },
+        RouterKeywordCase {
+            prefix: "beam me up",
+            valid_line: "Beam me up {1}{G}",
             reach: ProductionReach::KeywordCostLine,
         },
         RouterKeywordCase {

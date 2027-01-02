@@ -18,8 +18,9 @@ use serde::{Deserialize, Serialize};
 
 use super::card_db::{CardDatabase, FaceHeaderView};
 use super::legality::LegalityFormat;
-use crate::types::card::{CardFace, LayoutKind};
+use crate::types::card::{CardFace, LayoutKind, PrintedCardRef};
 use crate::types::card_type::CardType;
+use crate::types::keywords::Keyword;
 use crate::types::mana::{ManaColor, ManaCost};
 
 /// Default page size, mirroring Scryfall's search page size so the grid renders
@@ -460,6 +461,22 @@ impl CardDatabase {
             push_missing(&mut card_type.subtypes, &header.card_type.subtypes);
         }
         card_type
+    }
+
+    /// CR 709.4 + CR 712.6a: the off-stack keywords of the whole card `face`
+    /// belongs to: both halves' for a split card, else its front face's.
+    pub(crate) fn off_stack_keywords_for_face(&self, face: &CardFace) -> Vec<Keyword> {
+        self.off_stack_headers(FaceHeaderView::of_face(face))
+            .into_iter()
+            .filter_map(|header| {
+                self.get_face_by_printed_ref(&PrintedCardRef {
+                    oracle_id: header.scryfall_oracle_id?.to_string(),
+                    face_name: header.name.to_string(),
+                })
+            })
+            // allow-raw-authority: a printed face, before there is a game object
+            .flat_map(|face| face.keywords.iter().cloned())
+            .collect()
     }
 }
 

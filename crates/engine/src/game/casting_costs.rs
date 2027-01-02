@@ -53,7 +53,7 @@ use super::engine::EngineError;
 use super::exile_window_memo::{ExileWindowMemo, ExileWindowQuestion};
 use super::mana_abilities;
 use super::mana_payment;
-use super::mana_sources::{self, ManaSourceOption, SourceColorCapability};
+use super::mana_sources::{self, CapacityUse, ManaSourceOption, SourceColorCapability};
 use super::priority;
 use super::restrictions;
 use super::sacrifice::{self, SacrificeConsult, SacrificeDelivery};
@@ -1324,8 +1324,36 @@ fn declaration_offerable_with_payment_root(
             pending.casting_variant == CastingVariant::Fuse,
         )
     });
-    let payable = |probe: &GameState| {
-        payment_planner_accepts(probe, player, &pending, &total, payment_mode)
+    // CR 601.2g-h: beside a permanent the cast still owes for its alternative cost
+    // (beam me up's return), the mana is judged as its offer was.
+    let takes_permanent = |cost: &AbilityCost| {
+        !residual_battlefield_legs(state, player, pending.object_id, cost).is_empty()
+    };
+    let owes_permanent = companions.iter().any(|cost| takes_permanent(cost))
+        && alternative_cost_residual(
+            state,
+            player,
+            pending.object_id,
+            pending.casting_variant,
+            pending.alternative_cost_keyword.as_ref(),
+        )?
+        .as_ref()
+        .is_some_and(takes_permanent);
+    let copies = std::cell::Cell::new(super::casting::PAYMENT_SEARCH_COPIES);
+    let planner_accepts = |probe: &GameState, cost: &ManaCost| {
+        payment_planner_accepts(probe, player, &pending, cost, payment_mode)
+            || (owes_permanent
+                && super::casting::reserved_assignment_payable(
+                    probe,
+                    player,
+                    pending.object_id,
+                    cost,
+                    &super::casting::PaymentReservation::NONE,
+                    CapacityUse::PaymentSearch(&copies),
+                ))
+    };
+    let mana_payable = |probe: &GameState| {
+        planner_accepts(probe, &total)
             || unannounced.as_ref().is_some_and(|(x, unfloored)| {
                 !super::casting::lowest_x_refusal_is_final(
                     probe,
@@ -1334,8 +1362,25 @@ fn declaration_offerable_with_payment_root(
                     *x,
                     unfloored,
                     &total,
-                ) && payment_planner_accepts(probe, player, &pending, unfloored, payment_mode)
+                ) && planner_accepts(probe, unfloored)
             })
+    };
+    let owed = AbilityCost::Composite {
+        costs: joint_costs.iter().map(|cost| (*cost).clone()).collect(),
+    };
+    let payable = |probe: &GameState| {
+        if owes_permanent {
+            mana_payable_beside_residual(
+                probe,
+                player,
+                pending.object_id,
+                &owed,
+                &copies,
+                mana_payable,
+            )
+        } else {
+            mana_payable(probe)
+        }
     };
     let variable_choice = variable_choice_cost
         .as_ref()
@@ -3383,7 +3428,7 @@ fn graveyard_exile_supply(
             },
         );
         // CR 605.3b: the ability resolves at once, still before costs are paid.
-        if mana_sources::may_sacrifice_source_on_resolution(&ability) {
+        if mana_sources::source_sacrifice_on_resolution(&ability).is_some() {
             reachable.push(id);
         }
     }
@@ -3969,10 +4014,11 @@ fn activation_tap_mana_exclusions(
 }
 
 /// The most assignments a search over an additional cost's hand and graveyard
-/// cards explores. Each one runs the mana feasibility authority, which copies
-/// the state, and the search runs for every contended spell whenever the legal
-/// actions are generated, so it is kept small. Past it the cast stays offered,
-/// as it was before the cards were held; the real payment decides. The
+/// cards, or over a keyword alternative cost's permanents, explores. Each one
+/// runs the mana feasibility authority, which copies the state, and the search
+/// runs for every contended spell whenever the legal actions are generated, so
+/// it is kept small. Past it the cast stays offered, as it was before the cards
+/// were held; the real payment decides. The
 /// resolution-cast trial uses the same limit for all the choices it tries, but
 /// past it asks the planner (`casting::TrialCount`).
 pub(super) const CARD_HOLD_PROBE_BUDGET: usize = 64;
@@ -4028,6 +4074,12 @@ fn reserved_alternative_verdict_with_budget(
         super::casting::CastBase::Printed(base),
         pricing,
     );
+    let copies = std::cell::Cell::new(super::casting::PAYMENT_SEARCH_COPIES);
+    let capacity_use = if legs.is_empty() {
+        CapacityUse::RepeatedSum
+    } else {
+        CapacityUse::PaymentSearch(&copies)
+    };
     let payable = |objects: &[(ObjectId, super::casting::ReservedUse)]| {
         totals
             .with_reservations(super::casting::PaymentReservation {
@@ -4036,7 +4088,12 @@ fn reserved_alternative_verdict_with_budget(
             })
             .any(|(total, reserved)| {
                 super::casting::reserved_assignment_payable(
-                    state, player, object_id, total, &reserved,
+                    state,
+                    player,
+                    object_id,
+                    total,
+                    &reserved,
+                    capacity_use,
                 )
             })
     };
@@ -4060,6 +4117,161 @@ fn reserved_alternative_verdict_with_budget(
         Some(true) => ReservationVerdict::Witness,
         Some(false) => ReservationVerdict::Rejected,
         None => ReservationVerdict::Exhausted,
+    }
+}
+
+/// CR 601.2g-h: the permanents that paying `residual` takes, which mana abilities
+/// must leave.
+pub(super) fn residual_battlefield_legs(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    residual: &AbilityCost,
+) -> Vec<super::cost_payability::ReservableLeg> {
+    let costs = match residual {
+        AbilityCost::Composite { costs } => costs.as_slice(),
+        leaf => std::slice::from_ref(leaf),
+    };
+    super::cost_payability::reservable_battlefield_legs(state, player, object_id, costs)
+}
+
+/// CR 118.3 + CR 601.2g-h: whether `mana_payable` accepts the mana of `object_id`'s
+/// alternative cost while some choice of permanents for `residual`, that cost's non-mana
+/// part, is held.
+///
+/// Holding a permanent never adds mana, so a search past [`CARD_HOLD_PROBE_BUDGET`]
+/// answers as with nothing held; the real payment decides. Once `copies`, the payment
+/// search's, are gone, a "no" with nothing held settles every choice left.
+pub(super) fn mana_payable_beside_residual(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    residual: &AbilityCost,
+    copies: &std::cell::Cell<u32>,
+    mana_payable: impl Fn(&GameState) -> bool,
+) -> bool {
+    let mut legs = residual_battlefield_legs(state, player, object_id, residual);
+    let needed = legs.iter().map(|leg| leg.count).sum();
+    for leg in &mut legs {
+        leg.candidates = super::casting::distinct_choices(state, &leg.candidates, needed);
+    }
+    let mana_sources = permanents_that_can_fund_mana(state, player, object_id);
+    let unheld = std::cell::OnceCell::new();
+    let payable_unheld = || *unheld.get_or_init(|| mana_payable(state));
+    assign_reserved_legs(
+        &legs,
+        &|id| !mana_sources.contains(&id),
+        &mut Vec::new(),
+        &mut 0,
+        CARD_HOLD_PROBE_BUDGET,
+        &|objects| {
+            if objects.iter().all(|(id, _)| !mana_sources.contains(id)) {
+                return payable_unheld();
+            }
+            if copies.get() == 0 && !payable_unheld() {
+                return false;
+            }
+            let reserved = super::casting::PaymentReservation {
+                objects,
+                ..super::casting::PaymentReservation::NONE
+            };
+            super::casting::reserved_payment_state(state, player, &reserved)
+                .is_some_and(|held| mana_payable(&held))
+        },
+    )
+    .unwrap_or_else(payable_unheld)
+}
+
+/// CR 601.2g + CR 601.2h: whether mana abilities used before costs are paid can make
+/// `residual` payable, by sacrificing a permanent whose static ability forbids paying
+/// it now (a Marooned that is an artifact, for Krark-Clan Ironworks).
+/// `mana_payable` judges the mana on each board found, what now floats included, by the
+/// estimate returned.
+///
+/// A search past its copies answers no.
+pub(super) fn mana_window_frees_residual<'a>(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    residual: &AbilityCost,
+    mana_cost: &ManaCost,
+    copies: &'a std::cell::Cell<u32>,
+    mana_payable: impl Fn(&GameState, CapacityUse) -> bool,
+) -> Option<CapacityUse<'a>> {
+    let legs = match residual {
+        AbilityCost::Composite { costs } => costs.as_slice(),
+        leaf => std::slice::from_ref(leaf),
+    };
+    // Any other cost (Cabal Therapy's sacrifice) has its objects chosen before the
+    // window, so the cast would be reversed there.
+    if mana_cost.mana_value() == 0 || !legs.iter().all(queued_spell_cost) {
+        return None;
+    }
+    let mut removable = HashSet::new();
+    for (id, _, ability) in super::casting::witness_mana_ability_candidates(state, player) {
+        if let Some(cost) = &ability.cost {
+            cost.for_each_cost_node(&mut |node| {
+                if matches!(node, AbilityCost::Sacrifice(_)) {
+                    removable.extend(super::cost_payability::object_cost_candidates(
+                        state, player, id, node,
+                    ));
+                }
+            });
+        }
+    }
+    removable.retain(|id| {
+        let mut statics = state.objects[id].static_definitions.iter_all();
+        statics.any(|definition| matches!(definition.mode, StaticMode::CantPayCost { .. }))
+    });
+    if removable.is_empty() {
+        return None;
+    }
+
+    let mut search = super::casting::ExileWindowSearch::new(
+        super::casting::EXILE_WINDOW_CLONE_BUDGET,
+        removable.clone(),
+        HashSet::new(),
+    );
+    let left = |board: &GameState| {
+        let battlefield = board.battlefield.iter();
+        battlefield.filter(|id| removable.contains(id)).count()
+    };
+    let mut seen = HashSet::from([super::casting::ExileWindowKey::of(state, player)]);
+    let mut frontier: Vec<GameState> = Vec::new();
+    let mut expanded: Option<GameState> = None;
+    loop {
+        let board = expanded.as_ref().unwrap_or(state);
+        let before = left(board);
+        for mut next in super::casting::exile_window_successors(
+            board,
+            player,
+            object_id,
+            None,
+            mana_cost,
+            &mut search,
+        ) {
+            // `mana_payable` counts the mana of every other ability by itself.
+            let after = left(&next);
+            if after == before || !seen.insert(super::casting::ExileWindowKey::of(&next, player)) {
+                continue;
+            }
+            super::layers::flush_layers(&mut next);
+            let capacity_use =
+                match residual_battlefield_legs(&next, player, object_id, residual).len() {
+                    0 => CapacityUse::RepeatedSum,
+                    _ => CapacityUse::PaymentSearch(copies),
+                };
+            let payable = |board: &GameState| mana_payable(board, capacity_use);
+            if residual.is_payable_for_spell(&next, player, object_id)
+                && mana_payable_beside_residual(&next, player, object_id, residual, copies, payable)
+            {
+                return Some(capacity_use);
+            }
+            if after > 0 {
+                frontier.push(next);
+            }
+        }
+        expanded = Some(frontier.pop()?);
     }
 }
 
@@ -4213,6 +4425,7 @@ pub fn alternative_mana_payable_with_nothing_held(
         object_id,
         cost,
         &super::casting::PaymentReservation::NONE,
+        CapacityUse::PaymentSearch(&std::cell::Cell::new(super::casting::PAYMENT_SEARCH_COPIES)),
     )
 }
 /// `object_id`'s Oracle alternative's mana, pricing and reservable legs, handed
@@ -19288,8 +19501,10 @@ fn defiler_reduction_alongside(
 ///   Tenacious Underdog's "Pay 2 life").
 /// - CR 702.138a: Escape's residual after its mana sub-cost ("Exile three other
 ///   cards from your graveyard"; possibly a Composite, Lunar Hatchling).
+/// - CR 702.196a: Beam me up's "returning a creature you control to its owner's
+///   hand".
 ///
-/// For Flashback and Escape the residual is the announced instance's
+/// For Flashback, Escape and Beam me up the residual is the announced instance's
 /// (`alternative_cost_keyword`, CR 113.2c + CR 601.2b); a cast that announced
 /// none reads its sole instance and is refused when it has several.
 ///
@@ -19339,6 +19554,27 @@ pub(super) fn alternative_cost_residual(
             Keyword::Blitz(cost) => Some(super::casting::split_blitz_cost_components(cost).1),
             _ => None,
         }),
+        // CR 702.196a: the alternative cost is the keyword's mana cost plus
+        // returning a creature you control to its owner's hand. Fail closed
+        // when no instance is bound.
+        CastingVariant::BeamMeUp => {
+            super::keywords::bound_alternative_cost_keyword(
+                state,
+                object_id,
+                crate::types::keywords::KeywordKind::BeamMeUp,
+                alternative_cost_keyword,
+            )?
+            .ok_or_else(|| EngineError::ActionNotAllowed("no beam me up instance".to_string()))?;
+            Some(AbilityCost::ReturnToHand {
+                count: 1,
+                filter: Some(TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .controller(crate::types::ability::ControllerRef::You)
+                        .properties(vec![crate::types::ability::FilterProp::CanBeBeamedUp]),
+                )),
+                from_zone: None,
+            })
+        }
         _ => None,
     })
 }
@@ -21632,43 +21868,71 @@ pub(super) fn can_pay_emerge_cost(
     variant: Option<CastingVariant>,
     permission: Option<CastingPermissionIndex>,
 ) -> bool {
-    super::casting::find_eligible_sacrifice_targets(
+    use super::casting::{PaymentReservation, ReservedUse};
+    let eligible = super::casting::find_eligible_sacrifice_targets(
         state,
         player,
         object_id,
         None,
         sacrifice_filter,
-    )
-    .into_iter()
-    .any(|permanent| {
-        let Some(candidate) = state.objects.get(&permanent) else {
-            return false;
-        };
-        let accepted = [sacrifice_reduction_entry(
-            candidate,
-            ManaCost::generic(candidate.effective_mana_value()),
-            SpellCostSource::Emerge,
-        )];
-        // CR 702.119a + CR 601.2g: the candidate may be tapped for mana before
-        // it's sacrificed, but it can't also be consumed for mana (Lotus Petal).
-        let held = [(permanent, super::casting::ReservedUse::Present)];
-        super::casting::cast_mana_affordable(
-            state,
-            player,
-            object_id,
-            emerge_base,
-            &super::casting::CastPricing {
+    );
+    let reduction = |permanent: ObjectId| state.objects[&permanent].effective_mana_value();
+    let mut candidates = super::casting::distinct_choices(state, &eligible, 1);
+    candidates.sort_by_key(|&permanent| std::cmp::Reverse(reduction(permanent)));
+    let payable_by =
+        |permanent: ObjectId,
+         objects: &[(ObjectId, ReservedUse)],
+         payable: &dyn Fn(&GameState, &ManaCost, &PaymentReservation<'_>) -> bool| {
+            let accepted = [sacrifice_reduction_entry(
+                &state.objects[&permanent],
+                ManaCost::generic(reduction(permanent)),
+                SpellCostSource::Emerge,
+            )];
+            let pricing = super::casting::CastPricing {
                 variant,
                 permission,
                 accepted: &accepted,
                 defiler: super::casting::DefilerCredit::Offerable,
-                reserved: super::casting::PaymentReservation {
-                    objects: &held,
-                    ..super::casting::PaymentReservation::NONE
+                reserved: PaymentReservation {
+                    objects,
+                    ..PaymentReservation::NONE
                 },
-            },
+            };
+            super::casting::cast_total_payable(
+                state,
+                player,
+                object_id,
+                emerge_base,
+                &pricing,
+                payable,
+            )
+        };
+    // CR 702.119a + CR 601.2g: the candidate may be tapped for mana before
+    // it's sacrificed, but it can't also be consumed for mana (Lotus Petal).
+    let held = |permanent: ObjectId| [(permanent, ReservedUse::Present)];
+    let automatically = |state: &GameState, total: &ManaCost, reserved: &PaymentReservation<'_>| {
+        super::casting::reserved_mana_payable(state, player, object_id, total, reserved)
+    };
+    if (candidates.iter()).any(|&it| payable_by(it, &held(it), &automatically)) {
+        return true;
+    }
+    let copies = std::cell::Cell::new(super::casting::PAYMENT_SEARCH_COPIES);
+    let by_hand = |state: &GameState, total: &ManaCost, reserved: &PaymentReservation<'_>| {
+        let search = CapacityUse::PaymentSearch(&copies);
+        super::casting::reserved_assignment_payable(
+            state, player, object_id, total, reserved, search,
         )
-    })
+    };
+    for candidate in candidates {
+        // No candidate left reduces the cost by more, and holding one never adds mana.
+        if copies.get() == 0 && !payable_by(candidate, &[], &by_hand) {
+            return false;
+        }
+        if payable_by(candidate, &held(candidate), &by_hand) {
+            return true;
+        }
+    }
+    false
 }
 
 /// CR 107.3a + CR 601.2b: the coarse bound from the written tap legs.
@@ -23946,6 +24210,7 @@ pub(super) fn mana_refusal_is_final(
                     objects: held,
                     ..super::casting::PaymentReservation::NONE
                 },
+                CapacityUse::RepeatedSum,
             ))
 }
 
@@ -30402,6 +30667,21 @@ pub(crate) fn post_origin_auto_payment_verdict(
     }
 
     let player = pending.ability.controller;
+    // CR 601.2g-h: a permanent the cast still owes opens the mana window whatever the
+    // Auto payer can do, and the offer has judged the mana beside it.
+    let residual = alternative_cost_residual(
+        state,
+        player,
+        pending.object_id,
+        pending.casting_variant,
+        pending.alternative_cost_keyword.as_ref(),
+    );
+    if residual.ok().flatten().is_some_and(|residual| {
+        !residual_battlefield_legs(state, player, pending.object_id, &residual).is_empty()
+    }) {
+        return None;
+    }
+
     let tap_payment_mode = eligible_tap_payment_mode(state, player, pending, None);
     choice_free_auto_payment_verdict(pending, tap_payment_mode, || {
         super::casting::can_pay_pending_cast_after_auto_tap_in_scratch(state, pending)

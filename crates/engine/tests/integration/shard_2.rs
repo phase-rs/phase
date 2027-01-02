@@ -188,6 +188,7 @@ mod battle_of_wits;
 mod battlefield_arrival_controller;
 mod battlefield_departure_mana_value;
 mod bbfu10_entered_this_turn_snapshot;
+mod beam_me_up;
 mod become_choice_trailing_duration;
 mod become_chosen_subtype;
 mod become_color_set_std_batch;

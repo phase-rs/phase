@@ -121,6 +121,45 @@ describe("CastingVariantModal", () => {
     expect(screen.queryByRole("heading", { name: "Choose Cast" })).not.toBeInTheDocument();
   });
 
+  it("labels the beam me up option", () => {
+    const frontier = gameObjectFactory
+      .sorcery()
+      .inGraveyard()
+      .withId(77)
+      .named("Final Frontier")
+      .withCost(["Green"])
+      .build();
+    const waitingFor: WaitingFor = {
+      type: "CastingVariantChoice",
+      data: {
+        player: 0,
+        object_id: frontier.id,
+        card_id: frontier.card_id,
+        options: [
+          {
+            variant: { type: "BeamMeUp" },
+            face: "Current",
+            mana_cost: { type: "Cost", shards: ["Green"], generic: 1 },
+          },
+        ],
+      },
+    };
+    setGameStoreForTest({
+      gameState: gameStateFactory
+        .withPlayers(0, 1)
+        .withObjects(frontier)
+        .waitingFor(waitingFor)
+        .build(),
+      legalActions: [{ type: "ChooseCastingVariant", data: { index: 0 } }],
+    });
+
+    render(<CastingVariantModal />);
+
+    expect(
+      screen.getByRole("button", { name: /Cast with Beam me up Final Frontier/ }),
+    ).toBeInTheDocument();
+  });
+
   // CR 601.2f-h: a menu option that pays an alternative cost with a non-mana
   // part (Tenacious Underdog's Blitz: "{2}{B}{B}, Pay 2 life") shows that part,
   // exactly as the engine provides it; an option without one shows none.
@@ -171,6 +210,56 @@ describe("CastingVariantModal", () => {
     expect(blitz).toHaveTextContent("+ Pay 2 life");
     const escape = screen.getByRole("button", { name: /Escape/ });
     expect(escape).not.toHaveTextContent("Pay");
+  });
+
+  // CR 702.196a: Open Communications' beam me up option returns a creature.
+  it("names the return cost of the beam me up option", () => {
+    const communications = gameObjectFactory
+      .sorcery()
+      .inGraveyard()
+      .withId(78)
+      .named("Open Communications")
+      .withCost(["Blue"])
+      .build();
+    const waitingFor: WaitingFor = {
+      type: "CastingVariantChoice",
+      data: {
+        player: 0,
+        object_id: communications.id,
+        card_id: communications.card_id,
+        options: [
+          {
+            variant: { type: "BeamMeUp" },
+            face: "Current",
+            mana_cost: { type: "Cost", shards: ["Blue"], generic: 2 },
+            additional_cost: {
+              type: "ReturnToHand",
+              count: 1,
+              filter: {
+                type: "Typed",
+                type_filters: ["Creature"],
+                controller: "You",
+                properties: [{ type: "CanBeBeamedUp" }],
+              },
+            },
+          },
+        ],
+      },
+    };
+    setGameStoreForTest({
+      gameState: gameStateFactory
+        .withPlayers(0, 1)
+        .withObjects(communications)
+        .waitingFor(waitingFor)
+        .build(),
+      legalActions: [{ type: "ChooseCastingVariant", data: { index: 0 } }],
+    });
+
+    render(<CastingVariantModal />);
+
+    const beam = screen.getByRole("button", { name: /Cast with Beam me up/ });
+    expect(beam).toHaveTextContent("+ Return a creature you control to its owner's hand");
+    expect(beam).not.toHaveTextContent("permanent");
   });
 
   // CR 702.103a + CR 601.2h: Detective's Phoenix's Bestow option shows its

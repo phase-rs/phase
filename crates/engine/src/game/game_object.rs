@@ -785,6 +785,7 @@ fn art_keyword_family_name(keyword: &Keyword) -> String {
         Keyword::Dash(_) => "Dash".to_owned(),
         Keyword::Craft { .. } => "Craft".to_owned(),
         Keyword::Harmonize(_) => "Harmonize".to_owned(),
+        Keyword::BeamMeUp(_) => "BeamMeUp".to_owned(),
         Keyword::Warp(_) => "Warp".to_owned(),
         Keyword::Devour { .. } => "Devour".to_owned(),
         Keyword::Offspring(_) => "Offspring".to_owned(),

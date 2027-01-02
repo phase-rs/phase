@@ -2416,6 +2416,8 @@
     "mtmteSubtitle": "Cast {{name}} normally, or pay its More Than Meets the Eye cost to cast it converted (transformed, back face up).",
     "additionalExile": "+ Exile a card",
     "additionalSacrifice": "+ Sacrifice a permanent",
+    "additionalReturnToHand": "+ Return a permanent to its owner's hand",
+    "additionalReturnCreatureToHand": "+ Return a creature you control to its owner's hand",
     "additionalPayLife": "+ Pay life",
     "additionalPayLifeAmount": "+ Pay {{amount}} life",
     "additionalCollectEvidence": "+ Collect evidence {{amount}}",
@@ -2708,6 +2710,7 @@
     "variantEscape": "Cast with Escape",
     "variantRetrace": "Cast with Retrace",
     "variantHarmonize": "Cast with Harmonize",
+    "variantBeamMeUp": "Cast with Beam me up",
     "variantMayhem": "Cast with Mayhem",
     "variantFlashback": "Cast with Flashback",
     "variantAftermath": "Cast with Aftermath",
@@ -3077,6 +3080,7 @@
     "dontAskAgainForSameCard": "Use this choice for every copy of this card this game"
   },
   "keywordDetail": {
+    "beamMeUpReminder": "Cast from your graveyard for its beam me up cost by also returning a creature you control to its owner's hand, then exile it.",
     "protectionOr": " or ",
     "protectionYouControl": "{{quality}} you control",
     "protectionOpponentsControl": "{{quality}} your opponents control",

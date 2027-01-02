@@ -2372,6 +2372,8 @@
     "mtmteSubtitle": "Cast {{name}} normally, or pay its More Than Meets the Eye cost to cast it converted (transformed, back face up).",
     "additionalExile": "+ Wygnaj kartę",
     "additionalSacrifice": "+ Poświęć trwałego",
+    "additionalReturnToHand": "+ Zwróć trwałego do ręki właściciela",
+    "additionalReturnCreatureToHand": "+ Zwróć stwora, którego kontrolujesz, do ręki właściciela",
     "additionalPayLife": "+ Zapłać życie",
     "additionalPayLifeAmount": "+ Zapłać {{amount}} życia",
     "additionalCollectEvidence": "+ Zbierz dowody {{amount}}",
@@ -2664,6 +2666,7 @@
     "variantEscape": "Rzuć z Escape",
     "variantRetrace": "Rzuć z Retrace",
     "variantHarmonize": "Rzuć z Harmonize",
+    "variantBeamMeUp": "Rzuć z Beam me up",
     "variantMayhem": "Rzuć z Mayhem",
     "variantFlashback": "Rzuć z Flashback",
     "variantAftermath": "Rzuć z Aftermath",
@@ -3033,6 +3036,7 @@
     "dontAskAgainForSameCard": "Użyj tego wyboru dla każdej kopii tej karty w tej grze"
   },
   "keywordDetail": {
+    "beamMeUpReminder": "Rzuć z twojego cmentarza za koszt Beam me up, zwracając dodatkowo stwora pod twoją kontrolą do ręki właściciela, a następnie wygnaj tę kartę.",
     "protectionOr": " lub ",
     "protectionYouControl": "{{quality}} pod twoją kontrolą",
     "protectionOpponentsControl": "{{quality}} pod kontrolą twoich przeciwników",

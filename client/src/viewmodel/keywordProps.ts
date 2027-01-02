@@ -98,7 +98,9 @@ const KEYWORD_REMINDER_TEXT: Partial<Record<string, string>> = {
  * by name only — the cost/qualifier is already part of the display text.
  */
 export function getKeywordReminderText(kw: Keyword): string | null {
-  return KEYWORD_REMINDER_TEXT[getKeywordName(kw)] ?? null;
+  const name = getKeywordName(kw);
+  if (name === "Beam me up") return i18n.t("game:keywordDetail.beamMeUpReminder");
+  return KEYWORD_REMINDER_TEXT[name] ?? null;
 }
 
 /**
@@ -234,6 +236,7 @@ const NAME_OVERRIDES: Record<string, string> = {
   ReadAhead: "Read Ahead",
   WebSlinging: "Web-Slinging",
   LevelUp: "Level Up",
+  BeamMeUp: "Beam me up",
 };
 
 /**
@@ -356,7 +359,7 @@ export function formatKeywordManaCost(cost: ManaCost): string {
 const MANA_COST_KEYWORDS = new Set([
   "Unearth", "Reconfigure", "Kicker", "Equip", "Ninjutsu", "CommanderNinjutsu",
   "Prowl", "Megamorph", "Mayhem", "Madness", "Miracle", "Dash",
-  "Harmonize", "Foretell", "Mutate", "Disturb", "Overload",
+  "Harmonize", "BeamMeUp", "Foretell", "Mutate", "Disturb", "Overload",
   "Spectacle", "Surge", "Encore", "Outlast", "Scavenge", "Fortify",
   "Plot", "Offspring", "LevelUp", "Warp", "Sneak", "WebSlinging", "Squad",
   "Transmute", "Transfigure", "Recover", "Cleave",

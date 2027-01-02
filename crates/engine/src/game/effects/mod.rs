@@ -15275,7 +15275,8 @@ fn static_mode_reads_filter_population(
                 || targets.as_ref().is_some_and(has_filter)
         }
         StaticMode::CantPayCost { cost, .. } => match cost {
-            CostPaymentProhibition::Sacrifice { filter } => has_filter(filter),
+            CostPaymentProhibition::Sacrifice { filter }
+            | CostPaymentProhibition::BeamUp { filter } => has_filter(filter),
             CostPaymentProhibition::PayLife => false,
         },
         StaticMode::CantSacrifice { filter, who: _ } => has_filter(filter),
@@ -15704,6 +15705,7 @@ fn keyword_reads_filter_population(
         | Keyword::Miracle(..)
         | Keyword::Dash(..)
         | Keyword::Harmonize(..)
+        | Keyword::BeamMeUp(..)
         | Keyword::Foretell(..)
         | Keyword::Mutate(..)
         | Keyword::Disturb(..)

@@ -32,6 +32,7 @@ const VARIANT_KEYS: Partial<Record<CastingVariant["type"], ParseKeys<"game">>> =
   Escape: "castingVariant.variantEscape",
   Retrace: "castingVariant.variantRetrace",
   Harmonize: "castingVariant.variantHarmonize",
+  BeamMeUp: "castingVariant.variantBeamMeUp",
   Mayhem: "castingVariant.variantMayhem",
   Flashback: "castingVariant.variantFlashback",
   Aftermath: "castingVariant.variantAftermath",

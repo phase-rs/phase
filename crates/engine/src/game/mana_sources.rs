@@ -19,10 +19,10 @@ use crate::types::ability::{
     cost_has_component, is_variable_remove_counter_cost_count, ManaSpendRestriction,
 };
 use crate::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, ActivationRestriction, ControllerRef,
-    CostPaidObjectSnapshot, Effect, ManaProduction, PlayerFilter, QuantityExpr, ResolvedAbility,
-    SacrificeCost, TapStateChange, TargetFilter, TriggerDefinition, TriggerDefinitionRef,
-    TypedFilter,
+    AbilityCost, AbilityDefinition, AbilityKind, ActivationRestriction, ContinuousModification,
+    ControllerRef, CostPaidObjectSnapshot, Effect, ManaProduction, PlayerFilter, QuantityExpr,
+    ResolvedAbility, SacrificeCost, TapStateChange, TargetFilter, TriggerDefinition,
+    TriggerDefinitionRef, TypedFilter,
 };
 use crate::types::actions::GameAction;
 use crate::types::card_type::CoreType;
@@ -40,6 +40,7 @@ use crate::types::mana::{
     ManaSourceQuantity, ManaSourceSelection, ManaType, PaymentContext, TapsForManaSelection,
 };
 use crate::types::player::PlayerId;
+use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
 use crate::types::TriggerMode;
 
@@ -3238,15 +3239,18 @@ fn mana_ability_allowed_for_payment(
 
 /// Which payment estimate a mana capacity serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CapacityUse {
+pub(crate) enum CapacityUse<'a> {
     /// Castability: colored shards are assigned first, and a color chosen on
     /// activation is charged for what that color adds.
     Castability,
-    /// CR 601.2g-h: an alternative cost's reservation probe. As `Castability`,
-    /// except that a repeatable consuming mana ability (Ashnod's Altar) is sized
-    /// by its eligible fuel; the probe's held objects can't be sacrificed, so
-    /// they aren't fuel.
-    ReservedOffer,
+    /// CR 601.2g-h: as `Castability`, except that a repeatable consuming mana
+    /// ability (Ashnod's Altar) is sized by its eligible fuel, which other abilities
+    /// may count too. Held objects can't be sacrificed, so they aren't fuel.
+    RepeatedSum,
+    /// CR 601.2g-h: no estimate. The abilities are really used on a copy of the game, beside a
+    /// permanent that an alternative cost takes ([`super::casting::payment_sequence_covers`]).
+    /// The searches for one offer or declaration share these copies.
+    PaymentSearch(&'a std::cell::Cell<u32>),
     /// The {X} ceiling sums capacities with no per-color accounting, so a
     /// source whose amount depends on the color it is activated for (Nyx Lotus
     /// with unequal devotion) is left out: the ceiling fails closed.
@@ -3401,7 +3405,7 @@ fn mana_ability_capacities(
                 capacity_use,
                 casting_spell,
             )?;
-            let mana = if capacity_use == CapacityUse::ReservedOffer {
+            let mana = if capacity_use == CapacityUse::RepeatedSum {
                 net.saturating_mul(payment_activations(state, object_id, controller, ability).times)
             } else {
                 net
@@ -3411,7 +3415,7 @@ fn mana_ability_capacities(
         .collect()
 }
 
-/// CR 601.2g + CR 605.3a: whether [`CapacityUse::ReservedOffer`] counts all the
+/// CR 601.2g + CR 605.3a: whether [`CapacityUse::RepeatedSum`] counts all the
 /// mana `player` could make for `spell`'s `cost` while `held` pays its other costs.
 /// Usable now or not, a source it can't count answers no: the payment can make
 /// it usable (a sacrificed Blood Pet is a card for Titans' Nest to exile).
@@ -4377,15 +4381,18 @@ pub(super) fn graveyard_change_of_cost_node(node: &AbilityCost) -> GraveyardChan
     }
 }
 
-/// Whether this mana ability can sacrifice its own source as it resolves: the
-/// depletion lands and Gemstone Mine ("If there are no depletion counters on this
-/// land, sacrifice it"). They are the only printed mana abilities whose effect,
-/// rather than cost, puts a card into a graveyard. The condition isn't judged.
-pub(super) fn may_sacrifice_source_on_resolution(ability: &AbilityDefinition) -> bool {
+/// The instruction by which this mana ability can sacrifice its own source as it
+/// resolves: the depletion lands and Gemstone Mine ("If there are no depletion
+/// counters on this land, sacrifice it"). They are the only printed mana abilities
+/// whose effect, rather than cost, puts a card into a graveyard. The condition isn't
+/// judged.
+pub(super) fn source_sacrifice_on_resolution(
+    ability: &AbilityDefinition,
+) -> Option<&AbilityDefinition> {
     std::iter::successors(ability.sub_ability.as_deref(), |link| {
         link.sub_ability.as_deref()
     })
-    .any(|link| {
+    .find(|link| {
         matches!(
             &*link.effect,
             Effect::Sacrifice {
@@ -5549,6 +5556,384 @@ pub(crate) fn can_cover_shards_with_activatable_mana(
     assign_profiles_to_shards(&profiles, shards)
         .map(|consumed| (true, consumed))
         .unwrap_or((false, 0))
+}
+
+/// CR 118.3 + CR 118.10: something one activation of a mana ability uses up.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Fuel {
+    Tap(ObjectId),
+    /// Sacrificed, returned or exiled.
+    Object(ObjectId),
+    Counter(ObjectId, u32),
+    Life(u32),
+}
+
+/// The parts of the cost of `source`'s mana `ability` that take a fixed amount of something
+/// the board has only so much of: how much one activation takes, and from which.
+/// `wanted` is how many activations a payment can need.
+fn activation_fuel(
+    state: &GameState,
+    player: PlayerId,
+    source: ObjectId,
+    ability: &AbilityDefinition,
+    wanted: u32,
+) -> Vec<(u32, Vec<Fuel>)> {
+    let costs = match &ability.cost {
+        Some(AbilityCost::Composite { costs }) => costs.as_slice(),
+        cost => cost.as_slice(),
+    };
+    let mut fuel = Vec::new();
+    for cost in costs {
+        let (count, there, unit): (u32, u32, &dyn Fn(u32) -> Fuel) = match cost {
+            AbilityCost::Tap => (1, 1, &|_| Fuel::Tap(source)),
+            AbilityCost::PayLife {
+                amount: QuantityExpr::Fixed { value },
+            } => {
+                let life = super::players::team_life_total(state, player).max(0);
+                (value.unsigned_abs(), life.unsigned_abs(), &Fuel::Life)
+            }
+            AbilityCost::RemoveCounter {
+                count,
+                counter_type,
+                target: None,
+                ..
+            } if *count < crate::types::ability::REMOVE_COUNTER_COST_ANY_NUMBER => {
+                let counters = state.objects[&source].counters(Reader::Ability);
+                let there = counter_type.count_in(counters);
+                (*count, there as u32, &|n| Fuel::Counter(source, n))
+            }
+            AbilityCost::Sacrifice(_)
+                if super::cost_payability::object_cost_candidates(state, player, source, cost)
+                    .is_empty() =>
+            {
+                (1, 0, &|_| Fuel::Object(source))
+            }
+            _ => continue,
+        };
+        let units = there.min(count.saturating_mul(wanted));
+        fuel.push((count, (0..units).map(unit).collect()));
+    }
+    for leg in super::cost_payability::reservable_battlefield_legs(state, player, source, costs) {
+        let unit = match leg.reserved_use {
+            super::casting::ReservedUse::Untapped => Fuel::Tap,
+            super::casting::ReservedUse::Present => Fuel::Object,
+        };
+        fuel.push((
+            leg.count as u32,
+            leg.candidates.into_iter().map(unit).collect(),
+        ));
+    }
+    fuel.retain(|(count, _)| *count > 0);
+    fuel
+}
+
+/// Most costs that take several objects at once divide this evenly.
+const YIELD_SCALE: u64 = 60;
+
+/// A player's mana abilities, when all their mana can be counted for the rest of a payment.
+pub(super) struct CountableMana {
+    player: PlayerId,
+    sources: Vec<(ObjectId, usize, AbilityDefinition)>,
+}
+
+impl CountableMana {
+    /// `None` if `player` may have more mana for `cost` than the abilities they have now show.
+    pub(super) fn of(
+        state: &GameState,
+        player: PlayerId,
+        spell: ObjectId,
+        cost: &ManaCost,
+    ) -> Option<Self> {
+        let mut sources = super::casting::witness_mana_ability_candidates(state, player);
+        sources.retain(|(id, ..)| *id != spell);
+        // CR 107.4f + CR 609.4b: life, or mana of another color, pays for a symbol.
+        let life_colors = super::static_abilities::player_life_payment_colors(state, player);
+        let life_pays =
+            |cost: &ManaCost| mana_payment::cost_has_life_payable_shard(cost, life_colors);
+        let spends_as_other = super::casting::player_mana_spend_permission_for_optional_spell(
+            state,
+            player,
+            Some(spell),
+        );
+        let counted = |(id, _, ability): &(ObjectId, usize, AbilityDefinition)| {
+            state.objects[id].zone == Zone::Battlefield
+                && ability.sub_ability.is_none()
+                && ability.cost_reduction.is_none()
+                && !costs_an_untap(ability)
+                && !mana_abilities::mana_sub_cost_of(&ability.cost).is_some_and(life_pays)
+                && matches!(&*ability.effect, Effect::Mana { produced, .. } if adds_fixed_amount(produced))
+        };
+        // CR 702.51a + CR 702.126a + CR 702.66a: convoke, improvise and delve pay without mana.
+        let countable = sources.iter().all(counted)
+            && !life_pays(cost)
+            && spends_as_other.is_none()
+            && super::casting::spell_tap_payment_mode(state, player, spell).is_none()
+            && !super::casting::spell_has_delve_payment_for(state, player, spell, false)
+            && !has_uncounted_mana_effect(state, player, &sources)
+            && !mana_sources_may_change(state, player);
+        countable.then_some(Self { player, sources })
+    }
+
+    /// The part of it that the Auto payer uses by itself.
+    pub(super) fn automatic(&self, state: &GameState) -> Self {
+        let uses = |(id, _, ability): &&(ObjectId, usize, AbilityDefinition)| {
+            !auto_tap_excludes_shape(state, self.player, *id, ability)
+        };
+        Self {
+            player: self.player,
+            sources: self.sources.iter().filter(uses).cloned().collect(),
+        }
+    }
+
+    /// CR 118.3 + CR 118.10: whether the mana floating and left to make on `state`, a later
+    /// board of the same payment, may be enough for `cost`. Each activation uses up something
+    /// the board has only so much of, so whatever part of its cost is looked at, that part's
+    /// units, each worth the most mana an ability makes of it, limit all activations together.
+    /// The mana of one needed color, with the colors it is made from, is counted alone too.
+    #[expect(clippy::disallowed_methods, reason = "mana capacity search")]
+    pub(super) fn may_cover(&self, state: &GameState, cost: &ManaCost) -> bool {
+        use super::mana_payment::{shard_to_mana_type, ShardRequirement};
+        let player = self.player;
+        // Generic mana can be of a color outside `colors`.
+        let symbols = |cost: &ManaCost, colors: &[ManaType]| -> u32 {
+            let ManaCost::Cost { shards, generic } = cost else {
+                return 0;
+            };
+            if colors == ManaType::ALL {
+                // CR 107.4e: one {W} pays {2/W}.
+                let least = |shard: &ManaCostShard| shard.mana_value_contribution().min(1);
+                return generic + shards.iter().map(least).sum::<u32>();
+            }
+            let one = |shard: &&ManaCostShard| matches!(shard_to_mana_type(**shard), ShardRequirement::Single(color) if colors.contains(&color));
+            shards.iter().filter(one).count() as u32
+        };
+        let left = |(id, _, ability): &&(ObjectId, usize, AbilityDefinition)| {
+            let object = &state.objects[id];
+            object.zone == Zone::Battlefield && !(has_tap_component(&ability.cost) && object.tapped)
+        };
+        let sources: Vec<_> = self.sources.iter().filter(left).collect();
+        // The most mana of `colors` that one activation adds, less what its cost takes of them.
+        let made = |id: ObjectId, ability: &AbilityDefinition, colors: &[ManaType]| -> u32 {
+            let Effect::Mana { produced, .. } = &*ability.effect else {
+                return 0;
+            };
+            let options = mana_options_from_production(state, player, id, produced);
+            if !options.iter().any(|color| colors.contains(color)) {
+                return 0;
+            }
+            let of_them = |made: &[ManaColor]| -> u32 {
+                let made = made.iter().map(|color| ManaType::from(*color));
+                made.filter(|color| colors.contains(color)).count() as u32
+            };
+            let made = match produced {
+                ManaProduction::Fixed { colors: made, .. } => of_them(made),
+                ManaProduction::Mixed {
+                    colorless_count,
+                    colors: made,
+                } => {
+                    let colorless = colors.contains(&ManaType::Colorless);
+                    of_them(made) + if colorless { *colorless_count } else { 0 }
+                }
+                ManaProduction::ChoiceAmongCombinations { options } => {
+                    options.iter().map(|made| of_them(made)).max().unwrap_or(0)
+                }
+                ManaProduction::Colorless { count }
+                | ManaProduction::AnyOneColor { count, .. }
+                | ManaProduction::AnyCombination { count, .. }
+                | ManaProduction::ChosenColor { count, .. }
+                | ManaProduction::AnyInCommandersColorIdentity { count, .. } => {
+                    super::quantity::resolve_quantity(state, count, player, id).max(0) as u32
+                }
+                _ => 0,
+            };
+            let paid = mana_abilities::mana_sub_cost_of(&ability.cost);
+            made.saturating_sub(paid.map_or(0, |cost| symbols(cost, colors)))
+        };
+        let pool = &state.players[player.0 as usize].mana_pool;
+        let enough = |colors: &[ManaType], needed: u32| {
+            let floating: usize = colors.iter().map(|color| pool.count_color(*color)).sum();
+            let missing = needed.saturating_sub(floating as u32);
+            let mut worths: std::collections::HashMap<_, u64> = std::collections::HashMap::new();
+            for (id, _, ability) in &sources {
+                let made = made(*id, ability, colors);
+                if made == 0 {
+                    continue;
+                }
+                let worth = |count: u32| (u64::from(made) * YIELD_SCALE).div_ceil(count.into());
+                let parts = activation_fuel(state, player, *id, ability, missing);
+                let least = (parts.into_iter())
+                    .min_by_key(|(count, fuel)| worth(*count) * fuel.len() as u64);
+                let Some((count, fuel)) = least else {
+                    return true;
+                };
+                for unit in fuel {
+                    let most = worths.entry(unit).or_default();
+                    *most = worth(count).max(*most);
+                }
+            }
+            worths.values().sum::<u64>() >= u64::from(missing) * YIELD_SCALE
+        };
+        let mut needed = (ManaType::ALL.into_iter()).filter(|color| symbols(cost, &[*color]) > 0);
+        enough(&ManaType::ALL, symbols(cost, &ManaType::ALL))
+            && needed.all(|color| {
+                let mut colors = vec![color];
+                for (id, _, ability) in &sources {
+                    let paid = mana_abilities::mana_sub_cost_of(&ability.cost);
+                    if let Some(paid) = paid.filter(|_| made(*id, ability, &colors) > 0) {
+                        let asks = |color: &ManaType| symbols(paid, &[*color]) > 0;
+                        colors.extend(ManaType::ALL.into_iter().filter(asks));
+                        colors.sort();
+                        colors.dedup();
+                    }
+                }
+                enough(&colors, symbols(cost, &colors))
+            })
+    }
+}
+
+/// CR 604.1 + CR 613.1: whether an effect may change which mana abilities `player` has or what
+/// pays for them, now or once its source is in another zone (Anger).
+fn mana_sources_may_change(state: &GameState, player: PlayerId) -> bool {
+    fn harmless(modification: &ContinuousModification) -> bool {
+        match modification {
+            ContinuousModification::AddPower { .. }
+            | ContinuousModification::AddToughness { .. } => true,
+            ContinuousModification::AddKeyword { keyword } => *keyword != Keyword::Haste,
+            // How a payment search holds a permanent for another cost.
+            ContinuousModification::GrantStaticAbility { definition } => {
+                matches!(definition.mode, StaticMode::CantPayCost { .. })
+            }
+            _ => false,
+        }
+    }
+    let held = &state.players[player.0 as usize].probe_held_cards;
+    let mut statics = (state.objects.values())
+        .filter(|object| !matches!(object.zone, Zone::Library | Zone::Exile))
+        .flat_map(|object| {
+            (object.static_definitions.iter_all()).map(move |entry| (object, entry))
+        });
+    (state.transient_continuous_effects.iter())
+        .any(|effect| !effect.modifications.iter().all(harmless))
+        || statics.any(|(object, definition)| match definition.mode {
+            StaticMode::Continuous => {
+                // What Cryptolith Rite gives can only go away.
+                let gives_now = object.zone == Zone::Battlefield
+                    && definition.condition.is_none()
+                    && matches!(&definition.affected, Some(TargetFilter::Typed(filter)) if filter.properties.is_empty());
+                let gives = |modification: &ContinuousModification| {
+                    matches!(modification, ContinuousModification::GrantAbility { .. })
+                };
+                !(definition.modifications.iter()).all(|it| harmless(it) || gives_now && gives(it))
+            }
+            StaticMode::CantTap
+            | StaticMode::CantSacrifice { .. }
+            | StaticMode::ReduceAbilityCost { .. } => true,
+            StaticMode::CantPayCost { .. } => !held.contains(&object.id),
+            _ => false,
+        })
+}
+
+/// CR 107.6: whether `ability` untaps something for its cost, which can then be tapped again.
+fn costs_an_untap(ability: &AbilityDefinition) -> bool {
+    cost_has_component(&ability.cost, |node| {
+        matches!(
+            node,
+            AbilityCost::Untap
+                | AbilityCost::TapCreatures {
+                    direction: TapStateChange::Untap,
+                    ..
+                }
+        )
+    })
+}
+
+/// CR 601.2g: the mana abilities, by object and index, that a search for a payment has to
+/// use itself on `state`: those the Auto payer doesn't use, and those whose order or whose
+/// source another ability cares about. Of interchangeable objects it names one.
+pub(super) fn abilities_for_payment_search(
+    state: &GameState,
+    player: PlayerId,
+    spell: ObjectId,
+) -> Vec<(ObjectId, usize)> {
+    let gates = mana_abilities::ManaActivationGates::compute_for(
+        state,
+        mana_abilities::ManaActivationPurpose::Explicit,
+    );
+    let mut ready = super::casting::witness_mana_ability_candidates(state, player);
+    ready.retain(|(id, index, ability)| {
+        let mode = ManaPayabilityMode::Planning;
+        // CR 304.5 + CR 605.3a: Lion's Eye Diamond makes no mana during a cast.
+        let instant = ActivationRestriction::AsInstant;
+        *id != spell
+            && !ability.activation_restrictions.contains(&instant)
+            && mana_abilities::mana_ability_ready_without_simulation_gated(
+                state, player, *id, *index, ability, mode, &gates,
+            )
+    });
+    let mut consumable = std::collections::HashSet::new();
+    let costs_mana =
+        |ability: &AbilityDefinition| mana_abilities::mana_sub_cost_of(&ability.cost).is_some();
+    let (mut order_matters, mut takes_graveyard_cards) = (false, false);
+    for (id, _, ability) in &ready {
+        // Which land pays Azorius Signet's {1}, and when, can matter.
+        order_matters |= costs_mana(ability) || costs_an_untap(ability);
+        if let Some(cost) = &ability.cost {
+            cost.for_each_cost_node(&mut |node| match node {
+                AbilityCost::Sacrifice(_)
+                | AbilityCost::Exile { .. }
+                | AbilityCost::ReturnToHand { .. } => {
+                    takes_graveyard_cards |=
+                        graveyard_change_of_cost_node(node) == GraveyardChange::Removes;
+                    consumable.extend(
+                        super::cost_payability::object_cost_candidates(state, player, *id, node)
+                            .into_iter()
+                            .filter(|other| other != id),
+                    );
+                }
+                _ => {}
+            });
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let has_several: std::collections::HashSet<_> = (ready.iter())
+        .filter_map(|(id, ..)| (!seen.insert(*id)).then_some(*id))
+        .collect();
+    ready.retain(|(id, _, ability)| {
+        let makes = match &*ability.effect {
+            Effect::Mana { produced, .. } if adds_fixed_amount(produced) => {
+                mana_options_from_production(state, player, *id, produced)
+            }
+            _ => Vec::new(),
+        };
+        mana_window_use(state, player, *id, ability, takes_graveyard_cards, &gates)
+            != WindowUse::Automatic
+            || (takes_graveyard_cards && cost_includes_sacrifice(&ability.cost))
+            || order_matters
+            || ability.sub_ability.is_some()
+            || makes.is_empty()
+            || (consumable.contains(id)
+                && (makes.len() > 1
+                    || has_several.contains(id)
+                    || ability.cost != Some(AbilityCost::Tap)))
+    });
+    // An ability that costs mana needs some to float, and one that gives something up for
+    // good leaves less for the others.
+    ready.sort_by_key(|(_, _, ability)| {
+        let pays_life = |node: &AbilityCost| matches!(node, AbilityCost::PayLife { .. });
+        let gives_up =
+            cost_includes_sacrifice(&ability.cost) || cost_has_component(&ability.cost, pays_life);
+        (costs_mana(ability), gives_up)
+    });
+    let mut distinct: Vec<(ObjectId, usize)> = Vec::new();
+    for (id, index, _) in ready {
+        let stands_in = |(other, at): &(ObjectId, usize)| {
+            *at == index && super::casting::are_interchangeable(state, *other, id)
+        };
+        if !distinct.iter().any(stands_in) {
+            distinct.push((id, index));
+        }
+    }
+    distinct
 }
 
 fn land_mana_options(

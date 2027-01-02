@@ -990,7 +990,6 @@ face = [
   { key = "marina vendrell's grimoire", class = "extra_effect", clauses = ["Whenever you lose life, discard that many cards."] },
   { key = "mark for death", class = "wrong_player", clauses = ["Other creatures that player controls can't block this turn."] },
   { key = "market gnome", class = "dropped_qualifier", clauses = ["When this creature is exiled from the battlefield while you're activating a craft ability, you gain 1 life and draw a card."] },
-  { key = "marooned", class = "missing_effect", clauses = ["and can't be beamed up."] },
   { key = "martyr's cry", class = "wrong_player", clauses = ["For each creature exiled this way, its controller draws a card."] },
   { key = "marvel boy, noh-varr", class = "wrong_player", clauses = ["and whenever you activate a power-up ability, put a +1/+1 counter on Marvel Boy."] },
   { key = "marwyn's kindred", class = "wrong_object", clauses = ["Conjure a card named Marwyn, the Nurturer and X cards named Llanowar Elves onto the battlefield."] },
