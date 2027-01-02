@@ -31,6 +31,7 @@ const TOME_SCOUR: &str = "Target player mills five cards.";
 const RAISE_THE_ALARM: &str = "Create two 1/1 white Soldier creature tokens.";
 const DONATE: &str = "Target player gains control of target permanent you control.";
 const ACT_OF_TREASON: &str = "Gain control of target creature until end of turn. Untap that creature. It gains haste until end of turn. (It can attack and {T} this turn.)";
+const THAWING_GLACIERS: &str = "This land enters tapped.\n{1}, {T}: Search your library for a basic land card, put that card onto the battlefield tapped, then shuffle. Return this land to its owner's hand at the beginning of the next cleanup step.";
 const MUTAVAULT: &str = "{T}: Add {C}.\n{1}: This land becomes a 2/2 creature with all creature types until end of turn. It's still a land.";
 
 fn main_phase() -> GameScenario {
@@ -281,20 +282,31 @@ fn a_stolen_eclipse_exiles_its_casters_creatures() {
     );
 }
 
-/// CR 514.2: the replacement ends at cleanup.
+/// CR 513.1 + CR 514.2 + CR 514.3a: the replacement still applies in the end step and is over
+/// during the same turn's cleanup step, where Thawing Glaciers' delayed trigger gives priority.
 #[test]
 fn the_replacement_ends_at_cleanup() {
     let mut scenario = main_phase();
-    let survivor = giant(&mut scenario, P1);
+    let in_end_step = giant(&mut scenario, P1);
+    let in_cleanup = giant(&mut scenario, P1);
     let malfunction = sorcery(
         &mut scenario,
         "Malicious Malfunction",
         MALICIOUS_MALFUNCTION,
     );
-    let murder = free_spell(&mut scenario, P1, "Murder", true, MURDER);
-    // CR 704.5b: the turn change must not deck a player.
-    scenario.with_library_top(P0, &["Swamp", "Swamp"]);
-    scenario.with_library_top(P1, &["Swamp", "Swamp"]);
+    let murders = [(); 2].map(|()| instant(&mut scenario, "Murder", MURDER));
+    let glaciers = scenario
+        .add_land_from_oracle(P0, "Thawing Glaciers", THAWING_GLACIERS)
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        )],
+    );
     let mut runner = scenario.build();
 
     let outcome = runner.cast(malfunction).resolve();
@@ -305,14 +317,24 @@ fn the_replacement_ends_at_cleanup() {
         .map(|def| def.expiry.clone())
         .collect();
     assert_eq!(installed, vec![Some(RestrictionExpiry::EndOfTurn)]);
+    runner.activate(glaciers, 0).resolve();
 
     runner.advance_to_end_step();
-    runner.advance_to_phase(Phase::PreCombatMain);
-    assert_eq!(runner.state().active_player, P1);
-    assert!(runner.state().pending_damage_replacements.is_empty());
+    assert_eq!(runner.state().active_player, P0);
+    let outcome = runner.cast(murders[0]).target_object(in_end_step).resolve();
+    assert_eq!(outcome.state().phase, Phase::End);
+    outcome.assert_zone(&[in_end_step], Zone::Exile);
 
-    let outcome = runner.cast(murder).target_object(survivor).resolve();
-    outcome.assert_zone(&[survivor], Zone::Graveyard);
+    runner.advance_to_phase(Phase::Cleanup);
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert_eq!(runner.state().stack.len(), 1, "Thawing Glaciers' trigger");
+    let outcome = runner.cast(murders[1]).target_object(in_cleanup).resolve();
+    assert_eq!(outcome.state().phase, Phase::Cleanup);
+    outcome.assert_zone(&[in_cleanup], Zone::Graveyard);
 }
 
 /// Cry of the Carnarium sweeps the creature that died before it, and exiles
