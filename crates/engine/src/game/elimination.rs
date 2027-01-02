@@ -4523,10 +4523,8 @@ fn do_eliminate(
 
     // CR 800.4a: A coupled ETB spell-resolution context can outlive its
     // `pending_replacement` (nested `ContinueZoneDeliveryTail` early-return,
-    // engine_replacement.rs), so it is torn down under its OWN controller-keyed
-    // guard — cleared only for the LEAVING player's own resolution (mirroring the
-    // cast-abandonment controller key above) so a living player's paused resolution
-    // survives an opponent's departure.
+    // engine_replacement.rs), so it is torn down under its OWN guard, and a living
+    // player's paused resolution survives an opponent's departure.
     //
     // `PendingSpellResolution.controller` is the LIVE controller (CR 608.2c re-stamp in
     // `stack::resolve_top`): for a spell another player took it names the thief, and
@@ -8671,8 +8669,9 @@ mod tests {
         );
     }
 
-    /// CR 800.4a (final review) — the active-spell-resolution teardown must key
-    /// on the CASTER, not on the live controller.
+    /// CR 800.4a — the active-spell-resolution teardown must not key on the live
+    /// controller alone: the THIEF leaving keeps the frame, and the CASTER, who
+    /// owns the card here, ends it.
     ///
     /// `PendingSpellResolution.controller` became the LIVE controller once a
     /// spell's controller became a derived value, so for a spell stolen
@@ -8687,7 +8686,7 @@ mod tests {
     /// spell reverts to its caster and keeps resolving) and leaves it dangling
     /// when the CASTER leaves.
     #[test]
-    fn elimination_keys_the_active_spell_frame_on_the_caster_not_the_thief() {
+    fn the_active_spell_frame_ends_with_the_caster_who_owns_the_card_not_the_thief() {
         let mut state = setup_three_player();
         let caster = PlayerId(0);
         let thief = PlayerId(1);
@@ -8704,7 +8703,7 @@ mod tests {
             controller: thief,
             casting_variant: CastingVariant::Normal,
             cast_from_zone: None,
-            // ...but the caster is who the CR 800.4a teardown is keyed to.
+            // ...and the caster, who owns the card, controls it by default.
             cast_controller: Some(caster),
             cast_timing_permission: None,
             spell_targets: vec![],
