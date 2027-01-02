@@ -314,7 +314,6 @@
     "chosen": {
       "title": "選択済み",
       "entry": "{{kind}}: {{value}}",
-      "playerValue": "プレイヤー{{id}}",
       "twoColorsValue": "{{first}}、{{second}}",
       "unknown": "不明",
       "kind": {

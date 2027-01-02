@@ -314,7 +314,6 @@
     "chosen": {
       "title": "Scelto",
       "entry": "{{kind}}: {{value}}",
-      "playerValue": "Giocatore {{id}}",
       "twoColorsValue": "{{first}}, {{second}}",
       "unknown": "Sconosciuto",
       "kind": {

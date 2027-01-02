@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AttackTarget, GameObject, Keyword, ObjectCounterDisplay, PlayerId } from "../../../adapter/types.ts";
 import { useCardImage } from "../../../hooks/useCardImage.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
@@ -2076,6 +2077,53 @@ describe("CardPreview nameless permanent", () => {
     expect(preview).not.toBeNull();
     expect(preview?.style.bottom).toBe("0px");
     source.remove();
+  });
+});
+
+describe("CardPreview chosen player", () => {
+  afterEach(() => {
+    useMultiplayerStore.setState({ playerNames: new Map(), activePlayerId: null });
+  });
+
+  function previewChosenPlayer(seat: PlayerId, names: [PlayerId, string][], gameMode: "online" | "spectate" = "online") {
+    const object = battlefieldObject({
+      name: "True-Name Nemesis",
+      chosen_attributes: [{ type: "Player", value: seat }],
+    });
+    useMultiplayerStore.setState({ playerNames: new Map(names) });
+    useGameStore.setState({ gameState: gameStateWithObject(object), gameMode, spellCosts: {} });
+    useUiStore.setState({ inspectedObjectId: object.id, altHeld: false });
+    render(<CardPreview cardName="True-Name Nemesis" position={{ x: 20, y: 20 }} />);
+  }
+
+  it.each<{ row: string; seat: PlayerId; names: [PlayerId, string][]; gameMode?: "spectate"; shown: string }>([
+    { row: "another player by name", seat: 2, names: [[0, "Ann"], [1, "Bob"], [2, "Cy"]], shown: "Player: Cy" },
+    { row: "the viewer as You", seat: 0, names: [[0, "Ann"], [1, "Bob"]], shown: "Player: You" },
+    { row: "seat 0 by name to a spectator", seat: 0, names: [[0, "Ann"], [1, "Bob"]], gameMode: "spectate", shown: "Player: Ann" },
+    { row: "a player without a name by seat, from 1", seat: 1, names: [], shown: "Player: Opp 2" },
+    { row: "a player without a name to a spectator", seat: 0, names: [], gameMode: "spectate", shown: "Player: Seat 1" },
+    { row: "one of two players with the same name", seat: 2, names: [[0, "Ann"], [1, "Bob"], [2, "Bob"]], shown: "Player: Bob (Seat 3)" },
+    { row: "a name in braces as it is written", seat: 1, names: [[0, "Ann"], [1, "{W}"]], shown: "Player: {W}" },
+  ])("shows $row", ({ seat, names, gameMode, shown }) => {
+    previewChosenPlayer(seat, names, gameMode);
+    expect(screen.getByText(shown)).toBeInTheDocument();
+  });
+
+  it("follows the viewer's seat", () => {
+    useMultiplayerStore.setState({ activePlayerId: 1 });
+    previewChosenPlayer(1, [[0, "Ann"], [1, "Bob"]]);
+    expect(screen.getByText("Player: You")).toBeInTheDocument();
+    cleanup();
+
+    previewChosenPlayer(0, [[0, "Ann"], [1, "Bob"]]);
+    expect(screen.getByText("Player: Ann")).toBeInTheDocument();
+  });
+
+  it("shows a name that arrives while the preview is open", () => {
+    previewChosenPlayer(1, []);
+    expect(screen.getByText("Player: Opp 2")).toBeInTheDocument();
+    act(() => useMultiplayerStore.setState({ playerNames: new Map([[1, "Bob"]]) }));
+    expect(screen.getByText("Player: Bob")).toBeInTheDocument();
   });
 });
 

@@ -2977,7 +2977,6 @@
         "tributeOutcome": "进贡",
         "twoColors": "两种颜色"
       },
-      "playerValue": "牌手{{id}}",
       "title": "已选择",
       "twoColorsValue": "{{first}}、{{second}}",
       "unknown": "未知"
