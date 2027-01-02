@@ -3590,16 +3590,25 @@ impl ResourceVector {
     /// (false), but an *opponent's* life/library going negative is the drain/mill win
     /// (progress).
     pub(crate) fn net_progress_for(&self, controller: PlayerId) -> bool {
-        self.progress_for(controller) && !self.life_falls_for(controller)
+        self.progress_for(controller) && !self.mana_falls() && !self.life_falls_for(controller)
     }
 
-    /// CR 118.3 + CR 733.2a: no type of mana falls in any player's pool and at least one axis grows
-    /// without bound. A player can spend only the mana in their own pool, so no other pool's gain
-    /// pays for one that falls.
+    /// CR 733.2a: at least one axis moves toward a result the loop's controller repeats it for.
+    /// What the cycle spends to move it is [`Self::mana_falls`]'s and [`Self::life_falls_for`]'s;
+    /// a cycle that spends one type of mana and gains only another has traded it (CR 106.1b).
     pub(crate) fn progress_for(&self, controller: PlayerId) -> bool {
-        self.mana.values().all(|&n| n >= 0)
-            && (!self.unbounded_axes_for(controller).is_empty()
-                || self.tokens_created_by_any_controller() > 0)
+        let trades_mana = self.mana_falls();
+        self.unbounded_axes_for(controller)
+            .iter()
+            .any(|axis| !(trades_mana && matches!(axis, ResourceAxis::Mana(..))))
+            || self.tokens_created_by_any_controller() > 0
+    }
+
+    /// CR 106.1b + CR 118.3: some type of mana falls in some player's pool across the cycle, so
+    /// its costs are payable only while that pool lasts. A player can spend only the mana in their
+    /// own pool, so no other pool's gain pays for one that falls.
+    pub(crate) fn mana_falls(&self) -> bool {
+        self.mana.values().any(|&n| n < 0)
     }
 
     /// CR 119.3: `controller`'s own life falls across the cycle.
@@ -15516,6 +15525,37 @@ mod tests {
             !bleed.is_net_progress(),
             "a loop that net-loses life is not sustainable, so not infinite net progress"
         );
+    }
+
+    /// CR 118.3 + CR 733.2a: a draw paid from a pool nothing refills progresses, and the mana that
+    /// falls keeps it from being repeated without end.
+    #[test]
+    fn a_period_whose_mana_falls_progresses_without_being_net_progress() {
+        let draw = ResourceVector {
+            library_delta: BTreeMap::from([(pid(0), -1)]),
+            ..Default::default()
+        };
+        assert!(draw.progress_for(pid(0)) && !draw.mana_falls());
+        assert!(draw.net_progress_for(pid(0)));
+        for paid in ManaType::ALL {
+            let mut spent = draw.clone();
+            spent.mana.insert((pid(0), paid), -4);
+            assert!(spent.progress_for(pid(0)) && spent.mana_falls());
+            assert!(!spent.net_progress_for(pid(0)), "mana type {paid:?}");
+        }
+        // Mana traded for another type (or another player's pool) is no progress; mana gained
+        // while none falls is.
+        let mut gained = ResourceVector::default();
+        gained.mana.insert((pid(0), ManaType::Green), 4);
+        assert!(gained.progress_for(pid(0)));
+        gained.mana.insert((pid(0), ManaType::Red), -3);
+        assert!(!gained.progress_for(pid(0)));
+
+        let mut gifted = ResourceVector::default();
+        gifted.mana.insert((pid(1), ManaType::Colorless), 2);
+        gifted.mana.insert((pid(0), ManaType::Colorless), -1);
+        assert!(!gifted.progress_for(pid(0)));
+        assert!(!gifted.net_progress_for(pid(0)));
     }
 
     /// REVERT-PROBE for the modulo-vs-strict discriminator: a fabricated

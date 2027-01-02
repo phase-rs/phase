@@ -4439,6 +4439,27 @@ mod tests {
                 self.settle(answers, idle);
             }
 
+            /// Declines each offer that interrupts the play, none of them for a loop without end, and
+            /// settles to P0's empty-stack priority.
+            fn decline_finite_offers(&mut self) {
+                while let WaitingFor::LoopShortcut {
+                    predicted_winner,
+                    certificate,
+                    schema,
+                    ..
+                } = &self.state.waiting_for
+                {
+                    assert_eq!(certificate.unbounded, [], "the offer is finite");
+                    assert_eq!(*predicted_winner, None, "the offer names no winner");
+                    assert!(
+                        matches!(schema.iteration_count, IterationCount::Fixed(_)),
+                        "the offer is finite: {:?}",
+                        schema.iteration_count
+                    );
+                    self.play(GameAction::DeclineShortcut, &[]);
+                }
+            }
+
             fn count(&self) -> u32 {
                 self.watch.report.packages[0].repetitions.count
             }
@@ -4777,7 +4798,9 @@ mod tests {
         }
 
         /// Luminous Broodmoth, which makes this a loop, is still in the library, so each return of
-        /// the Skeleton is paid from the six Swamps, tapped as needed or all at the start.
+        /// the Skeleton is paid from the six Swamps, tapped as needed or all at the start. The engine
+        /// offers the plays while the floating mana lasts (CR 118.3 + CR 733.2a), and that offer
+        /// makes them no repetition either.
         #[test]
         fn spent_mana_is_no_repetition() {
             let package = [
@@ -4809,7 +4832,9 @@ mod tests {
                 for _ in 0..3 {
                     script.act(ability(&script.state, seer, "Sacrifice a creature"));
                     script.play(sacrifice(skeleton), &[]);
+                    script.decline_finite_offers();
                     script.play(ability(&script.state, skeleton, "Return this card"), &[]);
+                    script.decline_finite_offers();
                 }
                 assert_eq!(
                     script.state.objects[&skeleton].zone,
@@ -4819,6 +4844,8 @@ mod tests {
                 assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
                 assert_eq!(Step::of(&script.state), step, "reach guard: one step");
                 assert_eq!(script.count(), 0, "float: {float}");
+                let offers = &script.watch.report.offers;
+                assert_eq!(!offers.is_empty(), float, "{offers:?}");
                 assert_eq!(script.findings(), [], "float: {float}");
             }
         }
