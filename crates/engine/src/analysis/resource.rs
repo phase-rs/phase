@@ -10722,6 +10722,9 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // CR 400 (zones) / CR 603.6a (ETB) / CR 701.21 (sacrifice) / CR 111 (tokens):
     // append-only event journals a loop pumps.
     s.zone_changes_this_turn.clear();
+    // CR 701.17a: every entry goes with a move in the journal above, and its one reader,
+    // `FilterProp::MilledThisTurn`, is classified as a projected read in `ability_scan`.
+    s.cards_milled_this_turn.clear();
     s.battlefield_entry_observations.clear();
     // Indexes the ledger cleared above; a loop that passes an instruction
     // boundary advances it every period.

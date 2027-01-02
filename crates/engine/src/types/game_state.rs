@@ -41753,6 +41753,13 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_hash_set")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub creatures_fought_this_turn: HashSet<ObjectIncarnationRef>,
+    /// CR 701.17a + CR 400.7: incarnations, where the mill put them, of the cards
+    /// milled this turn. A card put into a graveyard from a library by anything
+    /// other than a mill isn't recorded. Read by `FilterProp::MilledThisTurn`.
+    /// Cleared at turn start.
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_hash_set")]
+    #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
+    pub cards_milled_this_turn: HashSet<ObjectIncarnationRef>,
     /// CR 606.1 + CR 606.3 + CR 603.4: Per-player count of loyalty-ability
     /// activations this turn. Incremented in
     /// `planeswalker::finalize_loyalty_activation` whenever any loyalty ability
@@ -54968,6 +54975,7 @@ impl GameState {
             crew_resolved_this_turn: HashSet::new(),
             crew_history_this_turn: HashSet::new(),
             creatures_fought_this_turn: HashSet::new(),
+            cards_milled_this_turn: HashSet::new(),
             loyalty_abilities_activated_this_turn: HashMap::new(),
             extra_loyalty_activations_this_turn: HashMap::new(),
             exerted_this_turn: std::collections::HashSet::new(),
@@ -57288,7 +57296,7 @@ impl GameState {
         // read as its own copy source are history, not position — pruned against
         // the set captured above, before the identities were erased.
         clone.retain_own_copy_source_values(&retained_copy_sources);
-        clone.retain_observable_fighters();
+        clone.retain_observable_participants();
         if rank == LoopIdentityRank::Ranked {
             clone.canonicalize_loop_identities();
         }
@@ -57619,11 +57627,11 @@ impl GameState {
         );
     }
 
-    /// CR 701.14a + CR 400.7: a fight entry is read only for the live object at the incarnation
-    /// that fought, or through a carried zone-change record's departing identity; any other
-    /// entry is spent history, not position.
-    fn retain_observable_fighters(&mut self) {
-        if self.creatures_fought_this_turn.is_empty() {
+    /// CR 701.14a + CR 701.17a + CR 400.7: a fight or mill entry is read only for the live object
+    /// at the recorded incarnation, or through a carried zone-change record's departing identity;
+    /// any other entry is spent history, not position.
+    fn retain_observable_participants(&mut self) {
+        if self.creatures_fought_this_turn.is_empty() && self.cards_milled_this_turn.is_empty() {
             return;
         }
         let mut recorded = HashSet::new();
@@ -57635,12 +57643,14 @@ impl GameState {
             }
         });
         let objects = &self.objects;
-        self.creatures_fought_this_turn.retain(|fighter| {
-            recorded.contains(fighter)
+        let observable = |reference: &ObjectIncarnationRef| {
+            recorded.contains(reference)
                 || objects
-                    .get(&fighter.object_id)
-                    .is_some_and(|object| ObjectIncarnationRef::from_object(object) == *fighter)
-        });
+                    .get(&reference.object_id)
+                    .is_some_and(|object| ObjectIncarnationRef::from_object(object) == *reference)
+        };
+        self.creatures_fought_this_turn.retain(observable);
+        self.cards_milled_this_turn.retain(observable);
     }
 
     fn collect_retained_cast_pins(event: &GameEvent, retained: &mut HashSet<ObjectIncarnationRef>) {
@@ -59055,12 +59065,13 @@ impl GameState {
             // snapshot, so that key ranks in the ledger's pool too.
             carrier_read.extend(combat.attacking_incarnations_this_combat.iter().copied());
         }
-        // CR 701.14a: fight entries are a bounded participant ledger too.
+        // CR 701.14a + CR 701.17a: fight and mill entries are bounded participant ledgers too.
         for reference in self
             .crew_activated_this_turn
             .iter()
             .chain(self.crew_resolved_this_turn.iter())
             .chain(self.creatures_fought_this_turn.iter())
+            .chain(self.cards_milled_this_turn.iter())
         {
             present
                 .entry(reference.object_id)
@@ -59476,6 +59487,10 @@ impl GameState {
             std::mem::take(&mut self.creatures_fought_this_turn),
             &mut |reference| rank_incarnation(reference),
         );
+        self.cards_milled_this_turn = rank_hash_set(
+            std::mem::take(&mut self.cards_milled_this_turn),
+            &mut |reference| rank_incarnation(reference),
+        );
         self.crew_history_this_turn = rank_hash_set(
             std::mem::take(&mut self.crew_history_this_turn),
             &mut |pair| {
@@ -59660,6 +59675,7 @@ impl GameState {
             crew_resolved_this_turn: _,
             crew_history_this_turn: _,
             creatures_fought_this_turn: _,
+            cards_milled_this_turn: _,
             modal_modes_chosen_this_turn: _,
             modal_modes_chosen_this_game: _,
             attacker_declarations_this_turn: _,
@@ -61478,6 +61494,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         crew_resolved_this_turn: _,
         crew_history_this_turn: _,
         creatures_fought_this_turn: _,
+        cards_milled_this_turn: _,
         loyalty_abilities_activated_this_turn: _,
         extra_loyalty_activations_this_turn: _,
         exerted_this_turn: _,
@@ -62246,6 +62263,7 @@ impl PartialEq for GameState {
             && self.crew_resolved_this_turn == other.crew_resolved_this_turn
             && self.crew_history_this_turn == other.crew_history_this_turn
             && self.creatures_fought_this_turn == other.creatures_fought_this_turn
+            && self.cards_milled_this_turn == other.cards_milled_this_turn
             && self.loyalty_abilities_activated_this_turn
                 == other.loyalty_abilities_activated_this_turn
             && self.extra_loyalty_activations_this_turn == other.extra_loyalty_activations_this_turn
@@ -78200,6 +78218,25 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             normalized.creatures_fought_this_turn,
             HashSet::from([named])
         );
+    }
+
+    /// CR 701.17a + CR 400.7: the mill ledger is ranked and pruned like the fight ledger, so a
+    /// milled card that has moved on is not loop position.
+    #[test]
+    fn normalize_for_loop_ranks_and_prunes_the_mill_ledger() {
+        let naming = |live: u64, named: u64, milled: u64| {
+            let (mut state, x) = records_naming(live, &[named]);
+            state
+                .cards_milled_this_turn
+                .insert(ObjectIncarnationRef::of(x, milled));
+            state
+        };
+        assert!(normalized_equal(&naming(3, 2, 2), &naming(8, 7, 7)));
+        assert!(!normalized_equal(&naming(3, 2, 2), &naming(3, 2, 3)));
+        assert!(naming(3, 2, 1)
+            .normalize_for_loop()
+            .cards_milled_this_turn
+            .is_empty());
     }
 
     // ---------------------------------------------------------------------
@@ -97474,6 +97511,7 @@ mod client_unread_journal_tests {
         "creatures_attacked_this_turn",
         "creatures_blocked_this_turn",
         "creatures_fought_this_turn",
+        "cards_milled_this_turn",
         "crew_activated_this_turn",
         "crew_resolved_this_turn",
         "crew_history_this_turn",
@@ -97616,6 +97654,7 @@ mod client_unread_journal_tests {
                 sacrificed_incarnation: None,
             });
         state.creatures_fought_this_turn.insert(incarnation);
+        state.cards_milled_this_turn.insert(incarnation);
         state.crew_history_this_turn.insert(CrewHistoryPair {
             vehicle: incarnation,
             crewer: incarnation,

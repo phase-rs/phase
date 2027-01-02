@@ -3038,10 +3038,10 @@ pub(crate) fn try_parse_graveyard_cast_permission(
 /// PRESENT but not representable must DECLINE the whole permission, and an
 /// `Option` conflates that with "no qualifier printed". Collapsing them is not
 /// hypothetical — it offers the entire graveyard where the card prints a
-/// this-turn pool (measured on Raul, Trouble Shooter's "that were milled this
-/// turn", which this parser must still refuse: CR 701.17a scopes milling to the
-/// TOP of the library, so it is not the same predicate as a library→graveyard
-/// zone change and must not be approximated by one).
+/// this-turn pool (measured on Eye of Duskmantle's "you've surveilled this
+/// turn", which this parser must still refuse: surveilling isn't the same
+/// predicate as a library→graveyard zone change and must not be approximated by
+/// one).
 enum GraveyardPoolQualifier {
     /// No qualifier printed (Karador, Lurrus, Kess — and the bare pool anchor).
     Absent,
@@ -3075,9 +3075,9 @@ const GRAVEYARD_POOL_ANCHOR: &str = " from among cards in your graveyard";
 ///
 /// `None` is a REFUSAL, not "some other shape". Two causes:
 ///   * a provenance qualifier is printed but unmodeled. Leaving it in `trailing`
-///     is NOT sufficient — measured on Raul, Trouble Shooter, whose "that were
-///     milled this turn" tail was consumed by the permission-condition fallback
-///     and produced a permission over the WHOLE graveyard.
+///     is NOT sufficient — measured on Raul, Trouble Shooter before "that were
+///     milled this turn" was modeled: the permission-condition fallback consumed
+///     that tail and produced a permission over the WHOLE graveyard.
 ///   * the pool phrase is followed by rules-bearing text. The only
 ///     strict-consumption gate downstream fires when a destination rider is
 ///     present (`graveyard_destination_replacement.is_some()`), so a
@@ -4487,6 +4487,7 @@ pub(crate) fn try_parse_counter_linked_exile_play_permission(
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::MilledThisTurn
         | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::WasKicked

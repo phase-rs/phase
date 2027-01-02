@@ -787,6 +787,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         crew_resolved_this_turn,
         crew_history_this_turn,
         creatures_fought_this_turn,
+        cards_milled_this_turn,
         loyalty_abilities_activated_this_turn,
         extra_loyalty_activations_this_turn,
         exerted_this_turn,
@@ -1175,7 +1176,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         activated_abilities_this_turn, activated_abilities_this_game,
         departed_activated_abilities_this_turn, departed_activated_abilities_this_game,
         crew_activated_this_turn, crew_resolved_this_turn, crew_history_this_turn,
-        creatures_fought_this_turn, loyalty_abilities_activated_this_turn,
+        creatures_fought_this_turn, cards_milled_this_turn, loyalty_abilities_activated_this_turn,
         extra_loyalty_activations_this_turn, exerted_this_turn, object_tap_count_this_turn,
         object_counter_placement_count_this_turn, ability_resolutions_this_turn,
         graveyard_cast_permissions_used, graveyard_cast_permissions_used_per_type,
@@ -3657,6 +3658,7 @@ impl AdvanceOperands for ResolvedLedgerEditCommand {
                 );
             }
             ResolvedLedgerEdit::CreatureFought { fighter } => fighter.operands(f),
+            ResolvedLedgerEdit::CardMilled { card } => card.operands(f),
             ResolvedLedgerEdit::CommanderZoneReturnDeclined { commander } => commander.operands(f),
             ResolvedLedgerEdit::CoinFlip { edit: _ } => {}
             ResolvedLedgerEdit::DecisionTemplateKey {

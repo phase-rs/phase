@@ -2472,6 +2472,8 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     state.crew_history_this_turn.clear();
     // CR 701.14a: "fought this turn" is per-turn history.
     state.creatures_fought_this_turn.clear();
+    // CR 701.17a: "milled this turn" is per-turn history.
+    state.cards_milled_this_turn.clear();
     reset_loyalty_activation_counts(state);
     // CR 606.1 + CR 603.4: Per-player loyalty-activation history is a CR 603.4
     // "this turn" record. The cap-raising grant from

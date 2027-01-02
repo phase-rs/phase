@@ -7249,6 +7249,9 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         // net board equal each cycle while the journal grows — PROVEN projected, fail
         // closed.
         FilterProp::ZoneChangedThisTurn { .. } => Axes::CONSERVATIVE,
+        // CR 701.17a: runtime eval reads `state.cards_milled_this_turn`, which a mill loop
+        // pumps and `project_out_resources` clears, like the journal above; fail closed.
+        FilterProp::MilledThisTurn => Axes::CONSERVATIVE,
         // reads `player_last_chose_label`; the backing field is NOT proven to be
         // outside `project_out_resources`'s cleared set, so fail closed.
         FilterProp::ControllerChoseLabel { .. } => Axes::CONSERVATIVE,
@@ -12780,6 +12783,16 @@ mod tests {
         assert!(static_condition_reads_projected_resource(
             &StaticCondition::FirstCombatPhaseOfTurn
         ));
+    }
+
+    /// CR 701.17a + CR 733.2a: the loop projection clears the mill ledger, so its reader must
+    /// veto a shortcut, as the zone-change journal's does.
+    #[test]
+    fn milled_this_turn_reads_projected_turn_history() {
+        for mode in [ScanMode::Conservative, ScanMode::LoopFirewall] {
+            assert!(scan_filter_prop(&FilterProp::MilledThisTurn, mode).projected);
+            assert!(!scan_filter_prop(&FilterProp::BlockedThisTurn, mode).projected);
+        }
     }
 
     /// CR 120.3a: Syr Konrad, the Grim's trigger ("... Syr Konrad deals 1 damage to each

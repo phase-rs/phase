@@ -8,7 +8,7 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::game_state::GameState;
-use engine::types::identifiers::ObjectId;
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::ManaColor;
 use engine::types::mana::ManaCost;
 use engine::types::phase::Phase;
@@ -1861,6 +1861,38 @@ fn creature_fought_edit_replays_once() {
         "both fights dealt their damage"
     );
     assert_eq!(second.objects[&theirs[1]].zone, Zone::Graveyard);
+}
+
+/// CR 701.17a: each milled card is recorded once, and the record replays.
+#[test]
+fn a_mill_replays_one_edit_per_milled_card() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::zones::Zone;
+    let db = card_db();
+    let mut scenario = GameScenario::new_n_player(2, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let milled = [(); 3].map(|()| scenario.add_real_card(P0, "Memnite", Zone::Library, db));
+    let twist = scenario.add_real_card(P0, "Dream Twist", Zone::Hand, db);
+    lands(&mut scenario, &[ManaColor::Blue]);
+    let mut runner = scenario.build();
+    let pre = runner.state().clone();
+    runner.cast(twist).target_player(P0).resolve();
+    let post = runner.state().clone();
+    let refused = assert_ledger_edit_replays_once(
+        &pre,
+        &post,
+        |edit| matches!(edit, ResolvedLedgerEdit::CardMilled { .. }),
+        "cards_milled_this_turn",
+    );
+    assert!(matches!(
+        refused,
+        ResolvedLedgerEditReplayInvariantError::CardAlreadyMilled(_)
+    ));
+    let recorded: std::collections::HashSet<_> = milled
+        .iter()
+        .map(|id| ObjectIncarnationRef::from_object(&post.objects[id]))
+        .collect();
+    assert_eq!(post.cards_milled_this_turn, recorded);
 }
 
 /// Danny Pink and a creature P0 controls, with `fangs` Unexpected Fangs in P0's hand.

@@ -1660,6 +1660,9 @@ pub enum ResolvedLedgerEdit {
     },
     /// CR 701.14a: this creature fought this turn.
     CreatureFought { fighter: ObjectIncarnationRef },
+    /// CR 701.17a: this card was milled this turn. The incarnation is the one it
+    /// has where it was put.
+    CardMilled { card: ObjectIncarnationRef },
     /// CR 903.9a: the owner declined to put this commander, in a graveyard or
     /// exile, into the command zone.
     CommanderZoneReturnDeclined { commander: ObjectIncarnationRef },
@@ -1716,6 +1719,7 @@ impl ResolvedLedgerEdit {
             | Self::PlayerActionRecorded { .. }
             | Self::DamageDealt { .. }
             | Self::CreatureFought { .. }
+            | Self::CardMilled { .. }
             | Self::CoinFlip {
                 edit: ResolvedCoinFlipLedgerEdit::SetBegun { .. },
             }
@@ -3187,6 +3191,7 @@ pub enum ResolvedLedgerEditReplayInvariantError {
         found: u32,
     },
     CreatureAlreadyFought(ObjectIncarnationRef),
+    CardAlreadyMilled(ObjectIncarnationRef),
     CommanderReturnNotDeclinable(ObjectIncarnationRef),
     TrackedSetRowMismatch(TrackedSetId),
     DecisionTemplatePreconditionMismatch,
@@ -3267,6 +3272,9 @@ impl std::fmt::Display for ResolvedLedgerEditReplayInvariantError {
             ),
             Self::CreatureAlreadyFought(fighter) => {
                 write!(f, "resolved fight repeats a recorded fighter: {fighter:?}")
+            }
+            Self::CardAlreadyMilled(card) => {
+                write!(f, "resolved mill repeats a recorded card: {card:?}")
             }
             Self::CommanderReturnNotDeclinable(commander) => write!(
                 f,
@@ -5869,6 +5877,7 @@ pub(crate) fn ledger_edit_is_invalid(edit: &ResolvedLedgerEdit) -> bool {
         ResolvedLedgerEdit::TriggerFired { .. }
         | ResolvedLedgerEdit::OncePerTurnPermission { .. }
         | ResolvedLedgerEdit::CreatureFought { .. }
+        | ResolvedLedgerEdit::CardMilled { .. }
         | ResolvedLedgerEdit::CommanderZoneReturnDeclined { .. } => false,
         ResolvedLedgerEdit::TrackedSet {
             expected_old,
@@ -5937,6 +5946,7 @@ fn ledger_edit_has_legacy_object_identity(edit: &ResolvedLedgerEdit) -> bool {
             drawn_object: Some(object),
             ..
         } | ResolvedLedgerEdit::CreatureFought { fighter: object }
+            | ResolvedLedgerEdit::CardMilled { card: object }
             | ResolvedLedgerEdit::CommanderZoneReturnDeclined { commander: object }
             if object.incarnation == LEGACY_INCARNATION
     )

@@ -1,10 +1,11 @@
+use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::game::zone_pipeline::{self, BatchMoveResult, ZoneMoveRequest};
 use crate::types::ability::{Effect, EffectError, EffectKind, LibraryPosition, ResolvedAbility};
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
-use crate::types::identifiers::ObjectId;
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::proposed_event::ProposedEvent;
 use crate::types::zones::Zone;
 
@@ -288,6 +289,7 @@ pub(crate) fn complete_mill_delivery(
         }
         moved.push(object_id);
         if is_mill {
+            record_milled_card(state, object_id);
             events.push(GameEvent::Milled {
                 player_id,
                 object_id,
@@ -310,6 +312,22 @@ pub(crate) fn complete_mill_delivery(
         public_milled_results(&events[settled_from..]),
     );
     BatchMoveResult::Done
+}
+
+/// CR 701.17a + CR 400.7: a later "milled this turn" finds the card as the object it
+/// became where the mill put it, so a card that moved on and came back isn't found.
+fn record_milled_card(state: &mut GameState, object_id: ObjectId) {
+    let Some(object) = state.objects.get(&object_id) else {
+        return;
+    };
+    let card = ObjectIncarnationRef::from_object(object);
+    if !state.cards_milled_this_turn.contains(&card) {
+        crate::game::ledger::resolve_and_apply_ledger_edit(
+            state,
+            crate::types::resolved_commands::ResolvedLedgerEdit::CardMilled { card },
+        )
+        .expect("the milled card is absent from the live ledger");
+    }
 }
 
 /// CR 701.17c: the cards an effect that refers to milled cards can find — each
