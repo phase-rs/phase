@@ -6257,7 +6257,7 @@ pub struct ManaSpendConcession {
     pub permission: ManaSpendPermission,
 }
 
-/// CR 113.2c + CR 613.1f: Identity of an activated ability grant with a payment rider.
+/// CR 113.2c + CR 613.1f: Identity of one activated ability grant from a resolved effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ActivatedAbilityGrant {
     pub transient_id: u64,
@@ -6286,6 +6286,24 @@ impl AbilityDefinition {
             grant,
             concession: self.activation_mana_spend_concession?,
         })
+    }
+
+    /// CR 113.2c + CR 609.4b: strip per-instance grant identity
+    /// (`activated_ability_grant`) while preserving the ability body and any
+    /// payment concession (`activation_mana_spend_concession`). Callers grouping
+    /// abilities across permanents pair this with [`Self::concession_beneficiary`]
+    /// so grants carrying a payment concession still distinguish their beneficiary.
+    pub fn without_grant_identity(&self) -> AbilityDefinition {
+        let mut out = self.clone();
+        out.activated_ability_grant = None;
+        out
+    }
+
+    /// CR 609.4b: the beneficiary of a bound activation mana-spend concession,
+    /// when both a concession and its grant identity are present.
+    pub fn concession_beneficiary(&self) -> Option<PlayerId> {
+        self.activation_mana_spend_concession?;
+        self.activated_ability_grant.map(|grant| grant.beneficiary)
     }
 
     /// CR 113.2c + CR 609.4b: this ability as worded, without the provider stamp,
@@ -42322,7 +42340,8 @@ pub struct AbilityDefinition {
     pub activation_mana_payment_restriction: Option<ActivationManaPaymentRestriction>,
     /// CR 609.4b: Rider carried from the resolving grant to its installed ability.
     pub activation_mana_spend_concession: Option<ManaSpendConcession>,
-    /// CR 113.2c: The installed grant instance covered by the payment concession.
+    /// CR 113.2c: The installed grant instance. Separates its activation limit
+    /// from identical grants and binds any payment concession to it.
     pub activated_ability_grant: Option<ActivatedAbilityGrant>,
     /// CR 602.2a: Who may begin to activate this ability. `None` = only the
     /// permanent's controller. `Some(All)` = any player. `Some(Opponent)` =

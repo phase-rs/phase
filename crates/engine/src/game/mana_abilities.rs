@@ -2271,12 +2271,17 @@ pub(crate) fn batch_activate_mana_siblings(
     // was selected to match. Re-resolve each sibling's matching ability index
     // (a sibling may carry unrelated abilities too).
     let reference_def = mana_ability_definition(state, pending)?;
+    let reference_body = reference_def.without_grant_identity();
+    let reference_beneficiary = reference_def.concession_beneficiary();
 
     for &sibling_id in pending.batch_siblings.iter().take(extra) {
         let Some((index, def)) = state.objects.get(&sibling_id).and_then(|obj| {
             obj.abilities
                 .iter()
-                .position(|ability| *ability == reference_def)
+                .position(|ability| {
+                    ability.concession_beneficiary() == reference_beneficiary
+                        && ability.without_grant_identity() == reference_body
+                })
                 .map(|index| (index, obj.abilities[index].clone()))
         }) else {
             return Err(EngineError::InvalidAction(
@@ -7262,6 +7267,8 @@ fn batch_eligible_siblings(
     // reject the source when that copy is unavailable (e.g. a once-each-turn
     // restriction) while a later identical copy is ready, so test whether *any*
     // matching ability index is ready.
+    let reference_body = ability_def.without_grant_identity();
+    let reference_beneficiary = ability_def.concession_beneficiary();
     let mut siblings: Vec<ObjectId> = state
         .battlefield
         .iter()
@@ -7271,15 +7278,10 @@ fn batch_eligible_siblings(
             (id != exclude
                 && obj.controller == player
                 && obj.abilities.iter().enumerate().any(|(index, ability)| {
-                    ability == ability_def
-                        && !cost_consumes_reserved_source(state, id, &ability_def.cost)
-                        && mana_ability_ready_without_simulation(
-                            state,
-                            player,
-                            id,
-                            index,
-                            ability_def,
-                        )
+                    ability.concession_beneficiary() == reference_beneficiary
+                        && ability.without_grant_identity() == reference_body
+                        && !cost_consumes_reserved_source(state, id, &ability.cost)
+                        && mana_ability_ready_without_simulation(state, player, id, index, ability)
                 }))
             .then_some(id)
         })

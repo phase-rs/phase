@@ -10537,7 +10537,7 @@ fn expand_granted_activated_abilities(
                 // incarnation re-expanding the same reference) re-emits a
                 // byte-identical def, which Tier-2 dedup still collapses.
                 // Layer 6 binds a transient identity to each resolution-created
-                // activated grant that carries a mana-spend concession.
+                // activated grant.
                 let provider_stamp = ObjectIncarnationRef::from_object(provider);
                 if let Some(prior) = donated.granting_object.replace(provider_stamp) {
                     if !donated.grant_chain.contains(&prior) {
@@ -14866,9 +14866,9 @@ fn collect_scan_zones(
 /// already-pushed grant at index `>= base_end`. A printed base ability and a stamped grant of the same body are
 /// distinct instances (CR 113.2c + CR 602.5c "other, identically worded
 /// abilities") and coexist; only a byte-identical repeat emission of the same
-/// grant collapses. Grants with a mana-spend concession carry the transient
-/// modification's identity to keep each rider bound to its own instance.
-/// The `[..base_end]` range is never consulted.
+/// grant collapses. An activated grant from a resolved effect carries that
+/// effect's modification identity, so separate grants of one ability never
+/// compare equal. The `[..base_end]` range is never consulted.
 fn grant_ability_is_duplicate(
     obj: &crate::game::game_object::GameObject,
     granted: &AbilityDefinition,
@@ -16122,13 +16122,13 @@ fn apply_continuous_effect_filtered(
             ContinuousModification::AddKeywordWithDerivedCost { .. } => {}
             // CR 613.1f: Layer 6 ability-granting effects are applied fresh
             // each layer pass (obj.abilities was reset to base_abilities at the
-            // start of the pass). Within a single pass, a duplicate
+            // start of the pass). Within a single pass, a duplicate static
             // GrantAbility — whether from a single static with repeated
             // modifications (e.g., Ragost parses the "have ..." clause twice)
             // or from multiple static sources giving the same definition —
             // is collapsed by `grant_ability_is_duplicate` when the full
-            // definitions match. A granter stamp (CR 201.5a) or a bound
-            // mana-spend concession keeps independent copies distinct (CR 113.2c).
+            // definitions match. A granter stamp (CR 201.5a) or an activated
+            // grant from a resolved effect stays distinct (CR 113.2c).
             ContinuousModification::GrantAbility { definition } => {
                 let mut granted = *definition.clone();
                 // CR 609.4b: A previously bound concession applies to the
@@ -16137,12 +16137,11 @@ fn apply_continuous_effect_filtered(
                     if granted.activated_ability_grant.take().is_some() {
                         granted.activation_mana_spend_concession = None;
                     }
-                    // CR 113.2c + CR 613.1f: Bind the rider to this specific
-                    // installed ability, including across identical grants.
-                    if let (Some(_), Some(transient_id)) = (
-                        granted.activation_mana_spend_concession,
-                        effect.transient_id,
-                    ) {
+                    // CR 113.2c + CR 602.5c + CR 613.1f: Each grant from a
+                    // resolved effect is its own instance, even of an identical
+                    // ability (Quicksilver Elemental targeting one creature
+                    // twice), with its own activation limit and payment rider.
+                    if let Some(transient_id) = effect.transient_id {
                         granted.activated_ability_grant =
                             Some(crate::types::ability::ActivatedAbilityGrant {
                                 transient_id,
@@ -20346,8 +20345,12 @@ mod tests {
         );
         relayer(&mut state);
         assert_eq!(
-            state.objects[&ooze].abilities.as_slice(),
-            &[draw_ability(5)],
+            state.objects[&ooze]
+                .abilities
+                .iter()
+                .map(AbilityDefinition::without_grant_identity)
+                .collect::<Vec<_>>(),
+            vec![draw_ability(5)],
             "reach: the grant is the object's only ability"
         );
         install_until_end_of_turn(&mut state, ooze, removal_of(draw_ability(5)));

@@ -136,8 +136,11 @@ fn spawns_given_an_ability_by_a_following_sentence_have_it_once() {
         let abilities = &state.objects[token].abilities;
         assert_eq!(abilities.len(), 2, "{abilities:?}");
         assert!(abilities.iter().all(is_mana_ability), "{abilities:?}");
+        // The quoted grant also names the effect that installed it (CR 113.2c).
+        let mut quoted = abilities[1].clone();
+        quoted.activated_ability_grant = None;
         assert_eq!(
-            abilities[0], abilities[1],
+            abilities[0], quoted,
             "the two holdings are the same defining effect applied twice"
         );
     }

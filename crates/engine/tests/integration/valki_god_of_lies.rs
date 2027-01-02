@@ -2579,9 +2579,14 @@ fn tibalt_granted_ability_provenance_is_fixed_at_announcement() {
     );
     engine::game::layers::mark_layers_full(runner.state_mut());
     engine::game::layers::flush_layers(runner.state_mut());
+    // CR 113.2c: the installed ability also names the grant that installed it.
+    let mut installed = runner.state().objects[&tibalt].abilities.to_vec();
+    for ability in &mut installed {
+        ability.activated_ability_grant = None;
+    }
     assert_eq!(
-        runner.state().objects[&tibalt].abilities.as_slice(),
-        &[granted],
+        installed,
+        [granted],
         "reach: only the grant is live at announcement"
     );
 

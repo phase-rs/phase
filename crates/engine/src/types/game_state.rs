@@ -18710,6 +18710,199 @@ fn visit_cost_move_resume_events(
     }
 }
 
+fn visit_pending_mana_ability_usage_keys(
+    pending: &mut PendingManaAbility,
+    f: &mut impl FnMut(&mut AbilityUsageKey) -> Result<(), PersistedRestoreError>,
+) -> Result<(), PersistedRestoreError> {
+    if let Some(key) = pending.announced_usage_key.as_mut() {
+        f(key)?;
+    }
+    visit_mana_ability_resume_usage_keys(&mut pending.resume, f)?;
+    if let Some(resume) = pending.cost_move_resume.as_mut() {
+        visit_mana_ability_resume_usage_keys(resume, f)?;
+    }
+    Ok(())
+}
+
+fn visit_mana_cost_cursor_usage_keys(
+    cursor: &mut ManaAbilityCostCursor,
+    f: &mut impl FnMut(&mut AbilityUsageKey) -> Result<(), PersistedRestoreError>,
+) -> Result<(), PersistedRestoreError> {
+    if let Some(parent) = cursor.parent.as_deref_mut() {
+        visit_pending_mana_ability_usage_keys(&mut parent.pending, f)?;
+        visit_mana_cost_cursor_usage_keys(&mut parent.cursor, f)?;
+    }
+    Ok(())
+}
+
+fn visit_mana_ability_resume_usage_keys(
+    resume: &mut ManaAbilityResume,
+    f: &mut impl FnMut(&mut AbilityUsageKey) -> Result<(), PersistedRestoreError>,
+) -> Result<(), PersistedRestoreError> {
+    match resume {
+        ManaAbilityResume::ManaAbilityManaPayment {
+            pending_mana_ability,
+        } => visit_pending_mana_ability_usage_keys(pending_mana_ability, f),
+        ManaAbilityResume::Priority
+        | ManaAbilityResume::UnlessPayment { .. }
+        | ManaAbilityResume::EffectPayCost { .. }
+        | ManaAbilityResume::CompanionToHand { .. }
+        | ManaAbilityResume::PlanarDieRoll { .. }
+        | ManaAbilityResume::TurnFaceUp { .. }
+        | ManaAbilityResume::EndContinuousEffect { .. }
+        | ManaAbilityResume::RoomUnlock { .. }
+        | ManaAbilityResume::Foretell { .. }
+        | ManaAbilityResume::ManaPayment { .. }
+        | ManaAbilityResume::ManaSourceSelection { .. }
+        | ManaAbilityResume::OptionalEffectPayment { .. }
+        | ManaAbilityResume::CombatTaxPayment { .. }
+        | ManaAbilityResume::PhyrexianCastPayment { .. }
+        | ManaAbilityResume::FinalizePendingManaPayment { .. } => Ok(()),
+    }
+}
+
+fn visit_prompt_usage_keys(
+    prompt: &mut WaitingFor,
+    f: &mut impl FnMut(&mut AbilityUsageKey) -> Result<(), PersistedRestoreError>,
+) -> Result<(), PersistedRestoreError> {
+    if let Some(pending) = prompt.pending_cast_mut() {
+        if let Some(key) = pending.ability.announced_usage_key.as_deref_mut() {
+            f(key)?;
+        }
+    }
+    match prompt {
+        WaitingFor::NamedChoice { source, .. } => {
+            if let Some(pending) = source
+                .as_mut()
+                .and_then(|source| source.pending_mana_ability.as_deref_mut())
+            {
+                visit_pending_mana_ability_usage_keys(pending, f)?;
+            }
+        }
+        WaitingFor::ChooseManaColor {
+            context: ManaChoiceContext::ManaAbility(pending),
+            ..
+        }
+        | WaitingFor::PayCost {
+            resume: CostResume::ManaAbility {
+                mana_ability: pending,
+            },
+            ..
+        }
+        | WaitingFor::PayManaAbilityMana {
+            pending_mana_ability: pending,
+            ..
+        }
+        | WaitingFor::ManaAbilityManaPayment {
+            pending_mana_ability: pending,
+            ..
+        } => visit_pending_mana_ability_usage_keys(pending, f)?,
+        WaitingFor::CollectEvidenceChoice { resume, .. } => {
+            if let CollectEvidenceResume::ManaAbility {
+                pending_mana_ability,
+            } = resume.as_mut()
+            {
+                visit_pending_mana_ability_usage_keys(pending_mana_ability, f)?;
+            }
+        }
+        WaitingFor::PayAmountChoice {
+            pending_mana_ability,
+            ..
+        }
+        | WaitingFor::RevealChoice {
+            pending_mana_ability,
+            ..
+        } => {
+            if let Some(pending) = pending_mana_ability.as_deref_mut() {
+                visit_pending_mana_ability_usage_keys(pending, f)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+impl GameState {
+    /// CR 602.5c + CR 113.2c: visit every live-incarnation `AbilityUsageKey`
+    /// carried outside the turn/game tally maps (pending AI guards, live stack
+    /// / resolving entries, and in-flight cast or mana-ability announcements)
+    /// so legacy save migration re-keys them beside the tallies.
+    pub(crate) fn visit_mut_live_announced_usage_keys(
+        &mut self,
+        f: &mut impl FnMut(&mut AbilityUsageKey) -> Result<(), PersistedRestoreError>,
+    ) -> Result<(), PersistedRestoreError> {
+        for key in &mut self.pending_activations {
+            f(key)?;
+        }
+        // Snapshot live incarnations so departed-incarnation stack entries stay
+        // paired with `departed_activated_abilities_this_{turn,game}`.
+        let objects = &self.objects;
+        for entry in self
+            .stack
+            .iter_mut()
+            .chain(self.resolving_stack_entry.iter_mut())
+        {
+            if let StackEntryKind::ActivatedAbility { ability, .. } = &mut entry.kind {
+                let is_live = match ability.announced_source_incarnation {
+                    None => true,
+                    Some(announced) => objects
+                        .get(&ability.source_id)
+                        .is_some_and(|obj| obj.incarnation == announced),
+                };
+                if is_live {
+                    if let Some(key) = ability.announced_usage_key.as_deref_mut() {
+                        f(key)?;
+                    }
+                }
+            }
+        }
+        for owner in PendingCastOwner::ALL {
+            if owner == PendingCastOwner::Prompt {
+                continue;
+            }
+            if let Some(pending) = self.pending_cast_at_mut(owner) {
+                if let Some(key) = pending.ability.announced_usage_key.as_deref_mut() {
+                    f(key)?;
+                }
+            }
+        }
+        if let Some(resume) = self.pending_cost_move_resume.as_mut() {
+            match resume {
+                PendingCostMoveResume::ManaAbilityPayment { pending, cursor } => {
+                    visit_pending_mana_ability_usage_keys(pending, f)?;
+                    visit_mana_cost_cursor_usage_keys(cursor, f)?;
+                }
+                PendingCostMoveResume::CollectEvidencePayment { resume, .. } => {
+                    if let CollectEvidenceResume::ManaAbility {
+                        pending_mana_ability,
+                    } = resume.as_mut()
+                    {
+                        visit_pending_mana_ability_usage_keys(pending_mana_ability, f)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(DeferredLifeCostResume::ManaRoot { resume, .. }) =
+            self.pending_deferred_life_cost_resume.as_mut()
+        {
+            visit_mana_ability_resume_usage_keys(resume, f)?;
+        }
+        self.edit_waiting_for(|prompt| visit_prompt_usage_keys(prompt, f))?;
+        if let Some(resume) = self
+            .pending_trigger_order
+            .as_mut()
+            .and_then(|order| order.resume_after_ordering.as_deref_mut())
+        {
+            visit_prompt_usage_keys(resume, f)?;
+        }
+        if let Some(tx) = self.payment_transaction.as_deref_mut() {
+            visit_prompt_usage_keys(&mut tx.base_waiting_for, f)?;
+        }
+        Ok(())
+    }
+}
+
 /// A parked mana-ability activation: its resume roots, and its cost cursor's
 /// parents (each a parked activation of its own).
 fn visit_pending_mana_ability_events(
@@ -30067,6 +30260,10 @@ pub struct PreparedPersistedGameState {
     /// (`triggers::settle_unattributed_legacy_tap_counts`).
     unattributed_tap_counts: crate::game::triggers::UnattributedLegacyTapCounts,
     checkpoint_unattributed_tap_counts: crate::game::triggers::UnattributedLegacyTapCounts,
+    /// The grant identities each board was saved with, read by
+    /// `restrictions::migrate_legacy_activation_budgets` after the layer pass.
+    saved_grant_stamps: crate::game::restrictions::SavedGrantStamps,
+    checkpoint_saved_grant_stamps: crate::game::restrictions::SavedGrantStamps,
 }
 
 /// CR 601.2i + CR 707.10: What a legacy record proves about whether live play
@@ -30329,6 +30526,14 @@ pub enum PersistedRestoreError {
     /// repair the state and for play to continue.
     #[error("persisted resolved-rules journal is exhausted: {0}")]
     ExhaustedRulesJournal(ResolvedRulesJournalError),
+    /// CR 602.5c + CR 113.2c: a save written before every resolved activated
+    /// grant carried its own `@transient_id:mod_index` fingerprint stored an
+    /// activation tally (or announced usage key) without that suffix, and the
+    /// restored permanent holds more than one matching live ability (or a
+    /// conflicting new-format tally), so the count cannot be assigned to a
+    /// single grant unambiguously.
+    #[error("RESTORE_INCOMPATIBLE_ACTIVATION_BUDGET: This saved game records an activation count for {object_id:?} from an earlier version of the game that did not distinguish separate granted ability instances, and more than one matching ability is present on that permanent. Load a save from before the grant or start a new game.")]
+    AmbiguousLegacyActivationBudget { object_id: ObjectId },
 }
 
 /// CR 118.12 + CR 400.7: the object-naming prompts a staged payment parks
@@ -30698,11 +30903,19 @@ impl PreparedPersistedGameState {
             .and_then(|transaction| transaction.recovered.as_deref_mut())
         {
             crate::game::layers::flush_layers(&mut checkpoint.state);
+            crate::game::restrictions::migrate_legacy_activation_budgets(
+                &mut checkpoint.state,
+                &self.checkpoint_saved_grant_stamps,
+            )?;
         }
         state
             .validate_recovered_prompt_answerable()
             .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
-        crate::game::engine::finalize_persisted_restore(&mut state, self.recovered_terminal_rest)?;
+        crate::game::engine::finalize_persisted_restore(
+            &mut state,
+            self.recovered_terminal_rest,
+            &self.saved_grant_stamps,
+        )?;
         state.validate_restored_optional_payment_choice()?;
         // CR 601.2h + CR 107.3a: both boards have their layers applied (the
         // live one by `finalize_persisted_restore`, the checkpoint above).
@@ -31018,6 +31231,15 @@ impl PersistedGameState {
             Self::Trusted(envelope) => envelope.state.refuse_exhausted_rules_journal()?,
         }
         let mut state = self.into_game_state_unchecked();
+        let saved_grant_stamps = crate::game::restrictions::SavedGrantStamps::capture(&state);
+        let checkpoint_saved_grant_stamps = state
+            .payment_transaction
+            .as_deref()
+            .and_then(|transaction| transaction.recovered.as_deref())
+            .map(|checkpoint| {
+                crate::game::restrictions::SavedGrantStamps::capture(&checkpoint.state)
+            })
+            .unwrap_or_default();
         crate::game::costs::refuse_legacy_graveyard_cost_choice(&state)?;
         state.validate_persisted_staged_copy_ids()?;
         if let Some(checkpoint) = state
@@ -31200,6 +31422,8 @@ impl PersistedGameState {
             recovered_terminal_rest,
             unattributed_tap_counts,
             checkpoint_unattributed_tap_counts,
+            saved_grant_stamps,
+            checkpoint_saved_grant_stamps,
         })
     }
 

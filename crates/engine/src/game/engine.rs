@@ -3003,10 +3003,15 @@ fn is_orphaned_spell_resolution_at_priority_boundary(state: &GameState) -> bool 
 pub(crate) fn finalize_persisted_restore(
     state: &mut GameState,
     recovered_terminal_rest: bool,
+    saved_grant_stamps: &super::restrictions::SavedGrantStamps,
 ) -> Result<(), PersistedRestoreError> {
     super::combat::restore_declared_block_pairs(state)
         .map_err(PersistedRestoreError::RehydrationFailed)?;
     finalize_rules_state(state);
+    // CR 602.5c + CR 113.2c: re-key legacy activation budgets (pre-grant-identity
+    // saves) onto the live grant instances re-stamped by the layer pass above,
+    // before settlement or display finalization reads activation restrictions.
+    super::restrictions::migrate_legacy_activation_budgets(state, saved_grant_stamps)?;
     super::casting_costs::restore_additional_cost_prompt_key(state);
     super::casting_costs::validate_restored_spell_costs(state)
         .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
