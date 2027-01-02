@@ -12275,12 +12275,6 @@ fn parse_a_type_was_verbed_this_way(lower: &str) -> Option<(TypeFilter, bool)> {
     Some((type_filter, negated))
 }
 
-/// CR 603.4: Parse "[subject] the [Nth] time[ this ability has resolved this turn]".
-///
-/// Subject is one of `"this is"`, `"it's"`, `"it is"` — the second/third forms are
-/// anaphoric continuations whose "this ability has resolved this turn" tail was
-/// printed in a prior sentence. Ordinals span first–tenth (Omnath/Ashling print
-/// up to third; the broader ceiling is conservative).
 /// CR 608.2c: an English ordinal word as its 1-based value.
 ///
 /// The trailing `" time"` tag in [`parse_nth_resolution_clause`] supplies the
@@ -12305,19 +12299,28 @@ fn parse_ordinal_word(i: &str) -> OracleResult<'_, u32> {
 /// the abbreviated continuation form "it's the [Nth] time" used by Omnath's
 /// later sentences (the tail is anaphoric to the prior sentence and dropped).
 ///
-/// Composes three independent axes, one `alt` each — no permutation is
-/// enumerated:
+/// Composes four independent axes — no permutation is enumerated:
 ///   subject: "this is" | "it's" | "it is"
 ///   ordinal: `parse_ordinal_word`
+///   range:   optional " or [ordinal]"; only "first or second" (Rose Room
+///            Treasurer) is a printed range, read as `LE 2`
 ///   tail:    optional " this ability has resolved this turn"
 fn parse_nth_resolution_clause(
     input: &str,
 ) -> OracleResult<'_, (AbilityUseTally, Comparator, u32)> {
     let (rest, _) = alt((tag("this is the "), tag("it's the "), tag("it is the "))).parse(input)?;
-    let (rest, n) = parse_ordinal_word(rest)?;
+    let (rest, first) = parse_ordinal_word(rest)?;
+    let (rest, upper) = opt(preceded(tag(" or "), parse_ordinal_word)).parse(rest)?;
+    let (comparator, n) = match upper {
+        None => (Comparator::EQ, first),
+        // CR 608.2c: the count includes this resolution, so it is at least 1;
+        // "first or second" is therefore "at most 2".
+        Some(second) if first == 1 && second == 2 => (Comparator::LE, second),
+        Some(_) => return Err(oracle_err(input)),
+    };
     let (rest, _) = tag(" time").parse(rest)?;
     let (rest, _) = opt(tag(" this ability has resolved this turn")).parse(rest)?;
-    Ok((rest, (AbilityUseTally::Resolved, Comparator::EQ, n)))
+    Ok((rest, (AbilityUseTally::Resolved, comparator, n)))
 }
 
 /// CR 602.2a: "this ability has been activated [N] or more times this turn"
@@ -12403,6 +12406,36 @@ mod tests {
         }
         assert!(parse_kind_gate_head("it's green").is_err());
         assert!(parse_kind_gate_head("that creature is a ").is_err());
+    }
+
+    /// CR 608.2c: the ordinal range reads as "at most 2", because the count includes
+    /// the current resolution. "It's the first or second time" is synthetic: the
+    /// nearest cards are Rose Room Treasurer for the range and Omnath, Locus of
+    /// Creation ("If it's the second time") for the short form. "Second or third" and
+    /// "first or third" are synthetic boundaries (no card prints them; the nearest is
+    /// Rose Room Treasurer's "first or second"), and stay unread rather than being
+    /// given a wrong gate.
+    #[test]
+    fn ordinal_range_reads_first_or_second_as_at_most_two() {
+        let at_most_two = AbilityCondition::AbilityUseCountThisTurn {
+            tally: AbilityUseTally::Resolved,
+            comparator: Comparator::LE,
+            n: 2,
+        };
+        let read =
+            |text: &str| try_nom_condition_as_ability_condition(text, &mut ParseContext::default());
+        for text in [
+            "this is the first or second time this ability has resolved this turn",
+            "it's the first or second time",
+        ] {
+            assert_eq!(read(text), Some(at_most_two.clone()), "{text}");
+        }
+        for text in [
+            "this is the second or third time this ability has resolved this turn",
+            "this is the first or third time this ability has resolved this turn",
+        ] {
+            assert_eq!(read(text), None, "{text}");
+        }
     }
 
     /// CR 205.3m: a disjunction of subtypes is one target gate over both legs.

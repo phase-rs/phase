@@ -40641,39 +40641,245 @@ fn rent_is_due_if_you_do_binds_otherwise() {
     );
 }
 
-/// CR 608.2c coverage honesty control, and the blast-radius guard for the
-/// CR 603.4 hoist suppression: Rose Room Treasurer — "Alliance — Whenever
-/// another creature you control enters, create a Treasure token if this is the
-/// first or second time this ability has resolved this turn. Otherwise, you may
-/// pay {X}. When you do, this creature deals X damage to any target."
-///
-/// Same SURFACE as Bogardan Phoenix (trailing `if` + `Otherwise`), so the hoist
-/// suppression applies to it too — but its antecedent condition ("the first or
-/// second time this ability has resolved this turn") is a genuine Mode-A parser
-/// gap, and its else branch contains a CR 603.12 reflexive trigger. Nothing here
-/// is supported, so the card must keep an honest `Effect::Unimplemented` marker
-/// rather than silently reporting as covered.
-#[test]
-fn rose_room_treasurer_otherwise_remains_fallback() {
+const ROSE_ROOM_TREASURER: &str = "Alliance — Whenever another creature you control enters, create a Treasure token if this is the first or second time this ability has resolved this turn. Otherwise, you may pay {X}. When you do, this creature deals X damage to any target.";
+
+/// The body of the one trigger `oracle` prints on a creature.
+fn alliance_body(oracle: &str) -> AbilityDefinition {
     let r = parse(
-        "Alliance — Whenever another creature you control enters, create a Treasure token if this is the first or second time this ability has resolved this turn. Otherwise, you may pay {X}. When you do, this creature deals X damage to any target.",
+        oracle,
         "Rose Room Treasurer",
         &[],
         &["Creature"],
         &["Ogre", "Warrior"],
     );
+    assert_eq!(r.triggers.len(), 1, "{r:#?}");
+    assert!(r.abilities.is_empty(), "{r:#?}");
+    assert!(r.parse_warnings.is_empty(), "{:?}", r.parse_warnings);
+    let trigger = &r.triggers[0];
+    // CR 603.4: the "if" does not follow the trigger event, so it is not an
+    // intervening-if gate on the trigger itself.
+    assert_eq!(trigger.condition, None);
+    *trigger.execute.clone().expect("trigger has a body")
+}
 
-    let alliance = r
-        .triggers
-        .iter()
-        .find(|t| t.execute.is_some())
-        .unwrap_or_else(|| panic!("no Alliance trigger parsed: {r:#?}"));
-    let execute = alliance.execute.as_deref().expect("trigger has a body");
-    assert!(
-        has_unimplemented(execute),
-        "an unparsed antecedent must keep the honest gap marker rather than \
-         binding an Otherwise it cannot evaluate: {execute:#?}"
+fn resolution_count_gate(comparator: Comparator, n: u32) -> Option<AbilityCondition> {
+    Some(AbilityCondition::AbilityUseCountThisTurn {
+        tally: crate::types::ability::AbilityUseTally::Resolved,
+        comparator,
+        n,
+    })
+}
+
+fn assert_pays_x_optionally(def: &AbilityDefinition) {
+    assert!(def.optional, "\"you may pay {{X}}\": {def:#?}");
+    let Effect::PayCost {
+        cost: AbilityCost::Mana { cost },
+        ..
+    } = def.effect.as_ref()
+    else {
+        panic!("the Otherwise branch pays mana: {def:#?}");
+    };
+    assert_eq!(
+        *cost,
+        crate::types::mana::ManaCost::Cost {
+            shards: vec![crate::types::mana::ManaCostShard::X],
+            generic: 0,
+        }
     );
+}
+
+fn assert_reflexive_x_damage(def: &AbilityDefinition) {
+    assert_eq!(def.condition, Some(AbilityCondition::WhenYouDo));
+    let Effect::DealDamage { amount, target, .. } = def.effect.as_ref() else {
+        panic!("the reflexive ability deals damage: {def:#?}");
+    };
+    assert_eq!(
+        *amount,
+        QuantityExpr::Ref {
+            qty: QuantityRef::Variable {
+                name: "X".to_string()
+            }
+        }
+    );
+    assert_eq!(*target, TargetFilter::Any);
+}
+
+/// CR 608.2c + CR 603.12: Rose Room Treasurer, verbatim. "First or second" is
+/// one `LE 2` gate, the "Otherwise" binds to it, and "When you do" follows the
+/// `{X}` payment only: the Treasure branch carries no continuation.
+#[test]
+fn rose_room_treasurer_binds_the_ordinal_range_and_the_otherwise_branch() {
+    let treasure = alliance_body(ROSE_ROOM_TREASURER);
+    assert!(!has_unimplemented(&treasure), "{treasure:#?}");
+    let Effect::Token { name, .. } = treasure.effect.as_ref() else {
+        panic!("the gated instruction makes a token: {treasure:#?}");
+    };
+    assert_eq!(name, "Treasure");
+    assert_eq!(treasure.condition, resolution_count_gate(Comparator::LE, 2));
+    assert_eq!(treasure.duration, None);
+    assert_eq!(treasure.sub_ability, None);
+
+    let pay = treasure.else_ability.as_deref().expect("Otherwise binds");
+    assert_pays_x_optionally(pay);
+    let damage = pay.sub_ability.as_deref().expect("When you do");
+    assert_reflexive_x_damage(damage);
+    assert_eq!(damage.sub_ability, None);
+}
+
+/// CR 608.2c: "If you do" and "If you don't" after an "Otherwise, you may ..."
+/// read that branch's payment, so neither is attached to the first branch.
+///
+/// Synthetic: Rose Room Treasurer with a single ordinal and its last sentence
+/// replaced. Rose Room Treasurer is the only card that prints a sentence of this
+/// kind after an "Otherwise" branch.
+#[test]
+fn outcome_sentence_after_otherwise_follows_the_otherwise_branch_only() {
+    let performed = AbilityCondition::effect_performed();
+    let not_performed = AbilityCondition::Not {
+        condition: Box::new(performed.clone()),
+    };
+    for (gate, condition) in [("If you do", performed), ("If you don't", not_performed)] {
+        let treasure = alliance_body(&format!(
+            "Alliance — Whenever another creature you control enters, create a Treasure token if this is the second time this ability has resolved this turn. Otherwise, you may pay {{X}}. {gate}, draw a card."
+        ));
+        assert_eq!(
+            treasure.condition,
+            resolution_count_gate(Comparator::EQ, 2),
+            "{gate}"
+        );
+        assert_eq!(treasure.sub_ability, None, "{gate}");
+        let pay = treasure.else_ability.as_deref().expect("Otherwise binds");
+        assert_pays_x_optionally(pay);
+        let draw = pay.sub_ability.as_deref().expect("the gated draw");
+        assert!(
+            matches!(draw.effect.as_ref(), Effect::Draw { .. }),
+            "{gate}: {draw:#?}"
+        );
+        assert_eq!(draw.condition, Some(condition), "{gate}");
+        assert_eq!(draw.sub_ability, None, "{gate}");
+    }
+}
+
+/// CR 614.1a + CR 608.2c: an outcome sentence after an "instead" selection is not
+/// taken off the override branch, although that head has an ordinary condition.
+///
+/// Synthetic: Follow the Lumarets with its last sentence replaced. No printed card
+/// puts an outcome sentence after an "instead" that overrides an earlier
+/// instruction of the same ability; Follow the Lumarets is the nearest with this
+/// kind of head.
+#[test]
+fn outcome_sentence_after_instead_selection_stays_on_the_override_branch() {
+    let r = parse(
+        "Infusion — Look at the top four cards of your library. You may reveal a creature or land card from among them and put it into your hand. If you gained life this turn, you may instead reveal two creature and/or land cards from among them and put them into your hand. If you do, draw a card.",
+        "Follow the Lumarets",
+        &[],
+        &["Sorcery"],
+        &[],
+    );
+    let [selection] = r.abilities.as_slice() else {
+        panic!("expected one spell ability: {r:#?}");
+    };
+    assert!(
+        matches!(
+            selection.condition,
+            Some(AbilityCondition::QuantityCheck { .. })
+        ),
+        "{selection:#?}"
+    );
+    let earlier = selection
+        .else_ability
+        .as_deref()
+        .expect("the earlier selection");
+    for (branch, keep) in [(selection, 2), (earlier, 1)] {
+        assert!(
+            matches!(branch.effect.as_ref(), Effect::Dig { keep_count: Some(k), .. } if *k == keep),
+            "{branch:#?}"
+        );
+        let draw = branch.sub_ability.as_deref().expect("If you do, draw");
+        assert!(
+            matches!(draw.effect.as_ref(), Effect::Draw { .. }),
+            "{draw:#?}"
+        );
+        assert_eq!(draw.condition, Some(AbilityCondition::effect_performed()));
+        assert_eq!(draw.sub_ability, None);
+    }
+}
+
+/// CR 608.2c: an independent sentence printed after the reflexive one still
+/// follows both branches.
+///
+/// Synthetic: Rose Room Treasurer with a single ordinal and " Draw a card."
+/// appended. The nearest printed card is Wedding Announcement (next test), whose
+/// independent sentence comes right after the "Otherwise" branch.
+#[test]
+fn independent_sentence_after_the_reflexive_one_follows_both_branches() {
+    let treasure = alliance_body(
+        "Alliance — Whenever another creature you control enters, create a Treasure token if this is the second time this ability has resolved this turn. Otherwise, you may pay {X}. When you do, this creature deals X damage to any target. Draw a card.",
+    );
+    assert_eq!(treasure.condition, resolution_count_gate(Comparator::EQ, 2));
+    let first_branch_draw = treasure
+        .sub_ability
+        .as_deref()
+        .expect("the draw follows the Treasure");
+    assert!(
+        matches!(first_branch_draw.effect.as_ref(), Effect::Draw { .. }),
+        "{first_branch_draw:#?}"
+    );
+    assert_eq!(first_branch_draw.condition, None);
+    assert_eq!(first_branch_draw.sub_ability, None);
+
+    let pay = treasure.else_ability.as_deref().expect("Otherwise binds");
+    assert_pays_x_optionally(pay);
+    let damage = pay.sub_ability.as_deref().expect("When you do");
+    assert_reflexive_x_damage(damage);
+    let else_branch_draw = damage
+        .sub_ability
+        .as_deref()
+        .expect("the draw follows the payment branch");
+    assert!(
+        matches!(else_branch_draw.effect.as_ref(), Effect::Draw { .. }),
+        "{else_branch_draw:#?}"
+    );
+    assert_eq!(else_branch_draw.condition, None);
+    assert_eq!(else_branch_draw.sub_ability, None);
+}
+
+/// CR 608.2c control: Wedding Announcement, verbatim. Its "Then if ..." sentence
+/// does not read the "Otherwise" branch's action, so it follows both branches.
+#[test]
+fn wedding_announcement_transform_follows_both_branches() {
+    let r = parse(
+        "At the beginning of your end step, put an invitation counter on this enchantment. If you attacked with two or more creatures this turn, draw a card. Otherwise, create a 1/1 white Human creature token. Then if this enchantment has three or more invitation counters on it, transform it.",
+        "Wedding Announcement",
+        &[],
+        &["Enchantment"],
+        &[],
+    );
+    assert_eq!(r.triggers.len(), 1, "{r:#?}");
+    let counter = r.triggers[0].execute.as_deref().expect("trigger body");
+    assert!(
+        matches!(counter.effect.as_ref(), Effect::PutCounter { .. }),
+        "{counter:#?}"
+    );
+    let draw = counter.sub_ability.as_deref().expect("the attack branch");
+    assert!(
+        matches!(draw.effect.as_ref(), Effect::Draw { .. }),
+        "{draw:#?}"
+    );
+    let human = draw.else_ability.as_deref().expect("Otherwise binds");
+    let Effect::Token { name, .. } = human.effect.as_ref() else {
+        panic!("the Otherwise branch makes a token: {human:#?}");
+    };
+    assert_eq!(name, "Human");
+    for branch in [draw, human] {
+        let transform = branch.sub_ability.as_deref().expect("the transform");
+        assert!(
+            matches!(transform.effect.as_ref(), Effect::Transform { .. }),
+            "{transform:#?}"
+        );
+        assert!(transform.condition.is_some(), "{transform:#?}");
+        assert_eq!(transform.sub_ability, None);
+    }
 }
 
 /// CR 611.2 + CR 109.5: full-pipeline routing regression for Promise of
