@@ -36160,6 +36160,114 @@ fn clause_names_another_player(clause: &ClauseIr, ctx: &ParseContext) -> bool {
     })
 }
 
+/// CR 701.20e, CR 608.2c, CR 608.2d: only the controller looks and chooses
+/// on resolution. Bind both instructions together because "them" alone can
+/// also refer to cards exiled by this source.
+fn bind_hand_choice_placements(clauses: &mut [ClauseIr]) {
+    fn mandatory(clause: &ClauseIr) -> bool {
+        matches!(clause.disposition, ClauseDisposition::Emit { .. })
+            && !clause.is_optional
+            && !clause.parsed.optional
+            && clause.condition.is_none()
+            && clause.parsed.condition.is_none()
+            && clause.opponent_may_scope.is_none()
+            && clause.repeat_for.is_none()
+            && clause.player_scope.is_none()
+            && clause.parsed.sub_ability.is_none()
+    }
+
+    for i in 1..clauses.len() {
+        let (before, after) = clauses.split_at_mut(i);
+        let (look, put) = (&mut before[i - 1], &mut after[0]);
+        if look.declared_player_group.is_none() || !mandatory(look) || !mandatory(put) {
+            continue;
+        }
+        let Effect::RevealHand {
+            target: player,
+            count: None,
+            selection: crate::types::ability::CardSelectionMode::Chosen,
+            choice_optional: false,
+            reveal: false,
+            cardinality: ObjectSelectionCardinality::SINGLE,
+            card_filter,
+            choice_count,
+        } = &mut look.parsed.effect
+        else {
+            continue;
+        };
+        if !is_declared_player_filter(player)
+            || !matches!(card_filter, TargetFilter::None)
+            || choice_count.is_some()
+        {
+            continue;
+        }
+        let Effect::PutAtLibraryPosition {
+            target,
+            count,
+            position: LibraryPosition::Top,
+            arranger,
+        } = &mut put.parsed.effect
+        else {
+            continue;
+        };
+        let (Some(first), Some(second)) = (look.source.fragment(), put.source.fragment()) else {
+            continue;
+        };
+
+        // The possessive parser also accepts a nontargeted "an opponent's hand".
+        let first = first.trim().to_ascii_lowercase();
+        let Ok((_, (_, (owner, None, false), _, n, noun))) = all_consuming(terminated(
+            (
+                peek(tag("look at target ")),
+                imperative::parse_possessive_hand_look,
+                tag(" and choose "),
+                verify(
+                    map_opt(nom_primitives::parse_number, |n| i32::try_from(n).ok()),
+                    |n| *n > 0,
+                ),
+                alt((
+                    value(AnaphorNumber::Singular, tag(" card from it")),
+                    value(AnaphorNumber::Plural, tag(" cards from it")),
+                )),
+            ),
+            opt(tag(".")),
+        ))
+        .parse(first.as_str()) else {
+            continue;
+        };
+        if owner != *player || (n == 1) != (noun == AnaphorNumber::Singular) {
+            continue;
+        }
+        let second = second.trim().to_ascii_lowercase();
+        let Ok((_, (_, pronoun, _, order))) = all_consuming(terminated(
+            (
+                tag::<_, _, OracleError<'_>>("put "),
+                alt((
+                    value(AnaphorNumber::Singular, tag("that card")),
+                    value(AnaphorNumber::Plural, tag("them")),
+                )),
+                tag(" on top of that player's library"),
+                opt(tag(" in any order")),
+            ),
+            opt(tag(".")),
+        ))
+        .parse(second.as_str()) else {
+            continue;
+        };
+        if noun != pronoun || (n > 1 && order.is_none()) {
+            continue;
+        }
+        let quantity = QuantityExpr::Fixed { value: n };
+        *card_filter = TargetFilter::Any;
+        *choice_count = Some(quantity.clone());
+        *target = TargetFilter::ParentTarget;
+        *count = quantity;
+        // CR 101.1, CR 401.4: "in any order" instructs the controller
+        // to order the selection, overriding the library owner's default.
+        *arranger = order.map(|_| TargetFilter::Controller);
+    }
+}
+
 /// CR 608.2c + CR 609.3: "<host>'s controller sacrifices it and you ..." - the
 /// "you" instruction is the controller's own, so it happens even when there is
 /// no host left to sacrifice.
@@ -65401,6 +65509,7 @@ fn parse_effect_chain_ir_body(
     // CR 608.2c: after player tagging, so a producer's player group is final and
     // the object-group stamp cannot suppress it.
     lift_tracked_population_choices(builder.clauses_mut());
+    bind_hand_choice_placements(builder.clauses_mut());
     bind_anaphors_across_resolution_choices(builder.clauses_mut(), ctx.body_scope);
     bind_chosen_target_list_readers(builder.clauses_mut());
 

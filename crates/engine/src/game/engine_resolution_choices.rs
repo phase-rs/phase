@@ -2283,6 +2283,74 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     ) {
         return settle_substitute_election_after_departure(state, events, departure_sweep);
     }
+    // CR 104.3a + CR 800.4a + CR 400.7: remove only offered hand
+    // occurrences moved by this departure, preserving the original order.
+    if let WaitingFor::RevealChoice {
+        player,
+        cards,
+        optional: false,
+        decline_runs_continuation: false,
+        pending_mana_ability: None,
+        cardinality: crate::types::ability::ObjectSelectionCardinality::Exactly { .. },
+        ..
+    } = &state.waiting_for
+    {
+        let previous = *player;
+        let departed = moved_by_departure(&events[departure_sweep]);
+        let rebound = if super::players::is_alive(state, previous) {
+            if !cards.iter().any(|id| departed.contains(id)) {
+                return Ok(DepartureSettlement::NotSettled);
+            }
+            None
+        } else {
+            let Some(binding) = effects::rebind_private_hand_placement(state, previous) else {
+                return Ok(DepartureSettlement::NotSettled);
+            };
+            // CR 701.20e + CR 400.7: transfer the original look, including
+            // ineligible cards, but never an occurrence that has left the hand.
+            let mut hand = std::mem::take(&mut state.private_look_ids);
+            hand.retain(|id| {
+                !departed.contains(id)
+                    && state
+                        .objects
+                        .get(id)
+                        .is_some_and(|obj| obj.zone == Zone::Hand)
+            });
+            effects::reveal_hand::publish_private_look(state, binding.0, &hand);
+            Some(binding)
+        };
+        let empty = state.edit_waiting_for(|waiting| {
+            let WaitingFor::RevealChoice {
+                player,
+                cards,
+                cardinality,
+                library_arranger,
+                ..
+            } = waiting
+            else {
+                unreachable!("editing the active hand choice")
+            };
+            if let Some((chooser, arranger)) = rebound {
+                *player = chooser;
+                *library_arranger = arranger;
+            }
+            cards.retain(|id| !departed.contains(id));
+            // CR 609.3: require only as many cards as remain.
+            *cardinality = effects::reveal_hand::achievable_cardinality(*cardinality, cards.len());
+            cards.is_empty()
+        });
+        if !empty {
+            return Ok(DepartureSettlement::NotSettled);
+        }
+        // CR 608.2c + CR 609.3: as for an initially empty hand, the
+        // continuation has no chosen object to act on.
+        if let Some(frame) = state.active_ability_continuation_frame_mut() {
+            frame.pending.chain.parent_target_missing_reason =
+                Some(ParentTargetMissingReason::RevealHandChoice);
+        }
+        let chooser = rebound.map_or(previous, |(chooser, _)| chooser);
+        return answer_prompt_for_departure(state, events, departure_triggers, chooser, Vec::new());
+    }
     let WaitingFor::ChooseFromZoneChoice {
         player,
         cards,
@@ -8324,6 +8392,7 @@ pub(super) fn handle_resolution_choice(
                 cardinality,
                 purpose,
                 pending_mana_ability,
+                ..
             },
             GameAction::SelectCards { cards: chosen },
         ) => {
@@ -8374,7 +8443,8 @@ pub(super) fn handle_resolution_choice(
             // accept an empty selection to signal "I decline to reveal." The source
             // replacement's decline ability runs via `pending_continuation`, which the
             // effect's resolver populated with the decline branch before the prompt.
-            if optional && chosen.is_empty() {
+            if effects::reveal_hand::declines_reveal_choice(optional, cardinality, purpose, &chosen)
+            {
                 state
                     .resolve_and_apply_information(
                         &cards,

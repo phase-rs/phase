@@ -22068,6 +22068,7 @@ mod tests {
             filter: TargetFilter::Any,
             optional: false,
             decline_runs_continuation: false,
+            library_arranger: None,
             cardinality: ObjectSelectionCardinality::AnyNumber,
             purpose: crate::types::game_state::RevealChoicePurpose::SelectCardsToReveal,
             pending_mana_ability: None,

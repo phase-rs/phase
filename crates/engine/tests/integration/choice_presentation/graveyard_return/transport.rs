@@ -296,7 +296,7 @@ pub fn offers(db: &CardDatabase, mut visit: impl FnMut(&str, GameRunner, ObjectI
     }
 }
 
-fn compare(t: &impl Transport) -> Value {
+pub(super) fn compare(t: &impl Transport) -> Value {
     let state = t.state();
     let mut result = Value::Null;
     for seat in [P0, P1, P2] {

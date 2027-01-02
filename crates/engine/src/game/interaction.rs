@@ -196,6 +196,24 @@ fn tap_payment_prompt_has_no_payers(waiting_for: &WaitingFor) -> bool {
     )
 }
 
+/// CR 608.2d: whether a `RevealChoice` is answered by selecting from its whole
+/// card list. The AI's bounded candidates can omit legal answers to a mandatory
+/// pick of two or more cards, and to a selection that is itself the reveal
+/// (CR 701.20a). Any other pick stays a list of exact answers: a one-card pick
+/// lists every card, and a count range can't express an optional pick of "none
+/// or exactly n" for n of two or more. A pick whose order matters is not one of
+/// these: see [`WaitingFor::reveal_choice_is_ordered`].
+fn reveal_choice_is_card_selection(waiting_for: &WaitingFor) -> bool {
+    !waiting_for.reveal_choice_is_ordered()
+        && matches!(
+            waiting_for,
+            WaitingFor::RevealChoice { optional, cardinality, purpose, .. }
+                if purpose.selection_is_the_reveal(*cardinality)
+                    || (!*optional
+                        && matches!(cardinality, ObjectSelectionCardinality::Exactly { count } if *count >= 2))
+        )
+}
+
 /// Exhaustive authority boundary for human responses. Only variants in
 /// `ExactCandidates` may consult the AI candidate generator; every family
 /// whose AI producer intentionally prunes its search space is either projected
@@ -257,6 +275,10 @@ fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> H
         | WaitingFor::ProliferateChoice { .. }
         | WaitingFor::TimeTravelChoice { .. }
         | WaitingFor::RetargetChoice { .. } => HumanResponseModel::TargetSequence,
+        // CR 608.2d: the chooser announces the order, so the answer is a sequence.
+        WaitingFor::RevealChoice { .. } if waiting_for.reveal_choice_is_ordered() => {
+            HumanResponseModel::TargetSequence
+        }
         WaitingFor::CategoryChoice { .. } => HumanResponseModel::CategorySelection,
         WaitingFor::ChooseUntapSubset { .. }
         | WaitingFor::CrewVehicle { .. }
@@ -290,14 +312,10 @@ fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> H
         | WaitingFor::SeparatePilesPartition { .. }
         | WaitingFor::DiscardChoice { .. }
         | WaitingFor::HeroEventChoice { .. } => HumanResponseModel::Select,
-        // CR 701.20a: a selection that is itself the reveal is a pick of n cards,
-        // so its schema is the whole candidate list, not the bounded actions
-        // enumerated for the AI.
-        WaitingFor::RevealChoice {
-            cardinality,
-            purpose,
-            ..
-        } if purpose.selection_is_the_reveal(*cardinality) => HumanResponseModel::Select,
+        // See `reveal_choice_is_card_selection`.
+        WaitingFor::RevealChoice { .. } if reveal_choice_is_card_selection(waiting_for) => {
+            HumanResponseModel::Select
+        }
         WaitingFor::DeclareAttackers { .. } => {
             HumanResponseModel::CombatRelations(CombatRelationAction::Attackers)
         }
@@ -533,6 +551,11 @@ fn classify_waiting_for(waiting_for: &WaitingFor) -> WaitingClassification {
             None,
             Some(InteractionSlotKind::Single),
         ),
+        WaitingFor::RevealChoice { .. } if waiting_for.reveal_choice_is_ordered() => (
+            InteractionWaitingForCode::Sequence,
+            None,
+            Some(InteractionSlotKind::Single),
+        ),
         WaitingFor::RedistributeLifeTotals { .. } => (
             InteractionWaitingForCode::Choose,
             None,
@@ -620,11 +643,7 @@ fn classify_waiting_for(waiting_for: &WaitingFor) -> WaitingClassification {
             None,
             Some(InteractionSlotKind::Single),
         ),
-        WaitingFor::RevealChoice {
-            cardinality,
-            purpose,
-            ..
-        } if purpose.selection_is_the_reveal(*cardinality) => (
+        WaitingFor::RevealChoice { .. } if reveal_choice_is_card_selection(waiting_for) => (
             InteractionWaitingForCode::Select,
             None,
             Some(InteractionSlotKind::Single),
@@ -1929,6 +1948,21 @@ fn target_sequence_projection(
             max: eligible.len(),
             unique: true,
             action: TargetSequenceAction::SelectTargets,
+            keep: Vec::new(),
+            intent: InteractionIntentCode::Choose,
+        },
+        // CR 608.2d: "in any order" (Agonizing Memories). The first card
+        // submitted ends on top of the library.
+        WaitingFor::RevealChoice {
+            cards,
+            cardinality: ObjectSelectionCardinality::Exactly { count },
+            ..
+        } if waiting_for.reveal_choice_is_ordered() => TargetSequenceProjection {
+            candidates: cards.iter().copied().map(TargetRef::Object).collect(),
+            min: *count as usize,
+            max: *count as usize,
+            unique: true,
+            action: TargetSequenceAction::SelectObjects,
             keep: Vec::new(),
             intent: InteractionIntentCode::Choose,
         },
@@ -5362,12 +5396,9 @@ fn selection_projection(
         | WaitingFor::DiscardToHandSize { cards, .. }
         | WaitingFor::WardDiscardChoice { cards, .. }
         | WaitingFor::CollectEvidenceChoice { cards, .. } => cards.len(),
-        WaitingFor::RevealChoice {
-            cards,
-            cardinality,
-            purpose,
-            ..
-        } if purpose.selection_is_the_reveal(*cardinality) => cards.len(),
+        WaitingFor::RevealChoice { cards, .. } if reveal_choice_is_card_selection(waiting_for) => {
+            cards.len()
+        }
         WaitingFor::DigChoice {
             selectable_cards, ..
         } => selectable_cards.len(),
@@ -5819,11 +5850,8 @@ fn selection_projection(
             source_id: Some(*source_id),
         }),
         WaitingFor::RevealChoice {
-            cards,
-            cardinality,
-            purpose,
-            ..
-        } if purpose.selection_is_the_reveal(*cardinality) => Some(SelectionProjection {
+            cards, cardinality, ..
+        } if reveal_choice_is_card_selection(waiting_for) => Some(SelectionProjection {
             object_ids: cards.clone(),
             constraint: match cardinality {
                 ObjectSelectionCardinality::Exactly { count } => {

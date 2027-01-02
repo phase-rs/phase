@@ -632,11 +632,39 @@ pub fn resolve(
             return Ok(());
         }
     }
-    // CR 701.24a + CR 401.4: Top placement is reversed at request construction so the
-    // selected order remains top-to-bottom after sequential delivery; every
-    // other position preserves selection order. `move_objects_simultaneously`
-    // owns the suffix when a Library-destination replacement pauses.
+    // CR 101.1 + CR 401.4: the controller already arranged this hand pick.
+    // Keep the private ranks on the staged batch, independent of the order
+    // of replacement consultations, zone changes and their public records.
+    let arrangements = (!announced_target_set
+        && to_place.len() > 1
+        && super::reveal_hand::controller_arranges_hand_pick(&ability.effect)
+        && to_place.iter().all(|id| {
+            state
+                .objects
+                .get(id)
+                .is_some_and(|obj| obj.zone == Zone::Hand)
+        }))
+    .then(|| {
+        let batches = super::change_zone::group_object_ids_by_owner_apnap(state, to_place)
+            .into_iter()
+            .map(|(owner, cards)| {
+                super::change_zone::snapshot_mass_library_order_batch(
+                    state,
+                    owner,
+                    Some(ability.controller),
+                    cards,
+                )
+            })
+            .collect();
+        super::change_zone::submitted_owner_arrangements(batches, &position)
+    });
     let placement_order: Vec<ObjectId> = match &position {
+        LibraryPosition::Top if arrangements.is_some() => {
+            let mut delivery = to_place.to_vec();
+            delivery.sort_unstable();
+            delivery
+        }
+        // Ordinary sequential insertion reverses the requests to preserve top-down order.
         LibraryPosition::Top => to_place.iter().rev().copied().collect(),
         LibraryPosition::Bottom
         | LibraryPosition::NthFromTop { .. }
@@ -674,17 +702,24 @@ pub fn resolve(
             }
             _ => None,
         };
-    zone_pipeline::move_objects_simultaneously_then(
-        state,
-        requests,
-        Some(BatchCompletion::PutOnTopComplete {
-            source_id: ability.source_id,
-            removed_exile_links,
-            looked_at_bottom_selection,
-            settled_zone_changed_ids: None,
-        }),
-        events,
-    );
+    let completion = Some(BatchCompletion::PutOnTopComplete {
+        source_id: ability.source_id,
+        removed_exile_links,
+        looked_at_bottom_selection,
+        settled_zone_changed_ids: None,
+    });
+    if let Some(arrangements) = arrangements {
+        zone_pipeline::move_owner_arranged_batch_then(
+            state,
+            requests,
+            arrangements,
+            None,
+            completion,
+            events,
+        );
+    } else {
+        zone_pipeline::move_objects_simultaneously_then(state, requests, completion, events);
+    }
 
     Ok(())
 }

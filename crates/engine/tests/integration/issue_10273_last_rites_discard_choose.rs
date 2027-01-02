@@ -26,7 +26,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use crate::support::{shared_card_db, submit_cards};
 
 const LAST_RITES: &str = "Discard any number of cards. Target player reveals their hand, then you choose a nonland card from it for each card discarded this way. That player discards those cards.";
 
@@ -284,4 +284,46 @@ fn last_rites_short_hand_chooses_every_eligible_card() {
         vec![their_forest],
         "the Forest stays in P1's hand"
     );
+}
+
+/// CR 608.2d: three of nine nonland cards can be chosen in 84 ways, more than
+/// the AI's bounded list holds. The player can still submit the last three.
+#[test]
+fn last_rites_offers_every_nonland_card_through_the_interaction() {
+    let mut t = table(
+        &["Forest", "Lightning Bolt", "Grizzly Bears"],
+        &[
+            "Shock",
+            "Counterspell",
+            "Divination",
+            "Murder",
+            "Cancel",
+            "Fog",
+            "Terror",
+            "Duress",
+            "Giant Growth",
+            "Forest",
+        ],
+    );
+    let discards = t.caster_hand.clone();
+    t.cast_and_discard(&discards);
+    assert_reveal_choice(
+        &t.runner,
+        &t.target_hand[..9],
+        ObjectSelectionCardinality::Exactly { count: 3 },
+    );
+    let WaitingFor::RevealChoice { cards, .. } = &t.runner.state().waiting_for else {
+        unreachable!("asserted above")
+    };
+    let offered = cards.clone();
+    let chosen = &offered[6..];
+
+    assert!(submit_cards(&mut t.runner, P0, (3, 3), &offered, chosen));
+
+    t.assert_spell_finished();
+    assert!(chosen.iter().all(|&id| t.in_graveyard(id)));
+    let mut kept = t.target_hand.clone();
+    kept.retain(|id| !chosen.contains(id));
+    kept.sort();
+    assert_eq!(t.hand(P1), kept, "P1 discards only the three chosen cards");
 }
