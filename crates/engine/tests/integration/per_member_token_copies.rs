@@ -19,6 +19,8 @@ const RED_SUNS_TWILIGHT: &str = "Destroy up to X target artifacts. If X is 5 or 
 const RAISE_THE_ALARM: &str = "Create two 1/1 white Soldier creature tokens.";
 
 const ANOINTED_PROCESSION: &str = "If an effect would create one or more tokens under your control, it creates twice that many of those tokens instead.";
+const LIQUIMETAL_COATING: &str =
+    "{T}: Target permanent becomes an artifact in addition to its other types until end of turn.";
 const ADAPTIVE_AUTOMATON: &str = "As this creature enters, choose a creature type.\nThis creature is the chosen type in addition to its other types.\nOther creatures you control of the chosen type get +1/+1.";
 
 /// Enough mana of every color for any spell below.
@@ -343,4 +345,29 @@ fn red_suns_twilight_skips_the_artifact_that_survived() {
         token_names(&runner),
         ["Relic A", "Relic B", "Relic C", "Relic D"]
     );
+}
+
+/// CR 608.2h: "each artifact destroyed this way" is judged as the permanent was
+/// when it was destroyed, even if only an effect had made it an artifact.
+#[test]
+fn red_suns_twilight_copies_a_creature_destroyed_while_it_was_an_artifact() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let coating = scenario
+        .add_artifact_from_oracle(P0, "Liquimetal Coating", LIQUIMETAL_COATING)
+        .id();
+    let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+    let red = ManaCostShard::Red;
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Red Sun's Twilight", false, RED_SUNS_TWILIGHT)
+        .with_mana_cost(x_cost(&[red, red], 1, 0))
+        .id();
+    fill_mana_pool(&mut scenario);
+    let mut runner = scenario.build();
+
+    runner.activate(coating, 0).target_object(giant).resolve();
+    runner.cast(spell).x(5).target_objects(&[giant]).resolve();
+
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Graveyard);
+    assert_eq!(token_names(&runner), ["Hill Giant"]);
 }
