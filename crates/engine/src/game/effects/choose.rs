@@ -584,14 +584,26 @@ pub(crate) fn bind_named_choice(
 /// Mother of Runes). The fallback answers "what did this object's linked
 /// supplier choose": a grant whose own resolution announced no colour (Floating
 /// Shield's sacrifice ability) reads the linked answer and is therefore immune
-/// to any later independent choice on the same object.
+/// to any later independent choice on the same object. CR 113.7a: a token source
+/// that no longer exists answers from its last known information.
 pub(crate) fn resolution_chosen_color(
     state: &GameState,
     source_id: crate::types::identifiers::ObjectId,
 ) -> Option<ManaColor> {
     state
         .named_color_this_resolution
-        .or_else(|| state.objects.get(&source_id)?.chosen_color())
+        .or_else(|| match state.objects.get(&source_id) {
+            Some(source) => source.chosen_color(),
+            None => state
+                .lki_cache
+                .get(&source_id)?
+                .chosen_attributes
+                .iter()
+                .find_map(|attribute| match attribute {
+                    ChosenAttribute::Color(color) => Some(*color),
+                    _ => None,
+                }),
+        })
 }
 
 /// CR 608.2d then CR 607.2d, in that order: the subtype (creature type or basic
@@ -1017,18 +1029,18 @@ fn apply_choice_attributes(
     //   - `choose::resolution_chosen_color()` — CR 608.2d, "what did THIS
     //     resolution announce". Reads `state.named_color_this_resolution`,
     //     falling back to `chosen_color()` for a linked anaphoric reader whose
-    //     own chooser was suppressed.
+    //     own chooser was suppressed. `game/effects/prevent_damage.rs`'s
+    //     prevention shields read their color here.
     //   - `GameObject::current_chosen_color()` — "the current answer". Newest
-    //     (last match): `game/filter.rs`'s two `ChosenColorBy::Source` arms and
-    //     `game/effects/prevent_damage.rs`'s prevention-shield read all want the
-    //     most recent choice, not the historical one.
+    //     (last match): `game/filter.rs`'s two `ChosenColorBy::Source` arms want
+    //     the most recent choice, not the historical one.
     //   - `GameObject::linked_color` — CR 607.2d, the answer given as the
     //     permanent entered. Not in this list: `ChosenColorBy::SourceLinked`
     //     reads it.
     //
     // CR 400.7 covers why the list can hold more than one entry at all: a spell
-    // recast after returning from the graveyard (Wash Out via Regrowth,
-    // Prismatic Strands via flashback) is a NEW object, and `chosen_attributes`
+    // recast after returning from the graveyard (Wash Out via Regrowth)
+    // is a NEW object, and `chosen_attributes`
     // is cleared only by `reset_for_battlefield_entry` (game/game_object.rs),
     // which a spell never reaches — so a second `Choose a color.` on the same
     // permanent (Mother of Runes or Knight of Dawn re-activating) and a second

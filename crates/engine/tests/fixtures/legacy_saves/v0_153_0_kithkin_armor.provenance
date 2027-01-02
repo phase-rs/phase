@@ -1,0 +1,74 @@
+Frozen unedited v0.153.0 save for PR #13182. Never regenerate with a newer engine.
+Generating tag and commit: v0.153.0, b0426e07d890f4064c8de2a241d5fec1fa9bf189
+Toolchain: rustc 1.102.0-nightly (65ce8611f 2026-11-18), nightly-2026-11-19.
+
+- kithkin_armor_attached: three players. Kithkin Armor (P0) was cast on Hill Giant (P0)
+  and is attached to it. P1 controls Pyrohemia and Pestilence. P0 has priority in the main
+  phase with an empty stack. The release wrote the Armor's prevention ability with a
+  Single recipient and no lifetime.
+
+GameScenario with public actions and the printed Oracle texts in the source below. No
+engine changes or edits to the serialized state. The writer captures the RNG position and
+serializes PersistedGameState::capture.
+
+Commands (Linux, from a checkout of the tag)
+  # Put the source below in crates/engine/examples/export_153.rs
+  cargo build -p phase-engine --features test-support --example export_153
+  <the built export_153> <folder>
+  gzip -9nc <folder>/kithkin_armor_attached.json > kithkin_armor_attached.json.gz
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/kithkin_armor_attached.json.gz
+  gzip size: 5965 bytes
+  gzip SHA-256: 4aff987473932bc8bf21a83c6e52762276c0f462ea42af23b6c7ab420c261561
+  uncompressed JSON: 56486 bytes, SHA-256
+    ec9f10ad86b025b92994217a8f855dd8d98c5fc32c352807c0dfafe7df6a1733
+
+Generator source
+
+//! Writes `kithkin_armor_attached.json` into the folder given as the first argument.
+use engine::game::scenario::{GameScenario, P0, P1};
+use engine::types::game_state::{PersistedGameState, WaitingFor};
+use engine::types::js_safe_json;
+use engine::types::mana::ManaColor;
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+const KITHKIN_ARMOR: &str = "Enchant creature\nEnchanted creature can't be blocked by creatures with power 3 or greater.\nSacrifice this Aura: The next time a source of your choice would deal damage to enchanted creature this turn, prevent that damage.";
+const PYROHEMIA: &str = "At the beginning of the end step, if no creatures are on the battlefield, sacrifice this enchantment.\n{R}: This enchantment deals 1 damage to each creature and each player.";
+const PESTILENCE: &str = "At the beginning of the end step, if no creatures are on the battlefield, sacrifice this enchantment.\n{B}: This enchantment deals 1 damage to each creature and each player.";
+
+fn main() {
+    let folder = std::env::args().nth(1).expect("output folder");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, PlayerId(2)] {
+        scenario.with_library_top(player, &["Filler A", "Filler B", "Filler C", "Filler D"]);
+    }
+    let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+    let armor = scenario
+        .add_spell_to_hand(P0, "Kithkin Armor", false)
+        .as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .from_oracle_text_with_keywords(&["Enchant"], KITHKIN_ARMOR)
+        .id();
+    for (name, text, color) in [
+        ("Pyrohemia", PYROHEMIA, ManaColor::Red),
+        ("Pestilence", PESTILENCE, ManaColor::Black),
+    ] {
+        scenario
+            .add_enchantment_from_oracle(P1, name, text)
+            .with_color(vec![color]);
+    }
+    let mut runner = scenario.build();
+    runner.cast(armor).target_object(giant).resolve();
+    let state = runner.state_mut();
+    assert_eq!(state.objects[&armor].zone, Zone::Battlefield);
+    assert!(state.objects[&armor].attached_to.is_some());
+    assert!(state.stack.is_empty());
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0));
+    state.capture_rng_word_pos();
+    let save = js_safe_json::to_string(&PersistedGameState::capture(state.clone()))
+        .expect("serialize the save");
+    std::fs::write(format!("{folder}/kithkin_armor_attached.json"), save).expect("write");
+}

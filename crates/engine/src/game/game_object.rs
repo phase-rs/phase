@@ -5774,12 +5774,11 @@ impl GameObject {
     /// `ChosenColorBy::Source` arms; the other inlines the same `.rev()` scan
     /// because its `source` is a `SourceContext` carrying its own
     /// `chosen_attributes`, not a `GameObject`, so it cannot reach this
-    /// accessor. Also read by `game/effects/prevent_damage.rs`'s
-    /// prevention-shield read. These want the current answer rather than the
+    /// accessor. These want the current answer rather than the
     /// historical (CR 607.2d) one `chosen_color` returns.
     /// `ChosenColorBy::SourceLinked` reads neither: its color is
     /// [`GameObject::linked_color`]. Drift guard: if this object can hold more
-    /// than one `ChosenAttribute::Color` (Wash Out / Prismatic Strands
+    /// than one `ChosenAttribute::Color` (Wash Out
     /// recast, or a re-activated persisting chooser), `chosen_color` and
     /// `current_chosen_color` can disagree — that disagreement is the whole
     /// point of the split, not a bug.

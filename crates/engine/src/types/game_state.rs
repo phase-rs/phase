@@ -4639,6 +4639,10 @@ impl ResolveAllConsentRun {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChosenDamageSource {
     pub source_id: ObjectId,
+    /// CR 400.7: which object of that id was chosen. `None` only in a game saved before
+    /// the choice recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_incarnation: Option<u64>,
     pub source_filter: TargetFilter,
 }
 
@@ -33348,7 +33352,8 @@ pub enum WaitingFor {
         tapped: bool,
     },
     /// CR 609.7a: Player must choose a source of damage from currently
-    /// represented legal source objects.
+    /// represented legal source objects. An option is the source's own id, or the id of an
+    /// ability on the stack whose source has left, or can't be shown.
     DamageSourceChoice {
         player: PlayerId,
         source_filter: TargetFilter,

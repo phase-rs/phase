@@ -2867,6 +2867,63 @@ fn pariah_moves_damage_off_its_controller_so_the_damage_node_acts_on_nothing() {
     }
 }
 
+const HALLOW: &str = "Prevent all damage target spell would deal this turn. You gain life equal to the damage prevented this way.";
+
+/// CR 615.1a: a shield whose source is one object, here Hallow's target, is on
+/// the board for that spell's own entry as it is for its damage.
+#[test]
+fn a_spell_whose_damage_hallow_prevents_acts_on_nothing() {
+    for with_hallow in [false, true] {
+        let mut scenario = GameScenario::new();
+        let creature = scenario.add_creature(P0, "Creature", 2, 2).id();
+        let shock = scenario
+            .add_spell_to_hand_from_oracle(P1, "Shock", true, SHOCK)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let hallow = scenario
+            .add_spell_to_hand_from_oracle(P0, "Hallow", true, HALLOW)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let mut runner = p1_main_phase(scenario);
+        runner.cast(shock).target_object(creature).commit();
+        let entry = runner.state().stack.back().expect("Shock").id;
+        if with_hallow {
+            engine::game::engine::apply_as_current_for_simulation(
+                runner.state_mut(),
+                GameAction::PassPriority,
+            )
+            .expect("P1 passes");
+            runner.cast(hallow).target_object(entry).commit();
+            runner.resolve_top();
+            assert_eq!(
+                runner.state().stack.back().map(|e| e.id),
+                Some(entry),
+                "reach guard: Hallow resolved and Shock is still on the stack"
+            );
+        }
+        let expected = if with_hallow {
+            Vec::new()
+        } else {
+            vec![TargetRef::Object(creature)]
+        };
+        assert_eq!(
+            reach(runner.state(), entry)[0].2,
+            expected,
+            "Hallow: {with_hallow}"
+        );
+        runner.resolve_top();
+        assert_eq!(
+            runner.state().objects[&creature].zone,
+            if with_hallow {
+                Zone::Battlefield
+            } else {
+                Zone::Graveyard
+            },
+            "engine agreement, Hallow: {with_hallow}"
+        );
+    }
+}
+
 #[test]
 fn a_counter_acts_on_its_target_spell_beneath_that_spells_own_trigger() {
     for trigger_above in [false, true] {

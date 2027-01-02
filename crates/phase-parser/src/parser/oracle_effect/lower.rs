@@ -13233,7 +13233,7 @@ pub(super) fn try_parse_prevent_distribute(text: &str) -> Option<ParsedEffectCla
     let (undivided, _) = clause.split_at(undivided.len());
 
     let effect =
-        super::imperative::parse_prevent_effect_with_context(undivided.original, false, None);
+        super::imperative::parse_prevent_effect_with_context(undivided.original, false, None, None);
     let Effect::PreventDamage {
         amount: PreventionAmount::Next(n),
         amount_dynamic,

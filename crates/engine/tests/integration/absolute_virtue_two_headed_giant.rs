@@ -846,8 +846,8 @@ fn two_attackers_from_one_opponent_are_one_prevention_application() {
 }
 
 /// CR 108.4a + CR 109.4 + CR 702.16k: Ghost-Lit Raider's Channel cost discards
-/// it from hand, so when its damage resolves the source has no controller and
-/// no exit last-known information survives — the fail-closed read. Vassal's
+/// it from hand, so when its damage resolves the source is the card in the
+/// graveyard (CR 400.7j), which has no controller. Vassal's
 /// Duty redirects 1 of the 4 damage to the protected player P0; the discarded
 /// card's owner is the activator P2, an opponent, so P0's protection prevents
 /// the redirected point. The remaining 3 damage stays on the legendary
@@ -923,13 +923,15 @@ fn redirected_channel_damage_from_a_discarded_card_is_prevented() {
         announced,
         "CR 400.7: the discard made a new object at the same id"
     );
-    assert!(
+    assert_eq!(
         runner
             .state()
-            .lki_by_incarnation
-            .get(&raider)
-            .is_none_or(|history| !history.contains_key(&announced)),
-        "reach guard: a hidden-zone departure records no exit LKI for the announced incarnation"
+            .damage_dealt_this_turn
+            .iter()
+            .map(|damage| (damage.source_id, damage.source_incarnation))
+            .collect::<Vec<_>>(),
+        [(raider, Some(runner.state().objects[&raider].incarnation))],
+        "CR 400.7j: the card in the graveyard deals the damage"
     );
     assert_eq!(
         runner.state().objects[&virtue].damage_marked(Reader::Outside),

@@ -36,9 +36,10 @@ use crate::game::combat_damage::{
     normal_assignment_total, ExcessRoute,
 };
 use crate::game::effects::become_copy::definition_retains_activated_this_ability;
+use crate::game::effects::choose_damage_source::departed_damage_source_options;
 use crate::game::effects::deal_damage::CombatDamageForecast;
 use crate::game::effects::token::materialize_catalog_token_payload;
-use crate::game::filter::{matches_target_filter, FilterContext};
+use crate::game::filter::{exit_lki_for_incarnation, matches_target_filter, FilterContext};
 use crate::game::game_object::{
     AttachTarget, DisplaySource, GameObject, KeywordGrantSource, LiveKeywordOrigin,
     ObjectIncarnationRefExt,
@@ -3110,6 +3111,13 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub departed_copy_order_details: HashMap<ObjectId, DepartedCopyOrderDisplay>,
 
+    /// CR 609.7a + CR 608.2h: the last name of each source that the open damage source
+    /// choice offers through an ability on the stack, keyed by that ability's id. The
+    /// ability may be another card's ("that creature ... deals that much damage"). A source
+    /// that this viewer may no longer tell from other cards has no name here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub departed_damage_source_names: BTreeMap<ObjectId, String>,
+
     /// CR 701.20a: the cards each stack entry keeps revealed ("If revealing a
     /// card causes a triggered ability to trigger, the card remains revealed
     /// until that triggered ability leaves the stack"), by name, keyed by the
@@ -5102,7 +5110,8 @@ fn derive_views_with_authority(
     // (no spells/abilities in flight).
     if !state.stack.is_empty() {
         views.stack_display_groups = stack_display_groups(state);
-        views.stack_entry_details = stack_entry_details(state);
+        views.stack_entry_details = stack_entry_details(state, authority);
+        views.departed_damage_source_names = departed_damage_source_names(state, authority);
     }
     views.stack_revealed_cards = stack_revealed_card_names(state);
     views.public_pile_back_catalog_names =
@@ -6593,16 +6602,38 @@ fn departed_copy_order_details(
         .collect()
 }
 
-fn stack_entry_details(state: &GameState) -> HashMap<ObjectId, StackEntryDisplay> {
-    state
-        .stack
-        .iter()
-        .map(|entry| (entry.id, stack_entry_detail(state, entry)))
+fn departed_damage_source_names(
+    state: &GameState,
+    authority: &GameState,
+) -> BTreeMap<ObjectId, String> {
+    let WaitingFor::DamageSourceChoice { options, .. } = &authority.waiting_for else {
+        return BTreeMap::new();
+    };
+    departed_damage_source_options(authority, options)
+        .into_iter()
+        .filter_map(|(option, source)| {
+            Some((option, departed_name(state, authority, source)?.to_string()))
+        })
         .collect()
 }
 
-fn stack_entry_detail(state: &GameState, entry: &StackEntry) -> StackEntryDisplay {
-    let source = stack_row_source(state, entry);
+fn stack_entry_details(
+    state: &GameState,
+    authority: &GameState,
+) -> HashMap<ObjectId, StackEntryDisplay> {
+    state
+        .stack
+        .iter()
+        .map(|entry| (entry.id, stack_entry_detail(state, authority, entry)))
+        .collect()
+}
+
+fn stack_entry_detail(
+    state: &GameState,
+    authority: &GameState,
+    entry: &StackEntry,
+) -> StackEntryDisplay {
+    let source = stack_row_source(state, authority, entry);
     let effective_ability = effective_stack_ability(state, entry);
     let (kind_label, ability_kind, ability_description) = match &entry.kind {
         StackEntryKind::Spell { ability, .. } => (
@@ -6914,7 +6945,7 @@ fn choice_source(state: &GameState, filtered: &GameState) -> Option<ChoiceSource
     if matches!(&entry.kind, StackEntryKind::ActivatedAbility { .. }) {
         super::filter::name_value(&state.objects.get(&asking)?.name)?;
     }
-    let source = stack_row_source(filtered, entry);
+    let source = stack_row_source(filtered, state, entry);
     // CR 400.7 + CR 113.7a: a successor cannot stand in for the original source.
     match &entry.kind {
         StackEntryKind::TriggeredAbility {
@@ -6959,7 +6990,59 @@ impl StackRowSource<'_> {
     }
 }
 
-fn stack_row_source<'a>(state: &'a GameState, entry: &StackEntry) -> StackRowSource<'a> {
+/// CR 608.2h: the name `source` last had, once that object has left and its card may be a
+/// new object (CR 400.7) or no longer exist (a token). `None` while it is still there, where
+/// the exit left no record, for a nameless source, and where `state`, the viewer's, must not
+/// tell.
+///
+/// A viewer's state forgets what a hidden card was. For a card in a hand that came straight
+/// from where the source was, `authority` still answers: everyone saw it return. Anywhere
+/// else, or after one more move, the name would say what a face-down permanent or a drawn
+/// card is, because the card keeps its id (CR 400.2, CR 708.5).
+fn departed_name<'a>(
+    state: &'a GameState,
+    authority: &'a GameState,
+    source: ObjectIncarnationRef,
+) -> Option<&'a str> {
+    let last = |from: &'a GameState| {
+        exit_lki_for_incarnation(from, source.object_id, source.incarnation)
+            .map(|lki| lki.name.as_str())
+            .filter(|name| !name.is_empty())
+    };
+    if source.is_current(authority) {
+        return None;
+    }
+    last(state).or_else(|| {
+        let card = authority.objects.get(&source.object_id)?;
+        let next = source.incarnation.checked_add(1);
+        let returned = card.zone == Zone::Hand && Some(card.incarnation) == next;
+        returned.then(|| last(authority)).flatten()
+    })
+}
+
+/// CR 113.7a: [`departed_name`] of an activated ability's source. A triggered ability keeps
+/// its source's name itself.
+fn departed_activated_source_name<'a>(
+    state: &'a GameState,
+    authority: &'a GameState,
+    entry: &StackEntry,
+) -> Option<&'a str> {
+    let StackEntryKind::ActivatedAbility { ability, .. } = &entry.kind else {
+        return None;
+    };
+    let incarnation = ability.announced_source_incarnation?;
+    departed_name(
+        state,
+        authority,
+        ObjectIncarnationRef::of(entry.source_id, incarnation),
+    )
+}
+
+fn stack_row_source<'a>(
+    state: &'a GameState,
+    authority: &'a GameState,
+    entry: &StackEntry,
+) -> StackRowSource<'a> {
     let mut live = None;
     let live_art = |object| {
         (
@@ -7003,14 +7086,16 @@ fn stack_row_source<'a>(state: &'a GameState, entry: &StackEntry) -> StackRowSou
         | StackEntryKind::ActivatedAbility { .. }
         | StackEntryKind::Spell { .. }
         | StackEntryKind::KeywordAction { .. }
-        | StackEntryKind::CombatDamage { .. } => match state.objects.get(&entry.source_id) {
-            Some(object) => {
-                live = Some(object);
-                let (printing, printed_ref) = live_art(object);
-                (object.name.clone(), printing, printed_ref)
-            }
-            None => ("Unknown".to_string(), DisplayOnly::default(), None),
-        },
+        | StackEntryKind::CombatDamage { .. } => {
+            live = state.objects.get(&entry.source_id);
+            let name = departed_activated_source_name(state, authority, entry)
+                .or_else(|| live.map(|object| object.name.as_str()));
+            // The card's art goes only with the name it has now.
+            let (printing, printed_ref) = live
+                .filter(|object| Some(object.name.as_str()) == name)
+                .map_or((DisplayOnly::default(), None), live_art);
+            (name.unwrap_or("Unknown").to_string(), printing, printed_ref)
+        }
     };
     // Retained contexts may keep identity after their printing is concealed.
     let printed_ref = printed_ref.filter(|_| printing.get().is_some()).cloned();
@@ -7540,7 +7625,7 @@ mod tests {
         ));
         let entry = emblem_trigger_row(id, "Twin", Some(context.clone()));
         assert_eq!(
-            stack_entry_detail(&state, &entry).printed_ref,
+            stack_entry_detail(&state, &state, &entry).printed_ref,
             Some(identity.clone())
         );
         for stale in ["departed", "incarnation", "zone"] {
@@ -7562,7 +7647,7 @@ mod tests {
                 matches!(context.source_read(&changed), TriggerSourceRead::Latched(_)),
                 "{stale}"
             );
-            let row = stack_entry_detail(&changed, &entry);
+            let row = stack_entry_detail(&changed, &changed, &entry);
             assert_eq!(row.printing.get(), &Some(emblem_printing("B")), "{stale}");
             assert_eq!(
                 row.printed_ref,
@@ -7581,8 +7666,11 @@ mod tests {
                     retained.source_read(&changed),
                     TriggerSourceRead::Latched(_)
                 ));
-                let row =
-                    stack_entry_detail(&changed, &emblem_trigger_row(id, "Twin", Some(retained)));
+                let row = stack_entry_detail(
+                    &changed,
+                    &changed,
+                    &emblem_trigger_row(id, "Twin", Some(retained)),
+                );
                 assert!(
                     row.printed_ref.is_none(),
                     "latched {absent} must not disclose identity"
@@ -7601,19 +7689,21 @@ mod tests {
             for retained in [None, Some(context.clone())] {
                 let entry = emblem_trigger_row(id, name, retained);
                 assert_eq!(
-                    stack_entry_detail(&state, &entry).printed_ref,
+                    stack_entry_detail(&state, &state, &entry).printed_ref,
                     Some(identity.clone())
                 );
                 let mut concealed = state.clone();
                 concealed.objects.get_mut(&id).unwrap().printing = DisplayOnly::default();
-                assert!(stack_entry_detail(&concealed, &entry).printed_ref.is_none());
+                assert!(stack_entry_detail(&concealed, &concealed, &entry)
+                    .printed_ref
+                    .is_none());
             }
         }
         state
             .lki_cache
             .insert(id, state.objects[&id].snapshot_public_characteristics());
         state.objects.remove(&id);
-        let cached = stack_entry_detail(&state, &emblem_trigger_row(id, "Twin", None));
+        let cached = stack_entry_detail(&state, &state, &emblem_trigger_row(id, "Twin", None));
         assert!(
             cached.printing.get().is_none(),
             "a context-free departed row carries no printing"
@@ -7622,7 +7712,7 @@ mod tests {
             cached.printed_ref.is_none(),
             "LKI-only rows cannot synthesize identity"
         );
-        let empty = stack_entry_detail(&state, &emblem_trigger_row(id, "", None));
+        let empty = stack_entry_detail(&state, &state, &emblem_trigger_row(id, "", None));
         assert!(empty.printing.get().is_none());
         assert!(empty.printed_ref.is_none());
 
@@ -7636,7 +7726,7 @@ mod tests {
             .unwrap()
             .printed_ref = Some(identity.clone());
         let entry = emblem_trigger_row(emblem, "", None);
-        let row = stack_entry_detail(&emblems, &entry);
+        let row = stack_entry_detail(&emblems, &emblems, &entry);
         assert_eq!(row.printed_ref, Some(identity.clone()));
         assert_eq!(row.printing.get(), &Some(emblem_printing("A")));
         let object = emblems.objects.get_mut(&emblem).unwrap();
@@ -7646,7 +7736,7 @@ mod tests {
         });
         object.printing = DisplayOnly::new(Some(emblem_printing("B")));
         assert_eq!(
-            stack_entry_detail(&emblems, &entry).printed_ref,
+            stack_entry_detail(&emblems, &emblems, &entry).printed_ref,
             emblems.objects[&emblem].printed_ref
         );
         emblems.objects.get_mut(&emblem).unwrap().printed_ref = None;
@@ -7658,7 +7748,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .printed_ref = None;
-        let row = stack_entry_detail(&emblems, &entry);
+        let row = stack_entry_detail(&emblems, &emblems, &entry);
         assert!(row.printing.get().is_some());
         assert!(
             row.printed_ref.is_none(),
@@ -7745,9 +7835,12 @@ mod tests {
         for name in ["Emblem", ""] {
             for context in [None, Some(context.clone())] {
                 let entry = emblem_trigger_row(id, name, context);
-                assert_eq!(stack_entry_detail(&state, &entry).source_name, "Emblem");
                 assert_eq!(
-                    stack_entry_detail(&state, &entry).printing.get(),
+                    stack_entry_detail(&state, &state, &entry).source_name,
+                    "Emblem"
+                );
+                assert_eq!(
+                    stack_entry_detail(&state, &state, &entry).printing.get(),
                     &Some(emblem_printing("A")),
                     "live emblem reads captured printing for latch {name:?}"
                 );
@@ -7762,7 +7855,10 @@ mod tests {
                     let mut absent = state.clone();
                     absent.objects.get_mut(&id).unwrap().emblem_source = metadata;
                     assert!(
-                        stack_entry_detail(&absent, &entry).printing.get().is_none(),
+                        stack_entry_detail(&absent, &absent, &entry)
+                            .printing
+                            .get()
+                            .is_none(),
                         "explicit missing provenance must not recover own B"
                     );
                 }
@@ -7778,13 +7874,15 @@ mod tests {
         for context in [None, Some(context.clone())] {
             let entry = emblem_trigger_row(id, "Emblem", context);
             assert_eq!(
-                stack_entry_detail(&printed, &entry).printing.get(),
+                stack_entry_detail(&printed, &printed, &entry)
+                    .printing
+                    .get(),
                 &Some(emblem_printing("B")),
                 "own printed identity precedes emblem provenance"
             );
         }
         let mismatch = emblem_trigger_row(id, "Different source", Some(context));
-        assert!(stack_entry_detail(&state, &mismatch)
+        assert!(stack_entry_detail(&state, &state, &mismatch)
             .printing
             .get()
             .is_none());
@@ -7792,7 +7890,7 @@ mod tests {
         nameless.name.clear();
         nameless.is_emblem = false;
         assert!(
-            stack_entry_detail(&state, &emblem_trigger_row(id, "", None))
+            stack_entry_detail(&state, &state, &emblem_trigger_row(id, "", None))
                 .printing
                 .get()
                 .is_none()
@@ -7806,7 +7904,7 @@ mod tests {
             crate::game::triggers::trigger_source_context_for_latch(&state, &state.objects[&id]);
         let entry = emblem_trigger_row(id, "Emblem", Some(context.clone()));
         assert_eq!(
-            stack_entry_detail(&state, &entry).printing.get(),
+            stack_entry_detail(&state, &state, &entry).printing.get(),
             &Some(emblem_printing("A"))
         );
         let mut moved = state.clone();
@@ -7824,7 +7922,10 @@ mod tests {
             crate::types::game_state::TriggerSourceRead::Latched(_)
         ));
         assert!(
-            stack_entry_detail(&moved, &entry).printing.get().is_none(),
+            stack_entry_detail(&moved, &moved, &entry)
+                .printing
+                .get()
+                .is_none(),
             "stale expected zone must not select same-ID live creator B"
         );
         let mut reincarnated = state.clone();
@@ -7837,7 +7938,7 @@ mod tests {
             crate::types::game_state::TriggerSourceRead::Latched(_)
         ));
         assert!(
-            stack_entry_detail(&reincarnated, &entry)
+            stack_entry_detail(&reincarnated, &reincarnated, &entry)
                 .printing
                 .get()
                 .is_none(),
@@ -7849,14 +7950,14 @@ mod tests {
             .insert(id, state.objects[&id].snapshot_public_characteristics());
         gone.objects.remove(&id);
         for entry in [entry, emblem_trigger_row(id, "Emblem", None)] {
-            let row = stack_entry_detail(&gone, &entry);
+            let row = stack_entry_detail(&gone, &gone, &entry);
             assert_eq!(row.source_name, "Emblem");
             assert!(
                 row.printing.get().is_none(),
                 "emblem LKI has no creator provenance"
             );
         }
-        let row = stack_entry_detail(&gone, &emblem_trigger_row(id, "", Some(context)));
+        let row = stack_entry_detail(&gone, &gone, &emblem_trigger_row(id, "", Some(context)));
         assert_eq!(row.source_name, "Unknown");
         assert!(row.printing.get().is_none());
     }
@@ -7899,7 +8000,7 @@ mod tests {
                 kind,
             };
             assert_eq!(
-                stack_entry_detail(&state, &entry).printing.get(),
+                stack_entry_detail(&state, &state, &entry).printing.get(),
                 &Some(emblem_printing("A"))
             );
             let mut ordinary = state.clone();
@@ -7907,19 +8008,21 @@ mod tests {
             ordinary.objects.get_mut(&id).unwrap().printing =
                 DisplayOnly::new(Some(emblem_printing("B")));
             assert_eq!(
-                stack_entry_detail(&ordinary, &entry).printing.get(),
+                stack_entry_detail(&ordinary, &ordinary, &entry)
+                    .printing
+                    .get(),
                 &Some(emblem_printing("B"))
             );
             ordinary.objects.get_mut(&id).unwrap().printing = DisplayOnly::default();
             assert!(
-                stack_entry_detail(&ordinary, &entry)
+                stack_entry_detail(&ordinary, &ordinary, &entry)
                     .printing
                     .get()
                     .is_none(),
                 "live absence discloses no printing"
             );
             ordinary.objects.remove(&id);
-            let row = stack_entry_detail(&ordinary, &entry);
+            let row = stack_entry_detail(&ordinary, &ordinary, &entry);
             assert_eq!(row.source_name, "Unknown");
             assert!(row.printing.get().is_none());
         }
@@ -7929,11 +8032,14 @@ mod tests {
             crate::game::triggers::trigger_source_context_for_latch(&state, &state.objects[&id]);
         let entry = emblem_trigger_row(id, "Emblem", Some(context));
         assert_eq!(
-            stack_entry_detail(&state, &entry).printing.get(),
+            stack_entry_detail(&state, &state, &entry).printing.get(),
             &Some(emblem_printing("B"))
         );
         state.objects.get_mut(&id).unwrap().printing = DisplayOnly::default();
-        assert!(stack_entry_detail(&state, &entry).printing.get().is_none());
+        assert!(stack_entry_detail(&state, &state, &entry)
+            .printing
+            .get()
+            .is_none());
     }
 
     #[test]
@@ -7960,7 +8066,7 @@ mod tests {
             let before = serde_json::to_value(&state).unwrap();
             let envelope =
                 serde_json::to_value(ClientGameStateRef::wrap(&state, Some(PlayerId(0)))).unwrap();
-            let row = stack_entry_detail(&state, &state.stack[0]);
+            let row = stack_entry_detail(&state, &state, &state.stack[0]);
             assert_eq!(row.printing.get(), &pair);
             assert_eq!(row.source_name, "Emblem");
             assert_eq!(state, original);

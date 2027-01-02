@@ -9,7 +9,8 @@ use crate::types::ability::{
     effect_target_filter_references_chosen_player, effect_target_slot_filter,
     extract_target_filter_from_effect, fight_declared_slot_filters,
     fight_subject_needs_target_slot, filter_references_target_opponent,
-    give_control_recipient_slot_filter, is_any_target_filter, is_declared_opponent_recipient_shape,
+    give_control_recipient_slot_filter, is_any_target_filter,
+    is_chosen_source_any_target_prevention, is_declared_opponent_recipient_shape,
     mass_all_target_filter, move_counter_stack_target_filters,
     one_sided_fight_source_supplies_quantity_creature, paired_subject_filters,
     paired_subject_slot_filters, parent_target_combat_relation_slot_filter,
@@ -20,8 +21,8 @@ use crate::types::ability::{
     Effect, EffectError, EffectKind, EffectScope, FilterProp, ModalChoice, ModalSelectionCondition,
     ModalSelectionConstraint, MultiTargetSpec, ObjectProperty, ObjectScope,
     ParentTargetMissingReason, PlayerFilter, PreventionAmount, PtValue, QuantityExpr, QuantityRef,
-    RedirectionLifetime, ResolvedAbility, SharedQuality, SharedQualityRelation, SpellContext,
-    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
+    ResolvedAbility, SharedQuality, SharedQualityRelation, SpellContext, SubAbilityLink,
+    TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{
@@ -11217,15 +11218,7 @@ fn effect_slot_denotes_damage_any_target(effect: &Effect, slot: AbilityTargetSlo
             (matches!(amount, PreventionAmount::Next(_)) || amount_dynamic.is_some())
                 && is_any_target_filter(target)
         }
-        // CR 115.4 + CR 615.8: "the next time a source of your choice would deal
-        // damage to any target" (Martyr's Cause).
-        Effect::PreventDamage {
-            recipient_scope: EffectScope::Single,
-            damage_source_filter: Some(TargetFilter::ChosenDamageSource { .. }),
-            lifetime: RedirectionLifetime::OneOpportunity,
-            target,
-            ..
-        } => is_any_target_filter(target),
+        Effect::PreventDamage { .. } => is_chosen_source_any_target_prevention(effect),
         // CR 609.7a + CR 614.9: only the role declared at THIS slot decides; a
         // declared source is never narrowed because a sibling recipient is `Any`.
         Effect::CreateDamageReplacement { .. } => match slot {

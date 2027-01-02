@@ -90438,8 +90438,7 @@ fn chosen_color_filter_is_always_paired_with_a_color_chooser() {
         &["Beast".to_string()],
     );
     // Prismatic Strands {2}{W} Instant — verbatim, INCLUDING the flashback line.
-    // The sibling seam: already correct before this change, and its chooser is
-    // emitted by its own parser route, not by `inject_printed_color_choice_filter`.
+    // The prevention damage-source seam, in the active voice.
     let prismatic_strands = parse_oracle_text(
         "Prevent all damage that sources of the color of your choice would deal this turn.\n\
          Flashback—Tap an untapped white creature you control. (You may cast this card from your \
@@ -90449,15 +90448,8 @@ fn chosen_color_filter_is_always_paired_with_a_color_chooser() {
         &["Instant".to_string()],
         &[],
     );
-    // Avacyn, Guardian Angel {4}{W}{W} Creature — Angel — verbatim.
-    //
-    // Deliberately NOT in the reach-guard set below: Avacyn is still misparsed
-    // at the prevention damage-source seam (both abilities export
-    // `PreventDamage` with NO `damage_source_filter`, so they prevent all damage
-    // from every source, silently). That is backlog root cause 11, a different
-    // seam from the one this change fixes. She is asserted only for the
-    // invariant — which holds vacuously today (nothing stamped) and must STILL
-    // hold once root cause 11 lands, so this row never needs revisiting.
+    // Avacyn, Guardian Angel {2}{W}{W}{W} Creature — Angel — verbatim. The
+    // same seam in the passive voice, once per activated ability.
     let avacyn = parse_oracle_text(
         "Flying, vigilance\n{1}{W}: Prevent all damage that would be dealt to another target \
          creature this turn by sources of the color of your choice.\n{5}{W}{W}: Prevent all \
@@ -90486,12 +90478,13 @@ fn chosen_color_filter_is_always_paired_with_a_color_chooser() {
         }
     }
 
-    // POSITIVE REACH-GUARD: the walker really does see both halves on the three
-    // faces that carry them, so the loop above is not vacuously true.
-    for (name, parsed) in [
-        ("Wash Out", &wash_out),
-        ("Root Greevil", &root_greevil),
-        ("Prismatic Strands", &prismatic_strands),
+    // POSITIVE REACH-GUARD: the walker really does see both halves on every
+    // face, so the loop above is not vacuously true.
+    for (name, parsed, choosers) in [
+        ("Wash Out", &wash_out, 1),
+        ("Root Greevil", &root_greevil, 1),
+        ("Prismatic Strands", &prismatic_strands, 1),
+        ("Avacyn, Guardian Angel", &avacyn, 2),
     ] {
         let roots = card_ability_roots(parsed);
         assert!(
@@ -90504,8 +90497,8 @@ fn chosen_color_filter_is_always_paired_with_a_color_chooser() {
         }
         assert_eq!(
             nodes.iter().filter(|d| is_color_choice(d)).count(),
-            1,
-            "{name}: exactly one colour chooser must bind the stamped filter"
+            choosers,
+            "{name}: exactly one colour chooser must bind each stamped filter"
         );
         assert_eq!(
             nodes.iter().filter(|d| is_unimplemented_def(d)).count(),
@@ -108598,6 +108591,100 @@ fn prevent_dealt_by_target_spell_line_never_becomes_a_blanket_replacement() {
         "{:#?}",
         lowered.abilities[0].effect
     );
+}
+
+/// CR 609.7b: a source described by its characteristics is read with or without
+/// "that" before it.
+#[test]
+fn prevention_reads_a_described_source_in_the_active_voice() {
+    let colored = |color| {
+        TargetFilter::Typed(
+            TypedFilter::creature().properties(vec![FilterProp::HasColor { color }]),
+        )
+    };
+    for (name, card_type, text, expected) in [
+        (
+            "Radiant Kavu",
+            "Creature",
+            "{R}{G}{W}: Prevent all combat damage blue creatures and black creatures would deal this turn.",
+            TargetFilter::Or {
+                filters: vec![colored(ManaColor::Blue), colored(ManaColor::Black)],
+            },
+        ),
+        (
+            "Frontline Strategist",
+            "Creature",
+            "Morph {W} (You may cast this card face down as a 2/2 creature for {3}. Turn it face up any time for its morph cost.)\nWhen this creature is turned face up, prevent all combat damage non-Soldier creatures would deal this turn.",
+            TargetFilter::Typed(TypedFilter::creature().with_type(TypeFilter::Non(Box::new(
+                TypeFilter::Subtype("Soldier".to_string()),
+            )))),
+        ),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &[card_type.to_string()], &[]);
+        let effect = parsed
+            .abilities
+            .first()
+            .or_else(|| {
+                parsed
+                    .triggers
+                    .first()
+                    .and_then(|trigger| trigger.execute.as_deref())
+            })
+            .map(|ability| &*ability.effect);
+        let Some(Effect::PreventDamage {
+            target: TargetFilter::Any,
+            scope: PreventionScope::CombatDamage,
+            damage_source_filter: Some(source),
+            ..
+        }) = effect
+        else {
+            panic!("{name}: {parsed:#?}");
+        };
+        assert_eq!(source, &expected, "{name}");
+    }
+}
+
+/// CR 609.7: a prevention whose printed source is not read stays a gap, on the
+/// spell route and in an activated ability. Without its source it would be a
+/// shield against every source.
+#[test]
+fn prevention_with_an_unread_source_is_never_a_shield_against_everything() {
+    for (name, card_type, text) in [
+        (
+            // Mourner's Shield without its imprint ability.
+            "Mourner's Shield",
+            "Artifact",
+            "{2}, {T}: Prevent all damage that would be dealt this turn by a source of your choice that shares a color with the exiled card.",
+        ),
+        (
+            "Protective Sphere",
+            "Enchantment",
+            "{1}, Pay 1 life: Prevent all damage that would be dealt to you this turn by a source of your choice that shares a color with the mana spent on this activation cost. (Colorless mana prevents no damage.)",
+        ),
+        // Synthetic: no printed card has an unread source in the active voice. Prismatic
+        // Strands is the nearest.
+        (
+            "Synthetic Active Voice",
+            "Instant",
+            "Prevent all damage that sources of the last chosen color would deal this turn.",
+        ),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &[card_type.to_string()], &[]);
+        assert!(
+            parsed.replacements.is_empty(),
+            "{name}: {:#?}",
+            parsed.replacements
+        );
+        assert_eq!(parsed.abilities.len(), 1, "{name}");
+        assert!(
+            matches!(
+                &*parsed.abilities[0].effect,
+                Effect::Unimplemented { name, .. } if name == "prevent_damage_unread_source"
+            ),
+            "{name}: {:#?}",
+            parsed.abilities[0].effect
+        );
+    }
 }
 
 /// CR 615 + CR 609.7: a bidirectional prevent with a declared "target <X>"

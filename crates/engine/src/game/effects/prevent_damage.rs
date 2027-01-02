@@ -117,15 +117,15 @@ pub(crate) fn resolve_source_filter(
             if !has_chosen_ref {
                 return filter.clone();
             }
-            // CR 608.2d: Resolve IsChosenColor -> concrete HasColor using
-            // the source's CURRENT chosen color. The shield is resolved into a
-            // concrete filter once, when it is CREATED (this function), so it
-            // must read whichever answer is current at that moment — the same
-            // "current answer" `game/filter.rs`'s two `IsChosenColor` arms read.
-            let chosen_color = state
-                .objects
-                .get(&source_id)
-                .and_then(|obj| obj.current_chosen_color());
+            // CR 608.2d + CR 607.2d: Resolve IsChosenColor -> concrete HasColor
+            // once, when the shield is CREATED (this function): the color this
+            // resolution announced (Avacyn, Guardian Angel; Prismatic Strands),
+            // else the source's linked one (Story Circle).
+            let Some(chosen_color) = super::choose::resolution_chosen_color(state, source_id)
+            else {
+                // No color is known, so no source has it.
+                return TargetFilter::None;
+            };
             let mut resolved = tf.clone();
             resolved.properties.retain(|p| {
                 !matches!(
@@ -135,9 +135,9 @@ pub(crate) fn resolve_source_filter(
                     }
                 )
             });
-            if let Some(color) = chosen_color {
-                resolved.properties.push(FilterProp::HasColor { color });
-            }
+            resolved.properties.push(FilterProp::HasColor {
+                color: chosen_color,
+            });
             TargetFilter::Typed(resolved)
         }
         // CR 608.2c + CR 615: a bare ParentTarget damage-source filter (the "by"
@@ -148,6 +148,94 @@ pub(crate) fn resolve_source_filter(
             .map(|id| TargetFilter::SpecificObject { id })
             .unwrap_or(TargetFilter::None),
         _ => filter.clone(),
+    }
+}
+
+/// CR 609.7a + CR 400.7: the one object a shield's resolved source filter names, if it names
+/// one: the source of the player's choice, the ability's own source ("this creature"), or a
+/// target. The shield covers that object, not whatever its card becomes after a zone change.
+fn named_damage_source(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    resolved_filter: &TargetFilter,
+) -> Option<ObjectIncarnationRef> {
+    match resolved_filter {
+        TargetFilter::SpecificObject { id } => match &state.last_chosen_damage_source {
+            Some(chosen) if chosen.source_id == *id => {
+                choose_damage_source::chosen_damage_source_reference(state)
+            }
+            _ => state.objects.get(id).map(ObjectIncarnationRef::from_object),
+        },
+        TargetFilter::SelfRef => {
+            let source = super::deal_damage::damage_context_from_ability(state, ability);
+            source
+                .source_incarnation
+                .map(|incarnation| ObjectIncarnationRef::of(source.source_id, incarnation))
+        }
+        TargetFilter::And { filters } => filters
+            .iter()
+            .find_map(|filter| named_damage_source(state, ability, filter)),
+        // These describe any number of sources, or were resolved to one of the above.
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::Opponent
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::Typed(_)
+        | TargetFilter::Not { .. }
+        | TargetFilter::Or { .. }
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::ChoiceResult
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::EventTarget
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::HasChosenName
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers => None,
     }
 }
 
@@ -489,20 +577,28 @@ pub fn resolve(
     // inherited targets and wrongly hosted the shield ON the untapped
     // creature with a forced `valid_card: SelfRef` — recipient-scoping a
     // shield that was supposed to be source-scoped only.
-    let source_scoped_prevent = matches!(
-        &effect_source_filter,
-        Some(TargetFilter::And { filters })
-            if filters
-                .iter()
-                .any(|f| matches!(f, TargetFilter::ParentTargetSlot { .. }))
-    ) || matches!(
-        &effect_source_filter,
-        Some(
-            TargetFilter::ParentTarget
-                | TargetFilter::TrackedSet { .. }
-                | TargetFilter::TrackedSetFiltered { .. }
-        )
-    );
+    //
+    // CR 115.10a: likewise `Any` beside a source that declares no recipient slot is a
+    // broadcast, so a target inherited from an earlier instruction is no recipient
+    // (Zealot il-Vec: "it deal 1 damage to target creature. If you do, prevent all combat
+    // damage this creature would deal").
+    let source_scoped_prevent =
+        (target == TargetFilter::Any && effect_source_filter.is_some() && !declared_recipient)
+            || matches!(
+                &effect_source_filter,
+                Some(TargetFilter::And { filters })
+                    if filters
+                        .iter()
+                        .any(|f| matches!(f, TargetFilter::ParentTargetSlot { .. }))
+            )
+            || matches!(
+                &effect_source_filter,
+                Some(
+                    TargetFilter::ParentTarget
+                        | TargetFilter::TrackedSet { .. }
+                        | TargetFilter::TrackedSetFiltered { .. }
+                )
+            );
 
     // CR 615.7 + CR 107.3a + CR 602.2b + CR 107.3i: the shield size is the
     // announced value of X, snapshotted at effect resolution. `chosen_x` is the
@@ -669,18 +765,8 @@ pub fn resolve(
     // Filters using IsChosenColor need the chosen color resolved from the source object
     // and converted to a concrete HasColor filter for the shield.
     if let Some(src_filter) = effect_source_filter {
-        // CR 609.7a + CR 400.7: "the next time a source of your choice ..." names
-        // that one object, not whatever its card becomes after a zone change.
-        if lifetime.is_one_opportunity()
-            && matches!(src_filter, TargetFilter::ChosenDamageSource { .. })
-        {
-            shield.chosen_damage_source = state
-                .last_chosen_damage_source
-                .as_ref()
-                .and_then(|chosen| state.objects.get(&chosen.source_id))
-                .map(ObjectIncarnationRef::from_object);
-        }
         let resolved_filter = resolve_source_filter(&src_filter, state, ability);
+        shield.chosen_damage_source = named_damage_source(state, ability, &resolved_filter);
         shield = shield.damage_source_filter(resolved_filter);
     }
 
@@ -1295,6 +1381,7 @@ mod tests {
             );
         state.last_chosen_damage_source = Some(ChosenDamageSource {
             source_id: chosen,
+            source_incarnation: None,
             source_filter: source_filter.clone(),
         });
 
@@ -1348,6 +1435,7 @@ mod tests {
         let source_filter = color_qualifier(ManaColor::Red);
         state.last_chosen_damage_source = Some(ChosenDamageSource {
             source_id: chosen,
+            source_incarnation: None,
             source_filter: source_filter.clone(),
         });
 

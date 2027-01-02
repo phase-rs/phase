@@ -17605,7 +17605,7 @@ fn assign_pending_trigger_entry_ability(
         .cloned();
     let mut assigned_ability = source_ability.clone();
     // CR 113.7a + CR 400.7: a pending ability with no source incarnation of its own
-    // (a spell's reflexive trigger) keeps the one captured as it was put on the
+    // keeps the one captured as it was put on the
     // stack, so it does not read as an ability of whatever object its source
     // becomes later (that spell cast again).
     if assigned_ability.source_incarnation.is_none() {

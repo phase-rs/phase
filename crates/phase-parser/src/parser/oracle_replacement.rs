@@ -54,8 +54,9 @@ use super::oracle_target::{
 };
 use super::oracle_trigger::self_recursion_trigger_zone;
 use super::oracle_util::{
-    first_sentence, merge_or_filters, normalize_card_name_refs, parse_count_expr, parse_number,
-    parse_ordinal, rewrite_quantity_expr_rounding, strip_after, strip_reminder_text, TextPair,
+    first_sentence, merge_or_filters, normalize_card_name_refs, not_controlled_by,
+    parse_count_expr, parse_number, parse_ordinal, rewrite_quantity_expr_rounding, strip_after,
+    strip_reminder_text, TextPair,
 };
 use crate::types::ability::filter_contains_filter_prop;
 use crate::types::ability::TurnWindow;
@@ -10598,6 +10599,13 @@ fn parse_other_oneshot_damage_replacement(norm_lower: &str) -> Option<Effect> {
             }
             // A source or recipient this grammar does not read keeps its wider,
             // turn-long shield: spending that on an unrelated event would be worse.
+            // An unread recipient (Kithkin Armor) is a broadcast; `Single` would
+            // declare an "any target" the card does not print (CR 115.10a).
+            (None, Some(_)) => (
+                TargetFilter::Any,
+                EffectScope::All,
+                RedirectionLifetime::Continuous,
+            ),
             (recipient, _) => (
                 recipient.map_or(TargetFilter::Any, |(target, _)| target),
                 EffectScope::Single,
@@ -11629,9 +11637,11 @@ fn parse_oneshot_source_filter(body: &str) -> Option<TargetFilter> {
 /// source" / "a source of your choice" (bare), or the CR 609.7b qualified form
 /// "a red source of your choice" / "a land source of your choice" (Circle/Rune of
 /// Protection cycles) / "a source of your choice of the chosen color" (Story
-/// Circle). The whole `subject` slice must be the phrase. Shared by the "the next time" spine ([`parse_oneshot_source_filter`]) and the active
-/// next-N production ([`parse_oneshot_next_n_source_damage_redirect`]).
-fn parse_chosen_damage_source_subject(subject: &str) -> Option<TargetFilter> {
+/// Circle). The whole `subject` slice must be the phrase. Shared by the "the next
+/// time" spine ([`parse_oneshot_source_filter`]), the active next-N production
+/// ([`parse_oneshot_next_n_source_damage_redirect`]) and the turn-long prevention
+/// route (Pay No Heed, Healing Grace).
+pub(crate) fn parse_chosen_damage_source_subject(subject: &str) -> Option<TargetFilter> {
     value(
         TargetFilter::ChosenDamageSource { filter: None },
         all_consuming(alt((
@@ -11679,6 +11689,32 @@ fn parse_qualified_chosen_damage_source(subject: &str) -> Option<TargetFilter> {
     Some(TargetFilter::ChosenDamageSource {
         filter: Some(Box::new(filter)),
     })
+}
+
+/// CR 105.2 + CR 609.7b: "black and/or red sources" (Surge of Salvation) and "black
+/// sources and red sources" (Luminesce): a source of any listed color.
+pub(crate) fn parse_colored_damage_sources(subject: &str) -> Option<TargetFilter> {
+    let (_, listed) = all_consuming(separated_list1(
+        tag::<_, _, OracleError<'_>>(" and "),
+        terminated(parse_color_disjunction, tag(" sources")),
+    ))
+    .parse(subject)
+    .ok()?;
+    let mut props: Vec<FilterProp> = listed
+        .into_iter()
+        .flat_map(|prop| match prop {
+            FilterProp::AnyOf { props } => props,
+            single => vec![single],
+        })
+        .collect();
+    let color = if props.len() == 1 {
+        props.remove(0)
+    } else {
+        FilterProp::AnyOf { props }
+    };
+    Some(TargetFilter::Typed(
+        TypedFilter::default().properties(vec![color]),
+    ))
 }
 
 /// CR 105.2 + CR 609.7: the words between the article and "source of your
@@ -12293,19 +12329,21 @@ fn parse_damage_source_subject(subject: &str) -> Option<TargetFilter> {
     let mut props = Vec::new();
 
     let mut tail = tail.trim();
-    // CR 609.7b: controller-axis restriction on the damage source.
-    // "you don't control" and "an opponent controls" both mean the source's
-    // controller is not the shield controller — for a single-controller object
-    // these are equivalent to `ControllerRef::Opponent` (Comeuppance: "by
-    // sources you don't control"). "you control" is `ControllerRef::You`
-    // (a self-source restriction). Most specific ("don't") first.
+    // CR 609.7b: controller-axis restriction on the damage source. "you don't
+    // control" (Energy Field, Comeuppance) takes in a teammate's sources, "an
+    // opponent controls" does not (CR 102.3).
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("you don't control").parse(tail) {
-        filter = filter.controller(ControllerRef::Opponent);
+        props.push(not_controlled_by());
         tail = rest.trim();
     } else if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("you control").parse(tail) {
         filter = filter.controller(ControllerRef::You);
         tail = rest.trim();
-    } else if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("an opponent controls").parse(tail) {
+    } else if let Ok((rest, _)) = alt((
+        tag::<_, _, OracleError<'_>>("an opponent controls"),
+        tag("your opponents control"),
+    ))
+    .parse(tail)
+    {
         filter = filter.controller(ControllerRef::Opponent);
         tail = rest.trim();
     }
@@ -18706,9 +18744,7 @@ mod tests {
                 ..TypedFilter::default()
             }))
         };
-        let opponents_sources = DamageSourceScope::Scoped(TargetFilter::Typed(
-            TypedFilter::default().controller(ControllerRef::Opponent),
-        ));
+        let others_sources = typed(vec![], vec![not_controlled_by()]);
         for (text, expected) in [
             // Type-phrase subjects.
             (
@@ -18744,12 +18780,12 @@ mod tests {
             ),
             (
                 "prevent all damage that would be dealt to you by sources you don't control.",
-                opponents_sources.clone(),
+                others_sources.clone(),
             ),
             // A duration between the recipient and "by".
             (
                 "prevent all damage that would be dealt to you and permanents you control this turn by sources you don't control.",
-                opponents_sources,
+                others_sources,
             ),
             // An unqualified "by sources" is every source.
             (
@@ -22290,7 +22326,8 @@ mod tests {
         );
         assert!(matches!(
             damage_source_filter,
-            Some(TargetFilter::Typed(tf)) if tf.controller == Some(ControllerRef::Opponent)
+            Some(TargetFilter::Typed(tf))
+                if tf.controller.is_none() && tf.properties == [not_controlled_by()]
         ));
 
         // Rider 1 (creature source): gated on Creature, reflects to the source.
@@ -22369,7 +22406,8 @@ mod tests {
         assert!(
             matches!(
                 damage_source_filter,
-                Some(TargetFilter::Typed(tf)) if tf.controller == Some(ControllerRef::Opponent)
+                Some(TargetFilter::Typed(tf))
+                    if tf.controller.is_none() && tf.properties == [not_controlled_by()]
             ),
             "Channel Harm's \"by sources you don't control\" filter must not be dropped"
         );

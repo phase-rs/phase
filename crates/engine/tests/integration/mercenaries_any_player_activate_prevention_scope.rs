@@ -58,14 +58,20 @@ fn add_mana(runner: &mut GameRunner, player: PlayerId, n: usize) {
     }
 }
 
-fn damage_from(source: ObjectId, target: TargetRef, amount: u32) -> ProposedEvent {
+/// Damage from `source` as it is now, naming its incarnation as production damage does.
+fn damage_from(
+    runner: &GameRunner,
+    source: ObjectId,
+    target: TargetRef,
+    amount: u32,
+) -> ProposedEvent {
     ProposedEvent::Damage {
         source_id: source,
         target,
         amount,
         is_combat: false,
         source_name: None,
-        source_incarnation: None,
+        source_incarnation: Some(runner.state().objects[&source].incarnation),
         applied: Default::default(),
     }
 }
@@ -165,11 +171,8 @@ fn opponent_activated_shield_scopes_to_activator_not_source_controller() {
     // assertion that flips under the pre-fix unrestricted shield, which would
     // prevent damage to anyone — and would also consume the one-shot here).
     let mut events = Vec::new();
-    let to_controller = replace_event(
-        runner.state_mut(),
-        damage_from(merc, TargetRef::Player(P0), 3),
-        &mut events,
-    );
+    let damage = damage_from(&runner, merc, TargetRef::Player(P0), 3);
+    let to_controller = replace_event(runner.state_mut(), damage, &mut events);
     assert!(
         matches!(to_controller, ReplacementResult::Execute(_)),
         "Mercenaries' damage to P0 (source controller) must NOT be prevented by an \
@@ -177,11 +180,8 @@ fn opponent_activated_shield_scopes_to_activator_not_source_controller() {
     );
 
     // The shield DOES prevent Mercenaries' damage to the activator (P1).
-    let to_activator = replace_event(
-        runner.state_mut(),
-        damage_from(merc, TargetRef::Player(P1), 2),
-        &mut events,
-    );
+    let damage = damage_from(&runner, merc, TargetRef::Player(P1), 2);
+    let to_activator = replace_event(runner.state_mut(), damage, &mut events);
     assert!(
         matches!(to_activator, ReplacementResult::Prevented),
         "Mercenaries' damage to P1 (the activator, 'you') must be prevented, got {to_activator:?}"

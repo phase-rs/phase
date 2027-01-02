@@ -31080,6 +31080,29 @@ pub fn phase_out_filter_is_context_union(filter: &TargetFilter) -> bool {
     }
 }
 
+/// CR 115.4 + CR 609.7a: whether `effect` prevents damage dealt to "any target" by a source of
+/// your choice: "the next time a source of your choice would deal damage to any target"
+/// (Martyr's Cause) or "that would be dealt to any target this turn by a source of your
+/// choice" (Healing Grace). A broadcast recipient is `EffectScope::All` (Pay No Heed).
+///
+/// Up to v0.154.0 the parser also wrote a recipient it could not read (Kithkin Armor's
+/// "enchanted creature") as `Single`, with neither a one-opportunity lifetime nor a printed
+/// duration. A saved game can still hold that shape, and it declares no target (CR 115.10a).
+pub fn is_chosen_source_any_target_prevention(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::PreventDamage {
+            target,
+            recipient_scope: EffectScope::Single,
+            damage_source_filter: Some(TargetFilter::ChosenDamageSource { .. }),
+            prevention_duration,
+            lifetime,
+            ..
+        } if is_any_target_filter(target)
+            && (lifetime.is_one_opportunity() || prevention_duration.is_some())
+    )
+}
+
 pub fn extract_target_filter_from_effect(effect: &Effect) -> Option<&TargetFilter> {
     // CR 115.1c + CR 602.2b: a one-shot draw replacement's substitute that uses
     // "target" (Words of War: "deals 2 damage to any target instead") makes the
@@ -31266,8 +31289,8 @@ pub fn extract_target_filter_from_effect(effect: &Effect) -> Option<&TargetFilte
     // and players. When `damage_source_filter` is present (Awe Strike, Maze of Ith),
     // the target slot is carried by the source filter and `Any` is an untargeted
     // broadcast recipient that must not mint a slot. A `ChosenDamageSource` is chosen as
-    // the effect is created (CR 609.7a), not targeted, so in "the next time a source of your
-    // choice would deal damage to any target" (Martyr's Cause) the recipient is the target.
+    // the effect is created (CR 609.7a), not targeted, so beside one the recipient can be the
+    // target (see `is_chosen_source_any_target_prevention`).
     // Otherwise, when `amount` is `All`
     // (Fog, Sewers of Estark), it is an untargeted mass prevention effect that must
     // not mint a slot.
@@ -31288,13 +31311,8 @@ pub fn extract_target_filter_from_effect(effect: &Effect) -> Option<&TargetFilte
                     amount_dynamic: Some(_),
                     ..
                 }
-                | Effect::PreventDamage {
-                    recipient_scope: EffectScope::Single,
-                    damage_source_filter: Some(TargetFilter::ChosenDamageSource { .. }),
-                    lifetime: RedirectionLifetime::OneOpportunity,
-                    ..
-                }
         )
+        && !is_chosen_source_any_target_prevention(effect)
     {
         return None;
     }
@@ -50055,8 +50073,9 @@ pub struct ReplacementDefinition {
     /// None = any source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_source_filter: Option<TargetFilter>,
-    /// CR 609.7a + CR 400.7: the source chosen as a finite redirect or a "the
-    /// next time" prevention resolves.
+    /// CR 609.7a + CR 400.7: the source chosen as a finite redirect or a
+    /// prevention resolves, or the one object a prevention names as its source
+    /// ("this creature", a target).
     /// A permanent spell also covers the permanent it becomes on resolution.
     /// Older shields have no recorded incarnation to recover.
     #[serde(default, skip_serializing_if = "Option::is_none")]

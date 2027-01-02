@@ -7,6 +7,7 @@ use crate::game::match_flow::game_on_board;
 use crate::game::planechase::PlanarDieFace;
 use crate::types::ability::{AbilityTag, EffectKind, KeywordAction, TargetRef};
 use crate::types::card::TokenImageRef;
+use crate::types::card_type::CoreType;
 use crate::types::contest::{ContestKind, ContestOutcome, ContestResult};
 use crate::types::events::{
     ConjuredCardAudience, ConjuredCardName, GameEvent, LifeTotalReading, PlayerActionKind,
@@ -1233,6 +1234,22 @@ fn stack_failure_subject(
         ),
         StackEntryKind::CombatDamage { .. } => return None,
     };
+    // CR 603.7d + CR 608.2h: the source of a spell's reflexive ability is that spell, which
+    // left the stack before the ability was put there.
+    if let StackEntryKind::TriggeredAbility { ability, .. } = &entry.kind {
+        let spell = incarnation
+            .filter(|_| ability.trigger_source.is_none())
+            .and_then(|pinned| super::filter::exit_lki_for_incarnation(before, source, pinned))
+            .filter(|lki| {
+                lki.card_types
+                    .iter()
+                    .any(|core| matches!(core, CoreType::Instant | CoreType::Sorcery))
+            });
+        if let Some(spell) = spell {
+            public_card_seg(before, after, source)?;
+            return Some((named_card(source, &spell.name)?, entry.kind.class()));
+        }
+    }
     // CR 400.7: a source that changed zones before the action is a new object.
     if incarnation.is_some_and(|pinned| {
         before.objects.get(&source).is_none_or(|object| {

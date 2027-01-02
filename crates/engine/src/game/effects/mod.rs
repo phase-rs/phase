@@ -6741,6 +6741,17 @@ fn build_reflexive_pending_trigger(
     // creating chain performed ("this way") must not satisfy a guard in the reflexive
     // body. The clone above inherits the creating node's snapshot; drop it.
     ability.context.performed_actions_this_way.clear();
+    // CR 603.7d + CR 603.12: the source of a spell's reflexive ability is that spell, which
+    // leaves the stack before the ability is put there. Pin the spell now, so the ability
+    // reads the spell's last known information instead of the card in the graveyard.
+    if ability.source_incarnation.is_none() {
+        let spell = state
+            .objects
+            .get(&ability.source_id)
+            .filter(|object| object.zone == Zone::Stack)
+            .map(|object| object.incarnation);
+        ability.set_source_incarnation_recursive(spell);
+    }
 
     let source_id = parent.map_or(ability.source_id, |parent| parent.source_id);
     let controller = parent.map_or(ability.controller, |parent| parent.controller);
@@ -39508,6 +39519,20 @@ fn resolve_chain_body(
         // remaining-cost continuation itself so later sub-costs stay before
         // the original rider after the choice resolves.
         if continuation_installed_by_this_effect && matches!(ability.effect, Effect::PayCost { .. })
+        {
+            return Ok(progress);
+        }
+        // CR 609.7a + CR 608.2c: an effect that pauses for its damage source parked
+        // itself whole, with this `sub_ability` still behind it (Healing Grace's "You
+        // gain 3 life."). It runs again once the source is chosen, then its sub does.
+        // `create_damage_replacement` parks the same way; no printed card with a source
+        // of your choice gives that one a sub-ability today.
+        if continuation_installed_by_this_effect
+            && matches!(
+                ability.effect,
+                Effect::PreventDamage { .. } | Effect::CreateDamageReplacement { .. }
+            )
+            && matches!(state.waiting_for, WaitingFor::DamageSourceChoice { .. })
         {
             return Ok(progress);
         }

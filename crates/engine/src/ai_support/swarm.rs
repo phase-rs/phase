@@ -24,6 +24,7 @@ use std::ops::ControlFlow;
 
 use crate::game::combat::{self, AttackTarget};
 use crate::game::combat_damage::{lethal_first_split, pending_combat_damage_sub_step, ExcessRoute};
+use crate::game::effects::deal_damage::live_incarnation;
 use crate::game::engine::apply_as_current_for_simulation;
 use crate::game::functioning_abilities::active_static_definitions;
 use crate::game::game_object::ObjectIncarnationRefExt;
@@ -713,7 +714,7 @@ fn replacement_applies(
             amount,
             is_combat: true,
             source_name: None,
-            source_incarnation: None,
+            source_incarnation: live_incarnation(state, source_id),
             applied: Default::default(),
         },
         replacement_registry(),

@@ -22,6 +22,7 @@ use crate::game::quantity::{
     resolve_quantity_with_targets_and_recipient, resolve_quantity_with_targets_slice,
 };
 use crate::game::replacement::{self, ReplacementResult};
+use crate::game::targeting::StackTriggerContext;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     names_resolution_chosen_recipient, quantity_expr_uses_recipient, AwaitedDamageRecipient,
@@ -44,8 +45,8 @@ use crate::types::game_state::{
     prevented_shares, CombatPreventionTally, DamageIntercept, DamageRecord, DistributionScope,
     DrainStatus, EventLosses, GameState, HeldBatchRider, PendingContinuation,
     PendingDamagePostCounter, PendingLifelinkGain, PendingPlayerScopeSacrificeCompletion,
-    PreventedDamageEntry, ReplacementChoiceKind, ResidentDrainPolicy, RiderTiming, StackEntryKind,
-    TriggerSourceRead, WaitingFor,
+    PreventedDamageEntry, ReplacementChoiceKind, ResidentDrainPolicy, RiderTiming, StackEntry,
+    StackEntryKind, TriggerSourceRead, WaitingFor,
 };
 use crate::types::identifiers::{DamageDeliveryOwnerId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{Keyword, KeywordKind, MatchedProtectionQuality};
@@ -2349,39 +2350,8 @@ fn emit_damage_dealt_at_recipient(
             // Battlefield for a permanent) so a zone-discriminating look-back
             // source filter evaluates against the zone as it was at damage time.
             record.source_zone = obj.zone;
-        } else if let Some(inc) = source_incarnation {
-            if let Some(lki) = crate::game::filter::exit_lki_for_incarnation(state, source_id, inc)
-            {
-                record.source_name = lki.name.clone();
-                record.source_core_types = lki.card_types.clone();
-                record.source_subtypes = lki.subtypes.clone();
-                record.source_supertypes = lki.supertypes.clone();
-                record.source_keywords = lki.keywords.clone();
-                record.source_power = lki.power.read(Reader::Bookkeeping).into();
-                record.source_toughness = lki.toughness.read(Reader::Bookkeeping).into();
-                record.source_colors = lki.colors.clone();
-                record.source_mana_value = lki.mana_value;
-                record.source_controller_snapshot = lki.controller;
-                record.source_owner = lki.owner;
-                // CR 608.2i + CR 400.7: recover the exact zone this incarnation
-                // exited from (e.g., `Zone::Stack` for a countered spell like
-                // Stomp, `Zone::Battlefield` for a departed permanent).
-                if let Some(zone) = state.zone_changes_this_turn.iter().rev().find_map(|zc| {
-                    let matches_inc = zc.trigger_source_context.as_ref().is_some_and(|ctx| {
-                        ctx.identity.reference.object_id == source_id
-                            && ctx.identity.reference.incarnation == inc
-                    });
-                    matches_inc.then_some(zc.from_zone).flatten()
-                }) {
-                    record.source_zone = zone;
-                } else if lki
-                    .card_types
-                    .iter()
-                    .any(|t| matches!(t, CoreType::Instant | CoreType::Sorcery))
-                {
-                    record.source_zone = crate::types::zones::Zone::Stack;
-                }
-            }
+        } else {
+            snapshot_departed_damage_source(state, &mut record);
         }
         // CR 120.3 + CR 120.6: gated on damage actually dealt (`dealt_amount > 0`),
         // not CR 120.1a's would-be amount.
@@ -7968,6 +7938,60 @@ pub fn resolve_post_replacement(
     Ok(())
 }
 
+/// CR 608.2h + CR 400.7: fills the source fields of `record` from the exit
+/// last-known information of the exact incarnation it names. Returns whether that
+/// incarnation left any.
+pub(crate) fn snapshot_departed_damage_source(
+    state: &GameState,
+    record: &mut DamageRecord,
+) -> bool {
+    let source_id = record.source_id;
+    let Some((inc, lki)) = record.source_incarnation.and_then(|inc| {
+        crate::game::filter::exit_lki_for_incarnation(state, source_id, inc).map(|lki| (inc, lki))
+    }) else {
+        return false;
+    };
+    record.source_name = lki.name.clone();
+    record.source_core_types = lki.card_types.clone();
+    record.source_subtypes = lki.subtypes.clone();
+    record.source_supertypes = lki.supertypes.clone();
+    record.source_keywords = lki.keywords.clone();
+    record.source_power = lki.power.read(Reader::Bookkeeping).into();
+    record.source_toughness = lki.toughness.read(Reader::Bookkeeping).into();
+    record.source_colors = lki.colors.clone();
+    record.source_mana_value = lki.mana_value;
+    record.source_controller_snapshot = lki.controller;
+    record.source_owner = lki.owner;
+    // CR 608.2i + CR 400.7: recover the exact zone this incarnation
+    // exited from (e.g., `Zone::Stack` for a countered spell like
+    // Stomp, `Zone::Battlefield` for a departed permanent).
+    if let Some(zone) = departed_zone(state, ObjectIncarnationRef::of(source_id, inc)) {
+        record.source_zone = zone;
+    } else if lki
+        .card_types
+        .iter()
+        .any(|t| matches!(t, CoreType::Instant | CoreType::Sorcery))
+    {
+        record.source_zone = crate::types::zones::Zone::Stack;
+    }
+    true
+}
+
+/// CR 400.7: the zone this exact object left this turn, if it has left one.
+fn departed_zone(state: &GameState, object: ObjectIncarnationRef) -> Option<Zone> {
+    state
+        .zone_changes_this_turn
+        .iter()
+        .rev()
+        .find_map(|change| {
+            change
+                .trigger_source_context
+                .as_ref()
+                .filter(|context| context.identity.reference == object)
+                .and(change.from_zone)
+        })
+}
+
 /// CR 608.2h + CR 702.16 + CR 113.7a: Single authority for resolving the
 /// `DamageContext` of an ability's damage source.
 ///
@@ -7984,18 +8008,28 @@ pub(crate) fn damage_context_from_ability(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> DamageContext {
+    // CR 608.2h + CR 400.7: the pinned announcement epoch first (pre-cost,
+    // the epoch the damage source had as the ability was announced), the
+    // post-cost stack-push epoch second. Plot never stack-pushes, so a
+    // plotted grant carries only the announcement epoch.
+    //
+    // CR 400.7j: where the cost moved a card out of a hidden zone (channel), the ability
+    // finds the object it became, and that object deals the damage. A record of the card as
+    // it last existed in the hand is for the legality of the targets (CR 608.2b).
+    let announced = ability.announced_source_incarnation;
+    let answers = announced.filter(|incarnation| {
+        let object = ObjectIncarnationRef::of(ability.source_id, *incarnation);
+        object.is_current(state)
+            || (filter::exit_lki_for_incarnation(state, object.object_id, object.incarnation)
+                .is_some()
+                && departed_zone(state, object).is_none_or(Zone::is_public))
+    });
     damage_context_for_subject(
         state,
         ability.source_id,
         ability.controller,
         ability.trigger_source.as_ref(),
-        // CR 608.2h + CR 400.7: the pinned announcement epoch first (pre-cost,
-        // the epoch the damage source had as the ability was announced), the
-        // post-cost stack-push epoch second. Plot never stack-pushes, so a
-        // plotted grant carries only the announcement epoch.
-        ability
-            .announced_source_incarnation
-            .or(ability.source_incarnation),
+        answers.or(ability.source_incarnation).or(announced),
     )
 }
 
@@ -8261,6 +8295,21 @@ fn single_damage_source(
     ability: &ResolvedAbility,
     damage_source: Option<DamageSource>,
 ) -> Option<DamageContext> {
+    single_damage_source_for_event(
+        state,
+        ability,
+        damage_source,
+        state.current_trigger_event.as_ref(),
+    )
+}
+
+/// [`single_damage_source`] for an ability whose trigger event is `trigger_event`.
+fn single_damage_source_for_event(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    damage_source: Option<DamageSource>,
+    trigger_event: Option<&GameEvent>,
+) -> Option<DamageContext> {
     match damage_source {
         // CR 120.1 + CR 608.2b: "Target creature deals damage..." — the chosen
         // subject is the damage source, not the ability source. No subject
@@ -8272,9 +8321,7 @@ fn single_damage_source(
         // deals damage..." inside a triggered ability binds the damage source to the
         // triggering event object, pinning its event incarnation for departed-source LKI.
         Some(DamageSource::TriggeringSource) => Some(
-            state
-                .current_trigger_event
-                .as_ref()
+            trigger_event
                 .and_then(|event| {
                     let id = crate::game::targeting::extract_source_from_event(event)?;
                     let pinned = crate::game::targeting::event_context_incarnation(
@@ -8300,9 +8347,7 @@ fn single_damage_source(
         // event incarnation for departed-source LKI (e.g., Pain for All when the
         // damaged creature dies from lethal damage before the trigger resolves).
         Some(DamageSource::EventTarget) => Some(
-            state
-                .current_trigger_event
-                .as_ref()
+            trigger_event
                 .and_then(|event| {
                     let id = crate::game::targeting::extract_target_object_from_event(event)?;
                     let pinned = crate::game::targeting::event_target_incarnation_for_state(
@@ -8336,6 +8381,57 @@ fn single_damage_source(
             unreachable!("EachTarget handled by resolve_each_target_power_damage")
         }
     }
+}
+
+/// CR 609.7a + CR 608.2h: the objects that will deal the damage of `entry`, an ability waiting
+/// on the stack, each as the incarnation its damage carries (CR 400.7). One that its trigger
+/// event or an earlier instruction names ("it deals that much damage", Arcbond) comes first.
+/// The ability's own source is left out where only such objects deal damage. A target that
+/// deals damage is a permanent, or deals none once it has left (CR 608.2b).
+pub(super) fn waiting_damage_sources(
+    state: &GameState,
+    entry: &StackEntry,
+) -> Vec<ObjectIncarnationRef> {
+    fn reference(context: DamageContext) -> Option<ObjectIncarnationRef> {
+        let incarnation = context.source_incarnation?;
+        Some(ObjectIncarnationRef::of(context.source_id, incarnation))
+    }
+    fn collect_named(
+        state: &GameState,
+        node: &ResolvedAbility,
+        event: Option<&GameEvent>,
+        named: &mut Vec<ObjectIncarnationRef>,
+    ) {
+        match named_damage_dealer(&node.effect) {
+            Some(
+                dealer @ Some(
+                    DamageSource::TriggeringSource
+                    | DamageSource::EventTarget
+                    | DamageSource::Referent { .. },
+                ),
+            ) => named.extend(
+                single_damage_source_for_event(state, node, dealer, event).and_then(reference),
+            ),
+            Some(None | Some(DamageSource::Target | DamageSource::EachTarget)) | None => {}
+        }
+        for (_, child) in node.child_links() {
+            collect_named(state, child, event, named);
+        }
+    }
+
+    let Some(ability) = entry.ability() else {
+        return Vec::new();
+    };
+    let event = StackTriggerContext::for_entry(state, entry).event;
+    let mut sources = Vec::new();
+    collect_named(state, ability, event, &mut sources);
+    let own_source_deals = crate::game::triggers::any_reachable_link(ability, &|node| {
+        named_damage_dealer(&node.effect) == Some(None)
+    });
+    if own_source_deals || sources.is_empty() {
+        sources.extend(reference(damage_context_from_ability(state, ability)));
+    }
+    sources
 }
 
 /// Candidate generation and resolution-time ranking each own one prompt
@@ -8846,9 +8942,12 @@ pub fn division_source_has_deathtouch(state: &GameState, scope: &DistributionSco
 
 /// CR 120.2b: the objects that may deal a `DealDamage` node's damage: the one
 /// `resolve` binds for a single-source node, and every source target of a
-/// multi-source one. Shared with `stack_reach`, which proposes the node's
-/// damage events from them.
-pub(super) fn damage_sources(state: &GameState, ability: &ResolvedAbility) -> Vec<ObjectId> {
+/// multi-source one, each with the incarnation its damage carries (CR 400.7).
+/// Shared with `stack_reach`, which proposes the node's damage events from them.
+pub(super) fn damage_sources(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Vec<(ObjectId, Option<u64>)> {
     let Effect::DealDamage {
         damage_source,
         target: target_filter,
@@ -8860,12 +8959,20 @@ pub(super) fn damage_sources(state: &GameState, ability: &ResolvedAbility) -> Ve
     if matches!(damage_source, Some(DamageSource::EachTarget)) {
         return each_target_damage_split(state, ability, target_filter)
             .map(|(_, sources)| sources)
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .map(|id| (id, live_incarnation(state, id)))
+            .collect();
     }
     single_damage_source(state, ability, *damage_source)
-        .map(|ctx| ctx.source_id)
+        .map(|ctx| (ctx.source_id, ctx.source_incarnation))
         .into_iter()
         .collect()
+}
+
+/// CR 400.7: the incarnation of the object `id` names now, as damage it deals carries it.
+pub(crate) fn live_incarnation(state: &GameState, id: ObjectId) -> Option<u64> {
+    state.objects.get(&id).map(|object| object.incarnation)
 }
 
 /// CR 120.3: the recipients of a `DealDamage` node. Shared by `resolve` and
@@ -18458,6 +18565,10 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
                 ability: Box::new(root.clone()),
             },
         };
+        let source_ids = |state: &GameState, root: &ResolvedAbility| -> Vec<ObjectId> {
+            let sources = damage_sources(state, root);
+            sources.into_iter().map(|(id, _)| id).collect()
+        };
         let player = vec![TargetRef::Player(PlayerId(1))];
         for (damage_source, legal_sources, illegal_sources) in [
             (None, vec![ObjectId(99)], vec![ObjectId(99)]),
@@ -18471,12 +18582,12 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
             let mut root = damage(damage_source);
             state.resolving_stack_entry = Some(carrier(&root));
             assert_eq!(damage_recipients(&state, &root), player);
-            assert_eq!(damage_sources(&state, &root), legal_sources);
+            assert_eq!(source_ids(&state, &root), legal_sources);
 
             root.illegal_target_slots = vec![0];
             state.resolving_stack_entry = Some(carrier(&root));
             assert_eq!(damage_recipients(&state, &root), Vec::<TargetRef>::new());
-            assert_eq!(damage_sources(&state, &root), illegal_sources);
+            assert_eq!(source_ids(&state, &root), illegal_sources);
         }
     }
 
@@ -19132,6 +19243,49 @@ mod attacked_referent_recipient_tests {
             !live_ctx.has_lifelink,
             "(c) control: the new object has none"
         );
+    }
+
+    /// CR 400.7j + CR 608.2b: a card discarded to pay for its own ability deals the damage
+    /// as the card in the graveyard, also where the card is on record as it last existed in
+    /// the hand, for the legality of the targets. A source its cost moved from a public zone
+    /// deals it as it last existed there (CR 608.2h).
+    #[test]
+    fn a_cost_that_discards_the_source_leaves_the_damage_to_the_graveyard_card() {
+        for (from, dealt_from_graveyard) in [(Zone::Hand, true), (Zone::Battlefield, false)] {
+            let mut state = GameState::new_two_player(42);
+            let source = create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(0),
+                "Source".to_string(),
+                from,
+            );
+            let announced = state.objects[&source].incarnation;
+            crate::game::zones::capture_exit_lki(
+                &mut state,
+                source,
+                Vec::new(),
+                crate::game::zones::ExitLkiScope::IncarnationOnly,
+                None,
+            );
+            crate::game::zones::move_to_zone(&mut state, source, Zone::Graveyard, &mut Vec::new());
+            let discarded = state.objects[&source].incarnation;
+            assert!(filter::exit_lki_for_incarnation(&state, source, announced).is_some());
+
+            let mut ability = ResolvedAbility::new(Effect::NoOp, vec![], source, PlayerId(0));
+            ability.announced_source_incarnation = Some(announced);
+            ability.source_incarnation = Some(discarded);
+            let expected = if dealt_from_graveyard {
+                discarded
+            } else {
+                announced
+            };
+            assert_eq!(
+                damage_context_from_ability(&state, &ability).source_incarnation,
+                Some(expected),
+                "{from:?}"
+            );
+        }
     }
 
     /// CR 113.7a + CR 400.7: the remaining-recipient continuation nodes of an
