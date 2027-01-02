@@ -21075,6 +21075,7 @@ mod where_x_tests {
                     damage_kind: DamageKindFilter::Any,
                     channel: DamageChannel::Total,
                     window: TurnWindow::ThisTurn,
+                    reduction: Default::default(),
                 },
             })
         );

@@ -214,6 +214,7 @@ mod event_target_controller_damage_anaphor;
 mod event_window_trigger_gate;
 mod everything_comes_to_dust_convoke_exile;
 mod excess_damage_quantity_channel;
+mod excess_damage_source_count;
 mod exchange_control_of_a_spell;
 mod exchange_control_up_to_one_target;
 mod exchange_life_totals_cards;

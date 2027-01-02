@@ -47090,6 +47090,7 @@ mod tests {
                         damage_kind: crate::types::ability::DamageKindFilter::Any,
                         channel: crate::types::ability::DamageChannel::Total,
                         window: TurnWindow::ThisTurn,
+                        reduction: Default::default(),
                     },
                     QuantityRef::DamageDealtThisTurn {
                         source: Box::new(TargetFilter::Any),
@@ -47099,6 +47100,7 @@ mod tests {
                         damage_kind: crate::types::ability::DamageKindFilter::Any,
                         channel: crate::types::ability::DamageChannel::Total,
                         window: TurnWindow::ThisTurn,
+                        reduction: Default::default(),
                     },
                     QuantityRef::ManaSpentToCast {
                         scope: crate::types::ability::CastManaObjectScope::SelfObject,

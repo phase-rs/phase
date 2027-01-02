@@ -500,7 +500,6 @@ face = [
   { key = "evershrike", class = "missing_effect", clauses = ["You may put an Aura card with mana value X or less from your hand onto the battlefield attached to it."] },
   { key = "every hope shall vanish", class = "missing_effect", clauses = ["Choose a nonland card from each of those hands.", "Those players discard those cards."] },
   { key = "every last vestige shall rot", class = "wrong_count", clauses = ["If you do, put each nonland permanent target player controls with mana value X or less on the bottom of its owner's library."] },
-  { key = "excess", class = "dropped_qualifier", clauses = ["Create a Treasure token for each creature you controlled that dealt combat damage to a player this turn."] },
   { key = "experimental augury", class = "dropped_qualifier", clauses = ["Put one of them into your hand and the rest on the bottom of your library in any order."] },
   { key = "experimental frenzy", class = "missing_effect", clauses = ["You can't play lands or cast spells from your hand."] },
   { key = "experimental lab", class = "wrong_object", clauses = ["then put two +1/+1 counters and a trample counter on that creature."] },

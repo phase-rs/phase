@@ -6703,10 +6703,6 @@ fn detect_duration_this_turn(
     //     the type definitions rather than hand-picked:
     //
     //       $ rg '^    (\w*ThisTurn\w*)\s*[,{(]' crates/engine/src/types/ crates/phase-ast/src/types/
-    //         QuantityRef       18      TriggerCondition  10
-    //         ParsedCondition   18      FilterProp        11
-    //         AbilityCondition   4      StaticCondition    3
-    //         TriggerConstraint  2
     //
     //     `StaticCondition::SourceExertedThisTurn` is the one deliberate absence:
     //     `strip_attack_exert_gate` removes its gate text before this scan, so an arm would
@@ -7879,11 +7875,12 @@ mod tests {
         CardPlayMode, CardSelectionMode, CastFromZoneDriver, CastManaObjectScope,
         CastManaSpentMetric, ChooseFromZoneConstraint, ChooseOneOfKind, Chooser,
         CombatHistoryScope, CombatRelation, CombatRelationSubject, Comparator,
-        ContinuousModification, CopyManaValueLimit, CopyRetargetPermission, DamageModification,
-        Effect, EffectOutcomeSignal, FilterProp, ManaProduction, OutsideGameSourcePool,
-        ParsedCondition, PlayerFilter, QuantityExpr, QuantityRef, RestrictionExpiry,
-        SpellStackToGraveyardReplacement, StaticCondition, StaticDefinition, TargetFilter,
-        TriggerCondition, TypedFilter, UnlessPayModifier, ZoneChoiceCandidateSource, ZoneOwner,
+        ContinuousModification, ControllerRef, CopyManaValueLimit, CopyRetargetPermission,
+        DamageKindFilter, DamageModification, Effect, EffectOutcomeSignal, FilterProp,
+        ManaProduction, OutsideGameSourcePool, ParsedCondition, PlayerFilter, QuantityExpr,
+        QuantityRef, RestrictionExpiry, SpellStackToGraveyardReplacement, StaticCondition,
+        StaticDefinition, TargetFilter, TriggerCondition, TypeFilter, TypedFilter,
+        UnlessPayModifier, ZoneChoiceCandidateSource, ZoneOwner,
     };
     use crate::types::card_type::CoreType;
     use crate::types::counter::CounterType;
@@ -11974,6 +11971,50 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         );
 
         assert!(!has_swallowed_detector(&parsed, "Duration_ThisTurn"));
+    }
+
+    #[test]
+    fn excess_counts_sources_and_accounts_for_this_turn() {
+        let parsed = parse_named(
+            "Create a Treasure token for each creature you controlled that dealt combat damage to a player this turn.",
+            "Excess",
+            &["Sorcery"],
+        );
+        let Effect::Token { count, .. } = &*parsed.abilities[0].effect else {
+            panic!("Excess must create tokens");
+        };
+        let expected = serde_json::json!({
+            "type": "Ref",
+            "qty": {
+                "type": "DamageDealtThisTurn",
+                "reduction": "DistinctSources",
+                "source": {"type": "Typed", "type_filters": ["Creature"], "controller": "You", "properties": []},
+                "target": {"type": "Player"},
+                "damage_kind": "CombatOnly"
+            }
+        });
+        assert_eq!(serde_json::to_value(count).unwrap(), expected);
+        assert!(!has_swallowed_detector(&parsed, "Duration_ThisTurn"));
+    }
+
+    #[test]
+    fn night_of_the_flying_merfolk_checks_creatures_still_controlled() {
+        let qty = crate::parser::oracle_quantity::parse_for_each_clause(
+            "creature you control that dealt combat damage to a player this turn",
+        );
+        assert_eq!(
+            qty,
+            Some(QuantityRef::ObjectCount {
+                filter: TargetFilter::Typed(TypedFilter {
+                    type_filters: vec![TypeFilter::Creature],
+                    controller: Some(ControllerRef::You),
+                    properties: vec![FilterProp::DealtDamageThisTurn {
+                        kind: DamageKindFilter::CombatOnly,
+                        recipient: Some(PlayerFilter::All),
+                    }],
+                }),
+            }),
+        );
     }
 
     /// Regression guard #1: a "this turn" clause OUTSIDE Step 2's exemption

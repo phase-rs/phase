@@ -30160,6 +30160,7 @@ mod tests {
 
                 channel: DamageChannel::Total,
                 window: TurnWindow::ThisTurn,
+                reduction: Default::default(),
             },
         };
         assert!(quantity_expr_references_target_creature(&damage));
@@ -30319,6 +30320,7 @@ mod tests {
 
             channel: DamageChannel::Total,
             window: TurnWindow::ThisTurn,
+            reduction: Default::default(),
         };
         let spec = quantity_ref_target_slot_spec(&targeted_damage)
             .expect("targeted DamageDealtThisTurn must surface a slot")
@@ -30345,6 +30347,7 @@ mod tests {
 
             channel: DamageChannel::Total,
             window: TurnWindow::ThisTurn,
+            reduction: Default::default(),
         };
         assert_eq!(
             quantity_ref_target_slot_spec(&opponents_damage),

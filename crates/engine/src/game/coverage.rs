@@ -2368,12 +2368,8 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             damage_kind,
             channel,
             window,
+            reduction,
         } => {
-            let group = match group_by {
-                None => "ungrouped".to_string(),
-                Some(crate::types::ability::DamageGroupKey::SourceId) => "by-source".to_string(),
-                Some(crate::types::ability::DamageGroupKey::Target) => "by-target".to_string(),
-            };
             let kind = match damage_kind {
                 crate::types::ability::DamageKindFilter::Any => "",
                 crate::types::ability::DamageKindFilter::CombatOnly => " combat",
@@ -2382,6 +2378,22 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             let excess_tag = match channel {
                 crate::types::ability::DamageChannel::Excess => " excess",
                 crate::types::ability::DamageChannel::Total => "",
+            };
+            if matches!(
+                reduction,
+                crate::types::ability::DamageHistoryReduction::DistinctSources
+            ) {
+                return format!(
+                    "sources that dealt{kind}{excess_tag} damage {} ({} -> {})",
+                    fmt_turn_window(*window),
+                    fmt_target(source),
+                    fmt_target(target)
+                );
+            }
+            let group = match group_by {
+                None => "ungrouped".to_string(),
+                Some(crate::types::ability::DamageGroupKey::SourceId) => "by-source".to_string(),
+                Some(crate::types::ability::DamageGroupKey::Target) => "by-target".to_string(),
             };
             format!(
                 "{}{}{} damage dealt {} ({} -> {}) [{group}]",
@@ -12886,6 +12898,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
             damage_kind: _,
             channel: _,
             window: TurnWindow::ThisTurn | TurnWindow::LastTurn,
+            reduction: _,
         } => Unhandled,
         QuantityRef::SpellsCast {
             scope: _,
@@ -33824,6 +33837,7 @@ mod swallow_provenance_tests {
             damage_kind: crate::types::ability::DamageKindFilter::NoncombatOnly,
             channel: crate::types::ability::DamageChannel::Total,
             window,
+            reduction: Default::default(),
         };
 
         let this_turn = make(TurnWindow::ThisTurn);

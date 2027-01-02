@@ -140,6 +140,7 @@ fn play_blitzball_parse_carries_combat_condition_and_self_ref_attach() {
                     damage_kind: DamageKindFilter::CombatOnly,
                     channel: DamageChannel::Total,
                     window: engine::types::ability::TurnWindow::ThisTurn,
+                    reduction: Default::default(),
                 },
             },
             comparator: Comparator::GE,

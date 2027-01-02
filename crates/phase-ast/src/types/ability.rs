@@ -15605,7 +15605,7 @@ where
 }
 
 fn quantity_ref_from_value<E: serde::de::Error>(
-    value: serde_json::Value,
+    mut value: serde_json::Value,
 ) -> Result<QuantityRef, E> {
     let tag = value
         .get("type")
@@ -15638,6 +15638,11 @@ fn quantity_ref_from_value<E: serde::de::Error>(
             PropertyAggregate::new(function, property, source)
                 .map(QuantityRef::PropertyAggregate)
                 .map_err(E::custom)
+        }
+        "DamageSourceCountThisTurn" => {
+            value["type"] = "DamageDealtThisTurn".into();
+            value["reduction"] = "DistinctSources".into();
+            serde_json::from_value(value).map_err(E::custom)
         }
         _ => serde_json::from_value(value).map_err(E::custom),
     }
@@ -16569,6 +16574,9 @@ pub enum QuantityRef {
         /// `LastTurn` = `GameState::damage_dealt_last_turn`).
         #[serde(default, skip_serializing_if = "TurnWindow::is_this_turn")]
         window: TurnWindow,
+        /// Count sources instead of totaling damage when requested. Source counts are ungrouped.
+        #[serde(default, skip_serializing_if = "DamageHistoryReduction::is_amount")]
+        reduction: DamageHistoryReduction,
     },
     /// Digital-only Alchemy (no CR entry): the resolving player's noted
     /// number (`Player::noted_number`) — "where X is the noted number"
@@ -17392,6 +17400,21 @@ pub enum DamageGroupKey {
     /// thresholds, where the axis is exact. A future per-object-incarnation axis
     /// belongs to a separate variant.
     Target,
+}
+
+/// CR 120.1 + CR 608.2i: Reduce the matching damage records to an amount or a source count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum DamageHistoryReduction {
+    #[default]
+    Amount,
+    /// CR 400.7: A source that changes zones becomes a different object.
+    DistinctSources,
+}
+
+impl DamageHistoryReduction {
+    fn is_amount(&self) -> bool {
+        matches!(self, Self::Amount)
+    }
 }
 
 /// A measurable property of a game object for aggregate queries.
@@ -32551,9 +32574,8 @@ pub fn quantity_ref_target_slot_spec(qty: &QuantityRef) -> Option<QuantitySlotDe
                 binding: None,
             })
         }
-        // CR 120.9: a DamageDealtThisTurn whose source or target embeds a
-        // target-creature quantity (e.g. aggregate over "target creature") still
-        // needs a creature slot, matching the legacy behavior; otherwise no slot.
+        // CR 115.1 + CR 601.2c + CR 603.3d: A target named in the source or
+        // recipient filter must be announced as the spell or ability goes on the stack.
         QuantityRef::DamageDealtThisTurn { source, target, .. } => {
             filter_target_slot_filter(source).or_else(|| filter_target_slot_filter(target))
         }
@@ -59138,6 +59160,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn damage_history_serde_preserves_amounts_and_reads_legacy_source_counts() {
+        let amount =
+            r#"{"type":"DamageDealtThisTurn","source":{"type":"Any"},"target":{"type":"Player"}}"#;
+        let decoded: QuantityRef = serde_json::from_str(amount).unwrap();
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), amount);
+
+        let legacy = r#"{"type":"Ref","qty":{"type":"DamageSourceCountThisTurn","source":{"type":"Any"},"target":{"type":"Player"},"damage_kind":"CombatOnly"}}"#;
+        let canonical = r#"{"type":"Ref","qty":{"type":"DamageDealtThisTurn","source":{"type":"Any"},"target":{"type":"Player"},"damage_kind":"CombatOnly","reduction":"DistinctSources"}}"#;
+        let decoded: QuantityExpr = serde_json::from_str(legacy).unwrap();
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), canonical);
+        assert_eq!(
+            serde_json::from_str::<QuantityExpr>(canonical).unwrap(),
+            decoded
+        );
+    }
+
     /// CR 120.10: Legacy `excess_only: bool` compatibility — a
     /// `DamageDealtThisTurn` serialized before the `channel: DamageChannel`
     /// migration must reload with the correct channel via the `excess_only`
@@ -59154,6 +59193,7 @@ mod tests {
             damage_kind: default_damage_kind(),
             channel: DamageChannel::Total,
             window: TurnWindow::ThisTurn,
+            reduction: Default::default(),
         };
         let mut v: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&modern_total).unwrap()).unwrap();
@@ -59196,6 +59236,7 @@ mod tests {
             damage_kind: default_damage_kind(),
             channel: DamageChannel::Excess,
             window: TurnWindow::ThisTurn,
+            reduction: Default::default(),
         };
         let json = serde_json::to_string(&modern_excess).unwrap();
         assert_eq!(
@@ -59217,6 +59258,7 @@ mod tests {
             damage_kind: default_damage_kind(),
             channel: DamageChannel::Total,
             window: TurnWindow::ThisTurn,
+            reduction: Default::default(),
         };
         let this_turn_json = serde_json::to_string(&this_turn).unwrap();
         assert!(
@@ -59236,6 +59278,7 @@ mod tests {
             damage_kind: DamageKindFilter::NoncombatOnly,
             channel: DamageChannel::Total,
             window: TurnWindow::LastTurn,
+            reduction: Default::default(),
         };
         let last_turn_json = serde_json::to_string(&last_turn).unwrap();
         assert!(

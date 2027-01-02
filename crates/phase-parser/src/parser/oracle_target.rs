@@ -11825,7 +11825,7 @@ pub(crate) fn attachment_kinds_filter_prop(
 /// to players. The object-recipient forms ("that dealt damage to it this turn",
 /// Brine Hag / Giant Albatross) bind to the trigger's event context rather than
 /// a player scope and are deliberately not handled here.
-fn parse_dealt_damage_clause(input: &str) -> OracleResult<'_, FilterProp> {
+pub(crate) fn parse_dealt_damage_clause(input: &str) -> OracleResult<'_, FilterProp> {
     let (input, _) = tag("dealt ").parse(input)?;
     // CR 120.2a / CR 120.2b: damage-class axis; absent means either class.
     let (input, kind) = opt(alt((

@@ -4403,6 +4403,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             damage_kind: _,
             channel: _,
             window,
+            reduction: _,
         } => {
             let mut acc = Axes {
                 event: false,
@@ -16612,6 +16613,7 @@ mod tests {
                 damage_kind: crate::types::ability::DamageKindFilter::Any,
                 channel: crate::types::ability::DamageChannel::Total,
                 window: TurnWindow::ThisTurn,
+                reduction: Default::default(),
             }
         )));
         assert!(ability_reads_projected_resource(&ability_with_amount(
@@ -16623,6 +16625,7 @@ mod tests {
                 damage_kind: crate::types::ability::DamageKindFilter::NoncombatOnly,
                 channel: crate::types::ability::DamageChannel::Total,
                 window: TurnWindow::LastTurn,
+                reduction: Default::default(),
             }
         )));
         // Trigger fire-time intervening-if readers.
@@ -19132,6 +19135,7 @@ mod comparator_query_tests {
             damage_kind: DamageKindFilter::NoncombatOnly,
             channel: crate::types::ability::DamageChannel::Total,
             window,
+            reduction: Default::default(),
         }
     }
 

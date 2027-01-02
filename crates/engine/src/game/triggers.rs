@@ -49469,6 +49469,7 @@ pub mod tests {
                     damage_kind: DamageKindFilter::Any,
                     channel: DamageChannel::Excess,
                     window: crate::types::ability::TurnWindow::ThisTurn,
+                    reduction: Default::default(),
                 },
             },
             comparator: Comparator::GE,
