@@ -13,7 +13,8 @@ use nom::Parser;
 
 use super::error::OracleResult;
 use super::primitives::{
-    parse_article, parse_property_keyword, parse_pt_modifier, parse_superlative_adjective,
+    parse_article, parse_number, parse_property_keyword, parse_pt_modifier,
+    parse_superlative_adjective,
 };
 use super::quantity::{parse_number_disjunction, parse_quantity_expr_number, parse_quantity_ref};
 use crate::types::ability::{
@@ -475,6 +476,21 @@ pub(crate) fn parse_mana_value_comparison_tail(input: &str) -> OracleResult<'_, 
 
     let (after_num_raw, value) = parse_quantity_expr_number(input)?;
     let after_num = after_num_raw.trim_start();
+    // CR 202.3: a trailing "plus N" offsets the bound ("mana value X plus 1" —
+    // Sidisi, Regent of the Mire; Next Iteration). Composes over any head the
+    // quantity grammar reads; absent or non-numeric → falls through untouched
+    // and the comparator arms below see today's input byte-for-byte.
+    let (after_offset, value) = match opt(preceded(tag("plus "), parse_number)).parse(after_num)? {
+        (rest, Some(offset)) => (
+            rest,
+            QuantityExpr::Offset {
+                inner: Box::new(value),
+                offset: offset as i32,
+            },
+        ),
+        (rest, None) => (rest, value),
+    };
+    let after_num = after_offset.trim_start();
     let (after, (comparator, value)) = alt((
         map(terminated(tag("or greater"), not(alphanumeric1)), {
             let value = value.clone();
@@ -1970,5 +1986,57 @@ mod tests {
         assert!(parse_mana_value_comparison_tail("4 or blue").is_err());
         assert!(parse_mana_value_comparison_tail("4 or").is_err());
         assert!(parse_mana_value_comparison_tail("4 or greaterish").is_err());
+    }
+
+    /// CR 202.3: a trailing "plus N" offsets the bound ("mana value X plus 1" —
+    /// Sidisi, Regent of the Mire; Next Iteration). A non-numeric "plus"
+    /// continuation falls through untouched, preserving today's remainder.
+    #[test]
+    fn mana_value_comparison_tail_reads_plus_offset() {
+        use crate::types::ability::QuantityRef;
+
+        let x = || QuantityExpr::Ref {
+            qty: QuantityRef::Variable {
+                name: "X".to_string(),
+            },
+        };
+        assert_eq!(
+            parse_mana_value_comparison_tail("x plus 1, rest"),
+            Ok((
+                ", rest",
+                FilterProp::Cmc {
+                    comparator: Comparator::EQ,
+                    value: QuantityExpr::Offset {
+                        inner: Box::new(x()),
+                        offset: 1,
+                    },
+                },
+            ))
+        );
+        assert_eq!(
+            parse_mana_value_comparison_tail("x plus one or less"),
+            Ok((
+                "",
+                FilterProp::Cmc {
+                    comparator: Comparator::LE,
+                    value: QuantityExpr::Offset {
+                        inner: Box::new(x()),
+                        offset: 1,
+                    },
+                },
+            ))
+        );
+        // Non-numeric "plus" keeps today's shape: EQ over the bare head with
+        // the continuation left in the remainder.
+        assert_eq!(
+            parse_mana_value_comparison_tail("x plus the sacrificedMV, rest"),
+            Ok((
+                "plus the sacrificedMV, rest",
+                FilterProp::Cmc {
+                    comparator: Comparator::EQ,
+                    value: x(),
+                },
+            ))
+        );
     }
 }

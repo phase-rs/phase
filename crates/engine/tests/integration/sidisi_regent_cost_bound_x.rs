@@ -10,11 +10,9 @@
 //! among the permanents that can pay it, and the sacrifice offers only
 //! mana-value-X creatures not named Sidisi.
 //!
-//! The return bound is KNOWN-WRONG today: "mana value X plus 1" parses as
-//! plain "mana value X" (confirmed-misparses.toml `wrong_count`). These
-//! rows pin the cost side — the machinery this change newly enables — and
-//! complete the flow through the currently parsed bound; they must move to
-//! X-plus-1 targets when that misparse is fixed.
+//! The return bound parses "mana value X plus 1" with the offset intact, so
+//! the prompt offers mana-value-(X+1) cards and excludes the plain-X cards
+//! the old `wrong_count` misparse used to offer.
 
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::TargetRef;
@@ -57,18 +55,22 @@ fn sidisi_announces_x_and_excludes_herself_from_sacrifice() {
         .with_mana_cost(generic_cost(1))
         .id();
 
-    // Per the known wrong_count misparse the bound reads as plain X, so
-    // mana-value-2 is what the prompt offers; a second copy keeps target
-    // selection genuinely interactive.
-    let gy2 = scenario
-        .add_creature_to_graveyard(P0, "GY MV2", 2, 2)
+    // The bound reads X plus 1, so with X = 2 the prompt offers the two
+    // mana-value-3 cards; the mana-value-2 card pins the offset by staying
+    // unoffered (it is what the old plain-X misparse used to offer).
+    let gy3 = scenario
+        .add_creature_to_graveyard(P0, "GY MV3", 3, 3)
+        .with_mana_cost(generic_cost(3))
+        .id();
+    let gy3b = scenario
+        .add_creature_to_graveyard(P0, "GY MV3 B", 3, 3)
+        .with_mana_cost(generic_cost(3))
+        .id();
+    let gy2_decoy = scenario
+        .add_creature_to_graveyard(P0, "GY MV2 Decoy", 2, 2)
         .with_mana_cost(generic_cost(2))
         .id();
-    let gy2b = scenario
-        .add_creature_to_graveyard(P0, "GY MV2 B", 2, 2)
-        .with_mana_cost(generic_cost(2))
-        .id();
-    let _ = (mv1, gy2b);
+    let _ = (mv1, gy3b);
 
     let mut runner = scenario.build();
     let ability_index = runner.state().objects[&sidisi]
@@ -104,12 +106,18 @@ fn sidisi_announces_x_and_excludes_herself_from_sacrifice() {
                 assert!(
                     selection
                         .current_legal_targets
-                        .contains(&TargetRef::Object(gy2)),
-                    "mana-value-2 card is offered under the parsed bound"
+                        .contains(&TargetRef::Object(gy3)),
+                    "mana-value-3 card is offered under the X-plus-1 bound"
+                );
+                assert!(
+                    !selection
+                        .current_legal_targets
+                        .contains(&TargetRef::Object(gy2_decoy)),
+                    "mana-value-2 card is excluded by the plus-1 offset"
                 );
                 runner
                     .act(GameAction::SelectTargets {
-                        targets: vec![TargetRef::Object(gy2)],
+                        targets: vec![TargetRef::Object(gy3)],
                     })
                     .expect("target a graveyard card to complete the flow");
                 saw_target = true;
@@ -157,14 +165,14 @@ fn sidisi_announces_x_and_excludes_herself_from_sacrifice() {
         "the sacrificed creature is in the graveyard"
     );
     assert_eq!(
-        runner.state().objects[&gy2].zone,
+        runner.state().objects[&gy3].zone,
         Zone::Battlefield,
         "the target returns to the battlefield"
     );
 }
 
 /// CR 107.3a edge: X = 0 sacrifices the mana-value-0 creature and completes
-/// through a mana-value-0 target under the parsed bound.
+/// through a mana-value-1 target under the X-plus-1 bound.
 #[test]
 fn sidisi_zero_x_sacrifices_mana_value_zero() {
     let mut scenario = GameScenario::new();
@@ -180,15 +188,14 @@ fn sidisi_zero_x_sacrifices_mana_value_zero() {
         .with_mana_cost(generic_cost(0))
         .id();
 
-    let gy0 = scenario
-        .add_creature_to_graveyard(P0, "GY MV0", 0, 1)
+    let gy1 = scenario
+        .add_creature_to_graveyard(P0, "GY MV1", 1, 1)
+        .with_mana_cost(generic_cost(1))
+        .id();
+    let gy0_decoy = scenario
+        .add_creature_to_graveyard(P0, "GY MV0 Decoy", 0, 1)
         .with_mana_cost(generic_cost(0))
         .id();
-    let gy0b = scenario
-        .add_creature_to_graveyard(P0, "GY MV0 B", 0, 1)
-        .with_mana_cost(generic_cost(0))
-        .id();
-    let _ = gy0b;
 
     let mut runner = scenario.build();
     let ability_index = runner.state().objects[&sidisi]
@@ -212,10 +219,22 @@ fn sidisi_zero_x_sacrifices_mana_value_zero() {
                     .act(GameAction::ChooseX { value: 0 })
                     .expect("announce X = 0");
             }
-            WaitingFor::TargetSelection { .. } => {
+            WaitingFor::TargetSelection { ref selection, .. } => {
+                assert!(
+                    selection
+                        .current_legal_targets
+                        .contains(&TargetRef::Object(gy1)),
+                    "mana-value-1 card is offered under the X-plus-1 bound"
+                );
+                assert!(
+                    !selection
+                        .current_legal_targets
+                        .contains(&TargetRef::Object(gy0_decoy)),
+                    "mana-value-0 card is excluded by the plus-1 offset"
+                );
                 runner
                     .act(GameAction::SelectTargets {
-                        targets: vec![TargetRef::Object(gy0)],
+                        targets: vec![TargetRef::Object(gy1)],
                     })
                     .expect("target a graveyard card to complete the flow");
             }
@@ -252,7 +271,7 @@ fn sidisi_zero_x_sacrifices_mana_value_zero() {
     );
     assert!(runner.state().stack.is_empty(), "ability resolves fully");
     assert_eq!(
-        runner.state().objects[&gy0].zone,
+        runner.state().objects[&gy1].zone,
         Zone::Battlefield,
         "the target returns to the battlefield"
     );

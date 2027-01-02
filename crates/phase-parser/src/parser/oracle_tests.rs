@@ -45665,8 +45665,61 @@ fn simultaneous_sacrifice_return_pair_marks_only_under_the_adverb() {
         .expect("sacrifice leg");
     let ret = root.sub_ability.as_deref().expect("return leg");
     assert!(
+        matches!(
+            &*ret.effect,
+            Effect::ChangeZone {
+                destination: crate::types::zones::Zone::Battlefield,
+                ..
+            }
+        ),
+        "expected the battlefield return, got {:?}",
+        ret.effect
+    );
+    assert!(
         !ret.simultaneous_pair_return,
         "the sequential pair's return leg must stay unmarked"
+    );
+}
+
+/// CR 202.3: "mana value X plus 1" keeps its offset (Sidisi, Regent of the
+/// Mire; Next Iteration) instead of collapsing to plain X.
+#[test]
+fn sidisi_return_bound_keeps_plus_one_offset() {
+    use crate::types::ability::{FilterProp, QuantityExpr, QuantityRef, TargetFilter};
+
+    let parsed = parse_oracle_text(
+        "{T}, Sacrifice a creature you control with mana value X other than Sidisi: Return target creature card with mana value X plus 1 from your graveyard to the battlefield. Activate only as a sorcery.",
+        "Sidisi, Regent of the Mire",
+        &[],
+        &["Creature".into()],
+        &[],
+    );
+    let ret = parsed
+        .abilities
+        .iter()
+        .find(|ability| matches!(&*ability.effect, Effect::ChangeZone { .. }))
+        .expect("return effect");
+    let Effect::ChangeZone { target, .. } = &*ret.effect else {
+        panic!("expected ChangeZone, got {:?}", ret.effect);
+    };
+    let TargetFilter::Typed(typed) = target else {
+        panic!("expected Typed target, got {target:?}");
+    };
+    assert!(
+        typed.properties.iter().any(|prop| matches!(
+            prop,
+            FilterProp::Cmc {
+                comparator: Comparator::EQ,
+                value: QuantityExpr::Offset { inner, offset: 1 }
+            } if matches!(
+                &**inner,
+                QuantityExpr::Ref {
+                    qty: QuantityRef::Variable { name }
+                } if name == "X"
+            )
+        )),
+        "expected Cmc EQ Offset(Ref(X), 1), got {:?}",
+        typed.properties
     );
 }
 
