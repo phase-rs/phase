@@ -5142,33 +5142,64 @@ mod tests {
         assert_refused_at_version(&mut player_from(&initial, log), LIFE_AUCTION_FORMAT_VERSION);
     }
 
-    /// CR 614.17c: P0's auto-pass ends the phase inside a recorded Resolve All boundary, with
-    /// green mana that Omnath, Locus of Mana protects and Horizon Stone was once offered for.
+    /// CR 725.1d: Time Stop ends the phase inside a recorded Resolve All boundary, with green
+    /// mana that Omnath, Locus of Mana protects and Horizon Stone was once offered for.
     #[test]
     fn a_mana_choice_that_no_longer_opens_is_refused_inside_a_resolve_all_boundary() {
         let db = shared_card_db();
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
-        for name in ["Omnath, Locus of Mana", "Horizon Stone", "Mountain"] {
+        let permanents = ["Omnath, Locus of Mana", "Horizon Stone"];
+        for name in permanents.into_iter().chain(["Island"; 6]) {
             scenario.add_real_card(PlayerId(0), name, Zone::Battlefield, db);
         }
-        scenario.with_mana_pool(
-            PlayerId(0),
-            vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![])],
-        );
-        let bolt = scenario.add_real_card(PlayerId(0), "Lightning Bolt", Zone::Hand, db);
+        let stop = scenario.add_real_card(PlayerId(0), "Time Stop", Zone::Hand, db);
         let mut runner = scenario.build();
-        runner.cast(bolt).target_player(PlayerId(1)).commit();
+        runner.cast(stop).commit();
         let (mut initial, mut log) = resolve_all_with_a_boundary(&runner);
-        initial.auto_pass.insert(
-            PlayerId(0),
-            AutoPassMode::UntilTurnBoundary {
-                until: TurnBoundary::EndOfCurrentTurn,
-            },
-        );
+        let green = ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]);
+        initial.players[0].mana_pool.add(green);
         let mut current = player_from(&initial, log.clone());
         let after = current.seek(1).expect("the current format replays");
-        assert_eq!(after.players[1].life, 17, "Lightning Bolt resolved");
+        assert_eq!(after.objects[&stop].zone, Zone::Exile, "Time Stop resolved");
+        assert_ne!(after.phase, Phase::PreCombatMain, "the phase ended");
+
+        log.format_version = Some(UNSPENT_MANA_CHOICE_FORMAT_VERSION - 1);
+        assert_refused_at_version(
+            &mut player_from(&initial, log),
+            UNSPENT_MANA_CHOICE_FORMAT_VERSION,
+        );
+    }
+
+    /// CR 614.17c: P1's pass resolves Dark Ritual and, with both players on auto-pass, ends the
+    /// phase. Upwelling protects the mana that Horizon Stone was once offered for.
+    #[test]
+    fn a_mana_choice_about_mana_added_in_the_same_step_is_refused() {
+        let db = shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for name in ["Upwelling", "Horizon Stone", "Swamp"] {
+            scenario.add_real_card(PlayerId(0), name, Zone::Battlefield, db);
+        }
+        let ritual = scenario.add_real_card(PlayerId(0), "Dark Ritual", Zone::Hand, db);
+        let mut runner = scenario.build();
+        runner.cast(ritual).commit();
+        runner.act(GameAction::PassPriority).expect("P0 passes");
+        let mut initial = runner.state().clone();
+        assert_eq!(initial.players[0].mana_pool.total(), 0);
+        for player in [PlayerId(0), PlayerId(1)] {
+            initial.auto_pass.insert(
+                player,
+                AutoPassMode::UntilTurnBoundary {
+                    until: TurnBoundary::EndOfCurrentTurn,
+                },
+            );
+        }
+        let mut log = ReplayLog::new(two_player_header(5));
+        log.push_action(PlayerId(1), GameAction::PassPriority);
+        let mut current = player_from(&initial, log.clone());
+        let after = current.seek(1).expect("the current format replays");
+        assert_eq!(after.players[0].mana_pool.total(), 3, "the mana is kept");
         assert_ne!(after.phase, Phase::PreCombatMain, "the phase ended");
 
         log.format_version = Some(UNSPENT_MANA_CHOICE_FORMAT_VERSION - 1);
