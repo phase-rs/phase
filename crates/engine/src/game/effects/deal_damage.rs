@@ -2084,7 +2084,7 @@ fn damage_result_may_prompt(
     let result_may_prompt = if damage_results_in_counters(state, ctx, target) {
         may_prompt(&poison(amount))
     } else {
-        super::life::life_loss_may_prompt(state, player_id, amount)
+        super::life::life_loss_may_prompt(state, player_id, ctx.source_id, amount)
             || (crate::game::horde::player_has_no_life_total(state, player_id)
                 && may_prompt(&ProposedEvent::Mill {
                     player_id,
@@ -8577,13 +8577,29 @@ impl<'a> DivisionDamage<'a> {
                     source.source_id,
                     delivered,
                 )
-                .is_some_and(|loss| !event_has_replacement(state, &loss))
-                {
-                    result.life_loss = delivered;
+                // Life floors are applied below; any other change to the loss
+                // leaves it unforecast.
+                .is_some_and(|loss| {
+                    replacement::find_applicable_replacements(
+                        state,
+                        &loss,
+                        replacement::replacement_registry(),
+                    )
+                    .into_iter()
+                    .all(|rid| replacement::life_floor_minimum(state, rid).is_some())
+                }) {
+                    // CR 120.4c: a life floor can keep part of the hit off the
+                    // life total.
+                    result.life_loss = replacement::damage_life_loss_after_floor(
+                        state,
+                        *player,
+                        source.source_id,
+                        delivered,
+                    );
                     // CR 704.5a + CR 704.6a + CR 101.2: compare this hit to
                     // the applicable life total and honor effects that keep the
                     // player in the game at 0 life.
-                    result.lethal_to_player = i64::from(delivered) >= pool.to_threshold
+                    result.lethal_to_player = i64::from(result.life_loss) >= pool.to_threshold
                         && !crate::game::sba::player_survives_zero_life(state, *player);
                 }
             }

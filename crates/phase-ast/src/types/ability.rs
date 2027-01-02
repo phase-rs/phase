@@ -49559,9 +49559,9 @@ pub enum DamageModification {
     /// `SetToSourcePower` (dynamic) — this is a flat override of the
     /// event's amount with `value`.
     SetTo { value: u32 },
-    /// CR 614.1a: Cap damage so the target player's life total cannot fall
-    /// below `minimum`. Applied only when the damage target is a player.
-    /// Computed at resolution time as `amount = max(0, life_total - minimum)`.
+    /// CR 614.1a + CR 120.4c: damage can't take the target player's life total
+    /// below `minimum`. The damage is dealt unchanged; the floor is offered as a
+    /// replacement on the life loss that damage results in.
     /// Used by Worship: "damage that would reduce your life total to less
     /// than 1 reduces it to 1 instead."
     LifeFloor { minimum: i32 },
