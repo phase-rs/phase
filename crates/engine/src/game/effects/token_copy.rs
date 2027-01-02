@@ -31,14 +31,16 @@ use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::{
-    CopiedDoubleFaces, CopiedFaceUp, CopyTokenSpec, CounterCause, EtbTapState, ProposedEvent,
-    TokenAttackRequest, TokenBlockingChoice, TokenCharacteristics, TokenSpec,
+    settle_copied_token_name, CopiedDoubleFaces, CopiedFaceUp, CopyTokenSpec, CounterCause,
+    EtbTapState, ProposedEvent, TokenAttackRequest, TokenBlockingChoice, TokenCharacteristics,
+    TokenSpec,
 };
 use crate::types::resolution::ChildStackDepth;
 use crate::types::resolved_commands::{
     ResolvedContinuousEffectEdit, ResolvedCopyBodyModifications, ResolvedRulesCommand,
     ResolvedTokenBody, ResolvedTokenCreationCommand,
 };
+use crate::types::token_spec::TokenNameRules;
 use crate::types::zones::Zone;
 use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
@@ -1942,6 +1944,12 @@ fn apply_copy_token_batch_on_board(
     redirected_to: Option<Zone>,
     events: &mut Vec<GameEvent>,
 ) -> CopyTokenApplyStatus {
+    // CR 111.4 + CR 707.2: an older save that waited for an answer before this creation holds the
+    // older name of the token it copies.
+    let mut copy = copy;
+    if state.token_name_rules == TokenNameRules::default() {
+        settle_copied_token_name(&mut copy.values, &copy.display);
+    }
     // CR 800.4b + CR 707.2: a token copy is a created token like any other; when
     // its settled controller has left the game none of this batch is created.
     // Returning before any per-token or liminal work keeps the created referent

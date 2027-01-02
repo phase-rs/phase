@@ -12713,7 +12713,7 @@ mod tests {
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
-                display_name: "Soldier".to_string(),
+                display_name: "Soldier Token".to_string(),
                 power: Some(2),
                 toughness: Some(2),
                 loyalty: None,
@@ -12772,7 +12772,7 @@ mod tests {
         // through the replacement pipeline.
         let token = &state.objects[&token_id];
         assert!(token.is_token, "created object must be marked as a token");
-        assert_eq!(token.name, "Soldier");
+        assert_eq!(token.name, "Soldier Token");
         assert_eq!(token.power(Reader::Outside), Some(2));
         assert_eq!(token.toughness(Reader::Outside), Some(2));
         assert!(token.card_types.core_types.contains(&CoreType::Creature));

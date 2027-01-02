@@ -53,7 +53,7 @@ use crate::types::resolved_commands::{
 };
 use crate::types::statics::{CastFrequency, RequiredDefender, StaticMode};
 use crate::types::token_spec::{
-    is_aura_subtype, unnamed_token_name, RequiredTokenAttack, TokenAttackDefender,
+    is_aura_subtype, unnamed_token_name, RequiredTokenAttack, TokenAttackDefender, TokenNameRules,
 };
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::{EtbTapState, Zone};
@@ -2167,6 +2167,13 @@ fn apply_create_token_batch(
                 CreateTokenDelivery::Paused { primary_ids }
             }
         };
+    }
+
+    // CR 111.4: an older save that waited for an answer before this creation holds the older name.
+    // The same rule names what is created now, so this changes no other token.
+    let mut spec = spec;
+    if state.token_name_rules == TokenNameRules::default() {
+        spec.settle_name_of_an_older_save();
     }
 
     // CR 800.4b: the settled controller has left the game, so none of this
@@ -10180,7 +10187,7 @@ mod tests {
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
             characteristics: TokenCharacteristics {
-                display_name: name.to_string(),
+                display_name: format!("{name} Token"),
                 power: Some(1),
                 toughness: Some(1),
                 loyalty: None,
@@ -10235,7 +10242,7 @@ mod tests {
             .iter()
             .map(|id| state.objects[id].name.clone())
             .collect();
-        assert_eq!(names, ["Plant", "Plant", "Squirrel"]);
+        assert_eq!(names, ["Plant Token", "Plant Token", "Squirrel Token"]);
         assert_eq!(
             delivery.primary_ids(),
             &state.last_created_token_ids[..2],

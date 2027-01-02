@@ -81,8 +81,8 @@ use super::object_map::ObjectMap;
 use super::phase::{Phase, PhaseStop, PhaseStopScope, TurnDirection, TurnSegment};
 use super::player::{Player, PlayerCounterKind, PlayerId};
 use super::proposed_event::{
-    AppliedReplacementKey, CopyTokenSpec, CounterCause, ProposedEvent, ReplacementId, TokenBatch,
-    TokenBlockingChoice, TokenSpec,
+    settle_copied_token_name, AppliedReplacementKey, CopyTokenSpec, CounterCause, ProposedEvent,
+    ReplacementId, TokenBatch, TokenBlockingChoice, TokenSpec,
 };
 use super::replacements::ReplacementEvent;
 #[cfg(debug_assertions)]
@@ -27536,42 +27536,25 @@ impl GameState {
     /// its kind gets, so the two share it, and so does a permanent that copies one (CR 707.2). What
     /// has a printed identity copies a card and keeps that card's name.
     pub(crate) fn settle_token_names_of_an_older_save(&mut self) {
-        let renamed: Vec<(ObjectId, String)> = self
+        let renamed: Vec<ObjectId> = self
             .objects
             .iter()
-            .filter(|(_, object)| object.is_token && object.base_printed_ref.is_none())
-            .filter_map(|(id, object)| {
-                TokenNameRules::of_an_older_save(
-                    &object.base_name,
-                    &object.base_card_types.subtypes,
-                )
-                .map(|name| (*id, name))
-            })
+            .filter(|(_, object)| older_token_name(object).is_some())
+            .map(|(id, _)| *id)
             .collect();
-        for (id, name) in renamed {
+        for id in renamed {
             if let Some(object) = self.objects.get_mut(&id) {
-                // A copy effect on the token gives it another name, which stays.
-                if object.name == object.base_name {
-                    object.name = name.clone();
-                }
-                object.base_name = name;
+                settle_older_token_name(object);
             }
+        }
+        // A token that is paused as it enters is already built, but in no zone yet.
+        for entry in self.liminal_entries.values_mut() {
+            entry.settle_token_name_of_an_older_save();
         }
         for effect in self.transient_continuous_effects.iter_mut() {
             for modification in &mut effect.modifications {
-                let ContinuousModification::CopyValues { values, display } = modification else {
-                    continue;
-                };
-                if display.display_source != crate::game::game_object::DisplaySource::Token {
-                    continue;
-                }
-                // CR 707.9b: Phantasmal Image's copy adds a subtype after the token's own.
-                let subtypes = &values.card_types.subtypes;
-                let name = (1..=subtypes.len()).find_map(|own| {
-                    TokenNameRules::of_an_older_save(&values.name, &subtypes[..own])
-                });
-                if let Some(name) = name {
-                    values.name = name;
+                if let ContinuousModification::CopyValues { values, display } = modification {
+                    settle_copied_token_name(values, display);
                 }
             }
         }
@@ -39106,6 +39089,53 @@ pub struct LiminalEntry {
     /// CR 616.1c: see [`TokenCopySettlement`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy_settlement: Option<Box<TokenCopySettlement>>,
+}
+
+/// CR 111.4: today's name of an unnamed token that an older version built, or `None` for any other object.
+/// What has a printed identity copies a card and keeps that card's name.
+fn older_token_name(object: &GameObject) -> Option<String> {
+    (object.is_token && object.base_printed_ref.is_none())
+        .then(|| {
+            TokenNameRules::of_an_older_save(&object.base_name, &object.base_card_types.subtypes)
+        })
+        .flatten()
+}
+
+fn settle_older_token_name(object: &mut GameObject) {
+    if let Some(name) = older_token_name(object) {
+        // A copy effect on the token gives it another name, which stays.
+        if object.name == object.base_name {
+            object.name = name.clone();
+        }
+        object.base_name = name;
+    }
+}
+
+impl LiminalEntry {
+    /// CR 111.4 + CR 707.2: see [`GameState::settle_token_names_of_an_older_save`].
+    fn settle_token_name_of_an_older_save(&mut self) {
+        let LiminalEntrant::Token(TokenProjection(token)) = &mut self.object else {
+            return;
+        };
+        if self.name == token.base_name {
+            if let Some(name) = older_token_name(token) {
+                self.name = name;
+            }
+        }
+        settle_older_token_name(token);
+        if let Some(copy) = &mut self.copy_resume {
+            settle_copied_token_name(&mut copy.values, &copy.display);
+        }
+        if let Some(spec) = &mut self.spec_resume {
+            spec.settle_name_of_an_older_save();
+        }
+        if let Some(settlement) = &mut self.copy_settlement {
+            if let LiminalEntrant::Token(TokenProjection(token)) = &mut settlement.original {
+                settle_older_token_name(token);
+            }
+            settle_copied_token_name(&mut settlement.copy_values, &settlement.copy_display);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -64328,6 +64358,83 @@ mod tests {
         EntryAttackDestination::Exact {
             target: crate::game::combat::AttackTarget::Player(PlayerId(2)),
         }
+    }
+    /// CR 111.4 + CR 707.2: a token that an older save paused as it entered is renamed everywhere the
+    /// entry keeps its name, and a card that is paused there is not.
+    #[test]
+    fn a_token_paused_as_it_enters_in_an_older_save_is_renamed() {
+        use crate::game::game_object::{DisplayIdentity, DisplaySource};
+        let mut state = GameState::new_two_player(42);
+        let id = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Goblin".to_string(),
+            Zone::Battlefield,
+        );
+        let object = state.objects.get_mut(&id).unwrap();
+        object.base_name = "Goblin".to_string();
+        object.base_card_types.subtypes = vec!["Goblin".to_string()];
+        object.card_types = object.base_card_types.clone();
+        let card = state.objects.remove(&id).unwrap();
+        let token = || LiminalEntrant::Token(TokenProjection::materialize(card.clone()));
+        let values = Box::new(crate::game::printed_cards::intrinsic_copiable_values(&card));
+        let display = DisplayIdentity {
+            display_source: DisplaySource::Token,
+            ..Default::default()
+        };
+        let entry = |object: LiminalEntrant| LiminalEntry {
+            required_attack: None,
+            blocking_attacker: None,
+            copy_settlement: None,
+            object,
+            name: "Goblin".to_string(),
+            source_id: id,
+            controller: PlayerId(0),
+            enters_attacking: false,
+            attack_destination: EntryAttackDestination::AnyDefender,
+            attach_to: None,
+            sacrifice_at: None,
+            remaining_count: 1,
+            created_ids: Vec::new(),
+            copy_resume: Some(Box::new(CopyTokenSpec {
+                required_attack: None,
+                blocking_attacker: None,
+                blocking_choice: Default::default(),
+                values: values.clone(),
+                display: display.clone(),
+                extra_keywords: Vec::new(),
+                additional_modifications: Vec::new(),
+                tapped: false,
+                enters_attacking: false,
+                attack_request: crate::types::proposed_event::TokenAttackRequest::Unspecified,
+                sacrifice_at: None,
+                source_id: id,
+                controller: PlayerId(0),
+                donor: None,
+                double_faced: None,
+            })),
+            spec_resume: None,
+            enter_tapped: crate::types::proposed_event::EtbTapState::Unspecified,
+            enter_with_counters: Vec::new(),
+            kind: Default::default(),
+            replacement_applied: Default::default(),
+        };
+        state.liminal_entries.insert(ObjectId(900), entry(token()));
+        state
+            .liminal_entries
+            .insert(ObjectId(901), entry(LiminalEntrant::Card(card.clone())));
+
+        state.settle_token_names_of_an_older_save();
+
+        let names = |id| {
+            let entry = &state.liminal_entries[&ObjectId(id)];
+            let object = entry.object.projected();
+            let copied = &entry.copy_resume.as_ref().unwrap().values.name;
+            [&entry.name, &object.name, &object.base_name, copied].map(|name| name.to_string())
+        };
+        assert_eq!(names(900), ["Goblin Token"; 4]);
+        assert_eq!(names(901), ["Goblin"; 4]);
     }
 
     /// A per-entrant destination is omitted from the wire at its default, a

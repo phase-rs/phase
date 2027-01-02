@@ -21,6 +21,7 @@ use super::keywords::{Keyword, MatchedProtectionQuality};
 use super::mana::{ManaType, UnitDecision};
 use super::phase::Phase;
 use super::player::{PlayerCounterKind, PlayerId};
+use super::token_spec::TokenNameRules;
 use super::zones::Zone;
 
 pub use super::token_spec::{
@@ -553,6 +554,21 @@ pub struct CopyTokenSpec {
     /// an effect creating a token copy (each states why at its literal).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub double_faced: Option<CopiedDoubleFaces>,
+}
+
+/// CR 111.4 + CR 707.2: what copies an unnamed token of an older save has that token's name, so it
+/// takes today's name too. What displays a printed card copied the card, and keeps the card's name.
+pub(crate) fn settle_copied_token_name(values: &mut CopiableValues, display: &DisplayIdentity) {
+    if display.display_source != crate::game::game_object::DisplaySource::Token {
+        return;
+    }
+    // CR 707.9b: Phantasmal Image's copy adds a subtype after the token's own.
+    let subtypes = &values.card_types.subtypes;
+    let name = (1..=subtypes.len())
+        .find_map(|own| TokenNameRules::of_an_older_save(&values.name, &subtypes[..own]));
+    if let Some(name) = name {
+        values.name = name;
+    }
 }
 
 impl CopyTokenSpec {

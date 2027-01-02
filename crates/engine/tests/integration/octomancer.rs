@@ -8,7 +8,10 @@
 //! Octopus creature token." The offered gift is compared by its serialized
 //! value, which is what the client reads.
 
+use std::io::Read;
+
 use engine::database::card_db::CardDatabase;
+use engine::game::combat::AttackTarget;
 use engine::game::game_object::DisplaySource;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -911,6 +914,97 @@ fn an_older_saves_unnamed_tokens_share_their_name_with_new_ones() {
     for id in [army, walker, copied, card] {
         assert!(battlefield.contains(&id));
     }
+}
+
+/// A save written by the released v0.154.0 engine while Jinnie Fay's replacement is asked, loaded
+/// the way the game loads it, with the replacement then declined. How the files were produced is
+/// recorded in `goblin_assault_v0_154.provenance`; never regenerate them.
+fn released_save_after_declining_jinnie(save: &[u8]) -> GameRunner {
+    let mut json = String::new();
+    flate2::read::GzDecoder::new(save)
+        .read_to_string(&mut json)
+        .expect("the save inflates");
+    let state = serde_json::from_str::<PersistedGameState>(&json)
+        .expect("the released save reads")
+        .into_game_state()
+        .expect("the released save loads");
+    let mut runner = GameRunner::from_state(state);
+    decline_jinnie(&mut runner);
+    runner
+}
+
+fn decline_jinnie(runner: &mut GameRunner) {
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ),
+        "Jinnie Fay asks, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseReplacement { index: 1 })
+        .expect("decline Jinnie Fay");
+}
+
+/// Casts P0's Maelstrom Pulse at `target` and checks that no Goblin is left.
+fn pulse_leaves_no_goblin(runner: &mut GameRunner, target: ObjectId) {
+    let pulse = runner.state().players[0]
+        .hand
+        .iter()
+        .copied()
+        .find(|id| runner.state().objects[id].name == "Maelstrom Pulse")
+        .expect("Maelstrom Pulse is in hand");
+    cast(runner, pulse, None, &[target]);
+    all_pass(runner);
+    assert_settled(runner);
+    let left: Vec<_> = tokens_of(runner, P0, "Goblin")
+        .into_iter()
+        .map(|id| runner.state().objects[&id].name.clone())
+        .collect();
+    assert!(left.is_empty(), "Maelstrom Pulse leaves {left:?}");
+}
+
+/// CR 111.4 + CR 201.2a: Goblin Assault's Goblin was being created when v0.154.0 saved the game, so the
+/// save holds its name without the word "Token". It enters with the name of the next one, and
+/// Maelstrom Pulse destroys both.
+#[test]
+fn a_goblin_paused_in_a_released_save_shares_its_name_with_the_next_one() {
+    let mut runner = released_save_after_declining_jinnie(include_bytes!(
+        "../fixtures/goblin_assault_v0_154_paused_goblin.json.gz"
+    ));
+    let first = only_token_of(&runner, P0, "Goblin");
+    assert_eq!(runner.state().objects[&first].name, "Goblin Token");
+
+    for _ in 0..80 {
+        match &runner.state().waiting_for {
+            WaitingFor::ReplacementChoice { .. } => break,
+            WaitingFor::DeclareAttackers { .. } => runner
+                .declare_attackers(&[(first, AttackTarget::Player(P1))])
+                .map(drop)
+                .expect("the Goblin attacks"),
+            _ => pass(&mut runner),
+        }
+    }
+    decline_jinnie(&mut runner);
+    assert_eq!(tokens_of(&runner, P0, "Goblin").len(), 2);
+
+    advance_to(&mut runner, P0, Phase::PreCombatMain);
+    pulse_leaves_no_goblin(&mut runner, first);
+}
+
+/// CR 707.2: the same for a copy of that Goblin that Cackling Counterpart was creating.
+#[test]
+fn a_token_copy_paused_in_a_released_save_shares_its_name_with_the_copied_token() {
+    let mut runner = released_save_after_declining_jinnie(include_bytes!(
+        "../fixtures/goblin_assault_v0_154_paused_copy.json.gz"
+    ));
+    let goblins = tokens_of(&runner, P0, "Goblin");
+    assert_eq!(goblins.len(), 2, "the Goblin and its copy");
+    for &goblin in &goblins {
+        assert_eq!(runner.state().objects[&goblin].name, "Goblin Token");
+    }
+    pulse_leaves_no_goblin(&mut runner, goblins[0]);
 }
 
 /// CR 707.2: a token that copies a card has the card's name, without the word "Token", even when that name

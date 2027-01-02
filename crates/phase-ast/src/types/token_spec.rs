@@ -234,6 +234,14 @@ pub struct TokenSpec {
 }
 
 impl TokenSpec {
+    /// CR 111.4: see [`TokenNameRules::of_an_older_save`].
+    pub fn settle_name_of_an_older_save(&mut self) {
+        let token = &mut self.characteristics;
+        if let Some(name) = TokenNameRules::of_an_older_save(&token.display_name, &token.subtypes) {
+            token.display_name = name;
+        }
+    }
+
     pub fn blocking_attacker_ref(&self) -> Option<ObjectIncarnationRef> {
         self.blocking_attacker.map(|id| {
             ObjectIncarnationRef::of(
