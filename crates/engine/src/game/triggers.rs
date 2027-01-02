@@ -10241,15 +10241,16 @@ fn collect_pending_triggers_with_collection(
                 } = event
                 {
                     if *targeted_id == obj_id {
-                        // CR 702.21a + CR 112.2: "an opponent controls" is asked
-                        // of the spell or ability as it targeted, and "that
-                        // player" stays that opponent. A spell can change
-                        // controllers after it was cast, so the answer is the
-                        // one the event recorded. A prepared activation, which
+                        // CR 702.21a + CR 113.8: "an opponent controls" is asked of
+                        // the spell or ability as it targeted, and "that player" stays
+                        // that opponent. A spell can change controllers after it was
+                        // cast, so ask the authority for the event's exact targeter
+                        // (`event_referent_controller`). A prepared activation, which
                         // has no stack entry yet, answers for itself.
                         let targeter_controller = session
                             .overlay
                             .targeting_source_controller(*targeting_source_id)
+                            .or_else(|| super::targeting::event_referent_controller(state, event))
                             .unwrap_or(*recorded_controller);
 
                         // CR 702.21a + CR 611.3 + CR 613.11: An active
