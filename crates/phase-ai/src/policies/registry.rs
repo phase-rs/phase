@@ -536,7 +536,7 @@ impl PolicyRegistry {
         self.verdicts_in_sweep(ctx, &mut PolicySweep::new(ctx.state, ctx.decision))
     }
 
-    fn verdicts_in_sweep(
+    pub(crate) fn verdicts_in_sweep(
         &self,
         ctx: &PolicyContext<'_>,
         sweep: &mut PolicySweep<'_>,
