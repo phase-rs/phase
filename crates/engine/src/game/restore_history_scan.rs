@@ -264,7 +264,7 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         casting_permissions,
         chosen_attributes,
         case_state,
-        copied_prepare_face,
+        copied_alternative_face,
         copied_solve_condition,
         cast_spell_keywords,
         exile_from_stack_rider,
@@ -370,7 +370,7 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
             return true;
         }
     }
-    if let Some(face) = copied_prepare_face.as_deref() {
+    if let Some(face) = copied_alternative_face.as_deref() {
         if back_face_history(face).reads_last_turn_damage_history() {
             return true;
         }
@@ -799,7 +799,7 @@ mod tests {
             replacement_definitions: Arc::new(vec![]),
             static_definitions: Arc::new(vec![]),
             room_halves: None,
-            prepare_face: None,
+            alternative_face: None,
             solve_condition: None,
             name_origin: CopiedNameOrigin::Source,
         }
@@ -1125,7 +1125,7 @@ mod tests {
                         object.double_faced_token_alternative = Some(face);
                     }
                     "copied_prepare_face" => {
-                        object.copied_prepare_face = Some(Arc::new(face));
+                        object.copied_alternative_face = Some(Arc::new(face));
                     }
                     "specialize_faces" => {
                         object.specialize_faces = Some(HashMap::from([(ManaColor::Blue, face)]));

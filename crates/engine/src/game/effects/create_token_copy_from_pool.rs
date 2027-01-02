@@ -28,7 +28,7 @@ use crate::game::effects::token_copy::drive_copy_token_batches;
 use crate::game::filter::{face_filter_read, matches_target_filter_against_face, FaceFilterRead};
 use crate::game::game_object::{DisplayIdentity, DisplaySource};
 use crate::game::printed_cards::{
-    copiable_values_from_face, printed_prepare_face, printed_ref_from_face,
+    copiable_values_from_face, printed_alternative_face, printed_ref_from_face,
 };
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::types::ability::{Comparator, EffectError, EffectKind, ResolvedAbility, TargetFilter};
@@ -124,7 +124,7 @@ pub fn resolve(
     // 6. CR 707.2 + CR 723.2b: Build copiable values directly from the face (no
     // battlefield source object exists for a pool pick); a preparation creature's
     // prepare spell comes from the database's sibling face.
-    let values = copiable_values_from_face(&face, printed_prepare_face(&db, &face));
+    let values = copiable_values_from_face(&face, printed_alternative_face(&db, &face));
     let printed_ref = printed_ref_from_face(&face);
 
     // 7. CR 109.4 + CR 111.2: Resolve the token's creator/owner and

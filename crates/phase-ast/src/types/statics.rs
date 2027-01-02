@@ -2869,17 +2869,15 @@ pub enum StaticMode {
     /// `StaticDefinition::affected` (the controller-scoped "you control" plus any
     /// Other/Legendary/Nontoken qualifier), exactly like the anthem statics.
     /// Runtime integration lives in the battlefield-entry counter hook in
-    /// `effects/change_zone.rs`, which scans active statics whose `affected`
+    /// `zone_pipeline.rs`, which scans active statics whose `affected`
     /// filter matches the entering object and folds `count` `counter_type`
     /// counters into the entry's counter list.
     ///
-    /// Class members (fixed-count form): Kalain, Reclusive Painter; Bard Class;
-    /// Gorma the Gullet; Master Chef. The dynamically *scaled* distributive form
-    /// (Gev, Scaled Scorch — "enter with … counter on them for each opponent who
-    /// lost life this turn") is NOT modeled here (this mode carries a fixed
-    /// `count`); it routes instead to the dynamic-capable
+    /// The parser no longer makes this mode, which joins no CR 616.1 choice and doesn't reach
+    /// tokens; it stays for permanents in older saves. "Other creatures you control enter
+    /// with …", printed (Deanna Troi, Psychic Counsel) or granted (Master Chef), is a
     /// `ReplacementEvent::ChangeZone` + `Effect::PutCounter { count: QuantityExpr }`
-    /// path via the enters-with-counter replacement parser.
+    /// replacement from the enters-with-counter replacement parser.
     EntersWithAdditionalCounters {
         counter_type: super::counter::CounterType,
         count: u32,

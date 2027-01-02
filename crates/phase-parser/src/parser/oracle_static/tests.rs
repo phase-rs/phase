@@ -37078,90 +37078,24 @@ fn static_line_lovisa_coldeyes() {
     assert_eq!(def.modifications.len(), 3);
 }
 
-/// CR 614.1c + CR 122.1: Kalain, Reclusive Painter — "Other creatures you
-/// control enter with an additional +1/+1 counter on them." parses to the
-/// fixed-count `EntersWithAdditionalCounters` static with an Other + you-control
-/// creature affected filter.
+/// CR 614.1d + CR 616.1: a granted "Other creatures you control enter with an additional +1/+1
+/// counter on them." (Master Chef) is the replacement effect that the printed line gives (Kalain,
+/// Reclusive Painter).
 #[test]
-fn enters_with_additional_counter_other_creatures() {
-    let def = parse_static_line(
-        "Other creatures you control enter with an additional +1/+1 counter on them.",
-    )
-    .expect("should parse the Kalain enters-with-counter line");
-    assert_eq!(
-        def.mode,
-        StaticMode::EntersWithAdditionalCounters {
-            counter_type: CounterType::Plus1Plus1,
-            count: 1,
-        }
-    );
-    match &def.affected {
-        Some(TargetFilter::Typed(tf)) => {
-            assert_eq!(tf.controller, Some(ControllerRef::You));
-            assert!(
-                tf.type_filters.contains(&TypeFilter::Creature),
-                "affected must be creatures, got {:?}",
-                tf.type_filters
-            );
-            assert!(
-                tf.properties.contains(&FilterProp::Another),
-                "\"Other\" must add FilterProp::Another, got {:?}",
-                tf.properties
-            );
-        }
-        other => panic!("affected must be Typed(other creatures you control), got {other:?}"),
-    }
-}
-
-/// CR 614.1c + CR 205.4a: Bard Class — "Legendary creatures you control enter
-/// with an additional +1/+1 counter on them." parses with a Legendary supertype
-/// qualifier on the affected filter (no "Other" exclusion).
-#[test]
-fn enters_with_additional_counter_legendary_creatures() {
-    let def = parse_static_line(
-        "Legendary creatures you control enter with an additional +1/+1 counter on them.",
-    )
-    .expect("should parse the Bard Class enters-with-counter line");
-    assert_eq!(
-        def.mode,
-        StaticMode::EntersWithAdditionalCounters {
-            counter_type: CounterType::Plus1Plus1,
-            count: 1,
-        }
-    );
-    match &def.affected {
-        Some(TargetFilter::Typed(tf)) => {
-            assert_eq!(tf.controller, Some(ControllerRef::You));
-            assert!(
-                tf.type_filters.contains(&TypeFilter::Creature),
-                "affected must be creatures, got {:?}",
-                tf.type_filters
-            );
-            assert!(
-                !tf.properties.contains(&FilterProp::Another),
-                "non-\"Other\" subject must NOT carry FilterProp::Another, got {:?}",
-                tf.properties
-            );
-        }
-        other => panic!("affected must be Typed(legendary creatures you control), got {other:?}"),
-    }
-}
-
-/// CR 122.1: A dynamic-count "enters with" line (Gev-class, "for each opponent
-/// who lost life") has no fixed counter token and must NOT match the fixed-count
-/// parser — it stays Unimplemented rather than silently parsing as count 1.
-#[test]
-fn enters_with_dynamic_count_not_matched_as_fixed() {
-    let def = parse_static_line(
-        "Other creatures you control enter with an additional +1/+1 counter on them for each opponent who lost life this turn.",
-    );
-    if let Some(def) = def {
-        assert!(
-            !matches!(def.mode, StaticMode::EntersWithAdditionalCounters { .. }),
-            "dynamic-count line must not lower to the fixed-count EntersWithAdditionalCounters, got {:?}",
-            def.mode
-        );
-    }
+fn granted_enters_with_additional_counter_is_a_replacement() {
+    let line = "Other creatures you control enter with an additional +1/+1 counter on them.";
+    let mods = parse_quoted_ability_modifications(&format!("\"{line}\""));
+    let [ContinuousModification::GrantReplacement { replacement }] = mods.as_slice() else {
+        panic!("expected one GrantReplacement, got {mods:?}");
+    };
+    let printed = crate::parser::oracle_replacement::parse_replacement_line(line, "Kalain")
+        .expect("the printed line parses");
+    assert_eq!(**replacement, printed);
+    let Some(TargetFilter::Typed(filter)) = &replacement.valid_card else {
+        panic!("expected a typed filter, got {:?}", replacement.valid_card);
+    };
+    assert_eq!(filter.controller, Some(ControllerRef::You));
+    assert!(filter.properties.contains(&FilterProp::Another));
 }
 
 const THUNDEROUS_TIERED_COUNTER_LINE: &str =
@@ -37189,26 +37123,6 @@ fn filter_has_cmc(filter: &TargetFilter, comparator: Comparator, threshold: u32)
                     && u32::try_from(*value).ok() == Some(threshold)
             )
         })
-    })
-}
-
-fn has_tiered_plus1_branch(
-    defs: &[StaticDefinition],
-    count: u32,
-    comparator: Comparator,
-    threshold: u32,
-) -> bool {
-    defs.iter().any(|def| {
-        matches!(
-            &def.mode,
-            StaticMode::EntersWithAdditionalCounters {
-                counter_type,
-                count: parsed_count,
-            } if counter_type == &CounterType::Plus1Plus1 && *parsed_count == count
-        ) && def
-            .affected
-            .as_ref()
-            .is_some_and(|filter| filter_has_cmc(filter, comparator, threshold))
     })
 }
 
@@ -37244,109 +37158,43 @@ fn continuous_subject_filter_distributes_shared_you_control_suffix() {
     );
 }
 
+/// The (count, mana-value bound) of each +1/+1 counter tier, after checking the shared subject.
+fn plus1_tiers(line: &str) -> [(u32, bool); 2] {
+    let tiers = parse_tiered_enters_with_additional_counters(line).expect("two tiers");
+    tiers.map(|(filter, counter_type, count)| {
+        assert_eq!(counter_type, CounterType::Plus1Plus1);
+        assert!(
+            filter_has_other_vehicle_you_control(&filter)
+                && filter_has_other_creature_you_control(&filter),
+            "{filter:?}"
+        );
+        let up_to_four = filter_has_cmc(&filter, Comparator::LE, 4);
+        assert_ne!(
+            up_to_four,
+            filter_has_cmc(&filter, Comparator::GT, 4),
+            "{filter:?}"
+        );
+        (count, up_to_four)
+    })
+}
+
 #[test]
-fn tiered_enters_with_additional_counters_static_thunderous_line() {
-    let defs = parse_static_line_multi(THUNDEROUS_TIERED_COUNTER_LINE);
-    assert_eq!(
-        defs.len(),
-        2,
-        "tiered ETB-counter line must emit exactly two statics, got {defs:?}"
-    );
-    assert!(
-        defs.iter().all(|def| def.condition.is_none()),
-        "tiered statics must not carry StaticCondition; CMC belongs in affected filters: {defs:?}"
-    );
-
-    let first = defs
-        .iter()
-        .find(|def| {
-            matches!(
-                def.mode,
-                StaticMode::EntersWithAdditionalCounters {
-                    counter_type: CounterType::Plus1Plus1,
-                    count: 1,
-                }
-            )
-        })
-        .expect("expected <=4 branch with one +1/+1 counter");
-    let otherwise = defs
-        .iter()
-        .find(|def| {
-            matches!(
-                def.mode,
-                StaticMode::EntersWithAdditionalCounters {
-                    counter_type: CounterType::Plus1Plus1,
-                    count: 3,
-                }
-            )
-        })
-        .expect("expected >4 branch with three +1/+1 counters");
-
-    let first_filter = first.affected.as_ref().expect("first branch affected");
-    let otherwise_filter = otherwise
-        .affected
-        .as_ref()
-        .expect("otherwise branch affected");
-    assert!(
-        filter_has_cmc(first_filter, Comparator::LE, 4),
-        "first branch must carry Cmc <= 4, got {first_filter:?}"
-    );
-    assert!(
-        filter_has_cmc(otherwise_filter, Comparator::GT, 4),
-        "otherwise branch must carry Cmc > 4, got {otherwise_filter:?}"
-    );
-    for filter in [first_filter, otherwise_filter] {
-        assert!(
-            filter_has_other_vehicle_you_control(filter),
-            "affected filter must include other Vehicle you control, got {filter:?}"
-        );
-        assert!(
-            filter_has_other_creature_you_control(filter),
-            "affected filter must include other creature you control, got {filter:?}"
-        );
+fn tiered_enters_with_additional_counters_reads_both_tiers() {
+    for (line, expected) in [
+        (THUNDEROUS_TIERED_COUNTER_LINE, [(1, true), (3, false)]),
+        // Synthetic: plural wording.
+        (
+            "Each other Vehicle and creature you control enter with an additional +1/+1 counter on them if their mana value is 4 or less. Otherwise, they enter with three additional +1/+1 counters on them.",
+            [(1, true), (3, false)],
+        ),
+        // Synthetic: one counter in the second tier.
+        (
+            "Each other Vehicle and creature you control enters with an additional +1/+1 counter on it if its mana value is 4 or less. Otherwise, it enters with one additional +1/+1 counter on it.",
+            [(1, true), (1, false)],
+        ),
+    ] {
+        assert_eq!(plus1_tiers(line), expected, "{line}");
     }
-}
-
-#[test]
-fn tiered_enters_with_additional_counters_static_plural_their_mana_value() {
-    let defs = parse_static_line_multi(
-        "Each other Vehicle and creature you control enter with an additional +1/+1 counter on them if their mana value is 4 or less. Otherwise, they enter with three additional +1/+1 counters on them.",
-    );
-
-    assert_eq!(
-        defs.len(),
-        2,
-        "plural tiered ETB-counter line must emit two statics, got {defs:?}"
-    );
-    assert!(
-        has_tiered_plus1_branch(&defs, 1, Comparator::LE, 4),
-        "plural first branch must parse their mana value as Cmc <= 4, got {defs:?}"
-    );
-    assert!(
-        has_tiered_plus1_branch(&defs, 3, Comparator::GT, 4),
-        "plural otherwise branch must parse as Cmc > 4, got {defs:?}"
-    );
-}
-
-#[test]
-fn tiered_enters_with_additional_counters_static_one_counter_otherwise_singular() {
-    let defs = parse_static_line_multi(
-        "Each other Vehicle and creature you control enters with an additional +1/+1 counter on it if its mana value is 4 or less. Otherwise, it enters with one additional +1/+1 counter on it.",
-    );
-
-    assert_eq!(
-        defs.len(),
-        2,
-        "one-counter otherwise tiered ETB-counter line must emit two statics, got {defs:?}"
-    );
-    assert!(
-        has_tiered_plus1_branch(&defs, 1, Comparator::LE, 4),
-        "first branch must still parse with one counter and Cmc <= 4, got {defs:?}"
-    );
-    assert!(
-        has_tiered_plus1_branch(&defs, 1, Comparator::GT, 4),
-        "otherwise branch must accept singular 'counter on' and carry Cmc > 4, got {defs:?}"
-    );
 }
 
 /// CR 205.3 + CR 604.1 + CR 702.18a: "All Slivers have shroud." (Crystalline

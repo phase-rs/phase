@@ -139,8 +139,9 @@ use super::oracle_replacement::{
     lower_as_enters_or_face_up_counters, lower_replacement_ir,
     parse_as_enters_one_shot_replacement_with_provenance, parse_bidirectional_damage_prevention,
     parse_escape_entry_counter_override, parse_oneshot_damage_replacement, parse_replacement_line,
-    parse_replacement_line_ir, parse_whenever_you_cast_enters_with_outcome,
-    parse_windowed_graveyard_redirect_install, CastEntersWithOutcome, EntersWithGap,
+    parse_replacement_line_ir, parse_tiered_enters_with_counters_replacements,
+    parse_whenever_you_cast_enters_with_outcome, parse_windowed_graveyard_redirect_install,
+    CastEntersWithOutcome, EntersWithGap,
 };
 use super::oracle_saga::{is_saga_chapter, parse_saga_chapters};
 use super::oracle_spacecraft::parse_spacecraft_threshold_lines;
@@ -9159,12 +9160,23 @@ fn parse_normalized_oracle_ir(
                 // type (issue #7495). Falls through to the Priority-9 spell
                 // catch-all, which parses the grant via
                 // `try_parse_boon_creation`.
+            } else if let Some(tiers) = parse_tiered_enters_with_counters_replacements(&line) {
+                for replacement_ir in tiers {
+                    emitter.emit_at(
+                        item_line,
+                        OracleNodeIr::Replacement(replacement_ir),
+                        OuterRoute::Replacement,
+                    );
+                }
+                i += 1;
+                continue;
             } else if is_enters_with_counter_replacement_line(&lower)
                 && !is_one_time_boon_grant_line(&lower)
             {
                 // CR 614.1c + CR 614.12: distributive "[Other/each] [type] you
                 // control enter(s) with [an additional] [counter] on them [for
-                // each …]" lines (Gev, Scaled Scorch) are ETB-with-counter
+                // each …]" lines (Deanna Troi, Psychic Counsel; Gev, Scaled
+                // Scorch) are ETB-with-counter
                 // replacement effects, but their leading "[type] you control …"
                 // subject also matches `is_static_pattern`. Route them to the
                 // replacement parser first; a line that is not actually an

@@ -2864,14 +2864,19 @@ pub(crate) fn resolving_spell_is_still_on_the_stack(
 /// owed or already ran and parked a question of its own (a CR 616.1 ordering of
 /// its own move). `resolve_top` popped it from `state.stack` as it began
 /// resolving, so `targeting::zone_object_ids(Zone::Stack)` cannot list it; the
-/// player-leaves-the-game procedure and the end procedures (CR 725.1b /
-/// CR 725.2b) ask for it here. A card that is again a
+/// end procedures (CR 725.1b / CR 725.2b) ask for it here. A card that is again a
 /// live stack entry is a new cast of it, not this resolution. Permanent spells
 /// (CR 608.3) keep their own paused-entry carrier and are not included.
 pub(super) fn resolving_instant_or_sorcery_on_stack(state: &GameState) -> Option<&StackEntry> {
+    resolving_spell_on_stack(state).filter(|entry| !is_permanent_spell(state, entry.id))
+}
+
+/// [`resolving_instant_or_sorcery_on_stack`], or the permanent spell (CR 608.3) that is being
+/// asked something before its permanent enters. A layer pass (CR 613.1) and the objects that go
+/// with a player who leaves (CR 800.4a) include both.
+pub(super) fn resolving_spell_on_stack(state: &GameState) -> Option<&StackEntry> {
     state.resolving_stack_entry.as_ref().filter(|entry| {
         matches!(entry.kind, StackEntryKind::Spell { .. })
-            && !is_permanent_spell(state, entry.id)
             && resolving_spell_presence(state, entry) == ResolvingSpellPresence::OnTheStack
     })
 }
@@ -3760,15 +3765,8 @@ fn finish_stack_resolution(
             // who put that spell onto the stack." This is that by-default value —
             // `entry.controller` stays correct here; a live control change is layered on
             // top of it by CR 400.7a, not substituted for it.
-            //
-            // KNOWN LIMITATION (CR 614.12 + CR 110.2b), out of run: this default is what
-            // `ProposedEvent::affected_player`'s `ZoneChange` arm reads to route an
-            // as-enters replacement choice, which offers that choice to the CASTER even
-            // when a layer-2 effect has already moved control of this permanent spell.
-            // CR 614.12 says the choice should follow "continuous effects that already
-            // exist and would apply to the permanent" — i.e. the live controller. Closing
-            // it needs `ProposedEvent::ZoneChange` to carry the CR 110.2b base/live split
-            // as two values, a separate unit with its own gate run.
+            // `filter::entry_controller` reads the first player from the projected permanent, so
+            // the as-enters choices follow the spell's new controller.
             if let crate::types::proposed_event::ProposedEvent::ZoneChange {
                 controller_override,
                 ..

@@ -1,0 +1,96 @@
+Frozen unedited v0.153.0 save for PR #13191. Never regenerate with a newer engine.
+Generating tag and commit: v0.153.0, b0426e07d890f4064c8de2a241d5fec1fa9bf189
+Toolchain: nightly-2026-11-19.
+
+- containment_priest_tokens: Saw in Half destroyed P0's Containment Priest and made two token
+  copies of it. P0 has Dryad Arbor in hand and has not played a land. The released engine
+  exiles the Arbor when it is played (checked at the end of the generator below).
+
+That version stored "wasn't cast" as `Not(WasPlayed)`. A token's characteristics are saved in
+full and not refreshed from the card data, so the two tokens keep that form.
+
+GameScenario with public actions and the tag's integration database. No engine changes or
+edits to the serialized state. The writer captures the RNG position and serializes
+PersistedGameState::capture.
+
+Commands (Linux, in a checkout of the tag, with the source below added as
+crates/engine/tests/integration/zz_containment_priest_v0_153_gen.rs and a matching
+`mod zz_containment_priest_v0_153_gen;` line in shard_4.rs)
+  FIXTURE_DIR=<out> cargo test --locked -p phase-parser -p phase-engine \
+    --features phase-engine/test-support --test integration_4 -- \
+    generate_containment_priest_tokens_v0_153_save
+  gzip -9nc <out>/containment_priest_tokens.json > containment_priest_tokens.json.gz
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0_containment_priest/containment_priest_tokens.json.gz
+  gzip size: 7800 bytes
+  gzip SHA-256: b0357c2ecc4a78067612f65a187d290342daa5846f60b6904914d0d7ca6242fa
+  uncompressed JSON: 92250 bytes, SHA-256
+    5c3e82faa48915c3662bd2cbc5199509060836c1ef36f1e67bc938f4f924321d
+
+Generator source
+
+//! v0.153.0 save with token copies of Containment Priest.
+use engine::game::scenario::{GameScenario, P0};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::actions::GameAction;
+use engine::types::game_state::{PersistedGameState, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
+
+#[test]
+fn generate_containment_priest_tokens_v0_153_save() {
+    let db = shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mana = [ManaType::Black, ManaType::Colorless]
+        .into_iter()
+        .flat_map(|kind| vec![ManaUnit::new(kind, ObjectId(0), false, vec![]); 3])
+        .collect();
+    scenario.with_mana_pool(P0, mana);
+    let priest = scenario.add_real_card(P0, "Containment Priest", Zone::Battlefield, db);
+    let saw = scenario.add_real_card(P0, "Saw in Half", Zone::Hand, db);
+    let arbor = scenario.add_real_card(P0, "Dryad Arbor", Zone::Hand, db);
+    let mut runner = scenario.build();
+    runner.cast(saw).target_object(priest).resolve();
+    let state = runner.state();
+    assert_eq!(state.objects[&priest].zone, Zone::Graveyard);
+    let tokens = |state: &engine::types::game_state::GameState| {
+        state
+            .battlefield
+            .iter()
+            .filter(|id| state.objects[id].is_token)
+            .count()
+    };
+    assert_eq!(tokens(state), 2);
+
+    let state = runner.state_mut();
+    state.capture_rng_word_pos();
+    let save = PersistedGameState::capture(state.clone());
+    let dir = std::env::var("FIXTURE_DIR").expect("FIXTURE_DIR set");
+    std::fs::write(
+        format!("{dir}/containment_priest_tokens.json"),
+        serde_json::to_string(&save).expect("serialize"),
+    )
+    .expect("write");
+
+    // What the released engine does next.
+    let card_id = runner.state().objects[&arbor].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: arbor,
+            card_id,
+        })
+        .expect("the land is playable");
+    // Each token's replacement applies (CR 616.1); either choice exiles the land.
+    if let WaitingFor::ReplacementChoice { .. } = runner.state().waiting_for {
+        runner
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .expect("the replacement choice is answered");
+    }
+    println!("GEN arbor {arbor:?} ends in {:?}", runner.state().objects[&arbor].zone);
+    assert_eq!(runner.state().objects[&arbor].zone, Zone::Exile);
+}

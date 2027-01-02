@@ -1489,6 +1489,22 @@ fn settle_replacement_after_departure_inner(
         state.set_waiting_for(waiting);
         return Ok(replacement_departure_settlement(state));
     }
+    // CR 800.4a + CR 614.12a: the leaver had taken the entering permanent's spell and was asked
+    // its as-enters choice. Their control has ended, so the choice is made again by the player
+    // the permanent now enters under.
+    if super::replacement::parked_entry_prompt_is_live(state)
+        && interrupted
+            .actor
+            .is_some_and(|actor| interrupted.leaving.contains(&actor))
+    {
+        let waiting = resolve_pending_replacement(
+            state,
+            events,
+            super::replacement::reraise_pending_entry_prompt,
+        )?;
+        state.set_waiting_for(waiting);
+        return Ok(replacement_departure_settlement(state));
+    }
     if interrupted.replacement_choice.is_none()
         || state
             .pending_replacement
@@ -12665,6 +12681,7 @@ mod tests {
             discard_frame: None,
             performed_by: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
+            played_from: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             applied: std::collections::HashSet::new(),
             face_down_profile: None,
@@ -14539,6 +14556,7 @@ mod tests {
             discard_frame: None,
             performed_by: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
+            played_from: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             applied: std::collections::HashSet::new(),
             face_down_profile: None,
@@ -14759,6 +14777,7 @@ mod tests {
             discard_frame: None,
             performed_by: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
+            played_from: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             applied: std::collections::HashSet::new(),
             face_down_profile: None,
@@ -14893,6 +14912,7 @@ mod tests {
             discard_frame: None,
             performed_by: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
+            played_from: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             applied: std::collections::HashSet::new(),
             face_down_profile: None,
@@ -15393,6 +15413,7 @@ mod tests {
             discard_frame: None,
             performed_by: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
+            played_from: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             applied: std::collections::HashSet::new(),
             face_down_profile: None,

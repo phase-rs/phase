@@ -4804,6 +4804,45 @@ fn parse_enters_with_counters(
     }
 }
 
+/// CR 614.12: whether `lower` is one ungated "enters with" sentence about a distributive
+/// subset the typed filter carries whole ("Other creatures you control enter with …").
+pub(crate) fn is_distributive_enters_with_sentence(lower: &str) -> bool {
+    alphanumeric_sentence_units(lower).len() == 1
+        && matches!(
+            parse_enters_with_head(lower),
+            Some(EntersWithHead {
+                subject: EntersWithSubject::Distributive {
+                    filter: Some(_),
+                    ..
+                },
+                leading_gate: None,
+                ..
+            })
+        )
+}
+
+/// CR 202.3 + CR 614.1c + CR 614.12: the two mana-value tiers of Thunderous Velocipede, one
+/// replacement each. At most one of them applies to an entering permanent.
+pub(crate) fn parse_tiered_enters_with_counters_replacements(
+    text: &str,
+) -> Option<[ReplacementIr; 2]> {
+    let stripped = strip_reminder_text(text);
+    let tiers = super::oracle_static::parse_tiered_enters_with_additional_counters(&stripped)?;
+    Some(tiers.map(|(subset, counter_type, count)| {
+        let count = QuantityExpr::Fixed {
+            value: i32::try_from(count).unwrap_or(i32::MAX),
+        };
+        ReplacementIr::from_definition(
+            text,
+            ReplacementDefinition::new(ReplacementEvent::ChangeZone)
+                .execute(build_enters_counter_ability(vec![(counter_type, count)]))
+                .description(stripped.to_string())
+                .destination_zone(Zone::Battlefield)
+                .valid_card(subset),
+        )
+    }))
+}
+
 /// Why `enters_with_counters_outcome` declined a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EntersWithDecline {
@@ -8435,15 +8474,17 @@ fn build_external_entry_replacement(
     let valid_card = match kind {
         ExternalEntryKind::PlayedByOpponents { .. } => match filter {
             TargetFilter::Typed(mut tf) => {
-                tf.controller = Some(ControllerRef::Opponent);
-                tf.properties.push(FilterProp::WasPlayed);
+                tf.properties.push(FilterProp::WasPlayed {
+                    by: Some(ControllerRef::Opponent),
+                });
                 TargetFilter::Typed(tf)
             }
             TargetFilter::Or { filters } if filters.len() == 1 => {
                 match filters.into_iter().next()? {
                     TargetFilter::Typed(mut tf) => {
-                        tf.controller = Some(ControllerRef::Opponent);
-                        tf.properties.push(FilterProp::WasPlayed);
+                        tf.properties.push(FilterProp::WasPlayed {
+                            by: Some(ControllerRef::Opponent),
+                        });
                         TargetFilter::Typed(tf)
                     }
                     _ => return None,
@@ -8706,19 +8747,12 @@ fn parse_creature_die_exile_replacement(
 /// was stated (CR 611.2a). Self-referential forms ("if this creature would
 /// enter ...") return `None`.
 ///
-/// The "wasn't cast" gate is expressed as `Not(WasPlayed)` on the valid-card
-/// filter: `WasPlayed` is `played_from_zone.is_some() || cast_from_zone.is_some()`
-/// (see `game/filter.rs`). A creature reaches the battlefield by resolving as a
+/// The "wasn't cast" gate is expressed as `Not(WasCast)` on the valid-card
+/// filter. A creature reaches the battlefield by resolving as a
 /// cast spell (CR 601.2; `cast_from_zone` survives the stack→battlefield move),
 /// by an effect that puts it there, or — a land creature such as Dryad Arbor —
 /// by being played as a land, a special action that is never casting
-/// (CR 305.1 + CR 305.9). The land play reads not-cast here only because
-/// `played_from_zone` is stamped AFTER the land's entry is delivered
-/// (`engine.rs::handle_play_land` → `mark_land_played_from_zone`), so this
-/// replacement consults the land while it is still the hand object with
-/// `played_from_zone == None`. Moving that stamp before `replace_event` would
-/// let a played creature land escape this gate; the Dryad Arbor rows in
-/// `tests/integration/mistcaller_enter_wasnt_cast_exile.rs` pin the ordering.
+/// (CR 305.1 + CR 305.9), so a played one is exiled.
 /// Because a cast Containment Priest sets
 /// `cast_from_zone`, this gate also stops the replacement from exiling the
 /// permanent's own casting — the reported bug in issue #4761.
@@ -8782,11 +8816,14 @@ fn parse_creature_enter_wasnt_cast_exile_replacement(
         return None;
     }
 
-    // Attach the "wasn't cast" gate as `Not(WasPlayed)` on the entering object.
+    // Attach the "wasn't cast" gate as `Not(WasCast)` on the entering object.
     let filter = match filter {
         TargetFilter::Typed(mut tf) => {
             tf.properties.push(FilterProp::Not {
-                prop: Box::new(FilterProp::WasPlayed),
+                prop: Box::new(FilterProp::WasCast {
+                    zone: None,
+                    owner: None,
+                }),
             });
             TargetFilter::Typed(tf)
         }
@@ -28261,7 +28298,7 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
                 ..
             }
         ));
-        // valid_card = nontoken creature gated on "wasn't cast" (Not(WasPlayed)).
+        // valid_card = nontoken creature gated on "wasn't cast" (Not(WasCast)).
         match &def.valid_card {
             Some(TargetFilter::Typed(tf)) => {
                 assert!(tf.type_filters.contains(&TypeFilter::Creature));
@@ -28269,9 +28306,9 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
                 assert!(
                     tf.properties.iter().any(|p| matches!(
                         p,
-                        FilterProp::Not { prop } if matches!(**prop, FilterProp::WasPlayed)
+                        FilterProp::Not { prop } if matches!(**prop, FilterProp::WasCast { zone: None, owner: None })
                     )),
-                    "expected Not(WasPlayed) gate, got {:?}",
+                    "expected Not(WasCast) gate, got {:?}",
                     tf.properties
                 );
             }
@@ -28301,7 +28338,7 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
                 "Primeval Spawn",
             )
             .filter(|d| matches!(&d.valid_card, Some(TargetFilter::Typed(tf))
-                if tf.properties.iter().any(|p| matches!(p, FilterProp::Not { prop } if matches!(**prop, FilterProp::WasPlayed)))))
+                if tf.properties.iter().any(|p| matches!(p, FilterProp::Not { prop } if matches!(**prop, FilterProp::WasCast { zone: None, owner: None })))))
             .is_none(),
             "self-referential variant must not match the static enter-exile arm"
         );
@@ -28618,8 +28655,11 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         match &def.valid_card {
             Some(TargetFilter::Typed(tf)) => {
                 assert!(tf.type_filters.contains(&TypeFilter::Creature));
-                assert_eq!(tf.controller, Some(ControllerRef::Opponent));
-                assert!(tf.properties.contains(&FilterProp::WasPlayed));
+                // CR 616.1b: the player who played it, not the player it enters under.
+                assert_eq!(tf.controller, None);
+                assert!(tf.properties.contains(&FilterProp::WasPlayed {
+                    by: Some(ControllerRef::Opponent)
+                }));
             }
             other => panic!("Expected Typed filter with WasPlayed, got {other:?}"),
         }
@@ -28645,7 +28685,9 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             match &def.valid_card {
                 Some(TargetFilter::Typed(tf)) => {
                     assert!(tf.type_filters.contains(&type_filter));
-                    assert!(tf.properties.contains(&FilterProp::WasPlayed));
+                    assert!(tf.properties.contains(&FilterProp::WasPlayed {
+                        by: Some(ControllerRef::Opponent)
+                    }));
                 }
                 other => panic!("expected Typed filter, got {other:?}"),
             }
@@ -37946,8 +37988,7 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             flying.valid_card
         );
 
-        // The fixed-count witness takes the static route, which keeps the
-        // Counters property on the affected filter.
+        // The fixed-count line is a replacement too, with the Counters property on its subject.
         let witness = parse_oracle_text(
             "Each creature you control with a +1/+1 counter on it enters with an additional +1/+1 counter on it.",
             "Test Enchantment",
@@ -37955,17 +37996,9 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             &["Enchantment".to_string()],
             &[],
         );
-        let carried_by_static = witness.statics.iter().any(|s| {
-            matches!(
-                &s.affected,
-                Some(TargetFilter::Typed(TypedFilter { properties, .. }))
-                    if properties.iter().any(|p| matches!(p, FilterProp::Counters { .. }))
-            )
-        });
-        let carried_by_replacement = witness.replacements.iter().any(has_counters_property);
         assert!(
-            carried_by_static && !carried_by_replacement,
-            "the witness takes the static route with its Counters subject property, got {witness:?}"
+            witness.statics.is_empty() && witness.replacements.iter().any(has_counters_property),
+            "one route, with its Counters subject property, got {witness:?}"
         );
         assert!(witness
             .replacements

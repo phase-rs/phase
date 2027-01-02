@@ -2086,6 +2086,8 @@ pub(crate) fn eliminate_players(
             }
         }
 
+        super::zone_pipeline::reoffer_entering_aura_host_after_departure(state);
+
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             let preserve_copy = copy_recovery_unproved
                 && matches!(state.waiting_for, WaitingFor::CopyRetarget { .. });
@@ -3586,16 +3588,15 @@ fn exile_owned_objects_on_player_left_game(
         Zone::Command,
         Zone::Stack,
     ];
-    // CR 608.2n: an instant or sorcery paused mid-resolution is still an
-    // object on the stack until its deferred final part moves it — and so is
-    // one whose final part already ran and parked a question of its own (a
-    // CR 616.1 ordering of its own move) — but the engine popped it from
-    // `state.stack` as it began resolving, so `zone_object_ids(Zone::Stack)`
-    // does not list it. Exiling it here leaves its controller's remaining
-    // instructions to finish (CR 608.2m) with nothing left to put into a
-    // graveyard.
-    let resolving_spell =
-        super::stack::resolving_instant_or_sorcery_on_stack(state).map(|entry| entry.id);
+    // CR 608.2n + CR 608.3: a spell paused mid-resolution is still an
+    // object on the stack until its deferred final part moves it or its
+    // permanent enters — and so is one whose final part already ran and
+    // parked a question of its own (a CR 616.1 ordering of its own move) —
+    // but the engine popped it from `state.stack` as it began resolving, so
+    // `zone_object_ids(Zone::Stack)` does not list it. Exiling it here
+    // leaves its controller's remaining instructions to finish (CR 608.2m)
+    // with nothing left to put into a graveyard.
+    let resolving_spell = super::stack::resolving_spell_on_stack(state).map(|entry| entry.id);
     // CR 800.4a + CR 702.140c: a permanent spell waiting for its merge side is
     // physically on the stack, but its entry, too, has already been popped.
     let merging_spell = state
@@ -3858,16 +3859,17 @@ fn end_control_effects_for_leaving_players(
     // CR 800.4a: "if there are any objects still controlled by that player, those
     // objects are exiled" — e.g. an object whose base_controller reverted to a
     // leaver ("enters under [leaver]'s control", zones.rs:1172) with no surviving
-    // control effect. Sweep only PHASED-IN battlefield objects: evaluate_layers
-    // above skips phased-OUT permanents (CR 702.26b — layers.rs:1602/1613-1615
-    // only reset controller for phased-in ids), so a survivor-OWNED permanent
-    // phased-out while stolen by a leaver still reads obj.controller == leaver
-    // after the re-derive. Such a permanent must stay frozen (CR 702.26b) and
-    // revert to its owner when it phases back in — it must NOT be exiled here. A
+    // control effect. CR 800.4c: also when that player left earlier. Sweep
+    // only PHASED-IN battlefield objects: evaluate_layers above skips
+    // phased-OUT permanents (CR 702.26b — layers.rs:1602/1613-1615 only reset
+    // controller for phased-in ids), so a survivor-OWNED permanent phased-out
+    // while stolen by a leaver still reads obj.controller == leaver after the
+    // re-derive. Such a permanent must stay frozen (CR 702.26b) and revert to
+    // its owner when it phases back in — it must NOT be exiled here. A
     // leaver-OWNED phased-out permanent is already exiled by step 1 (the CR
-    // 702.26k unfiltered owned-exile leg), so restricting to phased-in objects
-    // loses no required exile. (step-1-exiled objects are already gone, so no
-    // already-exiled id reaches move_object.)
+    // 702.26k unfiltered owned-exile leg), so restricting to phased-in
+    // objects loses no required exile. (step-1-exiled objects are already
+    // gone, so no already-exiled id reaches move_object.)
     let mut to_exile: Vec<ObjectId> = state
         .battlefield_phased_in_ids()
         .into_iter()
@@ -3875,7 +3877,7 @@ fn end_control_effects_for_leaving_players(
             state
                 .objects
                 .get(id)
-                .is_some_and(|obj| leaving_set.contains(&obj.controller))
+                .is_some_and(|obj| !players::is_alive(state, obj.controller))
         })
         .collect();
     to_exile.sort_by_key(|id| id.0);
@@ -4043,7 +4045,8 @@ fn abandon_pending_zone_change_member_for_player_left(
 /// BOTH directions — which `entry.controller` was not:
 ///   * the leaver is the THIEF: their control effect ended in step 2, the
 ///     object reverted to its by-default controller, the predicate is false,
-///     and the spell stays on the stack (CR 800.4a says revert, not remove).
+///     and the spell stays on the stack (CR 800.4a says revert, not remove),
+///     unless that controller left earlier: then it is exiled (CR 800.4c).
 ///   * the leaver is the CASTER of a card a SURVIVOR owns, and another survivor
 ///     stole it: the surviving thief's control effect did NOT end, so the
 ///     predicate is false and the spell keeps resolving for the thief. Keying
@@ -4071,6 +4074,12 @@ fn remove_stack_objects_controlled_by_leaving_players(
 ) {
     for (player, leave_node) in leave_nodes.iter().copied() {
         let enclosing_node = state.active_rules_execution_node.replace(leave_node);
+        // CR 800.4c: once no control effect is left, a spell whose caster left earlier goes too.
+        let goes_with_player = |state: &GameState, controller: PlayerId| {
+            controller == player
+                || (!players::is_alive(state, controller)
+                    && leave_nodes.iter().all(|&(leaver, _)| leaver != controller))
+        };
 
         // Removed by position through the shared stack-removal authority rather
         // than by `retain`: a `retain` would drop several entries in one
@@ -4079,7 +4088,7 @@ fn remove_stack_objects_controlled_by_leaving_players(
         // reproduces both the count and the surviving entries' relative order.
         let mut abandoned_spell_ids = Vec::new();
         while let Some(idx) = state.stack.iter().position(|entry| {
-            super::stack::stack_object_controller(state, entry) == player
+            goes_with_player(state, super::stack::stack_object_controller(state, entry))
                 || super::stack::stack_display_controller(state, entry) == player
         }) {
             let removed = super::stack::remove_nonresolving_stack_entry_at(
@@ -4115,12 +4124,14 @@ fn remove_stack_objects_controlled_by_leaving_players(
             }
         }
 
-        // CR 800.4a fourth step + CR 608.2n: the instant or sorcery paused
+        // CR 800.4a fourth step + CR 608.2n + CR 608.3: the spell paused
         // mid-resolution is a card-represented object on the stack too (popped
         // from `state.stack`, so the sweep above cannot reach it). If the
         // leaver still controls it, it is exiled.
-        if let Some(resolving_spell) = super::stack::resolving_instant_or_sorcery_on_stack(state)
-            .filter(|entry| super::stack::stack_object_controller(state, entry) == player)
+        if let Some(resolving_spell) = super::stack::resolving_spell_on_stack(state)
+            .filter(|entry| {
+                goes_with_player(state, super::stack::stack_object_controller(state, entry))
+            })
             .map(|entry| entry.id)
         {
             move_object_for_player_left_game(state, resolving_spell, player, events);
@@ -4512,38 +4523,28 @@ fn do_eliminate(
 
     // CR 800.4a: A coupled ETB spell-resolution context can outlive its
     // `pending_replacement` (nested `ContinueZoneDeliveryTail` early-return,
-    // engine_replacement.rs), so it is torn down under its OWN controller-keyed
-    // guard — cleared only for the LEAVING player's own resolution (mirroring the
-    // cast-abandonment controller key above) so a living player's paused resolution
-    // survives an opponent's departure.
+    // engine_replacement.rs), so it is torn down under its OWN guard, and a living
+    // player's paused resolution survives an opponent's departure.
     //
-    // KEYED ON `cast_controller`, NOT `controller`. `PendingSpellResolution.
-    // controller` became the LIVE controller when a spell's controller became a
-    // derived value (CR 608.2c re-stamp in `stack::resolve_top`), so for a spell
-    // stolen mid-resolution — Perplexing Chimera pausing on an as-enters choice —
-    // it names the thief, not the caster. This frame is torn down for the
-    // player whose CAST it is, because that is the frame's owner — a question
-    // that does not change when a mid-resolution steal changes who controls the
-    // eventual permanent. The relocated CR 800.4a stack sweep
-    // (`remove_stack_objects_controlled_by_leaving_players`) answers a
-    // different question (who controls the object NOW) at a different time
-    // (after control effects end), so the two are deliberately no longer
-    // mirrors of each other.
+    // `PendingSpellResolution.controller` is the LIVE controller (CR 608.2c re-stamp in
+    // `stack::resolve_top`): for a spell another player took it names the thief, and
+    // `cast_controller` names the caster, who controls the permanent by default (CR 110.2b).
+    // The frame lasts while the card's owner and either of them stay, because the permanent
+    // still needs what it carries about the cast (CR 400.7d).
     //
-    // Honest note: a Gonti-class spell (owner != caster) paused mid-resolution
-    // and then stolen by a survivor still has this frame torn down on the
-    // CASTER's departure, even though the survivor now controls the eventual
-    // permanent. This is an UNTOUCHED PRE-EXISTING behavior, not a gap this
-    // change introduces — closing it would require answering the same
-    // live-vs-owner disposition question for `resolving_stack_entry` that U1/U2
-    // answer for the stack and zone-exit seams, which sits outside this
-    // change's scope.
     // `cast_controller` is `Some` at every production construction; the
     // `unwrap_or` preserves the prior reading for hand-built fixtures.
-    if state
-        .active_spell_resolution()
-        .is_some_and(|psr| psr.cast_controller.unwrap_or(psr.controller) == player)
-    {
+    let stays = |seat: PlayerId| {
+        seat != player && !leaving_set.contains(&seat) && players::is_alive(state, seat)
+    };
+    if state.active_spell_resolution().is_some_and(|psr| {
+        let card_leaves = state
+            .objects
+            .get(&psr.object_id)
+            .is_some_and(|card| !stays(card.owner));
+        let caster = psr.cast_controller.unwrap_or(psr.controller);
+        card_leaves || !(stays(caster) || stays(psr.controller))
+    }) {
         let _ = state.take_active_spell_resolution();
     }
 
@@ -8668,8 +8669,9 @@ mod tests {
         );
     }
 
-    /// CR 800.4a (final review) — the active-spell-resolution teardown must key
-    /// on the CASTER, not on the live controller.
+    /// CR 800.4a — the active-spell-resolution teardown must not key on the live
+    /// controller alone: the THIEF leaving keeps the frame, and the CASTER, who
+    /// owns the card here, ends it.
     ///
     /// `PendingSpellResolution.controller` became the LIVE controller once a
     /// spell's controller became a derived value, so for a spell stolen
@@ -8684,7 +8686,7 @@ mod tests {
     /// spell reverts to its caster and keeps resolving) and leaves it dangling
     /// when the CASTER leaves.
     #[test]
-    fn elimination_keys_the_active_spell_frame_on_the_caster_not_the_thief() {
+    fn the_active_spell_frame_ends_with_the_caster_who_owns_the_card_not_the_thief() {
         let mut state = setup_three_player();
         let caster = PlayerId(0);
         let thief = PlayerId(1);
@@ -8701,7 +8703,7 @@ mod tests {
             controller: thief,
             casting_variant: CastingVariant::Normal,
             cast_from_zone: None,
-            // ...but the caster is who the CR 800.4a teardown is keyed to.
+            // ...and the caster, who owns the card, controls it by default.
             cast_controller: Some(caster),
             cast_timing_permission: None,
             spell_targets: vec![],
@@ -8724,6 +8726,41 @@ mod tests {
             state.active_spell_resolution().is_none(),
             "the CASTER leaving must tear the frame down, or it dangles past the object"
         );
+    }
+
+    /// CR 400.7d + CR 800.4a: the caster of another player's card leaves after the spell was
+    /// taken. The thief's permanent still needs the frame, until the thief or the owner leaves.
+    #[test]
+    fn a_taken_spell_of_a_third_players_card_keeps_its_frame_without_its_caster() {
+        let (caster, thief, owner) = (PlayerId(0), PlayerId(1), PlayerId(2));
+        for last in [thief, owner] {
+            let mut state = GameState::new(FormatConfig::free_for_all(), 4, 42);
+            let spell = create_object(
+                &mut state,
+                CardId(9),
+                owner,
+                "Taken paused permanent".into(),
+                Zone::Stack,
+            );
+            state.push_spell_resolution(PendingSpellResolution {
+                object_id: spell,
+                controller: thief,
+                casting_variant: CastingVariant::Evoke,
+                cast_from_zone: None,
+                cast_controller: Some(caster),
+                cast_timing_permission: None,
+                spell_targets: vec![],
+                actual_mana_spent: 0,
+                kickers_paid: vec![],
+                additional_cost_payment_count: 0,
+                additional_cost_payments: vec![],
+                convoked_creatures: vec![],
+            });
+            eliminate_player(&mut state, caster, LossReason::Conceded, &mut Vec::new());
+            assert!(state.active_spell_resolution().is_some());
+            eliminate_player(&mut state, last, LossReason::Conceded, &mut Vec::new());
+            assert!(state.active_spell_resolution().is_none(), "{last:?}");
+        }
     }
 
     #[test]

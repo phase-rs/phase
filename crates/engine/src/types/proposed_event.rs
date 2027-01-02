@@ -834,6 +834,10 @@ pub enum ProposedEvent {
         /// choices. Unrelated zone changes omit it from the wire.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         discard_frame: Option<crate::types::identifiers::DiscardFrameId>,
+        /// CR 305.1: the zone this land is played from; `None` for every move that
+        /// isn't a land play.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        played_from: Option<Zone>,
         /// CR 608.2c: the player performing the instruction that moves this
         /// object ("that player exiles that card" names the drawer; a
         /// controller-worded instruction names the controller). Rides the
@@ -1570,6 +1574,7 @@ impl ProposedEvent {
             host_restriction: None,
             co_entrants: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
+            played_from: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             merged_departure: None,
             applied: HashSet::new(),
@@ -2118,13 +2123,14 @@ impl ProposedEvent {
             // effects (Mirrormade's "enter as a copy", CR 707.9) must be offered
             // to the controller the permanent WOULD have on the battlefield, so
             // honor the override before falling back to the object's controller.
-            ProposedEvent::ZoneChange {
-                object_id,
-                controller_override,
-                ..
-            } => controller_override
-                .or_else(|| state.objects.get(object_id).map(|o| o.controller))
-                .unwrap_or(PlayerId(0)),
+            // CR 110.2b: for a permanent spell the override defaults to the player who cast it,
+            // and an effect that gave another player control of the spell (Aethersnatch) decides
+            // who controls the permanent.
+            ProposedEvent::ZoneChange { object_id, .. } => {
+                crate::game::filter::entry_controller(state, self)
+                    .or_else(|| state.objects.get(object_id).map(|o| o.controller))
+                    .unwrap_or(PlayerId(0))
+            }
             ProposedEvent::Tap { object_id, .. }
             | ProposedEvent::Untap { object_id, .. }
             | ProposedEvent::TurnFaceUp { object_id, .. }

@@ -2162,14 +2162,18 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copied_room_halves: Option<crate::types::ability::RoomCopiableHalves>,
 
-    /// CR 723.2b + CR 707.2 + CR 613.1a: the prepare spell the winning Layer-1a
-    /// copy effect carried (`CopiableValues::prepare_face`). Layer-derived: set
+    /// CR 723.2b + CR 716.2b + CR 613.1a: the prepare spell or Adventure the winning Layer-1a
+    /// copy effect carried (`CopiableValues::alternative_face`). Layer-derived: set
     /// by `apply_copiable_values`, cleared by the Step-1 seed so it expires with
     /// the copy effect. Read only through
-    /// `printed_cards::effective_prepare_face`, which prefers it over the
-    /// object's own stored `back_face` while a copy effect applies.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub copied_prepare_face: Option<Arc<BackFaceData>>,
+    /// `printed_cards::effective_prepare_face` and `effective_adventure_face`, which prefer
+    /// it over the object's own stored `back_face` while a copy effect applies.
+    #[serde(
+        rename = "copied_prepare_face",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub copied_alternative_face: Option<Arc<BackFaceData>>,
     /// CR 707.2a: ability data from the winning Layer-1 copy, cleared when it ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copied_solve_condition: Option<Arc<SolveCondition>>,
@@ -2591,7 +2595,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         case_state: _,
         room_unlocks: _,
         copied_room_halves: _,
-        copied_prepare_face: _,
+        copied_alternative_face: _,
         copied_solve_condition: _,
         layer1_name_origin: _,
         granted_abilities_from: _,
@@ -4467,7 +4471,7 @@ impl GameObject {
             case_state: None,
             room_unlocks: None,
             copied_room_halves: None,
-            copied_prepare_face: None,
+            copied_alternative_face: None,
             copied_solve_condition: None,
             layer1_name_origin: None,
             granted_abilities_from: None,
@@ -5195,7 +5199,7 @@ impl GameObject {
         self.abilities = Arc::clone(&self.base_abilities);
         self.granted_abilities_from = None;
         self.layer1_copy_effect = None;
-        self.copied_prepare_face = None;
+        self.copied_alternative_face = None;
         self.copied_solve_condition = None;
         self.materialize_base_trigger_definitions();
         self.replacement_definitions = Arc::clone(&self.base_replacement_definitions).into();

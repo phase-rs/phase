@@ -99,7 +99,6 @@ const STORM_THE_FESTIVAL: &str = "Look at the top five cards of your library. Yo
 const STOLEN_IDENTITY: &str = "Create a token that's a copy of target artifact or creature.";
 const GRUMGULLY: &str =
     "Each other non-Human creature you control enters with an additional +1/+1 counter on it.";
-const VELOCIPEDE: &str = "Trample\nEach other Vehicle and creature you control enters with an additional +1/+1 counter on it if its mana value is 4 or less. Otherwise, it enters with three additional +1/+1 counters on it.\nCrew 3";
 const KAVU_TITAN: &str = "Kicker {2}{G} (You may pay an additional {2}{G} as you cast this spell.)\nIf this creature was kicked, it enters with three +1/+1 counters on it and with trample.";
 const TAYAM: &str =
     "Each other creature you control enters with an additional vigilance counter on it.";
@@ -3125,8 +3124,13 @@ fn add_counter_replacements(scenario: &mut GameScenario) {
     scenario.add_enchantment_from_oracle(P0, "Branching Evolution", BRANCHING_EVOLUTION);
 }
 
-fn add_velocipede(scenario: &mut GameScenario) {
-    scenario.add_artifact_from_oracle(P0, "Thunderous Velocipede", VELOCIPEDE);
+/// A synthetic permanent whose entry counter asks no ordering question
+/// (`delivery_entry_counter_static`).
+fn add_test_kitchen(scenario: &mut GameScenario) {
+    scenario
+        .add_creature(P0, "Test Kitchen", 0, 4)
+        .as_enchantment()
+        .with_static_definition(crate::support::delivery_entry_counter_static());
 }
 
 fn add_grumgully(scenario: &mut GameScenario) {
@@ -3705,7 +3709,7 @@ fn a_token_copy_does_not_see_its_own_roll() {
 /// What gives the entrant a fold in V20's rows.
 #[derive(Clone, Copy, Debug)]
 enum Fold {
-    Velocipede,
+    TestKitchen,
     /// Grumgully, with the named replacement ordered first.
     Grumgully(&'static str),
     /// Rhythm of the Wild, riot ordered first and accepted.
@@ -3727,7 +3731,7 @@ fn fold_board(seed: u64, fold: Fold, reanimated: bool) -> FoldBoard {
     let dwarf = add_dwarf(&mut scenario);
     let warden = add_warden_p0(&mut scenario);
     match fold {
-        Fold::Velocipede => add_velocipede(&mut scenario),
+        Fold::TestKitchen => add_test_kitchen(&mut scenario),
         Fold::Grumgully(_) => add_grumgully(&mut scenario),
         Fold::Riot => {
             scenario.add_enchantment_from_oracle(P0, "Rhythm of the Wild", RHYTHM_OF_THE_WILD);
@@ -3757,7 +3761,7 @@ fn to_counter_prompt(board: &mut FoldBoard, fold: Fold, events: &mut Vec<GameEve
     };
     cast_and_pass(&mut board.runner, spell, None, target, events);
     match fold {
-        Fold::Velocipede => {}
+        Fold::TestKitchen => {}
         Fold::Grumgully(first) => order_entry(&mut board.runner, first, events),
         Fold::Riot => {
             order_entry(&mut board.runner, "Rhythm of the Wild", events);
@@ -3852,7 +3856,7 @@ fn assert_finished(state: &GameState, observers: &[ObjectId], what: &str) {
 fn a_fold_lands_with_the_roll_and_no_counter_prompt_precedes_it() {
     for reanimated in [false, true] {
         for pick in FirstPick::BOTH {
-            run_fold_row(Fold::Velocipede, reanimated, pick);
+            run_fold_row(Fold::TestKitchen, reanimated, pick);
         }
     }
 }
@@ -3880,7 +3884,7 @@ fn an_as_enters_roll_with_a_fold_is_observed_with_its_counters() {
         let mut scenario = board(7);
         kiora(&mut scenario);
         add_counter_replacements(&mut scenario);
-        add_velocipede(&mut scenario);
+        add_test_kitchen(&mut scenario);
         let hydra = x_creature(&mut scenario, "Neverwinter Hydra", NEVERWINTER_HYDRA, 1);
         let mut runner = scenario.build();
         let hand_before = hand(runner.state(), P0);
@@ -4078,7 +4082,7 @@ fn run_festival(mut board: FestivalBoard, pick: FirstPick, ordering_prompt: bool
 #[test]
 fn a_mass_member_with_a_fold_rolls_before_its_counter_prompt() {
     for pick in FirstPick::BOTH {
-        run_festival(festival_board(7, add_velocipede), pick, false);
+        run_festival(festival_board(7, add_test_kitchen), pick, false);
     }
 }
 
@@ -4097,7 +4101,7 @@ fn a_mass_member_behind_an_ordering_prompt_rolls_before_its_counter_prompt() {
 fn an_entry_with_no_roll_is_not_parked_at_a_counter_pause() {
     fn gate_board() -> (GameScenario, ObjectId) {
         let mut scenario = board(7);
-        add_velocipede(&mut scenario);
+        add_test_kitchen(&mut scenario);
         add_counter_replacements(&mut scenario);
         let warden = add_warden_p0(&mut scenario);
         (scenario, warden)
@@ -4150,7 +4154,7 @@ fn an_entry_with_no_roll_is_not_parked_at_a_counter_pause() {
 
     // (c) Kavu Titan, kicked ("it enters with three +1/+1 counters on it and with
     // trample"): no roll, so its counter step stays. CR 614.1c: the kicked three and
-    // Velocipede's one (mana value 2) are one entry placement, so Scales first gives
+    // Test Kitchen's one are one entry placement, so Scales first gives
     // (3 + 1 + 1) x 2 = 10, and the trample rides the entry.
     let (mut scenario, _) = gate_board();
     let titan = free_creature(&mut scenario, "Kavu Titan", 2, 2, KAVU_TITAN);
@@ -4261,7 +4265,7 @@ fn a_fold_of_another_kind_keeps_its_counter_step() {
 fn an_x_of_zero_roll_still_lands_its_fold() {
     // (a) The fold alone.
     let mut scenario = board(7);
-    add_velocipede(&mut scenario);
+    add_test_kitchen(&mut scenario);
     let doodle = x_creature(&mut scenario, "Hydradoodle", HYDRADOODLE, 0);
     let mut runner = scenario.build();
     let mut events = Vec::new();
@@ -4275,7 +4279,7 @@ fn an_x_of_zero_roll_still_lands_its_fold() {
     // (b) Under Scales and Evolution.
     for pick in FirstPick::BOTH {
         let mut scenario = board(7);
-        add_velocipede(&mut scenario);
+        add_test_kitchen(&mut scenario);
         add_counter_replacements(&mut scenario);
         let doodle = x_creature(&mut scenario, "Hydradoodle", HYDRADOODLE, 0);
         let mut runner = scenario.build();
@@ -4289,7 +4293,7 @@ fn an_x_of_zero_roll_still_lands_its_fold() {
 }
 
 /// V27. CR 122.6 + CR 614.5: three contributions reach three lists, and they are one
-/// number. Grumgully's and Velocipede's reach delivery apart, an effect's rides the
+/// number. Grumgully's and Test Kitchen's reach delivery apart, an effect's rides the
 /// event, and a delayed one is pending for the object.
 #[test]
 fn every_entry_counter_of_one_kind_is_one_placement() {
@@ -4297,7 +4301,7 @@ fn every_entry_counter_of_one_kind_is_one_placement() {
         // (a) The event's and the static's.
         let mut scenario = board(7);
         add_grumgully(&mut scenario);
-        add_velocipede(&mut scenario);
+        add_test_kitchen(&mut scenario);
         add_counter_replacements(&mut scenario);
         let jammer = free_jammer(&mut scenario);
         let mut runner = scenario.build();
@@ -4469,7 +4473,7 @@ fn attack_board(
 }
 
 fn fold_and_counter_replacements(scenario: &mut GameScenario) {
-    add_velocipede(scenario);
+    add_test_kitchen(scenario);
     add_counter_replacements(scenario);
 }
 
@@ -4585,8 +4589,8 @@ fn change_zone_resolved_for(events: &[GameEvent], source: ObjectId) -> usize {
 }
 
 /// M-1 (V32 rewritten). Yore-Tiller Nephilim + CR 508.4 + CR 614.1c + CR 122.6 +
-/// CR 614.5: Hammer Jammer returned "tapped and attacking" under Thunderous
-/// Velocipede, Hardened Scales and Branching Evolution enters with r + 1 counters as
+/// CR 614.5: Hammer Jammer returned "tapped and attacking" under
+/// Test Kitchen, Hardened Scales and Branching Evolution enters with r + 1 counters as
 /// one number, each replacement modifying it once. The roll comes before the only
 /// counter prompt, Hammer Jammer does not see it (CR 113.6), Brazen Dwarf does
 /// (CR 603.2), and once the entry completed Hammer Jammer attacks P1.
@@ -4700,8 +4704,8 @@ fn add_barbarian_class(scenario: &mut GameScenario) {
     scenario.add_enchantment_from_oracle(P0, "Barbarian Class", BARBARIAN_CLASS_L1);
 }
 
-fn add_velocipede_only(scenario: &mut GameScenario) {
-    add_velocipede(scenario);
+fn add_test_kitchen_only(scenario: &mut GameScenario) {
+    add_test_kitchen(scenario);
 }
 
 fn grumgully_and_counter_replacements(scenario: &mut GameScenario) {
@@ -4950,7 +4954,7 @@ fn an_ordered_single_pick_attacking_entry_is_one_placement() {
 #[test]
 fn an_inline_attacking_entry_attacks_with_its_fold() {
     reset_triggers_seen();
-    let mut board = attack_board(7, 2, Putter::Nephilim, add_velocipede_only);
+    let mut board = attack_board(7, 2, Putter::Nephilim, add_test_kitchen_only);
     let mut events = Vec::new();
     attack_to_entry_prompt(&mut board, &mut events);
     let state = board.runner.state();
@@ -4970,9 +4974,9 @@ fn an_inline_attacking_entry_attacks_with_its_fold() {
     assert_finished(state, &[board.dwarf, board.warden], "inline");
 }
 
-/// R1 (F1). Ilharg, the Raze-Boar + Thunderous Velocipede + Hardened Scales +
+/// R1 (F1). Ilharg, the Raze-Boar + Test Kitchen + Hardened Scales +
 /// CR 603.6d + CR 614.1c + CR 122.6 + CR 614.5: Ilharg's single pick puts Hammer
-/// Jammer onto the battlefield "tapped and attacking". Velocipede's counter is
+/// Jammer onto the battlefield "tapped and attacking". Test Kitchen's counter is
 /// given as it enters, so it is one placement with the roll's r: Hardened Scales
 /// modifies r + 1 once, giving r + 2. Nothing pauses, so the delivery seats it
 /// (CR 508.4). Hammer Jammer does not see its roll (CR 113.6), Brazen Dwarf does
@@ -4981,7 +4985,7 @@ fn an_inline_attacking_entry_attacks_with_its_fold() {
 fn a_single_pick_attacking_entry_is_one_placement() {
     reset_triggers_seen();
     let mut board = attack_board(7, 2, Putter::Ilharg, |scenario| {
-        add_velocipede(scenario);
+        add_test_kitchen(scenario);
         scenario.add_enchantment_from_oracle(P0, "Hardened Scales", HARDENED_SCALES);
     });
     let p1_before = life(board.runner.state(), P1);
@@ -5024,9 +5028,9 @@ fn a_single_pick_attacking_entry_is_one_placement() {
     assert_finished(state, &[dwarf, warden], "R1");
 }
 
-/// R2 (F1, the paused sibling; M-7 rewritten). Ilharg, the Raze-Boar + Thunderous
-/// Velocipede + Hardened Scales + Branching Evolution + CR 614.1c + CR 122.6 +
-/// CR 614.5 + CR 616.1 + CR 508.4: Velocipede's counter joins the roll's
+/// R2 (F1, the paused sibling; M-7 rewritten). Ilharg, the Raze-Boar +
+/// Test Kitchen + Hardened Scales + Branching Evolution + CR 614.1c + CR 122.6 +
+/// CR 614.5 + CR 616.1 + CR 508.4: Test Kitchen's counter joins the roll's
 /// placement, so the one counter prompt comes after the roll and each replacement
 /// modifies r + 1 once. The put's owner waits beneath the entry's whole child
 /// stack and seats Hammer Jammer once its entry has completed. Hammer Jammer does not see its roll (CR 113.6), Brazen Dwarf does
@@ -5289,7 +5293,7 @@ fn a_single_pick_replayed_entry_choice_is_collected_once() {
 
 /// R4 (M-7g rewritten). Ilharg, the Raze-Boar + Hydradoodle + CR 508.4 +
 /// CR 107.3m + CR 706.1 + CR 614.1c + CR 122.6: put from the hand, not cast,
-/// Hydradoodle's X is 0 and it rolls no dice. Its Velocipede counter joins the
+/// Hydradoodle's X is 0 and it rolls no dice. Its Test Kitchen counter joins the
 /// zero-dice roll's placement, so the roll resolves before the one counter
 /// prompt, and the put's owner seats it attacking once that placement completes.
 #[test]
@@ -9653,7 +9657,7 @@ fn a_resumed_batch_parks_again_at_its_next_members_counter_prompt() {
 }
 
 /// R1v (issue #186, no dice). Storm the Festival puts two vanilla 2/2 creature
-/// cards (mana value 2) onto the battlefield with Thunderous Velocipede, Hardened
+/// cards (mana value 2) onto the battlefield with Test Kitchen, Hardened
 /// Scales and Branching Evolution + CR 616.1f + CR 122.6 + CR 614.5: each entry's
 /// one additional counter asks its own replacement order, the second after the
 /// batch resumed, and both entries complete with (1 + 1) x 2 counters.
@@ -9676,7 +9680,7 @@ fn a_resumed_vanilla_batch_parks_again_at_its_next_members_counter_prompt() {
     } = newcomer_festival(
         scenario,
         |scenario| {
-            add_velocipede(scenario);
+            add_test_kitchen(scenario);
             add_counter_replacements(scenario);
         },
         false,

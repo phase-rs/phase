@@ -318,7 +318,10 @@ fn mistcaller_parses_to_floating_enter_exile_install() {
     };
     assert!(filter.properties.contains(&FilterProp::NonToken));
     assert!(filter.properties.contains(&FilterProp::Not {
-        prop: Box::new(FilterProp::WasPlayed)
+        prop: Box::new(FilterProp::WasCast {
+            zone: None,
+            owner: None
+        })
     }));
     let execute = replacement.execute.as_ref().expect("execute");
     assert!(
@@ -374,7 +377,10 @@ fn hallowed_moonlight_parses_to_floating_enter_exile_install_and_draw() {
         "Hallowed Moonlight affects tokens too"
     );
     assert!(filter.properties.contains(&FilterProp::Not {
-        prop: Box::new(FilterProp::WasPlayed)
+        prop: Box::new(FilterProp::WasCast {
+            zone: None,
+            owner: None
+        })
     }));
 }
 
@@ -571,8 +577,8 @@ fn play_land(runner: &mut GameRunner, land: ObjectId) {
         .expect("Dryad Arbor is playable");
 }
 
-/// R9cp. Containment Priest (printed static) exiles a played Dryad Arbor. Pins the
-/// stamp-after-delivery ordering the shared builder's `Not(WasPlayed)` gate relies on.
+/// R9cp. Containment Priest (printed static) exiles a played Dryad Arbor: playing a
+/// land isn't casting it (CR 305.9), so the shared builder's `Not(WasCast)` gate matches.
 #[test]
 fn containment_priest_exiles_played_dryad_arbor() {
     let mut scenario = base_scenario();

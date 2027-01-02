@@ -558,7 +558,7 @@ pub(crate) fn strip_non_copiable_state(copy: &mut GameObject) {
     copy.layer1_copy_effect = None;
     copy.layer1_name_origin = None;
     copy.copied_room_halves = None;
-    copy.copied_prepare_face = None;
+    copy.copied_alternative_face = None;
     copy.copied_solve_condition = None;
     copy.case_state = None;
     copy.double_faced_token_alternative = None;
@@ -1236,7 +1236,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&clone).unwrap();
             obj.layer1_copy_effect = Some(copy_effect);
-            obj.copied_prepare_face = Some(std::sync::Arc::new(BackFaceForTest::prepare()));
+            obj.copied_alternative_face = Some(std::sync::Arc::new(BackFaceForTest::prepare()));
         }
         let mut events = Vec::new();
         prepare_object(&mut state, clone, &mut events);

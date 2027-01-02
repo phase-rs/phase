@@ -2702,13 +2702,15 @@ pub(crate) fn replacement_event_survives(state: &GameState, proposed: &ProposedE
             object_id,
             from,
             to,
-            controller_override,
             ..
         } => state.objects.get(object_id).is_some_and(|object| {
             alive(object.owner)
                 && object.zone == *from
                 && (!matches!(to, Zone::Battlefield | Zone::Stack)
-                    || alive(controller_override.unwrap_or(object.controller)))
+                    || alive(
+                        crate::game::filter::entry_controller(state, proposed)
+                            .unwrap_or(object.controller),
+                    ))
         }),
         ProposedEvent::Destroy { object_id, .. }
         | ProposedEvent::Tap { object_id, .. }
@@ -3762,6 +3764,7 @@ fn discard_applier(
             discard_frame,
             performed_by: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
+            played_from: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             applied,
         }),
@@ -13042,6 +13045,7 @@ fn replacement_valid_card_matches(
             event,
             ProposedEvent::TokenEntry { .. } | ProposedEvent::OutsideGameCardEntry { .. }
         ) && repl_def.event == ReplacementEvent::Moved)
+        || moved_definition_reads_projected_entrant(repl_def, event, source_id)
     {
         // CR 614.12: another source's entry replacement reads the entrant as it would exist on
         // the battlefield; the entrant's own is checked through that projection separately
@@ -13093,6 +13097,38 @@ fn replacement_valid_card_matches(
         .affected_object_id()
         .map(|oid| matches_target_filter(state, oid, filter, ctx))
         .unwrap_or(false)
+}
+
+/// CR 614.12: whether `repl_def` is another source's `Moved` replacement of a card entering the
+/// battlefield (the riot of Rhythm of the Wild, the unleash of Tesak, Judith's Hellhound), so
+/// its filter describes the permanent as it would exist there. The entrant's own replacements
+/// keep the pre-move read. So does one whose condition names the scoped player: Land
+/// Equilibrium's "an opponent who ... would put a land onto the battlefield" asks who puts the
+/// land, not "under whose control the land enters" (its ruling), and its condition reads that
+/// player from the card.
+fn moved_definition_reads_projected_entrant(
+    repl_def: &ReplacementDefinition,
+    event: &ProposedEvent,
+    source_id: ObjectId,
+) -> bool {
+    use crate::game::effects::quantity_references_scoped_player;
+    repl_def.event == ReplacementEvent::Moved
+        && repl_def.destination_zone == Some(Zone::Battlefield)
+        && matches!(
+            event,
+            ProposedEvent::ZoneChange {
+                object_id,
+                to: Zone::Battlefield,
+                ..
+            } if *object_id != source_id
+        )
+        && !matches!(
+            &repl_def.condition,
+            Some(
+                ReplacementCondition::OnlyIfQuantity { lhs, rhs, .. }
+                    | ReplacementCondition::UnlessQuantity { lhs, rhs, .. }
+            ) if quantity_references_scoped_player(lhs) || quantity_references_scoped_player(rhs)
+        )
 }
 
 /// CR 400.7: an exact Connive snapshot must not be converted back into a raw
@@ -15100,14 +15136,6 @@ pub(crate) fn transformed_entry_view(
     event: &ProposedEvent,
 ) -> Option<GameObject> {
     let entrant = transformed_entry_entrant(state, event)?;
-    let controller_override = match event {
-        ProposedEvent::ZoneChange {
-            controller_override,
-            ..
-        } => *controller_override,
-        _ => unreachable!("transformed_entry_entrant only returns Some for a ZoneChange"),
-    };
-
     let mut projected = state.objects.get(&entrant)?.clone();
     // CR 712.6b + CR 712.11a (#7565): give the projection its back face's
     // characteristics through the single symmetric face-swap authority,
@@ -15124,10 +15152,12 @@ pub(crate) fn transformed_entry_view(
     // CR 110.2 + CR 110.2a + CR 110.2b: that controller mirrors delivery
     // exactly — `GameObject::reset_for_battlefield_entry` resets it to the
     // owner and `zones::apply_battlefield_entry_controller_override` installs
-    // the event's override (always `Some(caster)` on the cast route).
+    // the event's override (always `Some(caster)` on the cast route), and that a control effect
+    // on the spell keeps applying to the permanent.
     // allow-raw-zone: sets the zone of a detached projection clone staged in `liminal_entries`; the stored object and zone containers are untouched, so no zone change occurs (CR 614.12).
     projected.zone = Zone::Battlefield;
-    projected.controller = controller_override.unwrap_or(projected.owner);
+    projected.controller =
+        crate::game::filter::entry_controller(state, event).unwrap_or(projected.owner);
     Some(projected)
 }
 
@@ -15265,13 +15295,7 @@ fn align_transformed_entry_projection_controller(state: &mut GameState, event: &
     let Some(entrant) = transformed_entry_entrant(state, event) else {
         return;
     };
-    let ProposedEvent::ZoneChange {
-        controller_override,
-        ..
-    } = event
-    else {
-        return;
-    };
+    let entry_controller = crate::game::filter::entry_controller(state, event);
     let Some(entry) = state.liminal_entries.get_mut(&entrant) else {
         return;
     };
@@ -15281,7 +15305,7 @@ fn align_transformed_entry_projection_controller(state: &mut GameState, event: &
     let crate::types::game_state::LiminalEntrant::Card(projected) = &mut entry.object else {
         return;
     };
-    let controller = controller_override.unwrap_or(projected.owner);
+    let controller = entry_controller.unwrap_or(projected.owner);
     projected.controller = controller;
     entry.controller = controller;
 }
@@ -22289,6 +22313,54 @@ pub fn proposed_draw_survives_replacement(state: &GameState, event: &ProposedEve
     })
 }
 
+/// CR 616.1f + CR 614.12: the animations that `event`'s replacements already gave its entrant
+/// ("As a historic permanent you control enters, it becomes a 7/7 Dinosaur creature", Displaced
+/// Dinosaurs). They are installed after delivery, so the next replacement reads them from here.
+pub(crate) fn applied_entry_animations(
+    state: &GameState,
+    event: &ProposedEvent,
+) -> Vec<crate::types::proposed_event::WithEntryEffect> {
+    let mut applied: Vec<ReplacementId> = event
+        .applied_set()
+        .iter()
+        .filter(|key| matches!(key, AppliedReplacementKey::Object { .. }))
+        .map(|key| key.as_replacement_id())
+        .collect();
+    applied.sort_by_key(|rid| (rid.source, rid.index));
+    applied
+        .into_iter()
+        .filter_map(|rid| {
+            let definition = replacement_definition_for_id(state, rid)?;
+            let execute = definition.execute.as_deref()?;
+            let (
+                ReplacementMode::Mandatory,
+                Effect::GenericEffect {
+                    static_abilities,
+                    duration: Some(Duration::Permanent),
+                    target: None,
+                    ..
+                },
+            ) = (&definition.mode, &*execute.effect)
+            else {
+                return None;
+            };
+            Some(crate::types::proposed_event::WithEntryEffect {
+                source_id: rid.source,
+                controller: state.objects.get(&rid.source)?.controller,
+                modifications: static_abilities
+                    .iter()
+                    .filter(|ability| {
+                        ability.affected == Some(TargetFilter::SelfRef)
+                            && ability.condition.is_none()
+                    })
+                    .flat_map(|ability| ability.modifications.iter().cloned())
+                    .collect(),
+            })
+        })
+        .filter(|effect| !effect.modifications.is_empty())
+        .collect()
+}
+
 fn replacement_definition_for_id(
     state: &GameState,
     rid: ReplacementId,
@@ -22485,21 +22557,16 @@ fn as_enters_named_choice(
         return None;
     }
     let choice_type = as_enters_choice_for_entry(state, proposed, rid)?.clone();
-    let (ProposedEvent::ZoneChange {
-        object_id,
-        controller_override,
-        ..
-    }
+    let (ProposedEvent::ZoneChange { object_id, .. }
     | ProposedEvent::OutsideGameCardEntry {
         entry_ref: object_id,
-        controller_override,
         ..
     }) = proposed
     else {
         return None;
     };
     let entrant = state.entering_or_live_object(*object_id)?;
-    let player = controller_override.unwrap_or(entrant.owner);
+    let player = crate::game::filter::entry_controller(state, proposed).unwrap_or(entrant.owner);
     let options = crate::game::effects::choose::as_enters_choice_options(
         state,
         &choice_type,
@@ -22717,14 +22784,14 @@ fn as_enters_copy_choice_on_entry_board(
     let ProposedEvent::ZoneChange {
         object_id,
         co_entrants,
-        controller_override,
         ..
     } = proposed
     else {
         return None;
     };
     let entrant = state.entering_or_live_object(*object_id)?;
-    let player = controller_override.unwrap_or_else(|| replacement_source_player(entrant));
+    let player = crate::game::filter::entry_controller(state, proposed)
+        .unwrap_or_else(|| replacement_source_player(entrant));
     let max_mana_value = crate::ai_support::copy_target_mana_value_ceiling(
         entrant.mana_spent_to_cast_amount,
         real_work,
@@ -23044,14 +23111,9 @@ fn as_enters_pay_terms_on_entry_board(
     };
     let entrant = state.entering_or_live_object(entrant_id)?;
     let payer = match proposed {
-        ProposedEvent::ZoneChange {
-            controller_override,
-            ..
+        ProposedEvent::ZoneChange { .. } | ProposedEvent::OutsideGameCardEntry { .. } => {
+            crate::game::filter::entry_controller(state, proposed).unwrap_or(entrant.owner)
         }
-        | ProposedEvent::OutsideGameCardEntry {
-            controller_override,
-            ..
-        } => controller_override.unwrap_or(entrant.owner),
         ProposedEvent::TokenEntry { .. } => entrant.controller,
         ProposedEvent::Damage { .. }
         | ProposedEvent::Draw { .. }
@@ -23190,20 +23252,17 @@ pub(crate) fn pending_entry_payment_is_live(state: &GameState) -> bool {
     // The parked proposal is either entry class; the TokenEntry payer is the
     // entrant's controller (no override slot, owner==controller for tokens).
     let (entrant_id, payer) = match &pending.proposed {
-        ProposedEvent::ZoneChange {
-            object_id,
-            controller_override,
-            ..
-        }
+        ProposedEvent::ZoneChange { object_id, .. }
         | ProposedEvent::OutsideGameCardEntry {
             entry_ref: object_id,
-            controller_override,
             ..
         } => {
             let Some(entrant) = state.entering_or_live_object(*object_id) else {
                 return false;
             };
-            (*object_id, controller_override.unwrap_or(entrant.owner))
+            let payer = crate::game::filter::entry_controller(state, &pending.proposed)
+                .unwrap_or(entrant.owner);
+            (*object_id, payer)
         }
         ProposedEvent::TokenEntry { entry_ref, .. } => {
             let Some(entrant) = state.entering_or_live_object(*entry_ref) else {
@@ -27580,6 +27639,40 @@ pub(crate) fn reconsult_pending_replacement(
     })
 }
 
+/// CR 614.12a: whether `state.waiting_for` is an unanswered choice that the parked entry's own
+/// replacement asks before the permanent enters, whoever was asked. The `pending_entry_*_is_live`
+/// checks also require the asked player to be the one who would be asked now.
+pub(crate) fn parked_entry_prompt_is_live(state: &GameState) -> bool {
+    let Some(pending) = state.pending_replacement.as_ref() else {
+        return false;
+    };
+    let [rid] = pending.candidates.as_slice() else {
+        return false;
+    };
+    let asked_by = match &state.waiting_for {
+        WaitingFor::EntryControllerChoice { .. } => rid.source,
+        WaitingFor::NamedChoice {
+            source: Some(source),
+            ..
+        } if source.binding == NamedChoiceSourceBinding::PendingEntry => {
+            source.prompt.identity.reference.object_id
+        }
+        WaitingFor::PayAmountChoice {
+            resource: PayableResource::Life,
+            source_id,
+            pending_mana_ability: None,
+            ..
+        }
+        | WaitingFor::CopyTargetChoice {
+            source_id,
+            purpose: CopyTargetPurpose::BecomeCopy,
+            ..
+        } => *source_id,
+        _ => return false,
+    };
+    asked_by == rid.source && !pending.is_optional && !pending.proposed.already_applied(rid)
+}
+
 /// CR 614.12a: whether a pre-entry prompt raised earlier for `pending` and held
 /// unanswered still states what its replacement would ask now: the same player,
 /// with the same eligible opponents, options or payable maximum.
@@ -30188,6 +30281,7 @@ mod tests {
             discard_frame: None,
             performed_by: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
+            played_from: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             applied: HashSet::new(),
             face_down_profile: None,
@@ -35442,6 +35536,7 @@ mod tests {
             discard_frame: None,
             performed_by: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
+            played_from: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             applied: HashSet::new(),
             face_down_profile: None,
@@ -35920,11 +36015,11 @@ mod tests {
                     state: TapStateChange::Tap,
                 },
             ))
-            .valid_card(TargetFilter::Typed(
-                TypedFilter::creature()
-                    .controller(ControllerRef::Opponent)
-                    .properties(vec![FilterProp::WasPlayed]),
-            ))
+            .valid_card(TargetFilter::Typed(TypedFilter::creature().properties(
+                vec![FilterProp::WasPlayed {
+                    by: Some(ControllerRef::Opponent),
+                }],
+            )))
             .destination_zone(Zone::Battlefield)
     }
 
@@ -37600,6 +37695,7 @@ mod tests {
             discard_frame: None,
             performed_by: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
+            played_from: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             applied: HashSet::new(),
             face_down_profile: None,
@@ -42970,6 +43066,7 @@ mod tests {
             discard_frame: None,
             performed_by: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
+            played_from: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             applied: HashSet::new(),
         };
@@ -43031,6 +43128,7 @@ mod tests {
             discard_frame: None,
             performed_by: None,
             ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
+            played_from: None,
             library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
             applied: HashSet::new(),
         };
@@ -45875,14 +45973,17 @@ mod tests {
 
     /// The floating "if a creature would enter and it wasn't cast, exile it
     /// instead" redirect (Hallowed Moonlight shape): `valid_card` is a creature
-    /// carrying the `Not(WasPlayed)` "wasn't cast" gate plus `extra_props`
+    /// carrying the `Not(WasCast)` "wasn't cast" gate plus `extra_props`
     /// (`NonToken` for the Mistcaller / Containment Priest shape).
     fn enter_wasnt_cast_exile_global_replacement(
         extra_props: Vec<FilterProp>,
     ) -> ReplacementDefinition {
         let mut props = extra_props;
         props.push(FilterProp::Not {
-            prop: Box::new(FilterProp::WasPlayed),
+            prop: Box::new(FilterProp::WasCast {
+                zone: None,
+                owner: None,
+            }),
         });
         ReplacementDefinition::new(ReplacementEvent::ChangeZone)
             .valid_card(TargetFilter::Typed(

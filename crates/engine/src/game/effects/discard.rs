@@ -114,6 +114,7 @@ fn deliver_discard_to_graveyard(
         discard_frame,
         performed_by: None,
         ownership_actor: crate::types::proposed_event::EntryOwnershipActor::NoPlayer,
+        played_from: None,
         library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
         applied,
     };

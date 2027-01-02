@@ -8236,13 +8236,24 @@ pub enum FilterProp {
     },
     /// CR 305.1 + CR 601.2a: Matches objects entering from being played
     /// (land play) or cast (spell), excluding tokens put directly onto the
-    /// battlefield without a prior zone.
-    WasPlayed,
-    /// CR 601.2a: Matches a spell whose cast began in `zone`. Unlike
-    /// `InZone`, this reads the object's cast-origin stamp while the spell is
-    /// on the stack; a spell's current zone is `Stack` after it is proposed.
-    CastFromZone {
-        zone: Zone,
+    /// battlefield without a prior zone. "Wasn't cast" is `Not(WasCast)`: playing
+    /// a land isn't casting it (CR 305.9).
+    WasPlayed {
+        /// CR 305.1 + CR 601.2a: who played it ("Creatures played by your opponents", Uphill
+        /// Battle), whoever controls it now. `None` leaves the player unrestricted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<ControllerRef>,
+    },
+    /// CR 601.2a: Matches a spell that was cast, or the permanent it became:
+    /// from any origin with `zone: None`, or with its cast begun in `zone`.
+    /// Unlike `InZone`, this reads the object's cast-origin stamp while the
+    /// spell is on the stack; a spell's current zone is `Stack` after it is
+    /// proposed. A copy that wasn't cast (CR 707.10) doesn't match. Mirrors
+    /// `AbilityCondition::WasCast`; the alias keeps pre-rename payloads readable.
+    #[serde(alias = "CastFromZone")]
+    WasCast {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone: Option<Zone>,
         /// CR 109.5 + CR 400.3: Whose zone the spell was cast from.
         /// `None` leaves the owner unrestricted.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -9046,8 +9057,8 @@ impl FilterProp {
             | FilterProp::RepresentedByCard
             | FilterProp::ControllerChoseLabel { .. }
             | FilterProp::TopmostInGraveyard { .. }
-            | FilterProp::WasPlayed
-            | FilterProp::CastFromZone { .. }
+            | FilterProp::WasPlayed { .. }
+            | FilterProp::WasCast { .. }
             | FilterProp::CastThisTurn { .. }
             | FilterProp::Attacking { .. }
             | FilterProp::Blocking
@@ -10342,8 +10353,8 @@ fn filter_prop_binds_prior_target(prop: &FilterProp) -> bool {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
-        | FilterProp::WasPlayed
-            | FilterProp::CastFromZone { .. }
+        | FilterProp::WasPlayed { .. }
+            | FilterProp::WasCast { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -10606,8 +10617,8 @@ pub fn filter_prop_contains(prop: &FilterProp, leaf: &dyn Fn(&TargetFilter) -> b
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
-        | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
+        | FilterProp::WasPlayed { .. }
+        | FilterProp::WasCast { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -10919,8 +10930,8 @@ pub fn filter_prop_grammar_any(
             | FilterProp::RepresentedByCard
             | FilterProp::ControllerChoseLabel { .. }
             | FilterProp::TopmostInGraveyard { .. }
-            | FilterProp::WasPlayed
-            | FilterProp::CastFromZone { .. }
+            | FilterProp::WasPlayed { .. }
+            | FilterProp::WasCast { .. }
             | FilterProp::CastThisTurn { .. }
             | FilterProp::Attacking { .. }
             | FilterProp::Blocking
@@ -11606,8 +11617,8 @@ pub fn rewrite_filter_prop<C>(
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
-        | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
+        | FilterProp::WasPlayed { .. }
+        | FilterProp::WasCast { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -12337,7 +12348,7 @@ fn spell_history_prop_is_evaluable(prop: &FilterProp) -> bool {
         | FilterProp::PrepareSpell
         | FilterProp::InZone { .. }
         | FilterProp::InAnyZone { .. } => true,
-        FilterProp::CastFromZone { owner, .. } => {
+        FilterProp::WasCast { owner, .. } => {
             matches!(owner, None | Some(ControllerRef::You))
         }
         FilterProp::Cmc { value, .. } => matches!(value, QuantityExpr::Fixed { .. }),
@@ -12463,8 +12474,11 @@ pub(crate) fn filter_binds_player(
                 || properties.iter().any(|prop| {
                     matches!(prop,
                         FilterProp::Owned { controller }
-                        | FilterProp::CastFromZone { owner: Some(controller), .. }
+                        | FilterProp::WasCast { owner: Some(controller), .. }
                             if pred(controller)
+                    ) || matches!(prop,
+                        FilterProp::WasPlayed { by: Some(player) }
+                            if axis == PlayerBindingAxis::ControllerOrOwner && pred(player)
                     )
                 })
         }
@@ -14471,7 +14485,7 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
         | FilterProp::MostPrevalentCreatureTypeIn {
             scope: controller, ..
         } => controller_ref_is_selected_dependent(controller, false),
-        FilterProp::CastFromZone { owner, .. } => owner
+        FilterProp::WasPlayed { by: player } | FilterProp::WasCast { owner: player, .. } => player
             .as_ref()
             .is_some_and(|axis| controller_ref_is_selected_dependent(axis, false)),
         FilterProp::Attacking { defender, .. }
@@ -14501,7 +14515,6 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
-        | FilterProp::WasPlayed
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::BlockStatus { .. }
@@ -15570,7 +15583,16 @@ pub(crate) fn deserialize_boxed_filter_prop_compat<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    filter_prop_from_value(serde_json::Value::deserialize(deserializer)?).map(Box::new)
+    let prop = filter_prop_from_value(serde_json::Value::deserialize(deserializer)?)?;
+    Ok(Box::new(match prop {
+        // CR 305.9: up to v0.153.0 "wasn't cast" (Containment Priest, Hallowed Moonlight,
+        // Mistcaller) was `Not(WasPlayed)`, and no other filter negated `WasPlayed`.
+        FilterProp::WasPlayed { by: None } => FilterProp::WasCast {
+            zone: None,
+            owner: None,
+        },
+        prop => prop,
+    }))
 }
 
 pub(crate) fn deserialize_optional_filter_prop_compat<'de, D>(
@@ -33189,8 +33211,8 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
-        | FilterProp::WasPlayed
-            | FilterProp::CastFromZone { .. }
+        | FilterProp::WasPlayed { .. }
+            | FilterProp::WasCast { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -33448,8 +33470,8 @@ fn filter_prop_protection_read(prop: &FilterProp) -> ProtectionSourceRead {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
-        | FilterProp::WasPlayed
-            | FilterProp::CastFromZone { .. }
+        | FilterProp::WasPlayed { .. }
+            | FilterProp::WasCast { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -51025,15 +51047,20 @@ pub struct CopiableValues {
     /// serialized snapshots, via the serde default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_halves: Option<RoomCopiableHalves>,
-    /// CR 723.2a + CR 723.2b: the copied object's prepare spell — "the
+    /// CR 723.2b + CR 716.2b: the copied object's prepare spell or Adventure — "the
     /// existence and values of these alternative characteristics are part of
-    /// the object's copiable values". Present iff the copied object has a
-    /// prepare spell (its stored face has `LayoutKind::Prepare`); never a
+    /// the object's copiable values". Present iff its stored face has
+    /// `LayoutKind::Prepare` or `LayoutKind::Adventure`; never a
     /// Transform/Modal back face, because a copy of a double-faced permanent
     /// takes only the face currently up (CR 707.8). `None` for every other
     /// source (and in pre-existing serialized snapshots, via the serde default).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prepare_face: Option<Arc<BackFaceData>>,
+    /// Serialized under its first name, from when only prepare spells were carried.
+    #[serde(
+        rename = "prepare_face",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub alternative_face: Option<Arc<BackFaceData>>,
     /// CR 707.2a + CR 720.3a: the copied "To solve" condition, not the designation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solve_condition: Option<Arc<SolveCondition>>,
@@ -62257,18 +62284,21 @@ mod cast_origin_serde_tests {
     #[test]
     fn cast_origin_legacy_json_omits_unknown_zone_owner() {
         let legacy = serde_json::json!({"type":"CastFromZone","zone":"Graveyard"});
-        let prop: FilterProp = serde_json::from_value(legacy.clone()).unwrap();
+        let prop: FilterProp = serde_json::from_value(legacy).unwrap();
         assert_eq!(
             prop,
-            FilterProp::CastFromZone {
-                zone: Zone::Graveyard,
+            FilterProp::WasCast {
+                zone: Some(Zone::Graveyard),
                 owner: None
             }
         );
-        assert_eq!(serde_json::to_value(prop).unwrap(), legacy);
+        assert_eq!(
+            serde_json::to_value(prop).unwrap(),
+            serde_json::json!({"type":"WasCast","zone":"Graveyard"})
+        );
 
-        let owned = FilterProp::CastFromZone {
-            zone: Zone::Graveyard,
+        let owned = FilterProp::WasCast {
+            zone: Some(Zone::Graveyard),
             owner: Some(ControllerRef::You),
         };
         let json = serde_json::to_value(&owned).unwrap();

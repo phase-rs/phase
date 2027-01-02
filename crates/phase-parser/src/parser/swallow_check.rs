@@ -424,13 +424,11 @@ fn detect_replacement(
     {
         return;
     }
-    // CR 614.1c carriers: an "enters with ..." replacement is frequently modelled as a
+    // CR 614.1c carriers: an "enters with ..." replacement can be modelled as a
     // STATIC or a continuous modification rather than a `ReplacementDefinition` — the
     // effect is continuous and applies to a CLASS of objects, so it lives in the layer
-    // system. Thunderous Velocipede ("Each other Vehicle and creature you control enters
-    // with an additional +1/+1 counter ...") is the motivating case: it lowers to
-    // `StaticMode::EntersWithAdditionalCounters` and carries no ReplacementDefinition at
-    // all. Completeness grep over the type definitions:
+    // system (`ContinuousModification::AddCounterOnEnter`). Completeness grep over the type
+    // definitions:
     //
     //   $ rg '^    \w*Enter\w*\s*[,{(]' crates/engine/src/types/ crates/phase-ast/src/types/
     //     StaticMode::EntersWithAdditionalCounters   StaticMode::CantEnterBattlefieldFrom
@@ -5901,49 +5899,47 @@ fn represented_tiered_counter_pair(pair: &str, parsed: &ParsedAbilities) -> bool
         return false;
     };
 
-    let has_first = parsed.statics.iter().any(|static_def| {
-        static_matches_tiered_counter_branch(
-            static_def,
-            &pattern.counter_type,
-            pattern.first_count,
-            Comparator::LE,
-            pattern.threshold,
-        )
-    });
-    let has_otherwise = parsed.statics.iter().any(|static_def| {
-        static_matches_tiered_counter_branch(
-            static_def,
-            &pattern.counter_type,
-            pattern.otherwise_count,
-            Comparator::GT,
-            pattern.threshold,
-        )
-    });
-
-    has_first && has_otherwise
+    [
+        (pattern.first_count, Comparator::LE),
+        (pattern.otherwise_count, Comparator::GT),
+    ]
+    .into_iter()
+    .all(|(count, comparator)| {
+        parsed.replacements.iter().any(|replacement| {
+            replacement_matches_tiered_counter_branch(
+                replacement,
+                &pattern.counter_type,
+                count,
+                comparator,
+                pattern.threshold,
+            )
+        })
+    })
 }
 
-fn static_matches_tiered_counter_branch(
-    static_def: &StaticDefinition,
+fn replacement_matches_tiered_counter_branch(
+    replacement: &ReplacementDefinition,
     counter_type: &crate::types::counter::CounterType,
     count: u32,
     comparator: Comparator,
     threshold: u32,
 ) -> bool {
-    let StaticMode::EntersWithAdditionalCounters {
-        counter_type: parsed_counter_type,
-        count: parsed_count,
-    } = &static_def.mode
-    else {
-        return false;
-    };
-    if parsed_counter_type != counter_type || *parsed_count != count {
-        return false;
-    }
-    static_def
-        .affected
-        .as_ref()
-        .is_some_and(|filter| target_filter_has_cmc(filter, comparator, threshold))
+    replacement.event == ReplacementEvent::ChangeZone
+        && replacement.execute.as_deref().is_some_and(|execute| {
+            matches!(
+                &*execute.effect,
+                Effect::PutCounter {
+                    counter_type: parsed_counter_type,
+                    count: QuantityExpr::Fixed { value },
+                    target: TargetFilter::SelfRef,
+                } if parsed_counter_type == counter_type
+                    && u32::try_from(*value).ok() == Some(count)
+            )
+        })
+        && replacement
+            .valid_card
+            .as_ref()
+            .is_some_and(|filter| target_filter_has_cmc(filter, comparator, threshold))
 }
 
 fn target_filter_has_cmc(filter: &TargetFilter, comparator: Comparator, threshold: u32) -> bool {
@@ -11238,7 +11234,7 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
     }
 
     #[test]
-    fn condition_if_accepts_tiered_enters_with_counter_static() {
+    fn condition_if_accepts_tiered_enters_with_counter_replacements() {
         let parsed = parse_named(
             "Trample\n\
              Each other Vehicle and creature you control enters with an additional +1/+1 counter on it if its mana value is 4 or less. Otherwise, it enters with three additional +1/+1 counters on it.\n\
@@ -11249,23 +11245,19 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
 
         assert!(
             !has_swallowed_detector(&parsed, "Condition_If"),
-            "represented tiered ETB-counter static must not report Condition_If: {:?}",
+            "represented tiered ETB counters must not report Condition_If: {:?}",
             parsed.parse_warnings
         );
         assert!(
             parsed
-                .statics
+                .replacements
                 .iter()
-                .filter(|static_def| {
-                    matches!(
-                        static_def.mode,
-                        StaticMode::EntersWithAdditionalCounters { .. }
-                    )
-                })
+                .filter(|replacement| replacement.event
+                    == phase_ast::types::ReplacementEvent::ChangeZone)
                 .count()
-                >= 2,
-            "expected tiered ETB-counter statics, got {:?}",
-            parsed.statics
+                == 2,
+            "expected one replacement per tier, got {:?}",
+            parsed.replacements
         );
     }
 

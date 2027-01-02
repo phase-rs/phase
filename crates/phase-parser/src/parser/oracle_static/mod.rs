@@ -213,7 +213,7 @@ pub(crate) use shared::split_functional_zones;
 pub(crate) use shared::target_filter_is_your_graveyard;
 pub(crate) use shared::GrantedCastKeywordKind;
 pub(crate) use shared::{
-    is_tiered_enters_with_additional_counters_static,
+    is_tiered_enters_with_additional_counters, parse_tiered_enters_with_additional_counters,
     parse_tiered_enters_with_additional_counters_pattern,
 };
 pub(crate) use shared::{

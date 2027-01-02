@@ -980,11 +980,15 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
             FilterProp::ControllerMatches { player } => {
                 parts.push(format!("controlled by {}", fmt_player_filter(player)))
             }
-            FilterProp::WasPlayed => parts.push("was played".into()),
-            FilterProp::CastFromZone { zone, owner } => {
+            FilterProp::WasPlayed { by } => parts.push(match by {
+                Some(by) => format!("was played ({})", fmt_controller(by)),
+                None => "was played".into(),
+            }),
+            FilterProp::WasCast { zone, owner } => {
+                let origin = zone.map_or("cast".into(), |zone| format!("cast from {zone:?}"));
                 parts.push(match owner {
-                    Some(owner) => format!("cast from {zone:?} ({})", fmt_controller(owner)),
-                    None => format!("cast from {zone:?}"),
+                    Some(owner) => format!("{origin} ({})", fmt_controller(owner)),
+                    None => origin,
                 });
             }
             FilterProp::CastThisTurn { caster } => {

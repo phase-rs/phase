@@ -2435,24 +2435,39 @@ fn enduring_innocence_returns_untapped_past_imposing_sovereign() {
     assert_priority_with_empty_stack(&runner);
 }
 
-/// R28 — CR 614.12 + CR 611.2e + CR 614.1c, the delivered read: Enduring Innocence returns as a
-/// noncreature enchantment, so Deanna Troi's "Other creatures you control enter with an
-/// additional +1/+1 counter on them." does not apply: no counter.
+/// R28 — CR 614.12 + CR 611.2e + CR 614.1c: Enduring Innocence returns as a noncreature
+/// enchantment, so "Other creatures you control enter with an additional +1/+1 counter on them."
+/// does not apply: no counter. Deanna Troi's is a replacement effect; the synthetic static
+/// is the delivered read.
 #[test]
 fn enduring_innocence_returns_without_deanna_trois_counter() {
-    let mut scenario = main_phase();
-    let innocence = add_enduring_innocence(&mut scenario);
-    scenario.add_creature_from_oracle(P0, "Deanna Troi, Psychic Counsel", 2, 2, DEANNA_TROI);
-    let murder = scenario
-        .add_spell_to_hand_from_oracle(P0, "Murder", true, MURDER)
-        .id();
-    let mut runner = scenario.build();
+    for granted in [false, true] {
+        let mut scenario = main_phase();
+        let innocence = add_enduring_innocence(&mut scenario);
+        if granted {
+            scenario
+                .add_creature(P0, "Test Kitchen", 2, 2)
+                .with_static_definition(crate::support::delivery_entry_counter_static());
+        } else {
+            scenario.add_creature_from_oracle(
+                P0,
+                "Deanna Troi, Psychic Counsel",
+                2,
+                2,
+                DEANNA_TROI,
+            );
+        }
+        let murder = scenario
+            .add_spell_to_hand_from_oracle(P0, "Murder", true, MURDER)
+            .id();
+        let mut runner = scenario.build();
 
-    murder_and_settle(&mut runner, murder, innocence);
+        murder_and_settle(&mut runner, murder, innocence);
 
-    assert_returned_as_noncreature_enchantment(&runner, innocence);
-    assert_eq!(plus_one_counters(&runner, innocence), 0);
-    assert_priority_with_empty_stack(&runner);
+        assert_returned_as_noncreature_enchantment(&runner, innocence);
+        assert_eq!(plus_one_counters(&runner, innocence), 0, "{granted}");
+        assert_priority_with_empty_stack(&runner);
+    }
 }
 
 /// R29 — CR 614.12 + CR 611.2e + CR 303.4: Bronzehide Lion returns as "an Aura enchantment with
@@ -3730,13 +3745,20 @@ fn eerie_ultimatum_returned_priest_does_not_exile_a_giant_returned_with_it() {
 
 /// R-CE6a — CR 614.1d + CR 614.4: Ever After returns Deanna Troi, Psychic Counsel ("Other
 /// creatures you control enter with an additional +1/+1 counter on them.") and Hill Giant in one
-/// event. Deanna's static did not exist before the event, so the Giant gets no counter in either
-/// delivery order.
+/// event. Deanna's ability did not exist before the event, so the Giant gets no counter in either
+/// delivery order. The same holds for a creature with the synthetic static.
 #[test]
 fn ever_after_returned_deanna_troi_gives_no_counter_to_a_co_entering_giant() {
-    for deanna_first in [true, false] {
+    for (deanna_first, granted) in [(true, false), (false, false), (true, true), (false, true)] {
         let mut scenario = main_phase();
-        let deanna = deanna_troi_in_graveyard(&mut scenario);
+        let deanna = if granted {
+            scenario
+                .add_creature_to_graveyard(P0, "Test Kitchen", 2, 2)
+                .with_static_definition(crate::support::delivery_entry_counter_static())
+                .id()
+        } else {
+            deanna_troi_in_graveyard(&mut scenario)
+        };
         let giant = hill_giant_in_graveyard(&mut scenario, P0);
         let ever_after = scenario
             .add_spell_to_hand_from_oracle(P0, "Ever After", false, EVER_AFTER)
@@ -3756,7 +3778,7 @@ fn ever_after_returned_deanna_troi_gives_no_counter_to_a_co_entering_giant() {
         assert_eq!(
             plus_one_counters(&runner, giant),
             0,
-            "deanna_first {deanna_first}"
+            "deanna_first {deanna_first}, granted {granted}"
         );
         assert_eq!(plus_one_counters(&runner, deanna), 0);
     }

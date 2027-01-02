@@ -22,15 +22,36 @@ expression: "&ir"
         "fragment": "Each other Vehicle and creature you control enters with an additional +1/+1 counter on it if its mana value is 4 or less. Otherwise, it enters with three additional +1/+1 counters on it."
       },
       "node": {
-        "Static": {
+        "Replacement": {
           "definition": {
-            "mode": {
-              "EntersWithAdditionalCounters": {
+            "event": "ChangeZone",
+            "execute": {
+              "kind": "Spell",
+              "effect": {
+                "type": "PutCounter",
                 "counter_type": "P1P1",
-                "count": 1
-              }
+                "count": {
+                  "type": "Fixed",
+                  "value": 1
+                },
+                "target": {
+                  "type": "SelfRef"
+                }
+              },
+              "cost": null,
+              "sub_ability": null,
+              "duration": null,
+              "description": null,
+              "target_prompt": null,
+              "condition": null,
+              "optional_targeting": false,
+              "optional": false,
+              "forward_result": false
             },
-            "affected": {
+            "mode": {
+              "type": "Mandatory"
+            },
+            "valid_card": {
               "type": "And",
               "filters": [
                 {
@@ -82,16 +103,12 @@ expression: "&ir"
                 }
               ]
             },
-            "modifications": [],
+            "description": "Each other Vehicle and creature you control enters with an additional +1/+1 counter on it if its mana value is 4 or less. Otherwise, it enters with three additional +1/+1 counters on it.",
             "condition": null,
-            "affected_zone": null,
-            "effect_zone": null,
-            "active_zones": [],
-            "characteristic_defining": false,
-            "description": "Each other Vehicle and creature you control enters with an additional +1/+1 counter on it if its mana value is 4 or less. Otherwise, it enters with three additional +1/+1 counters on it."
+            "destination_zone": "Battlefield"
           },
           "source_text": "Each other Vehicle and creature you control enters with an additional +1/+1 counter on it if its mana value is 4 or less. Otherwise, it enters with three additional +1/+1 counters on it.",
-          "body_ir": null
+          "execute_ir": null
         }
       }
     },
@@ -113,15 +130,36 @@ expression: "&ir"
         "fragment": "Each other Vehicle and creature you control enters with an additional +1/+1 counter on it if its mana value is 4 or less. Otherwise, it enters with three additional +1/+1 counters on it."
       },
       "node": {
-        "Static": {
+        "Replacement": {
           "definition": {
-            "mode": {
-              "EntersWithAdditionalCounters": {
+            "event": "ChangeZone",
+            "execute": {
+              "kind": "Spell",
+              "effect": {
+                "type": "PutCounter",
                 "counter_type": "P1P1",
-                "count": 3
-              }
+                "count": {
+                  "type": "Fixed",
+                  "value": 3
+                },
+                "target": {
+                  "type": "SelfRef"
+                }
+              },
+              "cost": null,
+              "sub_ability": null,
+              "duration": null,
+              "description": null,
+              "target_prompt": null,
+              "condition": null,
+              "optional_targeting": false,
+              "optional": false,
+              "forward_result": false
             },
-            "affected": {
+            "mode": {
+              "type": "Mandatory"
+            },
+            "valid_card": {
               "type": "And",
               "filters": [
                 {
@@ -173,16 +211,12 @@ expression: "&ir"
                 }
               ]
             },
-            "modifications": [],
+            "description": "Each other Vehicle and creature you control enters with an additional +1/+1 counter on it if its mana value is 4 or less. Otherwise, it enters with three additional +1/+1 counters on it.",
             "condition": null,
-            "affected_zone": null,
-            "effect_zone": null,
-            "active_zones": [],
-            "characteristic_defining": false,
-            "description": "Each other Vehicle and creature you control enters with an additional +1/+1 counter on it if its mana value is 4 or less. Otherwise, it enters with three additional +1/+1 counters on it."
+            "destination_zone": "Battlefield"
           },
           "source_text": "Each other Vehicle and creature you control enters with an additional +1/+1 counter on it if its mana value is 4 or less. Otherwise, it enters with three additional +1/+1 counters on it.",
-          "body_ir": null
+          "execute_ir": null
         }
       }
     },

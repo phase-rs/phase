@@ -1452,15 +1452,16 @@ pub(crate) fn zone_move_is_primitive_noop(
 
 /// CR 800.4b: an object that would enter under a departed player's control
 /// remains in its current zone. This is independent of the effect's controller,
-/// the card's owner, and the player performing its move.
+/// the card's owner, and the player performing its move. `entering_under` is the
+/// move's instructed player or, once there is an event, `filter::entry_controller`.
 fn entry_controller_has_left(
     state: &GameState,
     object: &GameObject,
     to: Zone,
-    controller_override: Option<PlayerId>,
+    entering_under: Option<PlayerId>,
 ) -> bool {
     to == Zone::Battlefield
-        && !crate::game::players::is_alive(state, controller_override.unwrap_or(object.controller))
+        && !crate::game::players::is_alive(state, entering_under.unwrap_or(object.controller))
 }
 
 /// CR 800.4b + CR 616.1: finish only the active logical owner's exact parked
@@ -10243,7 +10244,6 @@ fn specified_aura_host_outcome(
     let ProposedEvent::ZoneChange {
         object_id,
         from,
-        controller_override,
         co_entrants,
         ..
     } = event
@@ -10265,7 +10265,8 @@ fn specified_aura_host_outcome(
     // CR 110.2a: the Aura enters under the player the effect instructs, else
     // as the hostless path reads it; the enchant filter is relative to that
     // entering controller, never the owner.
-    let controller = (*controller_override).unwrap_or(entrant.controller);
+    let controller =
+        crate::game::filter::entry_controller(state, event).unwrap_or(entrant.controller);
     let host = match host {
         AttachTarget::Object(id) => TargetRef::Object(id),
         AttachTarget::Player(id) => TargetRef::Player(id),
@@ -10425,12 +10426,12 @@ pub(crate) fn consult_aura_host_post_replace(
     let Some(view) = aura_entry_view(state, event) else {
         return AuraHostPostReplaceOutcome::Deliver { judged: None };
     };
+    let entry_controller = crate::game::filter::entry_controller(state, event);
     let ProposedEvent::ZoneChange {
         object_id,
         from,
         to: Zone::Battlefield,
         attach_to,
-        controller_override,
         co_entrants,
         host_restriction,
         ..
@@ -10456,7 +10457,7 @@ pub(crate) fn consult_aura_host_post_replace(
     // the pre-entry object still stored under this id (for a meld the latter is
     // the exiled component card and has the wrong controller as well as the
     // wrong typeline).
-    let controller = (*controller_override).unwrap_or(view.controller);
+    let controller = entry_controller.unwrap_or(view.controller);
     // CR 303.4f + CR 614.12: the host is chosen as the Aura enters, on the board
     // before the entry; a permanent entering at the same time is never a host.
     let host_board = AuraHostBoard::for_entry(state, *object_id, co_entrants.as_deref());
@@ -11474,6 +11475,57 @@ pub(crate) fn attach_chosen_entering_aura_host(
         entrant.authority(),
         events,
     )
+}
+
+/// CR 800.4a + CR 303.4f: the player choosing what an entering Aura enchants left, but the Aura
+/// stays with another player (the leaver had taken the spell it was). Its new controller chooses,
+/// from the hosts that are legal now. With no such host the question ends, and the unattached
+/// Aura goes to its owner's graveyard (CR 704.5m).
+pub(crate) fn reoffer_entering_aura_host_after_departure(state: &mut GameState) {
+    let WaitingFor::ReturnAsAuraTarget {
+        player,
+        source_id,
+        returned_id,
+        pending_effect,
+        ..
+    } = &state.waiting_for
+    else {
+        return;
+    };
+    if crate::game::players::is_alive(state, *player)
+        || !matches!(pending_effect.effect, Effect::Attach { .. })
+    {
+        return;
+    }
+    let (source_id, returned_id) = (*source_id, *returned_id);
+    let mut pending_effect = pending_effect.clone();
+    crate::game::layers::flush_layers(state);
+    let on_battlefield = state
+        .objects
+        .get(&returned_id)
+        .is_some_and(|aura| aura.zone == Zone::Battlefield);
+    let EnteringAuraHosts::Hosts {
+        controller,
+        legal_targets,
+        ..
+    } = entering_aura_hosts_paused_entry(state, returned_id)
+    else {
+        return;
+    };
+    if !on_battlefield
+        || legal_targets.is_empty()
+        || !crate::game::players::is_alive(state, controller)
+    {
+        return;
+    }
+    pending_effect.controller = controller;
+    state.set_waiting_for(WaitingFor::ReturnAsAuraTarget {
+        player: controller,
+        source_id,
+        returned_id,
+        legal_targets,
+        pending_effect,
+    });
 }
 
 /// CR 303.4f + CR 614.12: the board a paused entering Aura's hosts were judged
@@ -13265,6 +13317,7 @@ fn deliver_replaced_batch_member(
         }),
         DeliveryAttachView::HostChecked(view) => view,
     };
+    let entering_under = crate::game::filter::entry_controller(state, &event);
     if let ProposedEvent::ZoneChange {
         object_id,
         from,
@@ -13297,7 +13350,7 @@ fn deliver_replaced_batch_member(
         if state
             .objects
             .get(&object_id)
-            .is_some_and(|object| entry_controller_has_left(state, object, to, ctrl_override))
+            .is_some_and(|object| entry_controller_has_left(state, object, to, entering_under))
         {
             return ZoneDeliveryResult::Done;
         }
@@ -13382,8 +13435,7 @@ fn deliver_replaced_batch_member(
         // CR 614.1d + CR 614.4: a static that modifies how objects enter is a replacement
         // effect, and it must already exist before the event. Snapshot the definitions before
         // `move_to_zone`, so a newly-entered permanent cannot retroactively supply its own,
-        // and skip a member delivered earlier in this same event (Deanna Troi returned with the
-        // entrant by one Ever After).
+        // and skip a member delivered earlier in this same event.
         let enters_with_additional_counter_statics: Vec<_> = if to == Zone::Battlefield {
             entry_counter_statics(state)
                 .filter(|(source_obj, _)| {
@@ -13670,10 +13722,24 @@ fn deliver_replaced_batch_member(
         {
             crate::game::layers::mark_layers_full(state);
         }
+        // CR 110.2a: Apply controller override if the effect specifies
+        // "under your control" — set before triggers fire, and before an
+        // enter-as-copy payload below runs the layers: they start from this
+        // player (CR 613.1b), and an effect that took the spell goes on top.
+        if let Some(new_controller) = ctrl_override {
+            if to == Zone::Battlefield {
+                zones::apply_battlefield_entry_controller_override(
+                    state,
+                    events,
+                    object_id,
+                    new_controller,
+                );
+            }
+        }
         // CR 708.3: An object put onto the battlefield face down is turned face
         // down BEFORE it enters, so its ETB abilities don't trigger and its
         // characteristics are the face-down profile (CR 708.2a), not the real
-        // card's. Done before the controller-override and ETB-counter/trigger
+        // card's. Done before the ETB-counter/trigger
         // blocks below so triggers (if any later applied) see the face-down
         // state. Shared single authority with the replacement-choice resume arm
         // (`engine_replacement::handle_replacement_choice`), so a paused
@@ -13790,18 +13856,6 @@ fn deliver_replaced_batch_member(
                 zones::stamp_battlefield_entry_provenance(state, object_id, src);
             }
         }
-        // CR 110.2a: Apply controller override if the effect specifies
-        // "under your control" — set before triggers fire.
-        if let Some(new_controller) = ctrl_override {
-            if to == Zone::Battlefield {
-                zones::apply_battlefield_entry_controller_override(
-                    state,
-                    events,
-                    object_id,
-                    new_controller,
-                );
-            }
-        }
         // CR 303.4 + CR 701.3a: A non-spell Aura entry carries its host through
         // the ZoneChange event, whether the effect specified it or a player
         // chose it under CR 303.4f. CR 614.17d: gated on
@@ -13894,8 +13948,8 @@ fn deliver_replaced_batch_member(
             let mut counters_to_apply = enter_with_counters;
             // CR 614.1c + CR 122.1: Apply additional counters from continuous
             // "[scope] creatures you control enter with an additional [counter]
-            // counter on them" statics (Kalain, Bard Class, Gorma the Gullet,
-            // Master Chef). These are replacement effects whose affected filter
+            // counter on them" statics, which only older saves still have (see
+            // `EntersWithAdditionalCounters`). These are replacement effects whose affected filter
             // matches the entering object; folded through the shared resolver so
             // counter-doubling replacements (Doubling Season, Hardened Scales)
             // see them too. Collected BEFORE any copied linked as-enters choice

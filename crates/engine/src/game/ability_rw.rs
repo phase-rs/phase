@@ -2737,7 +2737,8 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         } => legacy_controller_ref(controller),
         FilterProp::Attacking { defender: c , .. }
         | FilterProp::AttackedThisTurn { defender: c }
-        | FilterProp::CastFromZone { zone: _, owner: c }
+        | FilterProp::WasPlayed { by: c }
+        | FilterProp::WasCast { zone: _, owner: c }
         | FilterProp::HasAttachment { controller: c, .. }
         | FilterProp::HasAnyAttachmentOf { controller: c, .. }
         | FilterProp::NameMatchesAnyPermanent { controller: c } => {
@@ -2772,7 +2773,6 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         FilterProp::Token
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
-        | FilterProp::WasPlayed
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::CombatRelation { .. }
@@ -3062,7 +3062,8 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         } => member_bound_controller_ref(controller),
         FilterProp::Attacking { defender: c , .. }
         | FilterProp::AttackedThisTurn { defender: c }
-        | FilterProp::CastFromZone { zone: _, owner: c }
+        | FilterProp::WasPlayed { by: c }
+        | FilterProp::WasCast { zone: _, owner: c }
         | FilterProp::HasAttachment { controller: c, .. }
         | FilterProp::HasAnyAttachmentOf { controller: c, .. }
         | FilterProp::NameMatchesAnyPermanent { controller: c } => {
@@ -3126,7 +3127,6 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         FilterProp::Token
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
-        | FilterProp::WasPlayed
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::BlockStatus { .. }
@@ -4666,8 +4666,8 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
-        | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { zone: _, owner: _ }
+        | FilterProp::WasPlayed { .. }
+        | FilterProp::WasCast { zone: _, owner: _ }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking

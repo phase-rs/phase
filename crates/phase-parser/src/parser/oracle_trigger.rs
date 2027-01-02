@@ -26158,8 +26158,8 @@ fn nth_spell_trigger(
     let quality = match &origin {
         OriginConstraint::Any => quality,
         OriginConstraint::Equals(zone) => {
-            quality.with_property(origin_prop.unwrap_or(FilterProp::CastFromZone {
-                zone: *zone,
+            quality.with_property(origin_prop.unwrap_or(FilterProp::WasCast {
+                zone: Some(*zone),
                 owner: None,
             }))
         }
@@ -27569,8 +27569,8 @@ fn split_cast_origin(payload: &str) -> Result<(&str, OriginConstraint, Option<Fi
         (
             OriginConstraint::Equals(zone),
             Some(owner @ (ControllerRef::You | ControllerRef::Opponent)),
-        ) => Some(FilterProp::CastFromZone {
-            zone: *zone,
+        ) => Some(FilterProp::WasCast {
+            zone: Some(*zone),
             owner: Some(owner),
         }),
         // The cast reader cannot bind "their" or preserve an owner in a zone exclusion.

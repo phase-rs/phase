@@ -18,7 +18,8 @@
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
-    ChosenAttribute, ContinuousModification, Effect, StaticDefinition, TargetFilter, TypedFilter,
+    ChosenAttribute, ContinuousModification, ControllerRef, Effect, StaticDefinition, TargetFilter,
+    TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
@@ -200,13 +201,6 @@ deals 1 damage to each opponent.";
 
 const THRIVING_GROVE: &str = "This land enters tapped. As it enters, choose a color other \
 than green.\n{T}: Add {G} or one mana of the chosen color.";
-
-/// A test permanent with the Thunderous Velocipede `EntersWithAdditionalCounters` static
-/// shape, narrowed to Angels, so the static (non-replacement) entry path reads the
-/// entrant's chosen type.
-const ANGEL_FORGE: &str = "Each other Angel you control enters with an additional +1/+1 \
-counter on it if its mana value is 4 or less. Otherwise, it enters with three additional \
-+1/+1 counters on it.";
 
 const CREATURE_TYPES: [&str; 7] = [
     "Angel",
@@ -538,19 +532,22 @@ fn static_enters_with_counters_reads_the_mimics_chosen_type() {
     for (chosen, expected) in [("Angel", 1), ("Elf", 0)] {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
-        let forge = scenario
-            .add_creature_from_oracle(P0, "Angel Forge", 1, 1, ANGEL_FORGE)
-            .id();
+        // Synthetic: no card parses to this static.
+        let forge = StaticDefinition::new(StaticMode::EntersWithAdditionalCounters {
+            counter_type: CounterType::Plus1Plus1,
+            count: 1,
+        })
+        .affected(TargetFilter::Typed(
+            TypedFilter::creature()
+                .subtype("Angel".to_string())
+                .controller(ControllerRef::You),
+        ));
+        scenario
+            .add_creature(P0, "Angel Forge", 1, 1)
+            .with_static_definition(forge);
         let mimic = mimic_in_hand(&mut scenario);
         let mut runner = scenario.build();
         set_creature_types(&mut runner);
-        assert!(
-            runner.state().objects[&forge]
-                .static_definitions
-                .iter_unchecked()
-                .any(|def| matches!(def.mode, StaticMode::EntersWithAdditionalCounters { .. })),
-            "reach: the source carries the static entry-counter shape"
-        );
 
         cast(&mut runner, mimic);
         drive(&mut runner, &[chosen], None);
@@ -1198,8 +1195,8 @@ fn dependent_own_static_is_marked_unsupported_for_the_entry_projection() {
 }
 
 /// N4 — CR 613.1c + CR 614.12: an own rename plus an own colour static keyed on the new
-/// name. Neither is on the allowlist, so the face carries the gap marker and Curator
-/// Beastie (a colour reader) sees no projection: the entrant reads as staged, colorless.
+/// name. Neither is on the allowlist, so the face carries the gap marker. Curator Beastie
+/// (a colour reader) still reads the entrant as it will exist on the battlefield: blue.
 /// Without the rename the named filter never matches the Mimic.
 #[test]
 fn renamed_entrant_is_marked_unsupported_for_the_entry_projection() {
@@ -1217,15 +1214,15 @@ fn renamed_entrant_is_marked_unsupported_for_the_entry_projection() {
     let (mut runner, mimic) = beastie_mimic_board(vec![rename, named_blue.clone()]);
     assert!(has_gap(&face_of(&runner, mimic), ENTRY_PROJECTION_GAP));
     cast(&mut runner, mimic);
-    drive(&mut runner, &["Angel"], Some("Metallic Mimic"));
+    drive(&mut runner, &["Angel"], None);
     let obj = &runner.state().objects[&mimic];
     assert_eq!(obj.zone, Zone::Battlefield);
     assert_eq!(obj.name, "Projected Mimic", "reach: the rename applies");
     assert!(obj.color.contains(&ManaColor::Blue), "reach: so it's blue");
     assert_eq!(
         p1p1(&runner, mimic),
-        2,
-        "no projection for a colour reader: Beastie sees it as staged"
+        0,
+        "it enters blue, so Beastie does not apply"
     );
 
     // Control: without the rename the named colour static never matches.

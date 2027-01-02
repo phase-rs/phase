@@ -778,7 +778,7 @@ pub fn intrinsic_copiable_values(obj: &GameObject) -> CopiableValues {
             .iter()
             .any(|s| s == "Room")
             .then(|| crate::game::room::own_room_halves(obj)),
-        prepare_face: copiable_prepare_face(obj),
+        alternative_face: copiable_alternative_face(obj),
         // CR 708.2: the face-down profile has no "To solve" ability.
         solve_condition: (!obj.face_down)
             .then(|| obj.case_state.as_ref()?.solve_condition.clone())
@@ -789,24 +789,32 @@ pub fn intrinsic_copiable_values(obj: &GameObject) -> CopiableValues {
     }
 }
 
-/// CR 723.2a + CR 723.2b: the prepare spell an object's copiable values carry —
-/// the single capture authority for `CopiableValues::prepare_face`.
+/// CR 723.2b + CR 716.2b: the prepare spell or Adventure an object's copiable values carry —
+/// the single capture authority for `CopiableValues::alternative_face`.
 ///
 /// CR 708.2: a face-down object has only the characteristics its face-down
-/// rule lists, so it has no prepare spell to copy. Otherwise the stored face is
-/// captured only when it is a prepare spell (`LayoutKind::Prepare`): a
+/// rule lists, so it has neither to copy. Otherwise the stored face is
+/// captured only when it is a prepare spell or an Adventure: a
 /// Transform/Modal/Meld back face is not a copiable value of the face that is
-/// up (CR 707.8), and an Adventure/Omen/Flip face is not a prepare spell.
-pub(crate) fn copiable_prepare_face(obj: &GameObject) -> Option<Arc<BackFaceData>> {
+/// up (CR 707.8). Known gap: an Omen isn't captured; no filter reads one.
+pub(crate) fn copiable_alternative_face(obj: &GameObject) -> Option<Arc<BackFaceData>> {
     if obj.face_down {
         return None;
     }
     // The object's OWN stored face: an intrinsic snapshot stays independent of
     // Layer 1 (a copy effect folds over it in `compute_current_copiable_values`,
-    // which replaces the whole value set including `prepare_face`).
+    // which replaces the whole value set including `alternative_face`).
     stored_alternative_face(obj)
-        .filter(|face| is_prepare_spell_face(face))
+        .filter(|face| is_copiable_alternative_face(face))
         .map(|face| Arc::new(face.clone()))
+}
+
+fn is_copiable_alternative_face(face: &BackFaceData) -> bool {
+    is_prepare_spell_face(face) || is_adventure_face(face)
+}
+
+fn is_adventure_face(face: &BackFaceData) -> bool {
+    matches!(face.layout_kind, Some(LayoutKind::Adventure))
 }
 
 /// CR 723.2a: whether a stored face is a prepare spell (as opposed to a
@@ -822,10 +830,24 @@ pub(crate) fn is_prepare_spell_face(face: &BackFaceData) -> bool {
 /// prepare spell, and a preparation creature that copies something else has
 /// none); otherwise it is the stored prepare face.
 pub(crate) fn effective_prepare_face(obj: &GameObject) -> Option<&BackFaceData> {
-    if obj.layer1_copy_effect.is_some() {
-        return obj.copied_prepare_face.as_deref();
+    effective_alternative_face(obj).filter(|face| is_prepare_spell_face(face))
+}
+
+/// CR 716.2b + CR 707.2 + CR 613.1a: the Adventure this object has right now, by the same
+/// reading as [`effective_prepare_face`].
+pub(crate) fn effective_adventure_face(obj: &GameObject) -> Option<&BackFaceData> {
+    effective_alternative_face(obj).filter(|face| is_adventure_face(face))
+}
+
+fn effective_alternative_face(obj: &GameObject) -> Option<&BackFaceData> {
+    // CR 708.2: a face-down object has neither, as in `copiable_alternative_face`.
+    if obj.face_down {
+        return None;
     }
-    stored_alternative_face(obj).filter(|face| is_prepare_spell_face(face))
+    if obj.layer1_copy_effect.is_some() {
+        return obj.copied_alternative_face.as_deref();
+    }
+    stored_alternative_face(obj)
 }
 
 fn case_state_with_condition(
@@ -853,15 +875,16 @@ pub(crate) fn effective_case_state(obj: &GameObject) -> Option<CaseState> {
     case_state_with_condition(obj, condition)
 }
 
-/// CR 723.2b: the prepare spell a database card face's printed card carries —
-/// the sibling-face lookup for producers that hold only a `CardFace` (a
-/// format-pool draw), where no battlefield object exists to read it from.
-pub(crate) fn printed_prepare_face(
+/// CR 723.2b + CR 716.2b: the prepare spell or Adventure a database card
+/// face's printed card carries — the sibling-face lookup for producers that
+/// hold only a `CardFace` (a format-pool draw), where no battlefield object
+/// exists to read it from.
+pub(crate) fn printed_alternative_face(
     db: &CardDatabase,
     face: &CardFace,
 ) -> Option<Arc<BackFaceData>> {
     back_face_for_card_face(db, face)
-        .filter(is_prepare_spell_face)
+        .filter(is_copiable_alternative_face)
         .map(Arc::new)
 }
 
@@ -1010,7 +1033,7 @@ fn restore_runtime_base_replacements(obj: &mut GameObject, runtime: Vec<Replacem
 /// `CardFace` (no battlefield object to read via `compute_current_copiable_values`).
 pub(crate) fn copiable_values_from_face(
     result_face: &CardFace,
-    prepare_face: Option<Arc<BackFaceData>>,
+    alternative_face: Option<Arc<BackFaceData>>,
 ) -> CopiableValues {
     let printed_ref = printed_ref_from_face(result_face);
     CopiableValues {
@@ -1046,10 +1069,10 @@ pub(crate) fn copiable_values_from_face(
         // A format-pool face is never a Room half pair.
         room_halves: None,
         // CR 723.2b: a lone `CardFace` carries no sibling face, so the producer
-        // that knows the printed card supplies its prepare spell (a format-pool
-        // draw via `printed_prepare_face`; a meld result is not a preparation
+        // that knows the printed card supplies its prepare spell or Adventure (a format-pool
+        // draw via `printed_alternative_face`; a meld result is not a preparation
         // card and passes `None`).
-        prepare_face,
+        alternative_face,
         solve_condition: result_face
             .solve_condition
             .as_ref()
@@ -1161,11 +1184,11 @@ pub fn apply_copiable_values(
     // CR 709.5b + CR 707.2: carry the copied Room half data. Layer-derived —
     // the Step-1 seed clears it, so it expires with this copy effect.
     obj.copied_room_halves = values.room_halves.clone();
-    // CR 723.2b + CR 707.2: the prepare spell is a copiable value, so a Layer-1
-    // copy of a preparation creature gains it (and a copy of anything else
-    // loses it). Layer-derived, not written into the stored `back_face`;
-    // `effective_prepare_face` selects between the two.
-    obj.copied_prepare_face = values.prepare_face.clone();
+    // CR 723.2b + CR 716.2b: the prepare spell or Adventure is a copiable value, so a
+    // Layer-1 copy gains it (and a copy of anything else loses it). Layer-derived,
+    // not written into the stored `back_face`; `effective_prepare_face` and
+    // `effective_adventure_face` select between the two.
+    obj.copied_alternative_face = values.alternative_face.clone();
     obj.copied_solve_condition
         .clone_from(&values.solve_condition);
     // CR 707.9b + CR 707.3 + CR 613.1a: EVERY applied copy assigns the name
@@ -1239,9 +1262,9 @@ pub fn install_copiable_values_as_base(obj: &mut GameObject, values: &CopiableVa
     // CR 723.2b + CR 707.2: a materialized copy of an object with a prepare
     // spell (a token copy, a conjured duplicate) has that prepare spell too, so
     // it can become prepared (CR 723.3a) and its CR 723.3c copy takes the
-    // prepare spell's characteristics. Mutually exclusive with the Room branch
-    // above: a Room is not a preparation card.
-    if values.prepare_face.is_some() {
+    // prepare spell's characteristics. Likewise an Adventure (CR 716.2b).
+    // Mutually exclusive with the Room branch above: a Room has neither.
+    if values.alternative_face.is_some() {
         obj.back_face = stored_alternative_of_values(values);
     }
     // CR 707.2a + CR 720.3b: materialize the abilities, not the donor's designation.
@@ -1259,7 +1282,7 @@ pub fn install_copiable_values_as_base(obj: &mut GameObject, values: &CopiableVa
 
 /// CR 709.5b + CR 723.2b: the alternative characteristics a materialized copy stores beside its
 /// face — a Room's other half (identity only: name and door cost; the halves' text rides in the
-/// door-stamped definitions) or a prepare spell. `None` for any other values.
+/// door-stamped definitions), a prepare spell or an Adventure. `None` for any other values.
 pub(crate) fn stored_alternative_of_values(values: &CopiableValues) -> Option<BackFaceData> {
     if let Some(halves) = &values.room_halves {
         return halves.right.as_ref().map(|right| BackFaceData {
@@ -1268,7 +1291,7 @@ pub(crate) fn stored_alternative_of_values(values: &CopiableValues) -> Option<Ba
             ..Default::default()
         });
     }
-    values.prepare_face.as_deref().cloned()
+    values.alternative_face.as_deref().cloned()
 }
 
 /// CR 723.2b + CR 709.5b: where `obj` stores its own alternative characteristics: the
@@ -5201,21 +5224,28 @@ mod tests {
     /// CR 723.2b + CR 707.8 + CR 708.2: the capture carries only a prepare
     /// spell, and only for a face-up object; the base install writes it back.
     #[test]
-    fn copiable_prepare_face_ignores_non_prepare_back_faces() {
+    fn copiable_alternative_face_ignores_other_back_faces() {
         let prepare = stored_instant_face(Some(LayoutKind::Prepare));
         let captured = intrinsic_copiable_values(&creature_with_stored_face(Some(prepare.clone())))
-            .prepare_face
+            .alternative_face
             .expect("CR 723.2b: a prepare spell is a copiable value");
         assert_eq!(*captured, prepare);
 
+        // CR 716.2b: so is an Adventure, which is not a prepare spell.
+        let adventurer =
+            creature_with_stored_face(Some(stored_instant_face(Some(LayoutKind::Adventure))));
+        assert!(intrinsic_copiable_values(&adventurer)
+            .alternative_face
+            .is_some());
+        assert_eq!(effective_prepare_face(&adventurer), None);
+
         // CR 707.8: the other face of a double-faced permanent is not a copiable
-        // value of the face that is up; the remaining layouts are not prepare
-        // spells; a stored face without a layout is not one either.
+        // value of the face that is up; the remaining layouts are neither; a stored
+        // face without a layout is not one either.
         for layout_kind in [
             Some(LayoutKind::Transform),
             Some(LayoutKind::Modal),
             Some(LayoutKind::Meld),
-            Some(LayoutKind::Adventure),
             Some(LayoutKind::Omen),
             Some(LayoutKind::Flip),
             Some(LayoutKind::Split),
@@ -5224,20 +5254,20 @@ mod tests {
         ] {
             let obj = creature_with_stored_face(Some(stored_instant_face(layout_kind)));
             assert_eq!(
-                intrinsic_copiable_values(&obj).prepare_face,
+                intrinsic_copiable_values(&obj).alternative_face,
                 None,
-                "{layout_kind:?} must not be captured as a prepare spell"
+                "{layout_kind:?} must not be captured"
             );
         }
         assert_eq!(
-            intrinsic_copiable_values(&creature_with_stored_face(None)).prepare_face,
+            intrinsic_copiable_values(&creature_with_stored_face(None)).alternative_face,
             None
         );
 
         // CR 708.2: a face-down object has no prepare spell.
         let mut face_down = creature_with_stored_face(Some(prepare.clone()));
         face_down.face_down = true;
-        assert_eq!(intrinsic_copiable_values(&face_down).prepare_face, None);
+        assert_eq!(intrinsic_copiable_values(&face_down).alternative_face, None);
 
         // The base install gives a fresh object the captured prepare spell ...
         let values = intrinsic_copiable_values(&creature_with_stored_face(Some(prepare.clone())));
@@ -5289,10 +5319,12 @@ mod tests {
     fn prepare_readers_find_a_double_faced_tokens_prepare_spell_beside_its_other_face() {
         let jump = stored_instant_face(Some(LayoutKind::Prepare));
         let token = double_faced_token_with(Some(jump.clone()));
-        assert_eq!(copiable_prepare_face(&token).as_deref(), Some(&jump));
+        assert_eq!(copiable_alternative_face(&token).as_deref(), Some(&jump));
         assert_eq!(effective_prepare_face(&token), Some(&jump));
         assert_eq!(
-            intrinsic_copiable_values(&token).prepare_face.as_deref(),
+            intrinsic_copiable_values(&token)
+                .alternative_face
+                .as_deref(),
             Some(&jump),
             "CR 723.2b: the prepare spell stays a copiable value of the token"
         );
@@ -5308,7 +5340,7 @@ mod tests {
         // Control: with no slot the other face is the only stored face, and it is
         // not a prepare spell.
         let plain = double_faced_token_with(None);
-        assert_eq!(copiable_prepare_face(&plain), None);
+        assert_eq!(copiable_alternative_face(&plain), None);
         assert_eq!(effective_prepare_face(&plain), None);
     }
 
@@ -5398,7 +5430,7 @@ mod tests {
         // printed form has no prepare spell. (Copy of a copy folds through
         // `compute_current_copiable_values`; see the Codie Clone integration
         // test.)
-        assert_eq!(intrinsic_copiable_values(&clone).prepare_face, None);
+        assert_eq!(intrinsic_copiable_values(&clone).alternative_face, None);
 
         // Lose: a preparation creature that copies a plain creature has none.
         let mut copies_plain = creature_with_stored_face(Some(prepare.clone()));
@@ -5410,7 +5442,7 @@ mod tests {
 
         // Expiry: with no copy effect applying, the stored face governs again.
         clone.layer1_copy_effect = None;
-        clone.copied_prepare_face = None;
+        clone.copied_alternative_face = None;
         assert_eq!(effective_prepare_face(&clone), None);
         assert_eq!(effective_prepare_face(&preparation), Some(&prepare));
     }
@@ -5457,22 +5489,25 @@ mod tests {
 
         let front = db.get_face_by_name("Emeritus of Truce").unwrap();
         let prepare =
-            printed_prepare_face(&db, front).expect("preparation card has a prepare spell");
+            printed_alternative_face(&db, front).expect("preparation card has a prepare spell");
         assert_eq!(prepare.name, "Swords to Plowshares");
         assert!(is_prepare_spell_face(&prepare));
         let values = copiable_values_from_face(front, Some(prepare.clone()));
-        assert_eq!(values.prepare_face, Some(prepare));
+        assert_eq!(values.alternative_face, Some(prepare));
 
         let plain = db.get_face_by_name("Grizzly Bears").unwrap();
-        assert_eq!(printed_prepare_face(&db, plain), None);
-        assert_eq!(copiable_values_from_face(plain, None).prepare_face, None);
+        assert_eq!(printed_alternative_face(&db, plain), None);
+        assert_eq!(
+            copiable_values_from_face(plain, None).alternative_face,
+            None
+        );
     }
 
     /// The field is additive serialized state: absent from a snapshot without a
     /// prepare spell (byte-compatible with earlier saves), defaulted to `None`
     /// when missing, and round-tripped when present.
     #[test]
-    fn copiable_prepare_face_serde_is_additive() {
+    fn copiable_alternative_face_serde_is_additive() {
         let plain = intrinsic_copiable_values(&creature_with_stored_face(None));
         let json = serde_json::to_value(&plain).expect("serialize copiable values");
         assert!(
@@ -5485,7 +5520,7 @@ mod tests {
         );
         let back: CopiableValues =
             serde_json::from_value(json).expect("a payload without the key deserializes");
-        assert_eq!(back.prepare_face, None);
+        assert_eq!(back.alternative_face, None);
         assert_eq!(back, plain);
 
         let prepared = intrinsic_copiable_values(&creature_with_stored_face(Some(

@@ -15648,8 +15648,8 @@ fn trigger_you_cast_a_spell_from_your_graveyard() {
     assert_eq!(
         def.valid_card,
         Some(TargetFilter::Typed(TypedFilter::card().properties(vec![
-            FilterProp::CastFromZone {
-                zone: Zone::Graveyard,
+            FilterProp::WasCast {
+                zone: Some(Zone::Graveyard),
                 owner: Some(ControllerRef::You),
             },
         ])))
@@ -15688,8 +15688,8 @@ fn cast_trigger_origin_preserves_the_zone_owner() {
             def.valid_card,
             owner.map(
                 |owner| TargetFilter::Typed(TypedFilter::card().properties(vec![
-                    FilterProp::CastFromZone {
-                        zone,
+                    FilterProp::WasCast {
+                        zone: Some(zone),
                         owner: Some(owner)
                     },
                 ]))
@@ -56731,8 +56731,8 @@ fn nth_spell_triggers_refuse_unread_words_and_keep_printed_filters() {
                 filters: [TypeFilter::Instant, TypeFilter::Sorcery]
                     .map(|spell_type| {
                         TargetFilter::Typed(TypedFilter::new(spell_type).properties(vec![
-                            FilterProp::CastFromZone {
-                                zone: Zone::Graveyard,
+                            FilterProp::WasCast {
+                                zone: Some(Zone::Graveyard),
                                 owner: Some(ControllerRef::You),
                             },
                         ]))
@@ -56883,8 +56883,8 @@ fn nth_spell_triggers_refuse_filters_the_cast_history_cannot_answer() {
         ),
         (
             "spell from exile",
-            FilterProp::CastFromZone {
-                zone: Zone::Exile,
+            FilterProp::WasCast {
+                zone: Some(Zone::Exile),
                 owner: None,
             },
         ),

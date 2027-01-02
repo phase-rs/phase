@@ -96,13 +96,14 @@ impl LayerZoneObjectCache {
             #[cfg(test)]
             record_layer_zone_materialization(zone);
             let mut ids = super::targeting::zone_object_ids(state, zone);
-            // CR 608.2n + CR 613.1: an instant or sorcery whose resolution is
+            // CR 608.2n + CR 608.3 + CR 613.1: a spell whose resolution is
             // paused for a choice is popped off `state.stack` but is still on the
-            // stack until its final part. The keyword-reset loop below already
-            // resets it, so a continuous effect granting it a keyword (Taigam's
-            // rebound) must be re-applied to it in the same pass.
+            // stack until its final part, or until the permanent enters. The reset
+            // loop below already resets its keywords and controller, so a
+            // continuous effect granting a keyword (Taigam's rebound) or control
+            // (Aethersnatch) must be re-applied to it in the same pass.
             if zone == Zone::Stack {
-                if let Some(entry) = super::stack::resolving_instant_or_sorcery_on_stack(state) {
+                if let Some(entry) = super::stack::resolving_spell_on_stack(state) {
                     if !ids.contains(&entry.id) {
                         ids.push(entry.id);
                     }
@@ -3910,7 +3911,7 @@ fn seed_live_characteristics_from_base(obj: &mut crate::game::game_object::GameO
     // `derive_room_battlefield_name`, from the post-copy effective form.)
     obj.copied_room_halves = None;
     // CR 723.2b + CR 613.1a: likewise the copied prepare spell.
-    obj.copied_prepare_face = None;
+    obj.copied_alternative_face = None;
     obj.copied_solve_condition = None;
     // CR 707.9b: restore the persistent base origin (materialized exception
     // names); a Layer-1 copy application overwrites it within the pass.
@@ -6114,8 +6115,8 @@ fn filter_prop_reads_player_state(
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
-        | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
+        | FilterProp::WasPlayed { .. }
+        | FilterProp::WasCast { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -11919,8 +11920,8 @@ impl<'a> FilterTypeLineReads<'a> {
             | FilterProp::ControllerChoseLabel { .. }
             | FilterProp::TopmostInGraveyard { .. }
             | FilterProp::ControllerMatches { .. }
-            | FilterProp::WasPlayed
-            | FilterProp::CastFromZone { .. }
+            | FilterProp::WasPlayed { .. }
+            | FilterProp::WasCast { .. }
             | FilterProp::CastThisTurn { .. }
             | FilterProp::Attacking { .. }
             | FilterProp::Blocking
@@ -37452,7 +37453,7 @@ mod tests {
             replacement_definitions: Default::default(),
             static_definitions: Default::default(),
             room_halves: None,
-            prepare_face: None,
+            alternative_face: None,
             solve_condition: None,
             name_origin: Default::default(),
         };
@@ -40716,7 +40717,7 @@ mod tests {
                     replacement_definitions: Arc::new(Vec::new()),
                     static_definitions: Arc::new(Vec::new()),
                     room_halves: None,
-                    prepare_face: None,
+                    alternative_face: None,
                     solve_condition: None,
                     name_origin: Default::default(),
                 }),
