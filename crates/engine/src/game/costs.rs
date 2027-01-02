@@ -2229,15 +2229,18 @@ fn pay_ability_cost_inner(
         AbilityCost::Discard {
             self_scope: crate::types::ability::DiscardSelfScope::SourceCard,
             ..
-        } => match super::effects::discard::discard_as_cost(state, source_id, player, events) {
-            super::effects::discard::DiscardOutcome::Complete => {}
-            super::effects::discard::DiscardOutcome::NeedsReplacementChoice(choice_player) => {
-                pause_cost_payment_for_replacement_choice(state, choice_player);
-                return Ok(PaymentOutcome::Paused {
-                    remaining_cost: None,
-                });
+        } => {
+            super::zones::capture_hand_source_paying_own_cost(state, source_id);
+            match super::effects::discard::discard_as_cost(state, source_id, player, events) {
+                super::effects::discard::DiscardOutcome::Complete => {}
+                super::effects::discard::DiscardOutcome::NeedsReplacementChoice(choice_player) => {
+                    pause_cost_payment_for_replacement_choice(state, choice_player);
+                    return Ok(PaymentOutcome::Paused {
+                        remaining_cost: None,
+                    });
+                }
             }
-        },
+        }
         // CR 702.37e + CR 118.1 + CR 118.3: Turn-face-up discard cost.
         AbilityCost::Discard {
             count,
@@ -2547,6 +2550,7 @@ fn pay_ability_cost_inner(
             else {
                 unreachable!("self-referential exile costs are not payable at resolution")
             };
+            super::zones::capture_hand_source_paying_own_cost(state, source_id);
             if let Some(outcome) =
                 move_self_activation_cost(
                 state,

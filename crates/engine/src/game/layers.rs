@@ -4308,13 +4308,18 @@ enum StateDurationRetirementOwner {
     AttachmentCommand,
 }
 
+/// Every full pass. CR 613.1: the dungeon cards that waiting room abilities have as their
+/// source have no object of their own, so they are in the command zone for the pass, and the
+/// abilities read them as it leaves them (CR 113.7a).
 fn evaluate_layers_with_retirement_owner(
     state: &mut GameState,
     retirement_owner: StateDurationRetirementOwner,
 ) {
+    let dungeon_cards = super::dungeon::place_waiting_dungeon_cards(state);
     // CR 611.3a: a full pass re-derives everything, so its reads replace the record.
     let read = record_step_reads(|| evaluate_all_layers(state, retirement_owner));
     state.layers_read_current_step = read;
+    super::dungeon::refresh_room_ability_sources(state, &dungeon_cards);
 }
 
 fn evaluate_all_layers(state: &mut GameState, retirement_owner: StateDurationRetirementOwner) {
@@ -6724,7 +6729,8 @@ fn flush_layers_with_retirement_owner(
 }
 
 /// CR 613.1: journals where derived characteristics were settled between commands, after the
-/// settle, so every retirement it journaled precedes the point.
+/// settle, so every retirement it journaled precedes the point. So does a waiting room
+/// ability's new reading of its dungeon card ([`evaluate_layers_with_retirement_owner`]).
 fn record_settle_point(state: &mut GameState, retirement_owner: StateDurationRetirementOwner) {
     match retirement_owner {
         StateDurationRetirementOwner::LayerSettlement => {
@@ -14674,52 +14680,89 @@ pub(crate) fn layer_pass_materializes_keywords(zone: Zone) -> bool {
     matches!(zone, Zone::Battlefield | Zone::Hand | Zone::Stack)
 }
 
+/// Whether a modification can change which other continuous effects apply, so that reading
+/// the declared affected filters doesn't tell what is affected.
+fn modification_can_change_sources(modification: &ContinuousModification) -> bool {
+    matches!(
+        modification,
+        ContinuousModification::CopyValues { .. }
+            | ContinuousModification::CopyChosen
+            | ContinuousModification::GrantStaticAbility { .. }
+            | ContinuousModification::ChangeController
+            | ContinuousModification::ChangeControllerToDesignation { .. }
+            | ContinuousModification::SubstituteTextWord { .. }
+    )
+}
+
 /// CR 208.1 + CR 208.2a + CR 611.3b: A normal spell can reuse its
 /// origin characteristics only if neither zone supplies a continuous change.
 /// Inspect declarations before their conditions: moving the card can change
 /// a condition's truth or start a static that functions on the stack.
 pub(super) fn cast_may_change_layer_characteristics(state: &GameState, spell: &GameObject) -> bool {
-    let can_change_source = |modification: &ContinuousModification| {
-        matches!(
-            modification,
-            ContinuousModification::CopyValues { .. }
-                | ContinuousModification::CopyChosen
-                | ContinuousModification::GrantStaticAbility { .. }
-                | ContinuousModification::ChangeController
-                | ContinuousModification::ChangeControllerToDesignation { .. }
-                | ContinuousModification::SubstituteTextWord { .. }
-        )
-    };
     if !state.transient_continuous_effects.is_empty() {
         return true;
     }
     state.objects.values().any(|source| {
-        source
-            .static_definitions
-            .as_slice()
-            .iter()
-            .chain(source.base_static_definitions.iter())
-            .any(|def| {
-                if def.mode != StaticMode::Continuous || def.modifications.is_empty() {
-                    return false;
-                }
-                if def.modifications.iter().any(can_change_source)
-                    || (source.id == spell.id
-                        && (def.characteristic_defining
-                            || def.active_zones.contains(&spell.zone)
-                            || def.active_zones.contains(&Zone::Stack)))
-                {
-                    return true;
-                }
-                let affected = static_affected_filter(def);
-                if *affected == TargetFilter::SelfRef {
-                    return false;
-                }
-                let mut zones = Vec::new();
-                collect_scan_zones(state, &affected, Some(spell.id), &mut zones);
-                zones.contains(&spell.zone) || zones.contains(&Zone::Stack)
-            })
+        declared_continuous_statics(source).any(|def| {
+            if def
+                .modifications
+                .iter()
+                .any(modification_can_change_sources)
+                || (source.id == spell.id
+                    && (def.characteristic_defining
+                        || def.active_zones.contains(&spell.zone)
+                        || def.active_zones.contains(&Zone::Stack)))
+            {
+                return true;
+            }
+            let affected = static_affected_filter(def);
+            if *affected == TargetFilter::SelfRef {
+                return false;
+            }
+            let mut zones = Vec::new();
+            collect_scan_zones(state, &affected, Some(spell.id), &mut zones);
+            zones.contains(&spell.zone) || zones.contains(&Zone::Stack)
+        })
     })
+}
+
+/// The static abilities of `source` that change characteristics, with the ones a layer took
+/// away: their effects in earlier layers still apply (CR 613.6).
+fn declared_continuous_statics(source: &GameObject) -> impl Iterator<Item = &StaticDefinition> {
+    source
+        .static_definitions
+        .as_slice()
+        .iter()
+        .chain(source.base_static_definitions.iter())
+        .filter(|def| def.mode == StaticMode::Continuous && !def.modifications.is_empty())
+}
+
+/// CR 613.1: whether some continuous effect may change a card in `zone` that isn't its own
+/// source. Reads what the effects declare, not their conditions, so `false` is certain and
+/// `true` may still turn out to change nothing.
+pub(super) fn continuous_effects_may_reach_zone(state: &GameState, zone: Zone) -> bool {
+    let transient = state.transient_continuous_effects.iter().any(|effect| {
+        effect
+            .modifications
+            .iter()
+            .any(modification_can_change_sources)
+            || continuous_effect_reaches_zone(state, &effect.affected, zone)
+    });
+    transient
+        || state.objects.values().any(|source| {
+            declared_continuous_statics(source).any(|def| {
+                crate::game::functioning_abilities::static_functions_in_zone(source, def)
+                    && (def
+                        .modifications
+                        .iter()
+                        .any(modification_can_change_sources)
+                        || continuous_effect_reaches_zone(
+                            state,
+                            &static_affected_filter(def),
+                            zone,
+                        ))
+            })
+        })
 }
 
 /// CR 613.1: the layer system computes the characteristics of an OBJECT — not only of a

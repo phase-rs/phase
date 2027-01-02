@@ -14446,8 +14446,8 @@ struct ConstraintMember<'a> {
 /// which records `ExitLkiScope::IncarnationOnly` exit LKI — with card types —
 /// in `zones.rs::apply_zone_exit_cleanup`), never with a later object that
 /// reuses its id (a blinked creature returned under another controller). An
-/// occurrence that left a zone which keeps no exit record (`Zone::Hand` or
-/// `Zone::Library`) was neither a permanent nor a spell there, so its
+/// occurrence that left a zone which keeps no exit record (`Zone::Library`, or
+/// `Zone::Hand` unless the card is an ability's source) was neither a permanent nor a spell there, so its
 /// controller is its owner (CR 108.4a), and its owner is a property of the card
 /// that the move does not change (CR 108.3).
 fn constraint_member(

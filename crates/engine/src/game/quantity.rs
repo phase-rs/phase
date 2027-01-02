@@ -541,8 +541,8 @@ enum TrackedMemberRead<'s> {
 }
 
 /// True when departures from `zone` record LKI under their pre-move
-/// incarnation. Mirrors the zones.rs recording gate exactly; a new
-/// recording zone must extend both.
+/// incarnation. Narrower than the zones.rs recording gate, which also records
+/// graveyard exits and a hand card that is the source of an ability.
 pub(crate) fn zone_departure_records_lki(zone: Zone) -> bool {
     matches!(zone, Zone::Battlefield | Zone::Exile | Zone::Stack)
 }

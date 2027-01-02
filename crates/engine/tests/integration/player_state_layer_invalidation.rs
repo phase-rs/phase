@@ -213,7 +213,7 @@ fn cloister_gargoyle_has_its_bonus_once_an_sba_completes_the_dungeon() {
         DungeonProgress {
             current_dungeon: Some(dungeon),
             current_room: bottom,
-            completed: Default::default(),
+            ..Default::default()
         },
     );
     engine::game::layers::mark_layers_full(runner.state_mut());

@@ -8818,9 +8818,10 @@ pub(crate) fn source_subject_matches_filter(
 
 /// CR 400.7 + CR 608.2h: The exit last-known information recorded for one exact
 /// object incarnation, if any survives. `lki_by_incarnation` is written as an
-/// object leaves the battlefield, exile, the stack, or a graveyard, and rolls
-/// at step transitions, so a missing entry means no record survives — never
-/// that a later object at the same storage id may answer in the captured
+/// object leaves the battlefield, exile, the stack, or a graveyard, or leaves a
+/// hand as the source of an ability, and rolls at step transitions, so a missing
+/// entry means no record survives — never that a later object at the same storage
+/// id may answer in the captured
 /// incarnation's place.
 pub(crate) fn exit_lki_for_incarnation(
     state: &GameState,
@@ -8883,8 +8884,9 @@ pub(crate) fn read_pinned_permanent<T>(
 /// blinked source can never satisfy the live branch. Otherwise the captured
 /// incarnation's EXIT last-known information is the answer (CR 113.7a: "its
 /// last known information is used"). With no surviving exit record — a
-/// hidden-zone departure records none — the incarnation cannot be affirmed and
-/// the read fails closed. The resolution-source relatch (CR 400.7j, an object
+/// hidden-zone departure records one only for a hand card that is the source of
+/// an ability on the stack — the incarnation cannot be affirmed and the read
+/// fails closed. The resolution-source relatch (CR 400.7j, an object
 /// moved by the ability's own resolution) is deliberately not consulted here,
 /// mirroring the trigger authority: this is a source-fact look-back, not an
 /// effect's referent lookup.
