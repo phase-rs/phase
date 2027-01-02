@@ -93,6 +93,8 @@
     "copyLimit": "{{name}} está en el límite de copias",
     "makeCommander": "Establecer a {{name}} como comandante",
     "makeCommanderTitle": "Establecer esta carta como mi comandante",
+    "makeCompanion": "Establecer a {{name}} como compañero",
+    "makeCompanionTitle": "Establecer esta carta como mi compañero",
     "chooseArtFor": "Elegir ilustración para {{name}}",
     "alternateArtTap": "Ilustración alternativa disponible — toca para elegir",
     "alternateArtRightClick": "Ilustración alternativa disponible — haz clic derecho para elegir",
@@ -162,7 +164,9 @@
     "maybeboard": "A considerar ({{count}})",
     "maybeboardEmptyHint": "Cartas que estás valorando. Toca → A considerar en una carta del mazo para guardarla aquí.",
     "commanderHeading": "Comandante",
-    "removeCommander": "Quitar a {{name}} como comandante"
+    "removeCommander": "Quitar a {{name}} como comandante",
+    "companionHeading": "Compañero",
+    "removeCompanion": "Quitar a {{name}} como compañero"
   },
   "moveList": {
     "empty": "Vacío"
@@ -209,6 +213,9 @@
     "copyLimit": "{{name}} está en el límite de copias",
     "removeOne": "Quitar un/a {{name}}",
     "removeCommander": "Quitar a {{name}} como comandante",
+    "companionBadge": "Compañero",
+    "companionLane": "Compañero",
+    "removeCompanion": "Quitar a {{name}} como compañero",
     "maybeboardBadge": "A considerar {{count}}",
     "mainName": "Principal",
     "sideboardName": "Banquillo",

@@ -42774,6 +42774,91 @@ fn companion_deck_size_condition_parses_to_min_deck_size_over() {
         .contains(&Keyword::Companion(CompanionCondition::EvenManaValues)));
 }
 
+/// CR 702.139a: all ten Ikoria companions parse with their full printed
+/// reminder text through `parse_oracle_text` (reminder stripping lives in
+/// `oracle_keyword.rs`, not in `phase-ast`).
+#[test]
+fn companion_printed_lines_with_reminder_text_parse_through_oracle_text() {
+    const REMINDER: &str = " (If this card is your chosen companion, you may put it into your hand from outside the game for {3} as a sorcery.)";
+    let cases = [
+        (
+            "Gyruda, Doom of Depths",
+            "Companion — Your starting deck contains only cards with even mana values.",
+            CompanionCondition::EvenManaValues,
+        ),
+        (
+            "Jegantha, the Wellspring",
+            "Companion — No card in your starting deck has more than one of the same mana symbol in its mana cost.",
+            CompanionCondition::NoRepeatedManaSymbols,
+        ),
+        (
+            "Kaheera, the Orphanguard",
+            "Companion — Each creature card in your starting deck is a Cat, Elemental, Nightmare, Dinosaur, or Beast card.",
+            CompanionCondition::CreatureTypeRestriction(vec![
+                "Cat".to_owned(),
+                "Elemental".to_owned(),
+                "Nightmare".to_owned(),
+                "Dinosaur".to_owned(),
+                "Beast".to_owned(),
+            ]),
+        ),
+        (
+            "Keruga, the Macrosage",
+            "Companion — Your starting deck contains only cards with mana value 3 or greater and land cards.",
+            CompanionCondition::MinManaValue(3),
+        ),
+        (
+            "Lurrus of the Dream-Den",
+            "Companion — Each permanent card in your starting deck has mana value 2 or less.",
+            CompanionCondition::MaxPermanentManaValue(2),
+        ),
+        (
+            "Lutri, the Spellchaser",
+            "Companion — Each nonland card in your starting deck has a different name.",
+            CompanionCondition::Singleton,
+        ),
+        (
+            "Obosh, the Preypiercer",
+            "Companion — Your starting deck contains only cards with odd mana values and land cards.",
+            CompanionCondition::OddManaValues,
+        ),
+        (
+            "Umori, the Collector",
+            "Companion — Each nonland card in your starting deck shares a card type.",
+            CompanionCondition::SharedCardType,
+        ),
+        (
+            "Yorion, Sky Nomad",
+            "Companion — Your starting deck contains at least twenty cards more than the minimum deck size.",
+            CompanionCondition::MinDeckSizeOver(20),
+        ),
+        (
+            "Zirda, the Dawnwaker",
+            "Companion — Each permanent card in your starting deck has an activated ability.",
+            CompanionCondition::PermanentsHaveActivatedAbilities,
+        ),
+    ];
+    for (name, line, expected) in cases {
+        let full = format!("{line}{REMINDER}");
+        let parsed = parse_oracle_text(
+            &full,
+            name,
+            &["Companion".into()],
+            &["Creature".into()],
+            &[],
+        );
+        let companions: Vec<_> = parsed
+            .extracted_keywords
+            .iter()
+            .filter_map(|kw| match kw {
+                Keyword::Companion(cond) => Some(cond.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(companions, vec![expected], "{name}: {full}");
+    }
+}
+
 /// CR 702.139a: Lutri's printed condition (verified against Scryfall) is the singleton
 /// condition over NONLAND cards. It used to fall through to the `SharedCardType`
 /// fallback, so deck validation accepted repeated nonland names.

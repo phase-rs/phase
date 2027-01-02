@@ -2758,7 +2758,14 @@ impl Keyword {
     /// [`Keyword::kind_identifies_ability`]). Morph and ninjutsu are also `None`:
     /// megamorph (CR 702.37b) and commander ninjutsu (CR 702.49d) are variants of
     /// them with a kind of their own, which a test for one kind would leave out.
+    ///
+    /// Companion is the exception: its parameter is a deckbuilding condition that
+    /// never parses empty (CR 702.139a), so its bare name is answered before the
+    /// table lookup.
     pub fn bare_parameterized_kind(name: &str) -> Option<KeywordKind> {
+        if name.eq_ignore_ascii_case("companion") {
+            return Some(KeywordKind::Companion);
+        }
         let Ok(keyword) = Keyword::from_str(&format!("{name}:"));
         let has_separate_variant = matches!(keyword, Keyword::Morph(_) | Keyword::Ninjutsu(_));
         (keyword.kind_identifies_ability() && !has_separate_variant).then(|| keyword.kind())
@@ -2989,61 +2996,91 @@ fn capitalize_first(s: &str) -> String {
 }
 
 /// CR 702.139: Parse a companion condition string from Oracle text into a typed enum.
+/// Callers (`oracle_keyword.rs`) strip reminder text before reaching this function.
 fn parse_companion_condition(text: &str) -> Option<CompanionCondition> {
     let lower = text.to_lowercase();
     let (condition, ()) = companion_condition_lead(&lower).ok()?;
+    parse_companion_condition_body(condition)
+}
+
+fn parse_companion_condition_body(condition: &str) -> Option<CompanionCondition> {
     match parse_companion_creature_restriction(condition) {
         Ok((_, subtypes)) => return Some(CompanionCondition::CreatureTypeRestriction(subtypes)),
         Err(nom::Err::Failure(_) | nom::Err::Incomplete(_)) => return None,
         Err(nom::Err::Error(_)) => {}
     }
 
-    if let Ok((_, over)) = parse_companion_deck_size_over(&lower) {
-        return Some(CompanionCondition::MinDeckSizeOver(over));
-    }
-
-    if parse_companion_singleton(&lower).is_ok() {
-        return Some(CompanionCondition::Singleton);
-    }
-
-    Some(
-        if lower.contains("even mana value") || lower.contains("even converted mana cost") {
-            CompanionCondition::EvenManaValues
-        } else if lower.contains("odd mana value") || lower.contains("odd converted mana cost") {
-            CompanionCondition::OddManaValues
-        } else if lower.contains("no two nonland") || lower.contains("singleton") {
-            CompanionCondition::Singleton
-        } else if lower.contains("share a card type") {
-            CompanionCondition::SharedCardType
-        } else if lower.contains("has an activated ability") {
-            CompanionCondition::PermanentsHaveActivatedAbilities
-        } else if lower.contains("more than one of the same mana symbol") {
-            CompanionCondition::NoRepeatedManaSymbols
-        } else if lower.contains("mana value 3 or greater") {
-            CompanionCondition::MinManaValue(3)
-        } else if lower.contains("mana value 2 or less") {
-            CompanionCondition::MaxPermanentManaValue(2)
-        } else {
-            // Fallback: attempt to identify by partial matching
-            CompanionCondition::SharedCardType
-        },
-    )
+    all_consuming(terminated(
+        alt((
+            parse_companion_deck_size_over.map(CompanionCondition::MinDeckSizeOver),
+            value(CompanionCondition::Singleton, parse_companion_singleton),
+            preceded(
+                tag("your starting deck contains only cards with "),
+                alt((
+                    value(
+                        CompanionCondition::EvenManaValues,
+                        terminated(
+                            alt((tag("even mana value"), tag("even converted mana cost"))),
+                            (opt(tag("s")), opt(tag(" and land cards"))),
+                        ),
+                    ),
+                    value(
+                        CompanionCondition::OddManaValues,
+                        terminated(
+                            alt((tag("odd mana value"), tag("odd converted mana cost"))),
+                            (opt(tag("s")), opt(tag(" and land cards"))),
+                        ),
+                    ),
+                    delimited(
+                        tag("mana value "),
+                        parse_number,
+                        (tag(" or greater"), opt(tag(" and land cards"))),
+                    )
+                    .map(CompanionCondition::MinManaValue),
+                )),
+            ),
+            preceded(
+                tag("each permanent card in your starting deck has "),
+                alt((
+                    delimited(tag("mana value "), parse_number, tag(" or less"))
+                        .map(CompanionCondition::MaxPermanentManaValue),
+                    value(
+                        CompanionCondition::PermanentsHaveActivatedAbilities,
+                        tag("an activated ability"),
+                    ),
+                )),
+            ),
+            value(
+                CompanionCondition::SharedCardType,
+                tag("each nonland card in your starting deck shares a card type"),
+            ),
+            value(
+                CompanionCondition::NoRepeatedManaSymbols,
+                terminated(
+                    tag("no card in your starting deck has more than one of the same mana symbol"),
+                    opt(tag(" in its mana cost")),
+                ),
+            ),
+        )),
+        (opt(char('.')), multispace0),
+    ))
+    .parse(condition)
+    .ok()
+    .map(|(_, parsed)| parsed)
 }
 
 /// CR 702.139a + CR 702.139b: the deck-size companion condition, written
 /// "Your starting deck contains at least N cards more than the minimum deck size"
-/// (Yorion, Sky Nomad). Reads the lowercased condition after the keyword name,
-/// tolerating the `Companion—` separator, and yields the surplus `N` over the
-/// format's minimum (the runtime supplies the minimum, so the same parse covers
-/// 60-card Constructed and 40-card Limited). Trailing punctuation and reminder
-/// text are left unconsumed.
+/// (Yorion, Sky Nomad). Expects `companion_condition_lead` to already be
+/// stripped by the caller. Yields the surplus `N` over the format's minimum
+/// (the runtime supplies the minimum, so the same parse covers 60-card
+/// Constructed and 40-card Limited).
 fn parse_companion_deck_size_over(input: &str) -> super::text_grammar::OracleResult<'_, u32> {
-    let (rest, _) = companion_condition_lead(input)?;
     preceded(
         tag("your starting deck contains at least "),
         terminated(parse_number, tag(" cards more than the minimum deck size")),
     )
-    .parse(rest)
+    .parse(input)
 }
 
 /// CR 702.139a: the `Companion` keyword's separator (em dash, en dash or hyphen)
@@ -3067,11 +3104,10 @@ fn companion_condition_lead(input: &str) -> super::text_grammar::OracleResult<'_
 /// CR 702.139a + CR 702.139b: the singleton companion condition, as Lutri, the
 /// Spellchaser prints it: "Each nonland card in your starting deck has a
 /// different name." The "no two nonland cards ... have the same name" phrasing
-/// names the same condition. Reads the lowercased condition after the keyword
-/// name. The nonland scope is part of the printed condition, so lands never
-/// count toward a repeat (the runtime evaluation skips them).
+/// names the same condition. Expects `companion_condition_lead` to already be
+/// stripped by the caller. The nonland scope is part of the printed condition,
+/// so lands never count toward a repeat (the runtime evaluation skips them).
 fn parse_companion_singleton(input: &str) -> super::text_grammar::OracleResult<'_, ()> {
-    let (rest, _) = companion_condition_lead(input)?;
     alt((
         value(
             (),
@@ -3088,7 +3124,7 @@ fn parse_companion_singleton(input: &str) -> super::text_grammar::OracleResult<'
             ),
         ),
     ))
-    .parse(rest)
+    .parse(input)
 }
 
 /// Read a complete braced cost or a legacy compact spelling such as `1W`.
@@ -4995,6 +5031,76 @@ mod tests {
     use super::super::mana::ManaCostShard;
     use super::test_helpers::{mc, pay_life_cost, payload_bearing_samples};
     use super::*;
+
+    #[test]
+    fn parse_companion_condition_covers_the_ten_modeled_conditions() {
+        let cases = [
+            (
+                "Companion — Your starting deck contains only cards with even mana values.",
+                CompanionCondition::EvenManaValues,
+            ),
+            (
+                "Companion — Your starting deck contains only cards with odd mana values and land cards.",
+                CompanionCondition::OddManaValues,
+            ),
+            (
+                "Companion — Your starting deck contains only cards with mana value 3 or greater and land cards.",
+                CompanionCondition::MinManaValue(3),
+            ),
+            (
+                "Companion — Each permanent card in your starting deck has mana value 2 or less.",
+                CompanionCondition::MaxPermanentManaValue(2),
+            ),
+            (
+                "Companion — Each permanent card in your starting deck has an activated ability.",
+                CompanionCondition::PermanentsHaveActivatedAbilities,
+            ),
+            (
+                "Companion — Each nonland card in your starting deck shares a card type.",
+                CompanionCondition::SharedCardType,
+            ),
+            (
+                "Companion — No card in your starting deck has more than one of the same mana symbol in its mana cost.",
+                CompanionCondition::NoRepeatedManaSymbols,
+            ),
+            (
+                "Companion — Each nonland card in your starting deck has a different name.",
+                CompanionCondition::Singleton,
+            ),
+            (
+                "Companion — Your starting deck contains at least twenty cards more than the minimum deck size.",
+                CompanionCondition::MinDeckSizeOver(20),
+            ),
+            (
+                "Companion — Each creature card in your starting deck is a Cat, Elemental, Nightmare, Dinosaur, or Beast card.",
+                CompanionCondition::CreatureTypeRestriction(vec![
+                    "Cat".to_owned(),
+                    "Elemental".to_owned(),
+                    "Nightmare".to_owned(),
+                    "Dinosaur".to_owned(),
+                    "Beast".to_owned(),
+                ]),
+            ),
+        ];
+        for (raw, expected) in cases {
+            let text = raw.strip_prefix("Companion").unwrap();
+            assert_eq!(parse_companion_condition(text), Some(expected), "{raw}");
+        }
+        // Printed unknown condition (Treizeci, Sun of Serra).
+        assert_eq!(
+            parse_companion_condition(" — Your starting deck contains only nostalgic cards."),
+            None
+        );
+        // Synthetic malformed tails: no printed card carries these clauses.
+        // Nearest printed cards: Lutri, the Spellchaser and Gyruda, Doom of Depths.
+        for rejected in [
+            " — Each nonland card in your starting deck has a different name and you lose the game.",
+            " — Your starting deck contains only cards with even mana values and no lands.",
+            " — — Each nonland card in your starting deck has a different name.",
+        ] {
+            assert_eq!(parse_companion_condition(rejected), None, "{rejected}");
+        }
+    }
 
     #[test]
     fn bare_parameterized_kind_keeps_name_lookup() {

@@ -614,3 +614,93 @@ it("previews a printed commander row with its own printing, not the canonical ca
   fireEvent.pointerEnter(screen.getByText(rograkh.name), { pointerType: "mouse" });
   expect(onCardHover).toHaveBeenLastCalledWith({ name: rograkh.name, scryfallId: "canonical-rograkh" });
 });
+
+it("renders the pinned companion section and lets eligible main/sideboard rows promote to companion", () => {
+  const lurrus = { name: "Lurrus of the Dream-Den", count: 1 };
+  const kaheera = { name: "Kaheera, the Orphanguard", count: 1 };
+  const onSetAsCompanion = vi.fn();
+  const onRemoveCompanion = vi.fn();
+  const onCardHover = vi.fn();
+  const cardDataCache = new Map([
+    [lurrus.name, { id: "lurrus-id", type_line: "Legendary Creature — Cat Nightmare" }],
+  ]) as unknown as Map<string, never>;
+  render(
+    <DeckList
+      deck={{ main: [lurrus], sideboard: [kaheera] }}
+      companion={lurrus.name}
+      onRemoveCompanion={onRemoveCompanion}
+      onSetAsCompanion={onSetAsCompanion}
+      isCompanionEligible={(name) => name === lurrus.name || name === kaheera.name}
+      onRemoveCard={vi.fn()}
+      onIncrementCard={vi.fn()}
+      canIncrementCard={() => true}
+      onMoveCard={vi.fn()}
+      onImport={vi.fn()}
+      onCardHover={onCardHover}
+      cardDataCache={cardDataCache}
+      groupMode="type"
+    />,
+  );
+  const companionSection = document.querySelector<HTMLElement>("[data-companion-section]");
+  expect(companionSection).not.toBeNull();
+  expect(within(companionSection!).getByText("Companion")).toBeInTheDocument();
+  expect(within(companionSection!).getByText(lurrus.name)).toBeInTheDocument();
+  // Companion does not count toward the main tab total (1x Lurrus in main).
+  expect(screen.getByRole("button", { name: "Main (1)" })).toBeInTheDocument();
+  fireEvent.pointerEnter(within(companionSection!).getByText(lurrus.name), { pointerType: "mouse" });
+  expect(onCardHover).toHaveBeenLastCalledWith({ name: lurrus.name, scryfallId: "lurrus-id" });
+  fireEvent.click(screen.getByRole("button", { name: `Remove ${lurrus.name} as companion` }));
+  expect(onRemoveCompanion).toHaveBeenCalledOnce();
+
+  fireEvent.click(screen.getByRole("button", { name: `Make ${lurrus.name} the companion` }));
+  expect(onSetAsCompanion).toHaveBeenCalledWith(lurrus, "main");
+
+  fireEvent.click(screen.getByRole("button", { name: "Sideboard (1)" }));
+  fireEvent.click(screen.getByRole("button", { name: `Make ${kaheera.name} the companion` }));
+  expect(onSetAsCompanion).toHaveBeenCalledWith(kaheera, "sideboard");
+});
+
+it("shows the unsupported reason control on a pinned companion listed in unsupported_cards", () => {
+  const jegantha = "Jegantha, the Wellspring";
+  const reason = "This mana can't be spent to pay generic mana costs.";
+  render(
+    <DeckList
+      deck={emptyDeck}
+      companion={jegantha}
+      onRemoveCompanion={vi.fn()}
+      compatibility={{
+        standard: { compatible: true, reasons: [] },
+        commander: { compatible: true, reasons: [] },
+        bo3_ready: true,
+        unknown_cards: [],
+        selected_format_reasons: [],
+        color_identity: [],
+        color_distribution: [],
+        coverage: {
+          total_unique: 1,
+          supported_unique: 0,
+          unsupported_cards: [
+            {
+              name: jegantha,
+              gaps: ["Misparse:missing_effect"],
+              gap_details: [{ handler: "Misparse:missing_effect", source_text: reason }],
+              entry_names: [jegantha],
+            },
+          ],
+        },
+      }}
+      onRemoveCard={vi.fn()}
+      onIncrementCard={vi.fn()}
+      canIncrementCard={() => true}
+      onMoveCard={vi.fn()}
+      onImport={vi.fn()}
+      cardDataCache={new Map()}
+      groupMode="type"
+    />,
+  );
+  const companionRow = document.querySelector<HTMLElement>("[data-companion-row]");
+  expect(companionRow).not.toBeNull();
+  const expand = within(companionRow!).getByRole("button", { name: /expand details/i });
+  fireEvent.click(expand);
+  expect(within(companionRow!).getByText(reason)).toBeInTheDocument();
+});

@@ -36,6 +36,9 @@ export interface MoveListProps {
   /** Forwarded to each row. See `CardEntryRowProps.onSetAsCommander`. */
   onSetAsCommander?: (entry: DeckEntry) => void;
   isCommanderEligible?: (name: string) => boolean;
+  /** Forwarded to each row. See `CardEntryRowProps.onSetAsCompanion`. */
+  onSetAsCompanion?: (entry: DeckEntry, section: "main" | "sideboard") => void;
+  isCompanionEligible?: (name: string, section: "main" | "sideboard") => boolean;
   /** Forwarded to each row. Defaults to "compact", but every current call site
    *  passes "comfortable" — hover-revealed controls are unreachable on touch.
    *  See `CardEntryRowProps`. */
@@ -66,6 +69,8 @@ export function MoveList({
   onChooseArt,
   onSetAsCommander,
   isCommanderEligible,
+  onSetAsCompanion,
+  isCompanionEligible,
   density = "compact",
   onOpenArtPicker,
   moveTargetLabel,
@@ -115,6 +120,8 @@ export function MoveList({
             onChooseArt={onChooseArt}
             onSetAsCommander={onSetAsCommander}
             isCommanderEligible={isCommanderEligible}
+            onSetAsCompanion={onSetAsCompanion}
+            isCompanionEligible={isCompanionEligible}
             density={density}
             onOpenArtPicker={onOpenArtPicker}
             moveTargetLabel={moveTargetLabel}

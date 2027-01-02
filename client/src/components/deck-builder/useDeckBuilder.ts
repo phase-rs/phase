@@ -9,7 +9,7 @@ import type { ParsedDeck, DeckEntry, FinishIntent } from "../../services/deckPar
 import { isCurrentDeckCardTarget, type CommanderTarget, type DeckCardTarget } from "./deckGrouping";
 import { resolveCommander } from "../../services/commanderResolution";
 import { addOneCopy, commanderDeckEntry, commanderNames, countDeckEntriesByName, deckEntryKey, deckEntryPrintingKey, deduplicateEntries, expandParsedDeck, parsedDeckHasCards, removeOneCopy, repairParsedDeck, takeOneCopy, toCommanderEntry } from "../../services/deckParser";
-import { evaluateDeckCompatibility, type DeckCompatibilityResult } from "../../services/deckCompatibility";
+import { evaluateDeckCompatibility, evaluateDeckFormatGate, type DeckCompatibilityResult } from "../../services/deckCompatibility";
 import {
   STORAGE_KEY_PREFIX,
   adoptSavedDeckRewrite,
@@ -238,6 +238,11 @@ export function useDeckBuilder({
   const [commanderEligibleNames, setCommanderEligibleNames] = useState<Set<string>>(new Set());
   const [signatureSpellCandidates, setSignatureSpellCandidates] = useState<string[] | null>(null);
   const [companionCandidateNames, setCompanionCandidateNames] = useState<string[] | null>(null);
+  const [companionEligibilityAnswer, setCompanionEligibilityAnswer] = useState<{
+    request: unknown;
+    main: Set<string>;
+    sideboard: Set<string>;
+  } | null>(null);
 
   const artOverrides = usePreferencesStore((s) => s.artOverrides);
   const clearArtOverride = usePreferencesStore((s) => s.clearArtOverride);
@@ -306,28 +311,107 @@ export function useDeckBuilder({
     return () => { cancelled = true; clearTimeout(timer); };
   }, [currentDeck, format]);
 
+  const buildCompanionSwapDeck = useCallback(
+    (sourceDeck: ParsedDeck, card: string | DeckEntry, fromSection: "main" | "sideboard"): ParsedDeck | null => {
+      const cardName = typeof card === "string" ? card : card.name;
+      if (sourceDeck.companion === cardName) return null;
+      const sectionWithoutSelected = removeOneCopy(sourceDeck[fromSection], card);
+      if (sectionWithoutSelected === sourceDeck[fromSection]) return null;
+      const prior = sourceDeck.companion;
+      const mainBase = fromSection === "main" ? sectionWithoutSelected : sourceDeck.main;
+      const sideboard = fromSection === "sideboard" ? sectionWithoutSelected : sourceDeck.sideboard;
+      const main = prior && prior !== cardName
+        ? addOneCopy(mainBase, prior)
+        : mainBase;
+      return { ...sourceDeck, main, sideboard, companion: cardName };
+    },
+    [],
+  );
+
   useEffect(() => {
     let cancelled = false;
-    Promise.all([signatureSpellSelectionPolicy(candidateRequest), companionCandidates(candidateRequest)])
-      .then(([signaturePolicy, companionCandidates]) => {
+    Promise.all([
+      signatureSpellSelectionPolicy(candidateRequest),
+      offersDedicatedCompanion ? companionCandidates(candidateRequest) : Promise.resolve(null),
+    ])
+      .then(async ([signaturePolicy, companionNames]) => {
         if (cancelled) return;
         setSignatureSpellCandidates(
           signaturePolicy.type === "Required" ? signaturePolicy.data.candidates : null,
         );
-        setCompanionCandidateNames(
-          offersDedicatedCompanion ? companionCandidates : null,
-        );
+        setCompanionCandidateNames(companionNames);
+        if (!offersDedicatedCompanion || !companionNames || companionNames.length === 0) {
+          setCompanionEligibilityAnswer({
+            request: candidateRequest,
+            main: new Set(),
+            sideboard: new Set(),
+          });
+          return;
+        }
+        const checkSection = async (section: "main" | "sideboard"): Promise<Set<string>> => {
+          const names = [
+            ...new Set(
+              currentDeck[section]
+                .map((entry) => entry.name)
+                .filter((name) => companionNames.includes(name) && currentDeck.companion !== name),
+            ),
+          ];
+          if (names.length === 0) return new Set();
+          // CR 903.5a: the engine's selected-format gate also enforces
+          // starting-deck size, which `companionCandidates` never checks. A
+          // swap that turns a legal deck illegal (a sideboard promotion
+          // returning the prior companion to main grows to 101) must not be
+          // offered. Decks already illegal (mid-build, Custom) keep the
+          // condition-only check so offers still appear while building.
+          let currentLegal = false;
+          try {
+            currentLegal = (await evaluateDeckFormatGate(currentDeck, { selectedFormat: format })).compatible;
+          } catch {
+            currentLegal = false;
+          }
+          const checks = await Promise.all(
+            names.map(async (name) => {
+              const swapped = buildCompanionSwapDeck(currentDeck, name, section);
+              if (!swapped) return null;
+              try {
+                const res = await companionCandidates({
+                  ...expandParsedDeck(swapped),
+                  selected_format: format,
+                });
+                if (!res.includes(name)) return null;
+                if (currentLegal && !(await evaluateDeckFormatGate(swapped, { selectedFormat: format })).compatible) {
+                  return null;
+                }
+                return name;
+              } catch {
+                return null;
+              }
+            }),
+          );
+          return new Set(checks.filter((name): name is string => name !== null));
+        };
+        const [mainEligible, sideboardEligible] = await Promise.all([
+          checkSection("main"),
+          checkSection("sideboard"),
+        ]);
+        if (cancelled) return;
+        setCompanionEligibilityAnswer({
+          request: candidateRequest,
+          main: mainEligible,
+          sideboard: sideboardEligible,
+        });
       })
       .catch(() => {
         if (!cancelled) {
           setSignatureSpellCandidates(null);
           setCompanionCandidateNames(null);
+          setCompanionEligibilityAnswer(null);
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [candidateRequest, offersDedicatedCompanion]);
+  }, [buildCompanionSwapDeck, candidateRequest, currentDeck, format, offersDedicatedCompanion]);
 
   const isCommander = formatConfig?.command_zone ?? false;
   const commanderCandidateNames = isCommander && candidateAnswer?.request === candidateRequest
@@ -1055,28 +1139,19 @@ export function useDeckBuilder({
     markDirty();
   }, [markDirty, publishEditor]);
 
-  const moveOneMainCardToSpecialSlot = useCallback(
-    (cardName: string, slot: "signature_spell" | "companion") => {
-      markDirty();
-      setDeck((prev) => {
-        const mainWithoutSelected = removeOneCopy(prev.main, cardName);
-        if (mainWithoutSelected === prev.main) return prev;
-        const prior = slot === "signature_spell" ? prev.signature_spell?.[0] : prev.companion;
-        const main = prior && prior !== cardName
-          ? addOneCopy(mainWithoutSelected, prior)
-          : mainWithoutSelected;
-        return slot === "signature_spell"
-          ? { ...prev, main, signature_spell: [cardName] }
-          : { ...prev, main, companion: cardName };
-      });
-    },
-    [markDirty, setDeck],
-  );
-
   const handleSetSignatureSpell = useCallback((cardName: string) => {
     if (!signatureSpellCandidates?.includes(cardName)) return;
-    moveOneMainCardToSpecialSlot(cardName, "signature_spell");
-  }, [moveOneMainCardToSpecialSlot, signatureSpellCandidates]);
+    markDirty();
+    setDeck((prev) => {
+      const mainWithoutSelected = removeOneCopy(prev.main, cardName);
+      if (mainWithoutSelected === prev.main) return prev;
+      const prior = prev.signature_spell?.[0];
+      const main = prior && prior !== cardName
+        ? addOneCopy(mainWithoutSelected, prior)
+        : mainWithoutSelected;
+      return { ...prev, main, signature_spell: [cardName] };
+    });
+  }, [markDirty, setDeck, signatureSpellCandidates]);
 
   const handleRemoveSignatureSpell = useCallback(() => {
     markDirty();
@@ -1091,12 +1166,89 @@ export function useDeckBuilder({
     });
   }, [markDirty, setDeck]);
 
-  const handleSetCompanion = useCallback((cardName: string) => {
-    if (!companionCandidateNames?.includes(cardName)) return;
-    moveOneMainCardToSpecialSlot(cardName, "companion");
-  }, [companionCandidateNames, moveOneMainCardToSpecialSlot]);
+  const setCompanionFromSection = useCallback(
+    async (card: string | DeckEntry, fromSection?: "main" | "sideboard") => {
+      const cardName = typeof card === "string" ? card : card.name;
+      if (!offersDedicatedCompanion || !companionCandidateNames?.includes(cardName)) return;
+      const current = liveEditor.current;
+      // Do not consume another copy when this card is already in the companion slot.
+      if (current.deck.companion === cardName) return;
+      const sections: readonly ("main" | "sideboard")[] = fromSection
+        ? [fromSection]
+        : ["main", "sideboard"];
+      const resolvedSection = sections.find(
+        (section) => removeOneCopy(current.deck[section], card) !== current.deck[section],
+      );
+      if (!resolvedSection) return;
+      const sourceWithCommander = {
+        ...current.deck,
+        commander: current.commanderTargets.map(({ entry }) => toCommanderEntry(entry)),
+      };
+      const swapped = buildCompanionSwapDeck(
+        sourceWithCommander,
+        card,
+        resolvedSection,
+      );
+      if (!swapped) return;
+      // Re-validate the exact resulting deck (with the promoted copy removed
+      // from `resolvedSection` and any prior companion returned to `main`) so
+      // neither section can leave a duplicate copy or violate CR 702.139a.
+      // CR 903.5a: the companion-condition check never enforces starting-deck
+      // size, so a sideboard promotion returning the prior companion to main
+      // could grow to 101. Refuse a swap that turns a legal deck illegal;
+      // decks already illegal keep the condition-only check.
+      const captured = captureEditor();
+      let eligible = false;
+      try {
+        const candidates = await companionCandidates({
+          ...expandParsedDeck(swapped),
+          selected_format: format,
+        });
+        eligible = candidates.includes(cardName);
+        if (eligible && (await evaluateDeckFormatGate(sourceWithCommander, { selectedFormat: format })).compatible) {
+          eligible = (await evaluateDeckFormatGate(swapped, { selectedFormat: format })).compatible;
+        }
+      } catch {
+        eligible = false;
+      }
+      const changed = editorChangedSince(captured);
+      if (!eligible || changed.reloaded || changed.edited) return;
+      setDeck((prev) => buildCompanionSwapDeck(prev, card, resolvedSection) ?? prev);
+      markDirty();
+    },
+    [
+      buildCompanionSwapDeck,
+      captureEditor,
+      companionCandidateNames,
+      editorChangedSince,
+      format,
+      markDirty,
+      offersDedicatedCompanion,
+      setDeck,
+    ],
+  );
+
+  const handleSetCompanion = useCallback(
+    (cardName: string) => setCompanionFromSection(cardName),
+    [setCompanionFromSection],
+  );
+
+  const handleSetAsCompanion = useCallback(
+    (entry: DeckEntry, section: "main" | "sideboard") => setCompanionFromSection(entry, section),
+    [setCompanionFromSection],
+  );
+
+  const isCompanionEligible = useCallback(
+    (name: string, section: "main" | "sideboard" = "main") => {
+      if (!offersDedicatedCompanion || deck.companion === name) return false;
+      return companionEligibilityAnswer?.request === candidateRequest
+        && companionEligibilityAnswer[section].has(name);
+    },
+    [candidateRequest, companionEligibilityAnswer, deck.companion, offersDedicatedCompanion],
+  );
 
   const handleRemoveCompanion = useCallback(() => {
+    if (!liveEditor.current.deck.companion) return;
     markDirty();
     setDeck((prev) => {
       if (!prev.companion) return prev;
@@ -1222,7 +1374,10 @@ export function useDeckBuilder({
     companionCandidateNames,
     handleSetSignatureSpell,
     handleRemoveSignatureSpell,
+    offersDedicatedCompanion,
+    isCompanionEligible,
     handleSetCompanion,
+    handleSetAsCompanion,
     handleRemoveCompanion,
   };
 }

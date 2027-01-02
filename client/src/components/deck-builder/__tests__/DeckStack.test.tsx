@@ -418,4 +418,55 @@ describe("DeckStack", () => {
 
     await waitFor(() => expect(deckSurfaceRef.current).toHaveFocus());
   });
+
+  it("renders a dedicated companion lane outside main count and promotes eligible main/sideboard tiles without overlapping the commander button", () => {
+    const lurrus = { name: "Lurrus of the Dream-Den", count: 1 };
+    const kaheera = { name: "Kaheera, the Orphanguard", count: 1 };
+    const onSetAsCommander = vi.fn();
+    const onSetAsCompanion = vi.fn();
+    const onRemoveCompanion = vi.fn();
+    render(
+      <DeckStack
+        deck={{ main: [lurrus], sideboard: [kaheera], companion: "Gyruda, Doom of Depths" }}
+        commanders={[]}
+        cardDataCache={new Map([
+          [lurrus.name, makeCard(lurrus.name, "Creature", 3)],
+          [kaheera.name, makeCard(kaheera.name, "Creature", 3)],
+          ["Gyruda, Doom of Depths", makeCard("Gyruda, Doom of Depths", "Creature", 6)],
+        ])}
+        onAddCard={vi.fn()}
+        canAddCard={() => true}
+        onRemoveCard={vi.fn()}
+        onMoveCard={vi.fn()}
+        onRemoveCommander={vi.fn()}
+        onRemoveCompanion={onRemoveCompanion}
+        onSetAsCommander={onSetAsCommander}
+        isCommanderEligible={(name) => name === lurrus.name}
+        onSetAsCompanion={onSetAsCompanion}
+        isCompanionEligible={(name) => name === lurrus.name || name === kaheera.name}
+        groupMode="type"
+      />,
+    );
+
+    // Companion stays outside the Main badge count (1 main, not 2).
+    expect(screen.getByText("Main 1")).toBeInTheDocument();
+    expect(document.querySelector("[data-companion-row]")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Remove Gyruda, Doom of Depths as companion" }));
+    expect(onRemoveCompanion).toHaveBeenCalledOnce();
+
+    // When both buttons show on the same card (all 10 companions are legendary),
+    // the companion button shifts left (right-10) so it does not overlap ♛ (right-2).
+    const cmdBtn = screen.getByRole("button", { name: `Make ${lurrus.name} the commander` });
+    const compMainBtn = screen.getByRole("button", { name: `Make ${lurrus.name} the companion` });
+    expect(cmdBtn.className).toContain("right-2");
+    expect(compMainBtn.className).toContain("right-10");
+    fireEvent.click(compMainBtn);
+    expect(onSetAsCompanion).toHaveBeenCalledWith(expect.objectContaining(lurrus), "main");
+
+    // Sideboard eligible card shows only the companion button at right-2.
+    const compSideBtn = screen.getByRole("button", { name: `Make ${kaheera.name} the companion` });
+    expect(compSideBtn.className).toContain("right-2");
+    fireEvent.click(compSideBtn);
+    expect(onSetAsCompanion).toHaveBeenCalledWith(expect.objectContaining(kaheera), "sideboard");
+  });
 });

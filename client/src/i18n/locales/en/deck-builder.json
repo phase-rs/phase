@@ -94,6 +94,8 @@
     "copyLimit": "{{name}} is at the copy limit",
     "makeCommander": "Make {{name}} the commander",
     "makeCommanderTitle": "Make this my commander",
+    "makeCompanion": "Make {{name}} the companion",
+    "makeCompanionTitle": "Make this my companion",
     "chooseArtFor": "Choose art for {{name}}",
     "alternateArtTap": "Alternate art available — tap to choose",
     "alternateArtRightClick": "Alternate art available — right-click to choose",
@@ -162,7 +164,9 @@
     "copied": "Copied!",
     "copy": "Copy",
     "commanderHeading": "Commander",
-    "removeCommander": "Remove {{name}} as commander"
+    "removeCommander": "Remove {{name}} as commander",
+    "companionHeading": "Companion",
+    "removeCompanion": "Remove {{name}} as companion"
   },
   "moveList": {
     "empty": "Empty"
@@ -214,7 +218,10 @@
     "addOne": "Add one {{name}}",
     "copyLimit": "{{name}} is at the copy limit",
     "removeOne": "Remove one {{name}}",
-    "removeCommander": "Remove {{name}} as commander"
+    "removeCommander": "Remove {{name}} as commander",
+    "companionBadge": "Companion",
+    "companionLane": "Companion",
+    "removeCompanion": "Remove {{name}} as companion"
   },
   "printingPicker": {
     "title": "Choose Art",

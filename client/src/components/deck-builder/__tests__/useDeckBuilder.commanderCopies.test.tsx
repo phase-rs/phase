@@ -33,7 +33,13 @@ const defaultOffers = async (request: CommanderCandidatesRequest) =>
   [...new Set(request.main_deck)].filter((name) => eligible.has(name) && !request.commander.includes(name));
 const candidateQuery = vi.fn((request: CommanderCandidatesRequest, _composition: string) => defaultOffers(request));
 const perName = vi.fn(async (name: string) => eligible.has(name));
-const companionQuery = vi.fn(async () => [] as string[]);
+const companionQuery = vi.fn(
+  async (_request?: { main_deck?: string[]; companion?: string[] }) => [] as string[],
+);
+const formatGate = vi.fn(
+  async (_deck?: { main: DeckEntry[]; commander?: unknown[] }) =>
+    ({ compatible: true, reasons: [] as string[] }),
+);
 const signatureQuery = vi.fn(async (): Promise<import("../../../services/engineRuntime").SignatureSpellSelectionPolicy> => ({ type: "None" }));
 
 function deferred<T>() {
@@ -48,7 +54,7 @@ vi.mock("../../../services/engineRuntime", () => ({
   commanderCandidates: (request: CommanderCandidatesRequest, composition: string) => candidateQuery(request, composition),
   commanderPartnerCandidates: (...args: unknown[]) =>
     (partnerCandidates as unknown as (...a: unknown[]) => Promise<string[]>)(...args),
-  companionCandidates: () => companionQuery(),
+  companionCandidates: (request: { main_deck?: string[]; companion?: string[] }) => companionQuery(request),
   inferCommander: (...args: Parameters<typeof inference>) => inference(...args),
   maxDeckCopies: vi.fn(async (name: string) => ["Forest", "Gandalf the Grey"].includes(name)
     ? { type: "Unlimited" }
@@ -70,6 +76,8 @@ vi.mock("../../../hooks/useDecks", () => ({
 
 vi.mock("../../../services/deckCompatibility", () => ({
   evaluateDeckCompatibility: vi.fn(async () => null),
+  evaluateDeckFormatGate: (...args: unknown[]) =>
+    (formatGate as (...a: unknown[]) => Promise<unknown>)(...args),
 }));
 
 vi.mock("../../../adapter/wasm-adapter", () => ({
@@ -283,6 +291,188 @@ describe("useDeckBuilder — CR 903.3 designation accounting", () => {
     expect(result.current.commanderCandidateNames).toBeNull();
     expect(result.current.signatureSpellCandidates).toEqual(["Lightning Bolt"]);
     expect(result.current.companionCandidateNames).toEqual(["Lurrus of the Dream-Den"]);
+  });
+
+  it("promotes a companion candidate from the sideboard (maybeboard) instead of silently failing", async () => {
+    const { result } = setup();
+    const lurrus = "Lurrus of the Dream-Den";
+    companionQuery.mockResolvedValue([lurrus]);
+    act(() => result.current.handleImport({
+      main: [{ count: 1, name: LEGEND }],
+      sideboard: [{ count: 1, name: lurrus }],
+    }));
+    await waitFor(() => expect(result.current.isCompanionEligible(lurrus, "sideboard")).toBe(true));
+
+    await act(async () => result.current.handleSetCompanion(lurrus));
+    expect(result.current.deck.companion).toBe(lurrus);
+    expect(result.current.deck.sideboard).toEqual([]);
+    expect(result.current.deck.main).toEqual([{ count: 1, name: LEGEND }]);
+  });
+
+  it("promotes the clicked sideboard printing via handleSetAsCompanion and returns the prior companion to main", async () => {
+    const { result } = setup();
+    const lurrus = { count: 1, name: "Lurrus of the Dream-Den" };
+    const kaheera = { count: 1, name: "Kaheera, the Orphanguard" };
+    companionQuery.mockResolvedValue([lurrus.name, kaheera.name]);
+    act(() => result.current.handleImport({
+      main: [lurrus],
+      sideboard: [kaheera],
+    }));
+    await waitFor(() => expect(result.current.isCompanionEligible(kaheera.name, "sideboard")).toBe(true));
+
+    await act(async () => result.current.handleSetAsCompanion(lurrus, "main"));
+    expect(result.current.deck.companion).toBe(lurrus.name);
+    expect(result.current.deck.main).toEqual([]);
+
+    await waitFor(() => expect(result.current.isCompanionEligible(kaheera.name, "sideboard")).toBe(true));
+    await act(async () => result.current.handleSetAsCompanion(kaheera, "sideboard"));
+    expect(result.current.deck.companion).toBe(kaheera.name);
+    expect(result.current.deck.sideboard).toEqual([]);
+    expect(result.current.deck.main).toEqual([lurrus]);
+  });
+
+  it("does not drop a sideboard copy when the card is already in the companion slot or dirty on empty remove", async () => {
+    const { result } = setup();
+    const lurrus = { count: 1, name: "Lurrus of the Dream-Den" };
+    companionQuery.mockResolvedValue([lurrus.name]);
+    act(() => result.current.handleImport({
+      main: [{ count: 1, name: LEGEND }],
+      sideboard: [lurrus],
+      companion: lurrus.name,
+    }));
+    await waitFor(() => expect(result.current.companionCandidateNames).toEqual([lurrus.name]));
+    expect(result.current.isCompanionEligible(lurrus.name, "main")).toBe(false);
+    expect(result.current.isCompanionEligible(lurrus.name, "sideboard")).toBe(false);
+
+    await act(async () => result.current.handleSetAsCompanion(lurrus, "sideboard"));
+    expect(result.current.deck.companion).toBe(lurrus.name);
+    expect(result.current.deck.sideboard).toEqual([lurrus]);
+    expect(result.current.deck.main).toEqual([{ count: 1, name: LEGEND }]);
+
+    const clean = setup();
+    expect(clean.result.current.dirty).toBe(false);
+    await act(async () => clean.result.current.handleRemoveCompanion());
+    expect(clean.result.current.dirty).toBe(false);
+  });
+
+  it("rejects promoting a sideboard copy when the engine rejects the resulting starting deck, while preserving main promotion", async () => {
+    const { result } = setup();
+    const lurrus = { count: 1, name: "Lurrus of the Dream-Den" };
+    companionQuery.mockImplementation(async (request?: { main_deck?: string[]; companion?: string[] }) => {
+      // Simulate CR 903.11a: reject when promoting leaves another copy in main.
+      if (request?.companion?.includes(lurrus.name) && request?.main_deck?.includes(lurrus.name)) {
+        return [];
+      }
+      return [lurrus.name];
+    });
+    act(() => result.current.handleImport({
+      main: [{ count: 1, name: LEGEND }, lurrus],
+      sideboard: [lurrus],
+    }));
+    await waitFor(() => expect(result.current.isCompanionEligible(lurrus.name, "main")).toBe(true));
+    // Source-aware offer: sideboard copy must NOT be offered while main keeps a duplicate.
+    await waitFor(() => expect(result.current.isCompanionEligible(lurrus.name, "sideboard")).toBe(false));
+
+    await act(async () => result.current.handleSetAsCompanion(lurrus, "sideboard"));
+    expect(result.current.deck.companion).toBeUndefined();
+    expect(result.current.deck.main).toEqual([{ count: 1, name: LEGEND }, lurrus]);
+    expect(result.current.deck.sideboard).toEqual([lurrus]);
+
+    await act(async () => result.current.handleSetAsCompanion(lurrus, "main"));
+    expect(result.current.deck.companion).toBe(lurrus.name);
+    expect(result.current.deck.main).toEqual([{ count: 1, name: LEGEND }]);
+    expect(result.current.deck.sideboard).toEqual([lurrus]);
+  });
+
+  it("refuses swapping in a main-deck companion when returning the current companion to main breaks its condition", async () => {
+    const { result } = setup();
+    const korvold = "Korvold, Fae-Cursed King";
+    const umori = { count: 1, name: "Umori, the Collector" };
+    const obosh = { count: 1, name: "Obosh, the Preypiercer" };
+    // Answer from the submitted `main_deck` just like the engine's `companion_candidates`:
+    // Obosh rejects Umori (MV 4) once Umori returns to main; Umori alone stays legal.
+    companionQuery.mockImplementation(async (request?: { main_deck?: string[]; companion?: string[] }) => {
+      const mainNames = request?.main_deck ?? [];
+      if (mainNames.includes(umori.name)) {
+        return request?.companion?.includes(umori.name) ? [umori.name] : [];
+      }
+      return [obosh.name];
+    });
+    act(() => result.current.handleImport({
+      main: [{ count: 1, name: korvold }, obosh],
+      sideboard: [],
+      commander: [korvold],
+      companion: umori.name,
+    }));
+    await waitFor(() => expect(result.current.companionCandidateNames).toEqual([obosh.name]));
+    // Wait until the engine swap check for Obosh (with Umori returned to main) has actually run
+    // so the negative assertion cannot pass vacuously while pending.
+    await waitFor(() =>
+      expect(companionQuery).toHaveBeenCalledWith(
+        expect.objectContaining({
+          main_deck: expect.arrayContaining([korvold, umori.name]),
+          companion: [obosh.name],
+        }),
+      ),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // Returning Umori (MV 4) to main breaks Obosh's odd-mana-value condition (CR 702.139a).
+    expect(result.current.isCompanionEligible(obosh.name, "main")).toBe(false);
+
+    await act(async () => result.current.handleSetAsCompanion(obosh, "main"));
+    expect(result.current.deck.companion).toBe(umori.name);
+    expect(result.current.deck.main).toEqual([{ count: 1, name: korvold }, obosh]);
+  });
+
+  it("refuses a maybeboard companion swap that would oversize the starting deck to 101", async () => {
+    const { result } = setup();
+    const muldrotha = "Muldrotha, the Gravetide";
+    const gyruda = "Gyruda, Doom of Depths";
+    const keruga = "Keruga, the Macrosage";
+    // Keruga's companion condition is satisfied; only the 101-card starting
+    // deck (CR 903.5a) blocks the swap: promoting Keruga from the maybeboard
+    // returns Gyruda to main without removing a card.
+    companionQuery.mockResolvedValue([keruga]);
+    formatGate.mockImplementation(async (deck?: { main: DeckEntry[]; commander?: unknown[] }) => {
+      const mainCount = (deck?.main ?? []).reduce((n, e) => n + e.count, 0);
+      const starting = mainCount + (deck?.commander?.length ?? 0);
+      return starting > 100
+        ? { compatible: false, reasons: [`starting deck has ${starting} cards, expected 100`] }
+        : { compatible: true, reasons: [] as string[] };
+    });
+    act(() => result.current.handleImport({
+      main: [{ count: 99, name: "Forest" }],
+      sideboard: [{ count: 1, name: keruga }],
+      commander: [muldrotha],
+      companion: gyruda,
+    }));
+    await waitFor(() => expect(result.current.companionCandidateNames).toEqual([keruga]));
+    // Wait until the sideboard swap check (Gyruda returned to main) has
+    // actually run so the negative assertion cannot pass vacuously while pending.
+    await waitFor(() =>
+      expect(formatGate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          main: expect.arrayContaining([expect.objectContaining({ name: gyruda })]),
+          companion: keruga,
+        }),
+        expect.anything(),
+      ),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // 99 Forest + Gyruda returned to main + Muldrotha is 101 starting cards.
+    expect(result.current.isCompanionEligible(keruga, "sideboard")).toBe(false);
+
+    await act(async () => result.current.handleSetAsCompanion({ count: 1, name: keruga }, "sideboard"));
+    expect(result.current.deck.companion).toBe(gyruda);
+    expect(result.current.deck.main).toEqual([{ count: 99, name: "Forest" }]);
+    expect(result.current.deck.sideboard).toEqual([{ count: 1, name: keruga }]);
+
+    companionQuery.mockResolvedValue([]);
+    formatGate.mockImplementation(async () => ({ compatible: true, reasons: [] as string[] }));
   });
 
   it("decrements the main-deck copy count rather than removing every copy", async () => {

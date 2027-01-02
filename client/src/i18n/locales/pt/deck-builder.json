@@ -93,6 +93,8 @@
     "copyLimit": "{{name}} está no limite de cópias",
     "makeCommander": "Tornar {{name}} o comandante",
     "makeCommanderTitle": "Tornar este o meu comandante",
+    "makeCompanion": "Tornar {{name}} o companheiro",
+    "makeCompanionTitle": "Tornar este o meu companheiro",
     "chooseArtFor": "Escolher arte para {{name}}",
     "alternateArtTap": "Arte alternativa disponível — toque para escolher",
     "alternateArtRightClick": "Arte alternativa disponível — clique com o botão direito para escolher",
@@ -162,7 +164,9 @@
     "maybeboard": "Maybeboard ({{count}})",
     "maybeboardEmptyHint": "Cartas que você está considerando. Toque em → Maybeboard em uma carta do deck para guardá-la aqui.",
     "commanderHeading": "Comandante",
-    "removeCommander": "Remover {{name}} como comandante"
+    "removeCommander": "Remover {{name}} como comandante",
+    "companionHeading": "Companheiro",
+    "removeCompanion": "Remover {{name}} como companheiro"
   },
   "moveList": {
     "empty": "Vazio"
@@ -209,6 +213,9 @@
     "copyLimit": "{{name}} está no limite de cópias",
     "removeOne": "Remover um {{name}}",
     "removeCommander": "Remover {{name}} como comandante",
+    "companionBadge": "Companheiro",
+    "companionLane": "Companheiro",
+    "removeCompanion": "Remover {{name}} como companheiro",
     "maybeboardBadge": "Maybeboard {{count}}",
     "mainName": "Principal",
     "sideboardName": "Sideboard",

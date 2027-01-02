@@ -93,6 +93,8 @@
     "copyLimit": "{{name}} hat das Kopienlimit erreicht",
     "makeCommander": "{{name}} zum Kommandeur machen",
     "makeCommanderTitle": "Zu meinem Kommandeur machen",
+    "makeCompanion": "{{name}} als Gefährten festlegen",
+    "makeCompanionTitle": "Als meinen Gefährten festlegen",
     "chooseArtFor": "Artwork für {{name}} wählen",
     "alternateArtTap": "Alternatives Artwork verfügbar — zum Wählen antippen",
     "alternateArtRightClick": "Alternatives Artwork verfügbar — zum Wählen rechtsklicken",
@@ -162,7 +164,9 @@
     "maybeboard": "Maybeboard ({{count}})",
     "maybeboardEmptyHint": "Karten, die du in Betracht ziehst. Tippe bei einer Deck-Karte auf → Maybeboard, um sie hier abzulegen.",
     "commanderHeading": "Kommandeur",
-    "removeCommander": "{{name}} als Kommandeur entfernen"
+    "removeCommander": "{{name}} als Kommandeur entfernen",
+    "companionHeading": "Gefährte",
+    "removeCompanion": "{{name}} als Gefährten entfernen"
   },
   "moveList": {
     "empty": "Leer"
@@ -209,6 +213,9 @@
     "copyLimit": "{{name}} hat das Kopienlimit erreicht",
     "removeOne": "Ein {{name}} entfernen",
     "removeCommander": "{{name}} als Kommandeur entfernen",
+    "companionBadge": "Gefährte",
+    "companionLane": "Gefährte",
+    "removeCompanion": "{{name}} als Gefährten entfernen",
     "maybeboardBadge": "Maybeboard {{count}}",
     "mainName": "Haupt",
     "sideboardName": "Sideboard",

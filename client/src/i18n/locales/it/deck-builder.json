@@ -93,6 +93,8 @@
     "copyLimit": "{{name}} ha raggiunto il limite di copie",
     "makeCommander": "Rendi {{name}} il comandante",
     "makeCommanderTitle": "Rendi questo il mio comandante",
+    "makeCompanion": "Rendi {{name}} il compagno",
+    "makeCompanionTitle": "Rendi questo il mio compagno",
     "chooseArtFor": "Scegli l'illustrazione per {{name}}",
     "alternateArtTap": "Illustrazione alternativa disponibile — tocca per scegliere",
     "alternateArtRightClick": "Illustrazione alternativa disponibile — clic destro per scegliere",
@@ -162,7 +164,9 @@
     "maybeboard": "Maybeboard ({{count}})",
     "maybeboardEmptyHint": "Carte che stai valutando. Tocca → Maybeboard su una carta del mazzo per metterla qui.",
     "commanderHeading": "Comandante",
-    "removeCommander": "Rimuovi {{name}} come comandante"
+    "removeCommander": "Rimuovi {{name}} come comandante",
+    "companionHeading": "Compagno",
+    "removeCompanion": "Rimuovi {{name}} come compagno"
   },
   "moveList": {
     "empty": "Vuoto"
@@ -209,6 +213,9 @@
     "copyLimit": "{{name}} ha raggiunto il limite di copie",
     "removeOne": "Rimuovi una {{name}}",
     "removeCommander": "Rimuovi {{name}} come comandante",
+    "companionBadge": "Compagno",
+    "companionLane": "Compagno",
+    "removeCompanion": "Rimuovi {{name}} come compagno",
     "maybeboardBadge": "Maybeboard {{count}}",
     "mainName": "Principale",
     "sideboardName": "Sideboard",
