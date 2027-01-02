@@ -1782,7 +1782,8 @@ pub fn spell_objects_available_to_cast(state: &GameState, player: PlayerId) -> V
     // its prepared permanent's `CastPreparedCopy` action, the one route that
     // unprepares the permanent as the spell becomes cast and rolls that back on
     // cancel; both exile passes exclude it.
-    // One copy of the game serves every card asked about its other face.
+    // One copy of the game serves every exiled card this pass asks about its
+    // other face.
     let mut scratch: Option<Box<GameState>> = None;
     objects.extend(state.exile.iter().copied().filter(|&obj_id| {
         state.objects.get(&obj_id).is_some_and(|obj| {
@@ -27969,7 +27970,14 @@ fn castable_alternative_spell_face_verdict(
 ) -> Option<CastableSpellVerdict> {
     let obj = state.objects.get(&object_id)?;
 
-    let adventure_offered = adventure_face_choice_offered_from_zone(state, player, obj);
+    // For an exiled card the offer is asked of the other face, so the copy made
+    // to ask it is also the one that face is then cast from.
+    let mut asked: Option<GameState> = None;
+    let adventure_offered = if may_offer_exile_alternative_face(obj, player) {
+        alternative_face_grant_admits(asked.insert(state.clone()), object_id, player)
+    } else {
+        adventure_face_choice_offered_from_zone(state, player, obj)
+    };
     if adventure_offered && obj.zone == Zone::Graveyard {
         let PreparedCastingVariant {
             transformed_state,
@@ -27987,7 +27995,7 @@ fn castable_alternative_spell_face_verdict(
     if !adventure_offered && !cast_spell_face_choice_offered_from_zone(state, player, obj) {
         return None;
     }
-    let mut transformed_state = state.clone();
+    let mut transformed_state = asked.unwrap_or_else(|| state.clone());
     let transformed = transformed_state.objects.get_mut(&object_id)?;
     if adventure_offered {
         // CR 716.3a / CR 721.3a: An Adventure instant/sorcery face may be

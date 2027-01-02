@@ -8,7 +8,7 @@
 //! it may allow them to.
 
 use engine::ai_support::legal_actions;
-use engine::game::casting::spell_objects_available_to_cast;
+use engine::game::casting::{can_cast_object_now, spell_objects_available_to_cast};
 use engine::game::perf_counters::take_cost_snapshot;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -681,8 +681,9 @@ fn losing_the_only_mana_at_the_face_prompt_ends_the_prompt() {
         .expect("play continues");
 }
 
-/// However many exiled cards are asked about their other face, listing what can
-/// be cast copies the game once.
+/// However many exiled cards are asked about their other face, the listing pass
+/// copies the game once for all of them. Judging whether each one can be cast
+/// still copies per card, as it does for a card in hand.
 #[test]
 fn many_exiled_adventure_cards_share_one_copy_of_the_game() {
     let Some(db) = shared_card_db() else {
@@ -719,6 +720,36 @@ fn many_exiled_adventure_cards_share_one_copy_of_the_game() {
             "{count}"
         );
     }
+}
+
+/// Turning an exiled card over to judge its other face costs one copy of the
+/// game: the copy that asks the grant is the one the face is then cast from.
+#[test]
+fn judging_an_exiled_adventure_card_copies_the_game_once_to_turn_it() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let copies = ["Lightning Bolt", "Bonecrusher Giant"].map(|name| {
+        let mut scenario = GameScenario::new();
+        // Outside a main phase only Stomp can be cast.
+        scenario.at_phase(Phase::Upkeep);
+        let card = scenario.add_real_card(P0, name, Zone::Exile, db);
+        let mut runner = build(scenario, db);
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&card)
+            .expect("card exists")
+            .casting_permissions = vec![impulse_grant(TargetFilter::Typed(TypedFilter::new(
+            TypeFilter::Instant,
+        )))];
+        set_mana(&mut runner, &[ManaType::Red, ManaType::Red]);
+        let before = take_cost_snapshot();
+        assert!(can_cast_object_now(runner.state(), P0, card), "{name}");
+        take_cost_snapshot().since(before).state_copies
+    });
+    // An instant under the same grant pays every other copy and no turning.
+    assert_eq!(copies[1], copies[0] + 1, "instant and Adventure card");
 }
 
 /// CR 716.3d: "that player" is whoever controls the spell as it resolves.
