@@ -557,6 +557,7 @@ mod issue_11393_counter_placement_instructions;
 mod issue_11393_destroy_instruction_boundaries;
 mod issue_11393_discard_occurrences;
 mod issue_11393_reveal_resume_observers;
+mod issue_1142_crown_of_doom;
 mod issue_11470_scute_scaling_yield_loop_shortcut;
 mod issue_11473_scute_swarm_trigger_order_shortcut;
 mod issue_11503_frenetic_sliver;

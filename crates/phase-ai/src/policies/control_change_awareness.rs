@@ -245,7 +245,9 @@ mod tests {
     use crate::context::AiContext;
     use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
     use engine::game::zones::create_object;
-    use engine::types::ability::{AbilityDefinition, AbilityKind, QuantityExpr, ResolvedAbility};
+    use engine::types::ability::{
+        AbilityDefinition, AbilityKind, PlayerFilter, PlayerRelation, QuantityExpr, ResolvedAbility,
+    };
     use engine::types::card_type::CoreType;
     use engine::types::game_state::WaitingFor;
     use engine::types::identifiers::CardId;
@@ -425,6 +427,55 @@ mod tests {
             CONTROL_CHANGE_PENALTY,
             "control_change_gives_away_permanent",
         );
+    }
+
+    /// Crown of Doom's real `{2}` shape: `GiveControl { SelfRef,
+    /// PlayerMatching { AllExcept { SourceOwner } } }`.
+    fn crown_of_doom_ability() -> AbilityDefinition {
+        AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::GiveControl {
+                target: TargetFilter::SelfRef,
+                recipient: TargetFilter::PlayerMatching {
+                    player: Box::new(PlayerFilter::AllExcept {
+                        exclude: Box::new(PlayerFilter::SourceOwner),
+                        relation: PlayerRelation::All,
+                    }),
+                },
+            },
+        )
+    }
+
+    /// #1142: the AI controls a Crown its opponent owns. The owner is
+    /// excluded, so in a two-player game the AI is the only legal target
+    /// and each activation changes nothing at a mana cost. The test checks
+    /// that the existing policy applies its control-change penalty.
+    #[test]
+    fn activation_penalizes_crown_controlled_but_not_owned_by_ai() {
+        let mut state = GameState::new_two_player(42);
+        let crown = add_creature(&mut state, AI, "Crown of Doom");
+        state.objects.get_mut(&crown).unwrap().owner = OPP;
+        Arc::make_mut(&mut state.objects.get_mut(&crown).unwrap().abilities)
+            .push(crown_of_doom_ability());
+
+        assert_score(
+            score_activation(&state, crown),
+            CONTROL_CHANGE_PENALTY,
+            "control_change_gives_away_permanent",
+        );
+    }
+
+    /// The penalty follows control, not the card: a Crown the AI neither
+    /// controls nor owns is not the AI's permanent to give away.
+    #[test]
+    fn activation_ignores_crown_the_ai_does_not_control() {
+        let mut state = GameState::new_two_player(42);
+        let crown = add_creature(&mut state, OPP, "Crown of Doom");
+        state.objects.get_mut(&crown).unwrap().owner = OPP;
+        Arc::make_mut(&mut state.objects.get_mut(&crown).unwrap().abilities)
+            .push(crown_of_doom_ability());
+
+        assert_score(score_activation(&state, crown), 0.0, "control_change_ok");
     }
 
     #[test]

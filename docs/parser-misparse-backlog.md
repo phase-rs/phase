@@ -3127,7 +3127,6 @@ per-player target announcement.
 - Circle of Affliction
 - Criminal Enterprise
 - Crimson Cowl, Master of Evil
-- Crown of Doom
 - Curse of Vengeance
 - Curse of the Restless Dead
 - Darigaaz's Whelp

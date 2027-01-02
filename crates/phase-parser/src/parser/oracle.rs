@@ -2729,6 +2729,7 @@ fn player_filter_uses_filter_prop(
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
         | PlayerFilter::DeclaredPlayers { .. }
+        | PlayerFilter::SourceOwner
         | PlayerFilter::ParentObjectTargetOwner => false,
     }
 }

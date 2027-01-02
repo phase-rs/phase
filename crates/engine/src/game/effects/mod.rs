@@ -565,6 +565,7 @@ pub(crate) fn player_scope_reads_trigger_event(scope: &PlayerFilter) -> bool {
         | PlayerFilter::ParentObjectTargetController
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
+        | PlayerFilter::SourceOwner
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
         | PlayerFilter::DeclaredPlayers { .. }
@@ -839,6 +840,13 @@ pub(crate) fn matches_player_scope_in_trigger_context(
                     // `ability_utils::parent_target_owner`. Resolved in
                     // `choose_one_of::choosing_players`; unreachable here.
                     PlayerFilter::ParentObjectTargetOwner => false,
+                    // CR 108.3: the SOURCE object's owner — unlike the
+                    // parent-target anchors above, this needs no
+                    // `ability.targets`, so it resolves right here through
+                    // the shared lookup.
+                    PlayerFilter::SourceOwner => {
+                        source_owner_of(state, source_id).is_some_and(|owner| owner == p.id)
+                    }
                     // CR 201.5a: an unlatched caster names nobody.
                     PlayerFilter::GrantingObjectCaster => false,
                     // CR 109.4 + CR 109.5: "each [player class] who controls
@@ -16936,6 +16944,7 @@ fn scope_keeps_scoped_whole_hand_shuffle_local(scope: &PlayerFilter) -> bool {
     match scope {
         // Plain relations and whole-table scopes.
         PlayerFilter::Controller
+        | PlayerFilter::SourceOwner
         | PlayerFilter::Opponent
         | PlayerFilter::All
         // Event-context and trigger anchors.
@@ -20915,6 +20924,7 @@ fn player_filter_references_tracked_set(filter: &PlayerFilter) -> bool {
         | PlayerFilter::VotedFor { .. }
         | PlayerFilter::ParentObjectTargetController
         | PlayerFilter::ParentObjectTargetOwner
+        | PlayerFilter::SourceOwner
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
         | PlayerFilter::DeclaredPlayers { .. }
@@ -26822,15 +26832,23 @@ pub(crate) fn controller_for_relative_filter(
     }
 }
 
+/// CR 108.3 + CR 608.2h: the owner of a source object. Reads the live object
+/// first, then its last known information. The shared lookup for the
+/// player-matching `PlayerFilter::SourceOwner` arms; the trigger-condition arm
+/// reads its `TriggerSourceContext` instead.
+pub(crate) fn source_owner_of(state: &GameState, source_id: ObjectId) -> Option<PlayerId> {
+    state
+        .objects
+        .get(&source_id)
+        .map(|object| object.owner)
+        .or_else(|| state.lki_cache.get(&source_id).map(|lki| lki.owner))
+}
+
 /// CR 400.3 + CR 608.2c: the owner of this ability's exact source incarnation.
 /// Reads the live object first, then its LKI snapshot. Used by the source-owner
 /// shuffle and the third-person reveal/owner anaphors that follow it.
 pub(crate) fn source_owner(state: &GameState, ability: &ResolvedAbility) -> Option<PlayerId> {
-    state
-        .objects
-        .get(&ability.source_id)
-        .map(|object| object.owner)
-        .or_else(|| state.lki_cache.get(&ability.source_id).map(|lki| lki.owner))
+    source_owner_of(state, ability.source_id)
 }
 
 /// CR 508.5 + CR 508.7a: whether `filter` is a `DefendingPlayer { reading }`
@@ -44161,6 +44179,13 @@ fn scoped_player_matches_filter(
         PlayerFilter::AnyOf { filters } => filters
             .iter()
             .any(|f| scoped_player_matches_filter(state, ability, candidate, f)),
+        // CR 108.3: the SOURCE object's owner — read through the shared
+        // lookup. Unlike the parent-target anchors below, this needs no
+        // ability.targets, so it resolves here instead of failing
+        // closed. Uses the source object, never the rebound controller.
+        PlayerFilter::SourceOwner => {
+            source_owner_of(state, ability.source_id).is_some_and(|owner| owner == candidate)
+        }
         // CR 102.1 + CR 608.2c: the intersection — every member must name the
         // candidate; an empty member list names nobody.
         PlayerFilter::AllOf { filters } => {

@@ -2695,6 +2695,7 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
             return format!("the chosen player {index}");
         }
         PlayerFilter::ParentObjectTargetOwner => "the parent target's owner",
+        PlayerFilter::SourceOwner => "the source's owner",
         PlayerFilter::GrantingObjectCaster => "the player who cast the granting object",
         PlayerFilter::TargetPlayer => "the target player",
         PlayerFilter::DeclaredPlayers { .. } => "each of the target players",
@@ -12865,6 +12866,7 @@ fn record_player_count_attr_support(
         | PlayerFilter::ControlsCount { .. }
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
+        | PlayerFilter::SourceOwner
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
         | PlayerFilter::DeclaredPlayers { .. }
@@ -13737,6 +13739,7 @@ fn player_filter_feature(scope: &PlayerFilter) -> (&'static str, FeatureSupport)
         // target owner anchors for villainous-choice choosers).
         PlayerFilter::ChosenPlayer { .. } => ("ChosenPlayer", Handled),
         PlayerFilter::ParentObjectTargetOwner => ("ParentObjectTargetOwner", Handled),
+        PlayerFilter::SourceOwner => ("SourceOwner", Handled),
         // CR 201.5a: installing the grant replaces it with the caster's `SpecificPlayer`.
         PlayerFilter::GrantingObjectCaster => ("GrantingObjectCaster", Handled),
         // CR 115.1: resolved from the declared player target by
@@ -32844,9 +32847,9 @@ mod unpublished_event_source_tests {
     }
 
     /// CR 601.2c / CR 608.2d: announced GiveControl recipients ("target player",
-    /// "target opponent") claim slots and retired from the unbound-recipient
-    /// gap; bare-`Opponent` ("an opponent") recipients are still gapped; a
-    /// context recipient is not.
+    /// "target opponent", "target player other than ~'s owner") claim slots
+    /// and retired from the unbound-recipient gap; bare-`Opponent` ("an
+    /// opponent") recipients are still gapped; a context recipient is not.
     #[test]
     fn give_control_player_recipient_is_an_unbound_recipient_gap() {
         // Retired: declared recipients announce via slots (no gap).
@@ -32943,36 +32946,57 @@ mod unpublished_event_source_tests {
             card_face_gaps(&kain)
         );
 
-        // CR 115.1c + #8057/F2: Crown of Doom's "Target player other than
-        // this artifact's owner" subject fails closed to `Unimplemented`
-        // (honest) — no `GiveControl` node exists to retire, and the card
-        // stays unsupported.
-        let crown = parsed_face(
+        // CR 115.1 + CR 108.3 + #1142: Crown of Doom's "Target player other
+        // than this artifact's owner" lowers to a `GiveControl` with the
+        // declared owner-exclusion recipient — the slot gate claims it, so
+        // no unbound-recipient gap remains. The face is stamped through the
+        // committed census exactly as the export pipeline stamps it, so the
+        // support verdict below also proves the retired `target_wrong`
+        // census entry stays retired: re-adding it would re-mark the face
+        // and fail the assertion.
+        let mut crown = parsed_face(
             "Crown of Doom",
             "Artifact",
             &["Artifact"],
             "Whenever a creature attacks you or a planeswalker you control, it gets +2/+0 until end of turn.\n{2}: Target player other than this artifact's owner gains control of it. Activate only during your turn.",
         );
-        let mut crown_give_control = false;
+        ConfirmedMisparses::committed().stamp_all([("crown of doom", &mut crown)]);
+        assert!(
+            crown.metadata.confirmed_misparse.is_none(),
+            "the census no longer marks Crown"
+        );
+        let mut crown_supported_recipient = false;
         for def in crown
             .abilities
             .iter()
             .chain(crown.triggers.iter().filter_map(|t| t.execute.as_deref()))
         {
             for_each_ability_tree_node(def, TokenStaticTraversal::Include, &mut |node, _| {
-                crown_give_control |= matches!(&*node.effect, Effect::GiveControl { .. });
+                if let Effect::GiveControl { target, recipient } = &*node.effect {
+                    crown_supported_recipient |= *target == TargetFilter::SelfRef
+                        && crate::types::ability::is_declared_source_owner_exclusion_shape(
+                            recipient,
+                        );
+                }
             });
         }
         assert!(
-            !crown_give_control,
-            "Crown's exclusion subject fails closed: no GiveControl node: {:#?}",
+            crown_supported_recipient,
+            "Crown lowers to GiveControl{{SelfRef, declared owner exclusion}}: {:#?}",
             crown.abilities
         );
-        let trigger_registry = build_trigger_registry();
-        let static_registry = build_static_registry();
         assert!(
-            !is_card_supported(&crown, &trigger_registry, &static_registry),
-            "Crown stays honestly unsupported"
+            !card_face_gaps(&crown)
+                .iter()
+                .any(|gap| gap == GIVE_CONTROL_UNBOUND_RECIPIENT_GAP),
+            "Crown carries no unbound-recipient gap: {:?}",
+            card_face_gaps(&crown)
+        );
+        let coverage = card_face_coverage(&crown);
+        assert!(
+            coverage.is_supported(),
+            "stamped Crown face is fully supported: {:?}",
+            coverage.explained_gap_details("crown of doom", &crown)
         );
     }
 }

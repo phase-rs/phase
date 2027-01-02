@@ -312,7 +312,6 @@ face = [
   { key = "crown of ascension", class = "wrong_object", clauses = ["Sacrifice this Aura: Enchanted creature and other creatures that share a creature type with it gain flying until end of turn."] },
   { key = "crown of awe", class = "wrong_object", clauses = ["Sacrifice this Aura: Enchanted creature and other creatures that share a creature type with it gain protection from black and from red until end of turn."] },
   { key = "crown of convergence", class = "wrong_object", clauses = ["As long as the top card of your library is a creature card, creatures you control that share a color with that card get +1/+1.", "{G}{W}: Put the top card of your library on the bottom of your library."] },
-  { key = "crown of doom", class = "target_wrong", clauses = ["{2}: Target player other than this artifact's owner gains control of it."] },
   { key = "crown of fury", class = "wrong_object", clauses = ["Sacrifice this Aura: Enchanted creature and other creatures that share a creature type with it get +1/+0 and gain first strike until end of turn."] },
   { key = "crown of suspicion", class = "wrong_object", clauses = ["Sacrifice this Aura: Enchanted creature and other creatures that share a creature type with it get +2/-1 until end of turn."] },
   { key = "crown of the ages", class = "dropped_qualifier", clauses = ["{4}, {T}: Attach target Aura attached to a creature to another creature."] },
