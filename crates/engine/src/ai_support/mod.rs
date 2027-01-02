@@ -116,8 +116,9 @@ pub use payment_surplus::{
     surplus_mana_activation_with_counters, units_spend_equivalent, SurplusCertificateCounters,
 };
 pub use play_change::{
-    as_if_sized_like, effect_reads_players, play_changes_something, reaches_others, reads_life,
-    same_but_for_objects, same_objects, trigger_reads_players,
+    ability_reads_life, as_if_sized_like, effect_reads_players, filter_reads_life,
+    object_reads_life, play_changes_something, reaches_others, replacement_reads_life,
+    same_but_for_objects, same_objects, trigger_reads_life, trigger_reads_players,
 };
 pub use prospective_mana::{
     certify_fetch_then_cast, certify_pact_plan, controls_exact_fetchland, is_pact_payment_ability,

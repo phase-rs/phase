@@ -2982,11 +2982,13 @@ mod tests {
         use crate::reach::loop_price::priced_within;
         use crate::reach::work::Work;
         use crate::test_support::shared_integration_card_db;
+        use engine::game::deck_loading::create_object_from_card_face;
         use engine::game::effects::attach::attach_to;
         use engine::game::layers::flush_layers;
         use engine::game::perf_counters;
         use engine::game::scenario::{GameRunner, GameScenario};
         use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::game::zones::{move_to_library_position, move_to_zone};
         use engine::types::game_state::{CastPaymentMode, LoopDetectionMode};
         use engine::types::phase::Phase;
         use engine::types::player::CompanionInfo;
@@ -3140,6 +3142,18 @@ mod tests {
                 ["Leonin Scimitar", "Grizzly Bears"].map(|name| named(run.state(), name));
             attach_to(run.state_mut(), scimitar, bears);
             flush_layers(run.state_mut());
+        }
+
+        fn twincast_to_library(run: &mut GameRunner) {
+            let twincast = named(run.state(), "Twincast");
+            move_to_library_position(run.state_mut(), twincast, true, &mut Vec::new());
+        }
+
+        fn p1_draws_twincast(run: &mut GameRunner) {
+            let face = shared_integration_card_db().get_face_by_name("Twincast");
+            let state = run.state_mut();
+            let twincast = create_object_from_card_face(state, face.expect("the card"), P1);
+            move_to_zone(state, twincast, Zone::Hand, &mut Vec::new());
         }
 
         fn tap_workshop(run: &mut GameRunner) {
@@ -3564,6 +3578,9 @@ mod tests {
                 )
                 .at(Moment::OpposingEnd),
                 takes(18, &["Plains", "Plains"], &["Avatar of Hope"]).at(Moment::OpposingEnd),
+                // CR 119.5: what becomes of a life total they set is the same at any life.
+                takes(5, &["Swamp", "Swamp", "Swamp"], &["Sorin Markov", COLOSSUS]),
+                takes(3, &["Plains", "Eternity Vessel"], &[COLOSSUS]),
                 // 6 leave the 13 life he asks for, but he is not in play yet when the loop starts.
                 takes(
                     18,
@@ -3681,6 +3698,9 @@ mod tests {
                 takes(4, &["Swamp", "Swamp", "Swamp"], &["Murder", COLOSSUS])
                     .against(&["Waterfall Aerialist"]),
                 takes(5, &["Swamp", "Swamp"], &["Murder", COLOSSUS]).against(&["Icefall Regent"]),
+                takes(2, &[], &["Meteor Golem"])
+                    .against(&["Tolarian Terror"])
+                    .life(5),
                 takes(3, &["Plains"], &[COLOSSUS]).against(&["Rhystic Study"]),
                 takes(4, &[], &[COLOSSUS]).against(&["Rhystic Study"]),
                 takes(1, &["Plains", "Scrap Compactor"], &[]).against(TITAN),
@@ -3789,6 +3809,34 @@ mod tests {
                 // 4 pay for both, but the parser reads no effect in the Horn.
                 takes(18, &["Plains", "Horn of Deafening"], &[COLOSSUS]),
                 takes(18, &["Mishra's Workshop"], &[COLOSSUS]).prepare(tap_workshop),
+                // 1, 3, 2 and 3 pay for a spell and a copy of it, but a response to it isn't tried
+                // here.
+                takes(18, &["Island", "Island"], &[SCOUR, "Twincast"])
+                    .against(&["Serra Angel", "Wurmcoil Engine"]),
+                takes(18, &["Lithoform Engine"], &["Wurmcoil Engine"]),
+                takes(18, &["Plains", "Strionic Resonator"], &["Meteor Golem"])
+                    .against(&["Serra Angel", "Wurmcoil Engine"]),
+                takes(18, &["Mountain", "Mountain"], &[SCOUR, "Radiate"])
+                    .against(&["Serra Angel", "Wurmcoil Engine"]),
+                // 1 pays for the Angel and the Signet, which the Bears are then exchanged for.
+                takes(
+                    18,
+                    &["Plains", "Plains", "Island", "Island"],
+                    &["Baneslayer Angel", "Rakdos Signet", "Sudden Substitution"],
+                )
+                .against(&["Grizzly Bears", "Sol Ring", "Glorious Anthem"]),
+                // The Wall comes first and takes the Mountains that could pay for the flashback.
+                takes(18, &["Mountain", "Mountain"], &["Wall of Stone", SCOUR])
+                    .yard(&["Increasing Vengeance"])
+                    .against(&["Serra Angel", "Wurmcoil Engine"]),
+                // The same as with Twincast in hand.
+                takes(
+                    18,
+                    &["Island", "Island", "Future Sight"],
+                    &[SCOUR, "Twincast"],
+                )
+                .against(&["Serra Angel", "Wurmcoil Engine"])
+                .prepare(twincast_to_library),
                 // It has a target from 8 life on.
                 takes(18, &["Plains"], &["Blazing Hope"]).against(&["Eldrazi Devastator"]),
                 // It can exile P0's Colossus at once, and the Devastator after 2.
@@ -3815,6 +3863,36 @@ mod tests {
                     ],
                 )
                 .against(&["Grizzly Bears", "Grizzly Bears"]),
+            ]);
+        }
+
+        #[test]
+        fn a_response_of_no_use_or_without_mana_changes_no_price() {
+            assert_counts(&[
+                declines(&["Island", "Island"], &[SCOUR, "Counterspell"])
+                    .against(&["Serra Angel", "Wurmcoil Engine"]),
+                declines(&["Island", "Island"], &[SCOUR, "Redirect"])
+                    .against(&["Serra Angel", "Wurmcoil Engine"]),
+                // It returns the Shaman with an empty stack, and that is all it is used for.
+                takes(1, &["Island", "Island"], &[SCOUR, "Unsubstantiate"])
+                    .against(&["Serra Angel", "Wurmcoil Engine"]),
+                declines(&["Plains", "Lithoform Engine"], &[]),
+                takes(2, &["Island", "Island"], &["Twincast", COLOSSUS]),
+                // No count pays for the copy as well.
+                takes(1, &["Lithoform Engine"], &["Wurmcoil Engine"]).life(4),
+                takes(1, &["Island"], &[SCOUR, "Twincast"])
+                    .against(&["Serra Angel", "Wurmcoil Engine"]),
+                declines(&["Island", "Island"], &[SCOUR, "Commandeer"])
+                    .against(&["Serra Angel", "Wurmcoil Engine"]),
+                // It needs none. The Trap is priced without a target; the row is for its effect.
+                takes(2, &["Island", "Island"], &[SCOUR, "Mindbreak Trap"])
+                    .against(&["Serra Angel", "Wurmcoil Engine"]),
+                takes(1, &["Plains"], &[SCOUR, "Twincast"])
+                    .against(&["Serra Angel", "Wurmcoil Engine"]),
+                // P1 could copy it.
+                takes(1, &["Plains"], &[SCOUR, "Twincast"])
+                    .against(&["Serra Angel", "Wurmcoil Engine", "Island", "Island"])
+                    .prepare(p1_draws_twincast),
             ]);
         }
 
@@ -3983,10 +4061,37 @@ mod tests {
                 takes(18, &["Mountain"], &["Fall of the Titans"]).life(40),
                 // 5 kill the Shaman, but 9 the Devastator.
                 takes(2, TWO, &["Rolling Thunder"]).against(WALL).life(4),
+                // All the mana kills P1 as 20 of it do, and leaves nothing for the Study.
+                takes(8, &["Mountain"], &["Blaze"]).against(&["Rhystic Study"]),
+                // The same, where 7 would pay for the 20 but not for the Study.
+                takes(8, TWO, &["Blaze"]).against(&["Rhystic Study"]),
+                // X = 8 takes the Devastator, but leaves too little for the Remora.
+                takes(2, &["Island", "Island"], &["Entrancing Melody"])
+                    .against(&["Mystic Remora", "Eldrazi Devastator"])
+                    .life(4),
+                // Its trigger takes the Shaman, for which the mana of one round is enough.
+                declines(&["Island", "Island"], &["Extraordinary Journey"]),
+            ]);
+        }
+
+        #[test]
+        fn x_is_the_least_for_a_spell_that_does_more_from_ten_on() {
+            assert_counts(&[
                 // It takes three of the four, the Devastator only from 9 on.
                 takes(2, &["Swamp", "Swamp"], &["Finale of Eternity"])
                     .against(&["Llanowar Elves", "Llanowar Elves", "Eldrazi Devastator"])
                     .life(4),
+                // From X = 10 on creature cards would come back, but there are none.
+                takes(2, &["Swamp", "Swamp"], &["Finale of Eternity"])
+                    .against(&["Eldrazi Devastator"])
+                    .life(6),
+                takes(3, &["Swamp", "Swamp"], &["Finale of Eternity"])
+                    .against(&["Rhystic Study", "Eldrazi Devastator"])
+                    .life(6),
+                takes(3, &["Swamp", "Swamp"], &["Finale of Eternity"])
+                    .against(&["Eldrazi Devastator"])
+                    .yard(&["Grizzly Bears"])
+                    .life(6),
                 // X = 9 takes the Devastator too, but leaves nothing for the Study.
                 takes(2, &["Swamp", "Swamp"], &["Finale of Eternity"])
                     .against(&["Rhystic Study", "Eldrazi Devastator"])
@@ -3996,20 +4101,10 @@ mod tests {
                     .against(&["Rhystic Study"])
                     .yard(&["Scaled Wurm"])
                     .life(4),
-                // All the mana kills P1 as 20 of it do, and leaves nothing for the Study.
-                takes(8, &["Mountain"], &["Blaze"]).against(&["Rhystic Study"]),
-                // The same, where 7 would pay for the 20 but not for the Study.
-                takes(8, TWO, &["Blaze"]).against(&["Rhystic Study"]),
-                // X = 8 takes the Devastator, but leaves too little for the Remora.
-                takes(2, &["Island", "Island"], &["Entrancing Melody"])
-                    .against(&["Mystic Remora", "Eldrazi Devastator"])
-                    .life(4),
                 // Here an X that leaves nothing for the tax is no option.
                 takes(2, &["Swamp", "Swamp"], &["Finale of Eternity"])
                     .against(TITAN)
                     .life(5),
-                // Its trigger takes the Shaman, for which the mana of one round is enough.
-                declines(&["Island", "Island"], &["Extraordinary Journey"]),
             ]);
         }
 

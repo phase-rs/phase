@@ -4,20 +4,24 @@
 //! [`GameState`] field. Only what is set aside here by name goes unseen, so a field added later
 //! counts as a change.
 
-use serde::Serialize;
-use serde_json::Value;
-
-use crate::analysis::repetition_delta::repetition_states_equal;
-use crate::types::ability::{ResolvedAbility, TargetFilter, TriggerCondition, TriggerDefinition};
+use crate::analysis::repetition_delta::{repetition_states_equal, Marks};
+use crate::analysis::resource::HistoryReads;
+use crate::types::ability::{
+    AbilityDefinition, ReplacementDefinition, ResolvedAbility, TargetFilter, TriggerCondition,
+    TriggerDefinition,
+};
 use crate::types::game_state::{GameState, TransientContinuousEffect};
 use crate::types::player::PlayerId;
 
 use crate::game::ability_scan::{
-    ability_reads_projected_resource, trigger_condition_reads_projected_resource,
+    ability_definition_history, ability_reads_projected_resource, replacement_definition_history,
+    resolved_ability_history, target_filter_history, trigger_condition_reads_projected_resource,
+    trigger_definition_history,
 };
 use crate::game::ability_utils::build_resolved_from_def;
 use crate::game::game_object::GameObject;
 use crate::game::object_reads::Reader;
+use crate::game::restore_history_scan::game_object_reads;
 
 macro_rules! copy_fields {
     ($to:expr, $from:expr; $($field:ident),* $(,)?) => {
@@ -112,7 +116,7 @@ pub fn play_changes_something(
 /// Whether what `ability` does depends on a life total or another number of a player's.
 pub fn effect_reads_players(ability: &ResolvedAbility) -> bool {
     // CR 701.12c + CR 701.12g: an exchange reads a life total by what it does.
-    ability_reads_projected_resource(ability) || reads_life(ability)
+    ability_reads_projected_resource(ability) || resolved_ability_history(ability).reads_life()
 }
 
 /// Whether `trigger` of `object` depends on such a number, but for a comparison it asks for.
@@ -126,32 +130,30 @@ pub fn trigger_reads_players(object: &GameObject, trigger: &TriggerDefinition) -
         })
 }
 
-/// Whether `what`, an ability or a whole card, names a life total or life lost anywhere: in what it
-/// does, its condition, its cost, or when it may be used.
-pub fn reads_life(what: &impl Serialize) -> bool {
-    /// How the ability types that read or exchange one are stored.
-    const NAMES: [&str; 9] = [
-        "LifeTotal",
-        "LifeTotalGE",
-        "LifeAboveStarting",
-        "LifeLost",
-        "LostLife",
-        "ExchangeLifeTotals",
-        "ExchangeLifeWithStat",
-        "RedistributeLifeTotals",
-        "UnlessPlayerLifeAtMost",
-    ];
-    fn is_named(value: &Value) -> bool {
-        match value {
-            Value::Object(fields) => {
-                let name = fields.get("type").and_then(Value::as_str);
-                name.is_some_and(|name| NAMES.contains(&name)) || fields.values().any(is_named)
-            }
-            Value::Array(items) => items.iter().any(is_named),
-            _ => false,
-        }
-    }
-    serde_json::to_value(what).is_ok_and(|value| is_named(&value))
+/// Whether `ability` reads a life total or life lost anywhere: in what it does, its condition, its
+/// cost, or when it may be used.
+pub fn ability_reads_life(ability: &AbilityDefinition) -> bool {
+    ability_definition_history(ability).reads_life()
+}
+
+/// [`ability_reads_life`] of a trigger.
+pub fn trigger_reads_life(trigger: &TriggerDefinition) -> bool {
+    trigger_definition_history(trigger).reads_life()
+}
+
+/// [`ability_reads_life`] of a replacement effect.
+pub fn replacement_reads_life(replacement: &ReplacementDefinition) -> bool {
+    replacement_definition_history(replacement, None).reads_life()
+}
+
+/// Whether what `filter` lets through depends on a life total or life lost.
+pub fn filter_reads_life(filter: &TargetFilter) -> bool {
+    target_filter_history(filter).reads_life()
+}
+
+/// [`ability_reads_life`] of anything on `object`.
+pub fn object_reads_life(object: &GameObject) -> bool {
+    game_object_reads(object, HistoryReads::reads_life)
 }
 
 /// The continuous effects of `of`, without those that affect the objects an effect of `by` does in
@@ -183,6 +185,8 @@ fn effects_of_its_own(of: &GameState, by: &GameState) -> Vec<TransientContinuous
 pub fn same_but_for_objects(a: &GameState, b: &GameState, player: PlayerId) -> bool {
     let mut rest = b.clone();
     copy_fields!(rest, a; objects);
+    // How many ids were given out changes nothing by itself.
+    Marks::of(a).restore(&mut rest);
     // What was activated, tapped, spent and resolved to make the play.
     copy_fields!(rest, a;
         activated_abilities_this_turn, activated_abilities_this_game,
@@ -190,14 +194,14 @@ pub fn same_but_for_objects(a: &GameState, b: &GameState, player: PlayerId) -> b
         abilities_activated_this_turn_by_player, departed_activated_abilities,
         ability_resolutions_this_turn, object_tap_count_this_turn, lands_tapped_for_mana,
         triggered_abilities_added_mana_this_turn, stack_paid_facts,
-        trigger_fire_counts_this_turn, next_tracked_set_id, tracked_object_sets, loop_decision_tally,
+        trigger_fire_counts_this_turn, tracked_object_sets, loop_decision_tally,
     );
     // Damage shows where it was dealt: marks, life, counters.
     copy_fields!(rest, a;
         damage_dealt_this_turn, player_damage_history, objects_that_dealt_damage,
     );
     if effects_of_its_own(a, b) == effects_of_its_own(b, a) {
-        copy_fields!(rest, a; transient_continuous_effects, next_continuous_effect_id);
+        copy_fields!(rest, a; transient_continuous_effects);
     }
     for (was, is) in std::iter::zip(&a.players, &mut rest.players) {
         if was.id == player {
@@ -221,11 +225,14 @@ mod tests {
     use crate::game::scenario_db::GameScenarioDbExt;
     use crate::game::stack::settle_play;
     use crate::test_support::shared_card_db;
-    use crate::types::ability::{AbilityKind, TargetRef};
+    use crate::types::ability::{
+        AbilityKind, DoubleTarget, Effect, QuantityExpr, TargetRef, XModification,
+    };
     use crate::types::actions::GameAction;
     use crate::types::game_state::{CastPaymentMode, WaitingFor};
     use crate::types::identifiers::ObjectId;
     use crate::types::phase::Phase;
+    use crate::types::triggers::TriggerMode;
     use crate::types::zones::Zone;
 
     /// P0's main phase with `mine` and eight Islands in play, `theirs` opposite and `hand` in hand.
@@ -350,9 +357,40 @@ mod tests {
         ];
         let others = ["Lotus Cobra", "Serra Angel", "Murasa Ranger"];
         let run = board(&[], &[], &[&readers[..], &others].concat());
-        let reads = |name: &&str| reads_life(&run.state().objects[&id_of(&run, name)]);
+        let reads = |name: &&str| object_reads_life(&run.state().objects[&id_of(&run, name)]);
         assert_eq!(readers.each_ref().map(reads), [true; 6]);
         assert_eq!(others.each_ref().map(reads), [false; 3]);
+    }
+
+    #[test]
+    fn life_is_read_by_an_effect_or_a_condition_and_not_by_a_scan_that_gives_up() {
+        let reads =
+            |effect| ability_reads_life(&AbilityDefinition::new(AbilityKind::Spell, effect));
+        let double = |target_kind| Effect::Double {
+            target_kind,
+            target: TargetFilter::Controller,
+        };
+        // CR 119.5: the new total is the same at any life, unless its amount reads one.
+        assert!(!reads(Effect::SetLifeTotal {
+            target: TargetFilter::Controller,
+            amount: QuantityExpr::Fixed { value: 10 },
+        }));
+        // "Each player's life total becomes the lowest life total among all players."
+        let run = board(&[], &[], &["Repay in Kind"]);
+        let repay = &run.state().objects[&id_of(&run, "Repay in Kind")];
+        assert!(ability_reads_life(&repay.abilities[0]));
+        assert!(reads(double(DoubleTarget::LifeTotal)));
+        assert!(!reads(double(DoubleTarget::Counters {
+            counter_type: None
+        })));
+        assert!(!reads(Effect::ModifyAnnouncedX {
+            modification: XModification::DOUBLE,
+        }));
+
+        let mut trigger = TriggerDefinition::new(TriggerMode::Phase);
+        assert!(!trigger_reads_life(&trigger));
+        trigger.condition = Some(TriggerCondition::LostLifeLastTurn);
+        assert!(trigger_reads_life(&trigger));
     }
 
     /// CR 400.7: the card in the graveyard is a new object, and what its resolution counted is

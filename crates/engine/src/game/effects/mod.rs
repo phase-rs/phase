@@ -19470,12 +19470,12 @@ pub(crate) fn record_runtime_unimplemented(state: &mut GameState, source_id: Obj
     }
 }
 
-/// Records the card of an ability that begins with an unread effect. An unread effect without a
-/// name isn't a gap: a spell with no spell ability carries it while it is cast.
-pub(crate) fn record_unread_ability(state: &mut GameState, ability: &ResolvedAbility) {
-    if let Effect::Unimplemented { name, .. } = &ability.effect {
+/// Records the card of an unread effect. One without a name isn't a gap: a spell with no spell
+/// ability carries it while it is cast.
+pub(crate) fn record_unread_effect(state: &mut GameState, source_id: ObjectId, effect: &Effect) {
+    if let Effect::Unimplemented { name, .. } = effect {
         if !name.is_empty() {
-            record_runtime_unimplemented(state, ability.source_id, name);
+            record_runtime_unimplemented(state, source_id, name);
         }
     }
 }

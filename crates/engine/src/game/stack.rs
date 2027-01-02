@@ -3524,6 +3524,16 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             clear_illegal_local_target_slots(ability);
             execute_effect(state, ability, events);
         }
+    } else if is_spell {
+        // CR 700.2a: the cast kept no ability of a spell whose first chosen instruction is unread.
+        let unread = state.objects.get(&entry.id).and_then(|spell| {
+            let mode = spell.chosen_modes.first().copied().unwrap_or(0);
+            let ability = super::ability_utils::modal_spell_mode_ability_refs(spell).nth(mode)?;
+            Some(ability.effect.clone())
+        });
+        if let Some(effect) = unread {
+            effects::record_unread_effect(state, entry.id, &effect);
+        }
     }
 
     // CR 104.1 + CR 109.1 + CR 608.2n + CR 800.4: "A game ends immediately when
@@ -7570,7 +7580,7 @@ fn execute_effect(
         ability.effect,
         crate::types::ability::Effect::Unimplemented { .. }
     ) {
-        effects::record_unread_ability(state, ability);
+        effects::record_unread_effect(state, ability.source_id, &ability.effect);
         return;
     }
     let _fresh_damage = super::game_record::FreshStackDamage::enter(state, ability.source_id);

@@ -14,14 +14,16 @@ use std::iter::{self, zip, Peekable};
 use std::rc::Rc;
 
 use engine::ai_support::{
-    as_if_sized_like, effect_reads_players, mana_offer_frames, play_changes_something,
-    reaches_others, reads_life, same_but_for_objects, same_objects, trigger_reads_players,
+    ability_reads_life, as_if_sized_like, effect_reads_players, filter_reads_life,
+    mana_offer_frames, object_reads_life, play_changes_something, reaches_others,
+    replacement_reads_life, same_but_for_objects, same_objects, trigger_reads_life,
+    trigger_reads_players,
 };
 use engine::game::casting::{can_activate_ability_now, can_pay_cost_after_auto_tap};
 use engine::game::game_object::GameObject;
 use engine::game::layers::{flush_layers, mark_layers_full};
 use engine::game::mana_abilities::{can_activate_mana_ability_now_gated, ManaActivationGates};
-use engine::game::mana_sources::auto_tap_never_activates;
+use engine::game::mana_sources::{auto_tap_never_activates, max_mana_yield};
 use engine::game::players::{is_alive, is_opponent};
 use engine::game::quantity::resolve_quantity;
 use engine::game::stack::settle_play;
@@ -29,9 +31,9 @@ use engine::game::static_abilities::player_has_cant_win;
 use engine::game::targeting::find_legal_targets;
 use engine::game::turns::StepAhead;
 use engine::types::ability::{
-    is_mana_ability, AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind,
-    ActivationRestriction, Effect, QuantityExpr, QuantityRef, TargetFilter, TargetRef,
-    TriggerCondition, TriggerConstraint, TriggerDefinition,
+    filter_contains, is_mana_ability, paired_subject_filters, AbilityCondition, AbilityCost,
+    AbilityDefinition, AbilityKind, ActivationRestriction, Effect, QuantityExpr, QuantityRef,
+    TargetFilter, TargetRef, TriggerCondition, TriggerConstraint, TriggerDefinition,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
@@ -184,12 +186,14 @@ fn move_life(state: &mut GameState, change: &[(i32, u32)], times: usize) {
 struct Played {
     state: GameState,
     actions: Vec<GameAction>,
-    /// The mana it left.
-    left: usize,
+    /// The mana it left, less what the loop's own permanents were tapped for to pay for it.
+    left: i32,
     /// The first target it chose.
     aimed: Option<TargetRef>,
     /// Whether its effect tapped a permanent.
     taps: bool,
+    /// Whether the player could have used another card on it, on the stack.
+    has_response: bool,
 }
 
 impl Played {
@@ -201,6 +205,7 @@ impl Played {
             left: 0,
             aimed: None,
             taps: false,
+            has_response: false,
         }
     }
 }
@@ -354,7 +359,7 @@ impl<'a> Table<'a> {
         while let Some(start) = starts.pop() {
             let mut lines: Vec<Line> = Vec::new();
             // By the mana each leaves: the dearest play first, then the cheapest first.
-            for comes_before in [usize::lt, usize::ge] {
+            for comes_before in [i32::lt, i32::ge] {
                 let line = self.play_out(start.clone(), comes_before)?;
                 if !(lines.iter()).any(|other| plays_of(other).eq(plays_of(&line))) {
                     self.walk_to_pay(&line, &mut reached)?;
@@ -521,7 +526,7 @@ impl<'a> Table<'a> {
     fn play_out(
         &self,
         mut line: Line,
-        comes_before: fn(&usize, &usize) -> bool,
+        comes_before: fn(&i32, &i32) -> bool,
     ) -> Result<Line, NotInFull> {
         loop {
             let state = end(&line);
@@ -580,7 +585,14 @@ impl<'a> Table<'a> {
                     return Err(NotInFull)
                 }
                 Ok(mut made) => {
-                    made.left = made.state.players[self.player.0 as usize].mana_pool.total();
+                    // What its effect tapped can't be told from what was tapped to pay.
+                    let tapped = (self.own.iter())
+                        .filter(|id| {
+                            !made.taps && made.state.objects.get(id).is_some_and(|one| one.tapped)
+                        })
+                        .map(|id| max_mana_yield(state, *id, self.player) as i32);
+                    let pool = made.state.players[self.player.0 as usize].mana_pool.total();
+                    made.left = pool as i32 - tapped.sum::<i32>();
                     made.state = self.renewed(made.state);
                     if !self.work.looks_over(&made.state) {
                         return Err(NotInFull);
@@ -589,16 +601,23 @@ impl<'a> Table<'a> {
                     if dearest.as_ref().is_some_and(|other| {
                         made.left == other.left
                             && lives(&made.state) != lives(&other.state)
-                            && reads_life(&play.source_object().map(|id| &state.objects[&id]))
+                            && play
+                                .source_object()
+                                .is_some_and(|id| object_reads_life(&state.objects[&id]))
                     }) {
                         return Err(NotInFull);
                     }
                     // CR 601.2f: a target may cost more to choose.
-                    if (dearest.as_ref()).is_none_or(|other| made.left < other.left)
+                    let is_dearer = (dearest.as_ref()).is_none_or(|other| made.left < other.left);
+                    if (is_dearer || made.has_response)
                         && (made.taps
                             || counts_its_uses(state, play)
                             || play_changes_something(state, &made.state, &seen, self.player))
                     {
+                        // No line lists the plays above the proposer's own spell or ability.
+                        if made.has_response {
+                            return Err(NotInFull);
+                        }
                         dearest = Some(made);
                     }
                 }
@@ -706,7 +725,8 @@ fn comes_in_ready_at_less_life(after: &GameState, play: &GameAction) -> bool {
         return false;
     };
     (after.objects.get(object_id))
-        .is_some_and(|land| land.tapped && reads_life(&land.replacement_definitions))
+        .filter(|land| land.tapped)
+        .is_some_and(|land| (land.replacement_definitions.iter_all()).any(replacement_reads_life))
 }
 
 /// CR 608.2c: whether `play` is an ability that does something else at one of its later uses.
@@ -731,7 +751,7 @@ fn aims_by_life(state: &GameState, play: &GameAction) -> bool {
     let abilities = card.iter().flat_map(|card| card.abilities.iter());
     (abilities.flat_map(chain))
         .filter_map(|step| step.effect.target_filter())
-        .any(reads_life)
+        .any(filter_reads_life)
 }
 
 /// CR 205.4c: whether the card `id` is a basic land.
@@ -839,6 +859,8 @@ fn finish(
         if let GameAction::ChooseTarget { target } = &next {
             made.aimed = made.aimed.or_else(|| target.clone());
         }
+        made.has_response = made.has_response
+            || next == GameAction::PassPriority && can_use_top(&made.state, state, player, work);
     }
     Err(Stop::Unknown)
 }
@@ -1003,21 +1025,111 @@ fn can_pay_what_is_asked(state: &GameState) -> bool {
 /// CR 117.7: whether an opponent of `player`'s has a permanent whose ability can aim at the top of
 /// the stack.
 fn can_be_answered(state: &GameState, player: PlayerId, work: &Work) -> bool {
-    let Some(top) = state.stack.back() else {
-        return false;
-    };
     permanents(state)
         .filter(|object| is_opponent(state, player, object.controller))
         .any(|object| {
             (object.abilities.iter())
                 .filter(|ability| ability.kind == AbilityKind::Activated)
                 .filter_map(|ability| ability.effect.target_filter())
-                .any(|aim| {
-                    work.looks_over(state)
-                        && find_legal_targets(state, aim, object.controller, object.id)
-                            .contains(&TargetRef::Object(top.id))
-                })
+                .any(|aim| aims_at_top(state, aim, object.controller, object.id, work))
         })
+}
+
+/// CR 117.7: whether `player` can use a card on its own spell or ability on top of the stack at
+/// `state`, to which a play begun at `before` has led, to some use, as it has priority.
+fn can_use_top(state: &GameState, before: &GameState, player: PlayerId, work: &Work) -> bool {
+    if state.waiting_for != (WaitingFor::Priority { player })
+        || (state.stack.back()).is_none_or(|top| top.controller != player)
+    {
+        return false;
+    }
+    let is_of_use = |card: &GameObject| {
+        // CR 709.3 + CR 716.3: a card may be cast as its other half.
+        let other_half = card.back_face.iter().flat_map(|face| face.abilities.iter());
+        (card.abilities.iter().chain(other_half))
+            .chain(triggers(card).filter_map(|trigger| trigger.execute.as_deref()))
+            .any(|ability| is_of_use_on_top(state, card, player, ability, work))
+    };
+    let may_be_used = |card: &GameObject| match card.zone {
+        // An effect may let it cast the top card.
+        Zone::Library => state.players[player.0 as usize].library.front() == Some(&card.id),
+        Zone::Exile | Zone::Graveyard => true,
+        _ => card.controller == player,
+    };
+    if !(state.objects.values()).any(|card| may_be_used(card) && is_of_use(card)) {
+        return false;
+    }
+    // Other plays may come first in the line, but what they tapped for mana could pay for this.
+    let mut ready = state.clone();
+    for source in permanents(before).filter(|source| source.controller == player && source.tapped) {
+        if let Some(source) = (ready.objects.get_mut(&source.id))
+            .filter(|source| source.abilities.iter().any(is_mana_ability))
+        {
+            source.tapped = false;
+        }
+    }
+    work.plays(&ready).iter().any(|play| {
+        let card = play.source_object().and_then(|id| ready.objects.get(&id));
+        card.is_some_and(|card| match play {
+            GameAction::ActivateAbility { ability_index, .. } => (card.abilities)
+                .get(*ability_index)
+                .is_some_and(|ability| is_of_use_on_top(state, card, player, ability, work)),
+            _ => is_of_use(card),
+        })
+    })
+}
+
+/// Whether `ability` of `source`, used by `player`, can target the top of the stack and does more to
+/// it than take it off the stack, choose its targets anew or gain control of it.
+fn is_of_use_on_top(
+    state: &GameState,
+    source: &GameObject,
+    player: PlayerId,
+    ability: &AbilityDefinition,
+    work: &Work,
+) -> bool {
+    let aims = |step: &AbilityDefinition| {
+        let pair = paired_subject_filters(&step.effect);
+        (step.effect.target_filter().into_iter())
+            .chain(pair.into_iter().flatten())
+            .any(|aim| {
+                filter_contains(aim, &|part| {
+                    use TargetFilter::{StackAbility, StackSpell};
+                    matches!(part, StackAbility { .. } | StackSpell)
+                        || part.extract_zones().contains(&Zone::Stack)
+                }) && aims_at_top(state, aim, player, source.id, work)
+            })
+    };
+    let (mut takes_off, mut does_more) = (false, false);
+    for step in chain(ability) {
+        match &*step.effect {
+            Effect::Counter { .. }
+            | Effect::Bounce { .. }
+            | Effect::ChangeZone { .. }
+            | Effect::PutOnTopOrBottom { .. }
+            | Effect::PutAtLibraryPosition { .. }
+            | Effect::ChangeTargets { .. }
+            | Effect::GainControl { .. } => takes_off = true,
+            Effect::CopySpell { .. } | Effect::Unimplemented { .. } => does_more = true,
+            Effect::TargetOnly { .. } => {}
+            _ => does_more |= aims(step),
+        }
+    }
+    (does_more || !takes_off) && chain(ability).any(aims)
+}
+
+/// CR 115.1: whether `aim`, of `source` used by `player`, lets through the top of the stack.
+fn aims_at_top(
+    state: &GameState,
+    aim: &TargetFilter,
+    player: PlayerId,
+    source: ObjectId,
+    work: &Work,
+) -> bool {
+    state.stack.back().is_some_and(|top| {
+        work.looks_over(state)
+            && find_legal_targets(state, aim, player, source).contains(&TargetRef::Object(top.id))
+    })
 }
 
 fn permanents(state: &GameState) -> impl Iterator<Item = &GameObject> {
@@ -1232,7 +1344,7 @@ fn awaits_life(line: &[Rc<Played>], player: PlayerId, work: &Work) -> bool {
                     && due_life_total(state, object, trigger, work).is_none()
                     && AtStep::of(trigger).is_some_and(may_come)
             } else {
-                !enters && reads_life(trigger) && attacks()
+                !enters && trigger_reads_life(trigger) && attacks()
             }
     };
     let ability_waits = |object: &GameObject, index: usize, ability: &AbilityDefinition| {
@@ -1246,7 +1358,7 @@ fn awaits_life(line: &[Rc<Played>], player: PlayerId, work: &Work) -> bool {
         };
         ability.kind == AbilityKind::Activated
             && object.zone == ability.activation_zone.unwrap_or(Zone::Battlefield)
-            && reads_life(ability)
+            && ability_reads_life(ability)
             && waits()
             && !(line.iter())
                 .any(|played| can_activate_ability_now(&played.state, player, object.id, index))
@@ -1260,7 +1372,7 @@ fn awaits_life(line: &[Rc<Played>], player: PlayerId, work: &Work) -> bool {
                     || (object.abilities.iter().enumerate())
                         .any(|(index, ability)| ability_waits(object, index, ability))
                     || (matches!(object.zone, Zone::Hand | Zone::Command)
-                        && reads_life(object)
+                        && object_reads_life(object)
                         && acts_later())
             })
 }

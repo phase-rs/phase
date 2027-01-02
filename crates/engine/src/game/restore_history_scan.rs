@@ -11,6 +11,7 @@
 //! current-DB `booster_shelf`. The recovery checkpoint is a second executable
 //! board and is validated separately by its caller.
 
+use crate::analysis::resource::HistoryReads;
 use crate::game::ability_scan::{
     ability_definition_history, additional_cost_history, back_face_history, card_face_history,
     casting_permission_history, casting_restriction_history, cleave_variant_history,
@@ -41,7 +42,7 @@ pub(crate) fn state_has_last_turn_damage_history_reader(state: &GameState) -> bo
     state
         .objects
         .values()
-        .any(game_object_reads_last_turn_damage)
+        .any(|object| game_object_reads(object, HistoryReads::reads_last_turn_damage_history))
         || state
             .card_face_registry
             .values()
@@ -79,10 +80,10 @@ fn booster_product_reads_last_turn_damage(product: &BoosterProduct) -> bool {
         .any(|face| card_face_history(face).reads_last_turn_damage_history())
 }
 
-/// CR 120.1 + CR 603.4: whether any executable face AST on `obj` reads
-/// `GameState::damage_dealt_last_turn`. The pattern names every current public
-/// field. See the private-field list below for the fields omitted today.
-fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
+/// Whether `reads` holds for the history any executable face AST on `obj`
+/// reads. The pattern names every current public field. See the private-field
+/// list below for the fields omitted today.
+pub(crate) fn game_object_reads(obj: &GameObject, reads: fn(HistoryReads) -> bool) -> bool {
     let GameObject {
         // ---- inert: ids, ownership/control/zone, display, state flags ----
         id: _,
@@ -284,81 +285,78 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
 
     if perpetual_mods
         .iter()
-        .any(|m| perpetual_modification_history(m).reads_last_turn_damage_history())
+        .any(|m| reads(perpetual_modification_history(m)))
     {
         return true;
     }
     for pool in [keywords, base_keywords, cast_spell_keywords] {
-        if pool
-            .iter()
-            .any(|kw| keyword_history(kw).reads_last_turn_damage_history())
-        {
+        if pool.iter().any(|kw| reads(keyword_history(kw))) {
             return true;
         }
     }
     if abilities
         .iter()
         .chain(base_abilities.iter())
-        .any(|def| ability_definition_history(def).reads_last_turn_damage_history())
+        .any(|def| reads(ability_definition_history(def)))
     {
         return true;
     }
     if trigger_definitions
         .iter_all()
-        .any(|entry| trigger_entry_history(entry).reads_last_turn_damage_history())
+        .any(|entry| reads(trigger_entry_history(entry)))
         || base_trigger_definitions
             .iter()
-            .any(|def| trigger_definition_history(def).reads_last_turn_damage_history())
+            .any(|def| reads(trigger_definition_history(def)))
     {
         return true;
     }
     if replacement_definitions
         .iter_all()
-        .any(|def| replacement_definition_history(def, None).reads_last_turn_damage_history())
+        .any(|def| reads(replacement_definition_history(def, None)))
         || base_replacement_definitions
             .iter()
-            .any(|def| replacement_definition_history(def, None).reads_last_turn_damage_history())
+            .any(|def| reads(replacement_definition_history(def, None)))
     {
         return true;
     }
     if static_definitions
         .iter_all()
-        .any(|def| static_definition_history(def).reads_last_turn_damage_history())
+        .any(|def| reads(static_definition_history(def)))
         || base_static_definitions
             .iter()
-            .any(|def| static_definition_history(def).reads_last_turn_damage_history())
+            .any(|def| reads(static_definition_history(def)))
     {
         return true;
     }
     if let Some(variant) = cleave_variant {
-        if cleave_variant_history(variant).reads_last_turn_damage_history() {
+        if reads(cleave_variant_history(variant)) {
             return true;
         }
     }
     if let Some(form) = cleave_form {
-        if cleave_form_reads_last_turn_damage(form) {
+        if cleave_form_reads(form, reads) {
             return true;
         }
     }
     if let Some(modal) = modal {
-        if modal_choice_history(modal).reads_last_turn_damage_history() {
+        if reads(modal_choice_history(modal)) {
             return true;
         }
     }
     if let Some(cost) = additional_cost {
-        if additional_cost_history(cost).reads_last_turn_damage_history() {
+        if reads(additional_cost_history(cost)) {
             return true;
         }
     }
     if casting_restrictions
         .iter()
-        .any(|r| casting_restriction_history(r).reads_last_turn_damage_history())
+        .any(|r| reads(casting_restriction_history(r)))
         || casting_options
             .iter()
-            .any(|o| spell_casting_option_history(o).reads_last_turn_damage_history())
+            .any(|o| reads(spell_casting_option_history(o)))
         || casting_permissions
             .iter()
-            .any(|p| casting_permission_history(p).reads_last_turn_damage_history())
+            .any(|p| reads(casting_permission_history(p)))
     {
         return true;
     }
@@ -366,20 +364,17 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         .into_iter()
         .flatten()
     {
-        if back_face_history(face).reads_last_turn_damage_history() {
+        if reads(back_face_history(face)) {
             return true;
         }
     }
     if let Some(face) = copied_prepare_face.as_deref() {
-        if back_face_history(face).reads_last_turn_damage_history() {
+        if reads(back_face_history(face)) {
             return true;
         }
     }
     if let Some(faces) = specialize_faces {
-        if faces
-            .values()
-            .any(|face| back_face_history(face).reads_last_turn_damage_history())
-        {
+        if faces.values().any(|face| reads(back_face_history(face))) {
             return true;
         }
     }
@@ -391,18 +386,18 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
     ]
     .into_iter()
     .flatten()
-    .any(|condition| solve_condition_history(condition).reads_last_turn_damage_history())
+    .any(|condition| reads(solve_condition_history(condition)))
     {
         return true;
     }
     if let Some(rider) = exile_from_stack_rider {
-        if exiled_spell_rider_history(rider).reads_last_turn_damage_history() {
+        if reads(exiled_spell_rider_history(rider)) {
             return true;
         }
     }
     if chosen_attributes
         .iter()
-        .any(chosen_attribute_reads_last_turn_damage)
+        .any(|attribute| chosen_attribute_reads(attribute, reads))
     {
         return true;
     }
@@ -415,22 +410,22 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
             resolution_read_zone: _,
             cost_origin: _,
         } = snapshot;
-        if lki_snapshot_reads(lki) {
+        if lki_snapshot_reads(lki, reads) {
             return true;
         }
     }
     if mana_spent_source_snapshots
         .iter()
-        .any(mana_spent_source_snapshot_reads)
+        .any(|snapshot| mana_spent_source_snapshot_reads(snapshot, reads))
     {
         return true;
     }
     if protection_start_snapshots
         .values()
-        .any(protection_start_snapshot_reads)
+        .any(|snapshot| protection_start_snapshot_reads(snapshot, reads))
         || legacy_protection_start_exempt_attachments
             .values()
-            .any(protection_start_snapshot_reads)
+            .any(|snapshot| protection_start_snapshot_reads(snapshot, reads))
     {
         return true;
     }
@@ -441,7 +436,7 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
             key: _,
             resolved_quality,
         } = grant;
-        protection_target_history(resolved_quality).reads_last_turn_damage_history()
+        reads(protection_target_history(resolved_quality))
     }) {
         return true;
     }
@@ -451,7 +446,7 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
             // The attachment-removal rider is a leaf enum.
             rider: _,
         } = provenance;
-        protection_target_history(quality).reads_last_turn_damage_history()
+        reads(protection_target_history(quality))
     }) {
         return true;
     }
@@ -462,30 +457,36 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
     } = mana_spent_to_activate;
     mana_spent_source_snapshots
         .iter()
-        .any(mana_spent_source_snapshot_reads)
+        .any(|snapshot| mana_spent_source_snapshot_reads(snapshot, reads))
 }
 
-fn mana_spent_source_snapshot_reads(snapshot: &ManaSpentSourceSnapshot) -> bool {
+fn mana_spent_source_snapshot_reads(
+    snapshot: &ManaSpentSourceSnapshot,
+    reads: fn(HistoryReads) -> bool,
+) -> bool {
     let ManaSpentSourceSnapshot {
         // The snapshot's source identity is provenance; the LKI carries its
         // keywords and chosen attributes.
         source_id: _,
         lki,
     } = snapshot;
-    lki_snapshot_reads(lki)
+    lki_snapshot_reads(lki, reads)
 }
 
-fn protection_start_snapshot_reads(snapshot: &ProtectionStartSnapshot) -> bool {
+fn protection_start_snapshot_reads(
+    snapshot: &ProtectionStartSnapshot,
+    reads: fn(HistoryReads) -> bool,
+) -> bool {
     let ProtectionStartSnapshot {
         resolved_quality,
         // Controlled-attachment ids are leaf identities.
         attachment_ids: _,
     } = snapshot;
-    protection_target_history(resolved_quality).reads_last_turn_damage_history()
+    reads(protection_target_history(resolved_quality))
 }
 
 /// CR 702.148a-b + CR 612: the cleave form snapshot's ability sets.
-fn cleave_form_reads_last_turn_damage(form: &CleaveFormState) -> bool {
+fn cleave_form_reads(form: &CleaveFormState, reads: fn(HistoryReads) -> bool) -> bool {
     let CleaveFormState {
         abilities,
         triggers,
@@ -502,42 +503,40 @@ fn cleave_form_reads_last_turn_damage(form: &CleaveFormState) -> bool {
     } = form;
     abilities
         .iter()
-        .any(|def| ability_definition_history(def).reads_last_turn_damage_history())
+        .any(|def| reads(ability_definition_history(def)))
         || triggers
             .iter_all()
-            .any(|entry| trigger_entry_history(entry).reads_last_turn_damage_history())
+            .any(|entry| reads(trigger_entry_history(entry)))
         || statics
             .iter_all()
-            .any(|def| static_definition_history(def).reads_last_turn_damage_history())
+            .any(|def| reads(static_definition_history(def)))
         || replacements
             .iter_all()
-            .any(|def| replacement_definition_history(def, None).reads_last_turn_damage_history())
+            .any(|def| reads(replacement_definition_history(def, None)))
         || base_abilities
             .iter()
-            .any(|def| ability_definition_history(def).reads_last_turn_damage_history())
+            .any(|def| reads(ability_definition_history(def)))
         || base_triggers
             .iter()
-            .any(|def| trigger_definition_history(def).reads_last_turn_damage_history())
+            .any(|def| reads(trigger_definition_history(def)))
         || base_statics
             .iter()
-            .any(|def| static_definition_history(def).reads_last_turn_damage_history())
+            .any(|def| reads(static_definition_history(def)))
         || base_replacements
             .iter()
-            .any(|def| replacement_definition_history(def, None).reads_last_turn_damage_history())
+            .any(|def| reads(replacement_definition_history(def, None)))
 }
 
-fn chosen_attribute_reads_last_turn_damage(attribute: &ChosenAttribute) -> bool {
+fn chosen_attribute_reads(attribute: &ChosenAttribute, reads: fn(HistoryReads) -> bool) -> bool {
     match attribute {
-        ChosenAttribute::Keyword(keyword) => {
-            keyword_history(keyword).reads_last_turn_damage_history()
-        }
+        ChosenAttribute::Keyword(keyword) => reads(keyword_history(keyword)),
         ChosenAttribute::CopiableSnapshot(snapshot) => {
             let LatchedCopiableSnapshot {
                 values,
                 // Display identity is art routing only.
                 display: _,
             } = &**snapshot;
-            copiable_values_history(values).reads_last_turn_damage_history()
+            reads(copiable_values_history(values))
         }
         // Leaf choices (colors, types, numbers, ids, labels, counters,
         // directions, mana types) carry no AST.
@@ -561,7 +560,7 @@ fn chosen_attribute_reads_last_turn_damage(attribute: &ChosenAttribute) -> bool 
 }
 
 /// CR 608.2h: an LKI snapshot's keywords and chosen attributes are AST-bearing.
-fn lki_snapshot_reads(lki: &LKISnapshot) -> bool {
+fn lki_snapshot_reads(lki: &LKISnapshot, reads: fn(HistoryReads) -> bool) -> bool {
     let LKISnapshot {
         // Leaf characteristics, display refs, ids, counters, status flags and
         // mana types are inert.
@@ -591,10 +590,10 @@ fn lki_snapshot_reads(lki: &LKISnapshot) -> bool {
     } = lki;
     keywords
         .iter()
-        .any(|keyword| keyword_history(keyword).reads_last_turn_damage_history())
+        .any(|keyword| reads(keyword_history(keyword)))
         || chosen_attributes
             .iter()
-            .any(chosen_attribute_reads_last_turn_damage)
+            .any(|attribute| chosen_attribute_reads(attribute, reads))
 }
 
 #[cfg(test)]
@@ -841,7 +840,7 @@ mod tests {
         for window in [TurnWindow::LastTurn, TurnWindow::ThisTurn] {
             let mut object = base_object();
             mutate(&mut object, window);
-            let flagged = game_object_reads_last_turn_damage(&object);
+            let flagged = game_object_reads(&object, HistoryReads::reads_last_turn_damage_history);
             if window == TurnWindow::LastTurn {
                 assert!(flagged, "{name}: a LastTurn reader must flag");
             } else {
