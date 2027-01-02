@@ -3804,6 +3804,149 @@ fn intervening_if_fewer_than_four_plus1_ayara() {
     assert_fewer_than_put_counter(&def, CounterType::Plus1Plus1, TargetFilter::SelfRef);
 }
 
+/// Each `PutCounter` recipient and each `CountersOn` count in `execute`'s chain, in order.
+#[allow(clippy::type_complexity)]
+fn counter_recipients_and_counts(
+    execute: &AbilityDefinition,
+) -> (Vec<TargetFilter>, Vec<(ObjectScope, Option<CounterType>)>) {
+    let mut recipients = Vec::new();
+    let mut counts = Vec::new();
+    let mut link = Some(execute);
+    while let Some(ability) = link {
+        if let Effect::PutCounter { target, .. } = ability.effect.as_ref() {
+            recipients.push(target.clone());
+        }
+        if let Some(QuantityExpr::Ref {
+            qty:
+                QuantityRef::CountersOn {
+                    scope,
+                    counter_type,
+                },
+        }) = ability.effect.count_expr()
+        {
+            counts.push((*scope, counter_type.clone()));
+        }
+        link = ability.sub_ability.as_deref();
+    }
+    (recipients, counts)
+}
+
+/// SHAPE. CR 608.2k: "counters on it" are on the object the trigger is about, unless the text
+/// has just named the source. Lines are the cards' Oracle text without ability words.
+#[test]
+fn pronoun_counters_read_the_object_the_trigger_is_about() {
+    let golem = parse_trigger_line(
+        "Whenever a creature you control enters, if it has one or more oil counters on it, put an oil counter on it.",
+        "Ichorplate Golem",
+    );
+    assert_eq!(
+        golem.condition,
+        Some(TriggerCondition::ZoneChangeObjectMatchesFilter {
+            origin: None,
+            destination: Zone::Battlefield,
+            filter: TargetFilter::Typed(TypedFilter::default().properties(vec![
+                FilterProp::Counters {
+                    counters: CounterMatch::OfType(CounterType::Generic("oil".to_string())),
+                    comparator: Comparator::GE,
+                    count: QuantityExpr::Fixed { value: 1 },
+                }
+            ])),
+        })
+    );
+    assert_fewer_than_put_counter(
+        &golem,
+        CounterType::Generic("oil".to_string()),
+        TargetFilter::TriggeringSource,
+    );
+
+    let event = ObjectScope::EventSource;
+    let source = ObjectScope::Source;
+    let voyage = CounterType::Generic("voyage".to_string());
+    let rally = CounterType::Generic("rally".to_string());
+    for (card, line, recipients, count) in [
+        (
+            "Spider-Man Noir",
+            "Whenever a creature you control attacks alone, put a +1/+1 counter on it. Then surveil X, where X is the number of counters on it.",
+            vec![TargetFilter::TriggeringSource],
+            (event, None),
+        ),
+        (
+            "Cleopatra, Exiled Pharaoh",
+            "Whenever a legendary creature with counters on it dies, draw a card for each counter on it. You lose 2 life.",
+            vec![],
+            (event, None),
+        ),
+        (
+            "The Ooze",
+            "Whenever a creature you control with a +1/+1 counter on it leaves the battlefield, create a Mutagen token for each +1/+1 counter on it.",
+            vec![],
+            (event, Some(CounterType::Plus1Plus1)),
+        ),
+        // The trigger that Cosima gains.
+        (
+            "Cosima, God of the Voyage",
+            "Whenever a land you control enters, if Cosima is exiled, you may put a voyage counter on it. If you don't, return Cosima to the battlefield with X +1/+1 counters on it and draw X cards, where X is the number of voyage counters on it.",
+            vec![TargetFilter::SelfRef],
+            (source, Some(voyage)),
+        ),
+        (
+            "Aligned Heart",
+            "Whenever you cast your second spell each turn, put a rally counter on this enchantment. Then create a 1/1 white Monk creature token with prowess for each rally counter on it.",
+            vec![TargetFilter::SelfRef],
+            (source, Some(rally)),
+        ),
+    ] {
+        let def = parse_trigger_line(line, card);
+        let execute = def.execute.as_deref().expect(card);
+        assert_no_unimplemented(execute);
+        assert_eq!(
+            counter_recipients_and_counts(execute),
+            (recipients, vec![count]),
+            "{card}"
+        );
+    }
+
+    // CR 608.2c: two instructions. The first puts one counter on the source; the second counts
+    // "on it", still the source. The Serra Angel token is an `Unimplemented` gap.
+    let treizeci = parse_trigger_line(
+        "Whenever you cast a nostalgic spell, you may pay {2}. If you do, put a +1/+1 counter on Treizeci, then for each +1/+1 counter on it, create a Serra Angel token.",
+        "Treizeci, Sun of Serra",
+    );
+    let placement = treizeci
+        .execute
+        .as_deref()
+        .and_then(|pay| pay.sub_ability.as_deref())
+        .expect("Treizeci puts a counter after the payment");
+    assert_eq!(
+        *placement.effect,
+        Effect::PutCounter {
+            counter_type: CounterType::Plus1Plus1,
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::SelfRef,
+        }
+    );
+    assert_eq!(placement.repeat_for, None);
+    let token = placement
+        .sub_ability
+        .as_deref()
+        .expect("Treizeci creates tokens after the counter");
+    assert!(
+        matches!(*token.effect, Effect::Unimplemented { .. }),
+        "{:?}",
+        token.effect
+    );
+    assert_eq!(
+        token.repeat_for,
+        Some(QuantityExpr::Ref {
+            qty: QuantityRef::CountersOn {
+                scope: source,
+                counter_type: Some(CounterType::Plus1Plus1),
+            },
+        })
+    );
+    assert!(token.sub_ability.is_none());
+}
+
 #[test]
 fn trigger_etb_self() {
     let def = parse_trigger_line(
@@ -15277,19 +15420,23 @@ fn trigger_you_play_a_land_or_cast_a_spell_is_play_card() {
     assert!(def.valid_card.is_none());
 }
 
-// CR 601.1a + CR 601.2a + #6387: Shadow of the Goblin — the "from anywhere
-// other than your hand" origin clause modifies BOTH the land-play and
-// spell-cast halves of "play a land or cast a spell". Before the fix the
-// land-play arm shadowed this line and dropped both the cast half and the
-// origin, so it dealt damage on every land played from hand. It must parse as
-// `PlayCard` with `NotEquals(Hand)` so the shared origin gate excludes plays
-// and casts from the hand.
+// SHAPE, CR 701.18b: One play trigger shares the origin across both events.
 #[test]
 fn trigger_shadow_of_the_goblin_play_or_cast_from_non_hand() {
-    let def = parse_trigger_line(
-        "Whenever you play a land or cast a spell from anywhere other than your hand, this enchantment deals 1 damage to each opponent.",
+    let parsed = parse_oracle_text(
+        "Unreliable Visions — At the beginning of your first main phase, discard a card. If you do, draw a card.\nUndying Vengeance — Whenever you play a land or cast a spell from anywhere other than your hand, this enchantment deals 1 damage to each opponent.",
         "Shadow of the Goblin",
+        &["Undying Vengeance".into(), "Unreliable Visions".into()],
+        &["Enchantment".into()],
+        &[],
     );
+    let [main_phase, def] = parsed.triggers.as_slice() else {
+        panic!(
+            "expected one phase and one play trigger, got {:?}",
+            parsed.triggers
+        );
+    };
+    assert_eq!(main_phase.mode, TriggerMode::Phase);
     assert_eq!(def.mode, TriggerMode::PlayCard);
     assert_eq!(def.valid_target, Some(TargetFilter::Controller));
     assert_eq!(
@@ -15298,6 +15445,91 @@ fn trigger_shadow_of_the_goblin_play_or_cast_from_non_hand() {
     );
     // No card-type narrowing — any land/spell from a non-hand zone qualifies.
     assert!(def.valid_card.is_none());
+    assert!(matches!(
+        def.execute
+            .as_deref()
+            .map(|ability| ability.effect.as_ref()),
+        Some(Effect::DamageEachPlayer {
+            amount: QuantityExpr::Fixed { value: 1 },
+            player_filter: PlayerFilter::Opponent,
+            damage_source: None,
+        })
+    ));
+}
+
+#[test]
+fn matrix_of_time_play_trigger_rejects_unread_linked_origin() {
+    let parsed = parse_oracle_text(
+        "When you planeswalk to The Matrix of Time, each player exiles the top card of their library.\nDuring your turn, you may play lands and cast spells from among cards exiled with The Matrix of Time.\nWhenever you play a land or cast a spell from among cards exiled with The Matrix of Time, that card's owner loses 3 life and exiles the top card of their library.\nWhenever chaos ensues, create two Treasure tokens.",
+        "The Matrix of Time",
+        &["Treasure".into()],
+        &["Plane".into()],
+        &["Gallifrey".into()],
+    );
+    let [_, play, _] = parsed.triggers.as_slice() else {
+        panic!(
+            "expected one play trigger between the planar triggers, got {:?}",
+            parsed.triggers
+        );
+    };
+    assert!(play
+        .description
+        .as_deref()
+        .unwrap()
+        .starts_with("Whenever you play"));
+    assert!(matches!(play.mode, TriggerMode::Unknown(_)));
+
+    let endstone = parse_oracle_text(
+        "Whenever you play a land or cast a spell, draw a card.\nAt the beginning of your end step, your life total becomes half your starting life total, rounded up.",
+        "The Endstone",
+        &[],
+        &["Artifact".into()],
+        &[],
+    );
+    assert_eq!(endstone.triggers[0].mode, TriggerMode::PlayCard);
+}
+
+#[test]
+fn explicit_exile_origins_keep_separate_land_and_cast_triggers() {
+    for (name, text, actor) in [
+        (
+            "Rocco, Street Chef",
+            "Whenever a player plays a land from exile or casts a spell from exile, you put a +1/+1 counter on target creature and create a Food token. (It's an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\")",
+            None,
+        ),
+        (
+            "Pia Nalaar, Consul of Revival",
+            "Whenever you play a land from exile or cast a spell from exile, create a 1/1 colorless Thopter artifact creature token with flying.",
+            Some(TargetFilter::Controller),
+        ),
+    ] {
+        let triggers = parse_trigger_lines(text, name);
+        let [land, cast] = triggers.as_slice() else {
+            panic!("{name}: expected separate land and cast triggers, got {triggers:?}");
+        };
+        assert_eq!(land.mode, TriggerMode::LandPlayed, "{name}");
+        assert_eq!(
+            land.valid_card.as_ref().and_then(TargetFilter::extract_in_zone),
+            Some(Zone::Exile),
+            "{name}"
+        );
+        assert_eq!(cast.mode, TriggerMode::SpellCast, "{name}");
+        assert_eq!(cast.spell_cast_origin, OriginConstraint::Equals(Zone::Exile), "{name}");
+        assert_eq!(land.valid_target, actor, "{name}");
+        assert_eq!(cast.valid_target, actor, "{name}");
+    }
+}
+
+#[test]
+fn hidden_herd_keeps_its_land_play_trigger() {
+    let herd = parse_oracle_text(
+        "When an opponent plays a nonbasic land, if this permanent is an enchantment, it becomes a 3/3 Beast creature.",
+        "Hidden Herd",
+        &[],
+        &["Enchantment".into()],
+        &[],
+    );
+    assert_eq!(herd.triggers[0].mode, TriggerMode::LandPlayed);
 }
 
 #[test]
@@ -45605,11 +45837,11 @@ fn per_player_spells_cast_last_turn_guard_lowers_to_the_existential() {
     );
 }
 
-/// I2 (strict failure): a per-player last-turn spell guard the representation
-/// cannot express fails the trigger closed as an `unparsed_condition` gap, with
-/// the head recognized and no condition hoisted: a this-turn existential (no
-/// per-candidate reader), the "since your last turn ended" window (its own
-/// per-player counter family), a last-turn count with a spell filter or
+/// I2 (strict failure): a per-player spell guard the parser does not lower
+/// fails the trigger closed as an `unparsed_condition` gap, with the head
+/// recognized and no condition hoisted: an all-players this-turn existential
+/// (this grammar reads only last turn), the "since your last turn ended" window
+/// (its own per-player counter family), a last-turn count with a spell filter or
 /// unconsumed trailing text (no per-spell data survives the boundary), and a
 /// subject that does not resolve ("they").
 #[test]
@@ -49193,12 +49425,41 @@ fn defiant_vanguard_destroys_itself_and_creatures_it_blocked_this_turn() {
     assert_eq!(sub.duration, None);
 }
 
+#[test]
+fn plural_block_requires_a_complete_event() {
+    let mut ctx = ParseContext::default();
+    // Bebop & Rocksteady: the second event of "Whenever Bebop & Rocksteady attack or block".
+    let (mode, def) = parse_trigger_condition("~ block", &mut ctx);
+    assert_eq!(mode, TriggerMode::Blocks);
+    assert_eq!(def.valid_card, Some(TargetFilter::SelfRef));
+    assert_eq!(def.valid_target, None);
+
+    for condition in [
+        // These three unprinted variants of Bebop & Rocksteady check that the
+        // verb ends the event, with no object, suffix or count after it.
+        "~ block a creature",
+        "~ blocked",
+        "~ block two creatures",
+        // Tide of War: "Whenever one or more creatures block, flip a coin."
+        "one or more creatures block",
+    ] {
+        let (mode, _) = parse_trigger_condition(condition, &mut ParseContext::default());
+        assert!(matches!(mode, TriggerMode::Unknown(_)), "{condition}");
+    }
+}
+
 /// P6 — CR 509.3a + CR 608.2k: the self-subject intransitive block condition
 /// pins a bare "it" to the source. Conditions that name another object, fuse
 /// "becomes blocked", have a typed subject, or are not block conditions do not.
 #[test]
 fn self_subject_intransitive_block_condition_pins_it_to_source() {
-    for condition in ["When ~ blocks", "Whenever ~ attacks or blocks"] {
+    for condition in [
+        "When ~ blocks",
+        "Whenever ~ attacks or blocks",
+        // No printed plural pair refers back with "it". The nearest example
+        // is Zephyr Spirit: "When this creature blocks, return it to its owner's hand."
+        "Whenever ~ attack or block",
+    ] {
         assert_eq!(
             trigger_object_pronoun_ref_for_condition(condition, &TargetFilter::SelfRef),
             Some((TargetFilter::SelfRef, ObjectPronounRole::SubjectAndObject)),
@@ -49207,6 +49468,8 @@ fn self_subject_intransitive_block_condition_pins_it_to_source() {
     }
     for (condition, subject) in [
         ("Whenever ~ blocks a creature", TargetFilter::SelfRef),
+        // Unprinted variant of Zephyr Spirit: an explicit object makes "it" ambiguous.
+        ("Whenever ~ block a creature", TargetFilter::SelfRef),
         (
             "Whenever ~ blocks or becomes blocked",
             TargetFilter::SelfRef,
@@ -56683,23 +56946,23 @@ fn linked_shares_quality_condition(
     }
 }
 
-/// CR 603.4 + CR 607.2a (#12435): the leading guard is hoisted onto both halves
-/// of "play a land or cast a spell" and reads the linked exile.
+/// CR 603.4 + CR 607.2a: both kinds of play share the linked-exile guard.
 #[test]
-fn leading_shares_card_type_guard_is_hoisted_on_both_halves() {
+fn leading_shares_card_type_guard_is_hoisted_on_play_card() {
     let defs = parse_trigger_lines(
         "Whenever you play a land or cast a spell, if it shares a card type with the exiled card, create a 1/1 white Human creature token.",
         "Cemetery Protector",
     );
-    assert_eq!(defs.len(), 2);
+    let [def] = defs.as_slice() else {
+        panic!("expected one play trigger, got {defs:?}");
+    };
+    assert_eq!(def.mode, TriggerMode::PlayCard);
     let expected =
         linked_shares_quality_condition(SharedQuality::CardType, TargetFilter::ExiledBySource);
-    for def in &defs {
-        assert_eq!(def.condition.as_ref(), Some(&expected));
-        let execute = def.execute.as_ref().expect("effect survives");
-        assert!(matches!(*execute.effect, Effect::Token { .. }));
-        assert!(execute.condition.is_none());
-    }
+    assert_eq!(def.condition.as_ref(), Some(&expected));
+    let execute = def.execute.as_ref().expect("effect survives");
+    assert!(matches!(*execute.effect, Effect::Token { .. }));
+    assert!(execute.condition.is_none());
 }
 
 /// CR 603.4: the same guard with another quality and a self reference.
@@ -56725,11 +56988,12 @@ fn leading_shares_quality_guard_with_unread_reference_declines() {
         "Whenever you play a land or cast a spell, if it shares a mana value with one or more uncrossed digits in the chosen number, cross out one of those digits and draw a card. Then if all ten digits are crossed out, you win the game.",
         "Duelists' Convocation International",
     );
-    assert_eq!(defs.len(), 2);
-    for def in &defs {
-        assert!(def.condition.is_none(), "got {:?}", def.condition);
-        assert!(format!("{:?}", def.execute).contains("Unimplemented"));
-    }
+    let [def] = defs.as_slice() else {
+        panic!("expected one play trigger, got {defs:?}");
+    };
+    assert_eq!(def.mode, TriggerMode::PlayCard);
+    assert!(def.condition.is_none(), "got {:?}", def.condition);
+    assert!(format!("{:?}", def.execute).contains("Unimplemented"));
 }
 
 /// CR 108.3 + CR 102.2 + CR 102.3: Jon Irenicus, Shattered One, second ability,

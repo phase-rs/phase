@@ -1562,6 +1562,7 @@ const PARTITION_FIXTURES: Record<
   ChooseGiftRecipient: NO_TARGET_REF_LEGAL_SET,
   ClashCardPlacement: NO_TARGET_REF_LEGAL_SET,
   PhysicalContest: NO_TARGET_REF_LEGAL_SET,
+  AuctionBid: NO_TARGET_REF_LEGAL_SET,
   VoteChoice: NO_TARGET_REF_LEGAL_SET,
   ChooseDungeon: NO_TARGET_REF_LEGAL_SET,
   ChooseDungeonRoom: NO_TARGET_REF_LEGAL_SET,
