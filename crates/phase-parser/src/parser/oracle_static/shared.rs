@@ -1377,12 +1377,28 @@ pub(crate) fn parse_activated_abilities_cant_be_activated(input: &str) -> Oracle
     .parse(input)
 }
 
-/// CR 602.5: True if `text` contains the `activated abilities can't be activated`
-/// predicate with either apostrophe glyph — the scan form used by the
-/// self-reference and compound-Aura activation-prohibition gates.
+/// CR 602.5 + CR 107.5: The static-ability form of the prohibition phrase, which
+/// may narrow it to abilities with the tap symbol in their costs ("activated
+/// abilities with {T} in their costs can't be activated"). Yields the exemption
+/// that narrowing amounts to.
+pub(crate) fn parse_activation_prohibition_phrase(
+    input: &str,
+) -> OracleResult<'_, ActivationExemption> {
+    let (input, _) = tag("activated abilities ").parse(input)?;
+    let (input, tap_only) = opt(value(
+        ActivationExemption::NonTapAbilities,
+        tag("with {t} in their costs "),
+    ))
+    .parse(input)?;
+    let (input, ()) = parse_cant_be_activated_predicate(input)?;
+    Ok((input, tap_only.unwrap_or_default()))
+}
+
+/// CR 602.5: True if `text` contains [`parse_activation_prohibition_phrase`] — the
+/// scan form used by the self-reference and compound-Aura activation-prohibition
+/// gates.
 pub(crate) fn contains_activated_abilities_cant_be_activated(text: &str) -> bool {
-    nom_primitives::scan_contains(text, "activated abilities can't be activated")
-        || nom_primitives::scan_contains(text, "activated abilities can\u{2019}t be activated")
+    nom_primitives::scan_preceded(text, parse_activation_prohibition_phrase).is_some()
 }
 
 /// CR 602.5: Parses the activation-prohibition tail of compound static text.
@@ -1392,7 +1408,7 @@ fn parse_activation_compound_tail(input: &str) -> OracleResult<'_, ()> {
         (
             tag(", and "),
             opt(alt((tag("its "), tag("their ")))),
-            parse_activated_abilities_cant_be_activated,
+            parse_activation_prohibition_phrase,
             opt(parse_mana_ability_exemption_suffix),
             opt(tag(".")),
         ),
@@ -1441,6 +1457,15 @@ fn parse_activation_compound_restriction_modes(predicate_lower: &str) -> Option<
     }
 
     parse_restriction_modes(restriction_text)
+}
+
+/// The typed subject printed before a line's first "can't", or `None` when the
+/// shared rule-static subject parser does not type that text.
+fn combat_restriction_subject_filter(tp: &TextPair<'_>) -> Option<TargetFilter> {
+    let (before, _, _) = nom_primitives::scan_preceded(tp.lower, |i: &str| {
+        alt((tag::<_, _, OracleError<'_>>("can't "), tag("can\u{2019}t "))).parse(i)
+    })?;
+    parse_rule_static_subject_filter(tp.original.get(..before.len())?.trim())
 }
 
 /// Like `parse_static_line`, but returns all `StaticDefinition`s produced by a line.
@@ -3714,9 +3739,12 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
     {
         // Faith's Fetters / Arrest-class Aura lines lead with "enchanted
         // permanent/creature …"; the combat lock and activation prohibition apply
-        // to the host, not the Aura source.
+        // to the host, not the Aura source. Other printed subjects ("enchanted
+        // artifact", "creatures with flying") are typed by the shared rule-static
+        // subject parser.
         let affected = attached_subject_filter(&tp)
             .map(|(filter, _)| filter)
+            .or_else(|| combat_restriction_subject_filter(&tp))
             .unwrap_or(TargetFilter::SelfRef);
         let source_filter = affected.clone();
         let mut defs = Vec::new();

@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "ActivationExemption gains NonTapAbilities, carried by CantBeActivated statics in serialized game state"
+}

@@ -1682,13 +1682,13 @@ fn cant_activate_abilities_restriction_hits(
             return false;
         }
     }
-    match exemption {
-        ActivationExemption::None => true,
-        ActivationExemption::ManaAbilities => {
-            // CR 605.1a: Mana abilities are exempt from this prohibition.
-            !super::mana_abilities::is_mana_ability(activating_ability)
-        }
-    }
+    !exemption.exempts(
+        super::mana_abilities::is_mana_ability(activating_ability),
+        activating_ability
+            .cost
+            .as_ref()
+            .is_some_and(requires_untapped),
+    )
 }
 
 /// CR 602.5: sorted, deduped sources of every in-force `ProhibitActivity`
@@ -46818,8 +46818,16 @@ fn reduce_ability_cost_non_target_gates_admit(
     }
     // CR 605.1a: a mana ability bypasses a "unless they're mana abilities"
     // adjustment (Suppression Field's tax, Zirda's discount).
-    if exemption == ActivationExemption::ManaAbilities && view.is_mana {
-        return false;
+    match exemption {
+        ActivationExemption::None => {}
+        ActivationExemption::ManaAbilities => {
+            if view.is_mana {
+                return false;
+            }
+        }
+        // "With {T} in their costs" is printed only on prohibitions. No
+        // cost adjustment carries it, so one that did applies to nothing.
+        ActivationExemption::NonTapAbilities => return false,
     }
     // CR 602.2: an activator-scoped static ("abilities you activate" — Zirda, the
     // Dawnwaker; Fluctuator) keys off WHO is activating the ability, evaluated
@@ -47746,12 +47754,15 @@ fn cant_be_activated_static_hits(
     }
     // CR 605.1a: Apply the exemption gate. Routes through the single
     // `mana_abilities::is_mana_ability` classifier — no duplicated logic.
-    match exemption {
-        ActivationExemption::None => true,
-        ActivationExemption::ManaAbilities => {
-            !super::mana_abilities::is_mana_ability(activating_ability)
-        }
-    }
+    // `requires_untapped` also reads an either-or cost: "{3}, {T} or {R}, {T}"
+    // (Granite Shard) has {T} in it whichever half is paid.
+    !exemption.exempts(
+        super::mana_abilities::is_mana_ability(activating_ability),
+        activating_ability
+            .cost
+            .as_ref()
+            .is_some_and(requires_untapped),
+    )
 }
 
 /// CR 602.5 + CR 605.1a: sorted, deduped carriers of every `CantBeActivated`
@@ -47973,6 +47984,7 @@ fn cant_activate_during_static_hits_for(
     activator: PlayerId,
     activating_source_id: ObjectId,
     is_mana_ability: bool,
+    has_tap_cost: bool,
     bf_obj: &GameObject,
     def: &StaticDefinition,
 ) -> bool {
@@ -48002,10 +48014,7 @@ fn cant_activate_during_static_hits_for(
         }
     }
     // CR 605.1a: Apply the exemption gate via the single classifier authority.
-    match exemption {
-        ActivationExemption::None => true,
-        ActivationExemption::ManaAbilities => !is_mana_ability,
-    }
+    !exemption.exempts(is_mana_ability, has_tap_cost)
 }
 
 /// CR 602.5 + CR 117.1b: Shared predicate for an `AbilityDefinition`-backed
@@ -48023,6 +48032,10 @@ fn cant_activate_during_static_hits(
         activator,
         activating_source_id,
         super::mana_abilities::is_mana_ability(activating_ability),
+        activating_ability
+            .cost
+            .as_ref()
+            .is_some_and(requires_untapped),
         bf_obj,
         def,
     )
@@ -48158,6 +48171,7 @@ pub(crate) fn non_mana_keyword_activation_block_reason(
                 state,
                 activator,
                 activating_source_id,
+                false,
                 false,
                 bf_obj,
                 def,

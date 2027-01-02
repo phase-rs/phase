@@ -971,17 +971,14 @@ pub(crate) fn parse_typed_you_control_subject_filter(
 ///    The same exact-tail treatment covers the combat-history form "it attacked
 ///    this turn" (CR 508.1a, Agent Frank Horrigan) handled below.
 ///
-/// STANDING CONSTRAINT on guard #1. Its premise ("the caller only applies this
-/// when the affected subject is SelfRef, therefore `it` names the source") has
-/// exactly one corpus counterexample today: Hobble ("Enchanted creature can't
-/// block if it's black.") reaches the `CantBlock` dispatch arm, which hardcodes
-/// `affected: SelfRef` even though the printed subject is the enchanted
-/// creature. Its `it` therefore names the RECIPIENT, not the source, and the
-/// only thing holding it inert is that "black" is a CHARACTERISTIC and so is
-/// absent from the exact list above. No characteristic predicate (a color, a
-/// card type, a supertype) may join that list without first re-running the
-/// census of SelfRef-affected statics whose description begins
-/// "Enchanted|Equipped creature".
+/// STANDING CONSTRAINT on guard #1. Its premise is that the caller only applies
+/// this when the affected subject is SelfRef, so `it` names the source. A
+/// SelfRef-affected restriction printed about an attached permanent would break
+/// that premise, its `it` naming the RECIPIENT. No characteristic predicate (a
+/// color, a card type, a supertype) may join the exact list above without first
+/// running the census of SelfRef-affected statics whose description begins
+/// "Enchanted|Equipped creature". (Hobble's "can't block if it's black" binds to
+/// the enchanted creature through `gated_attached_cant_block_subject`.)
 ///
 /// The plural "they haven't dealt … damage yet" arm does NOT rely on guard #1:
 /// it runs only when `subject` is [`PrintedSubject::SourceNamed`], i.e. the
@@ -992,8 +989,7 @@ pub(crate) fn parse_typed_you_control_subject_filter(
 /// legacy "~ has/gets …" fallback, whose subject check is a negative list)
 /// therefore no longer feed it an attached, typed or compound subject. Predicate
 /// coordinators ("~ can't attack or block", "~ has flying and haste") stay
-/// `SourceNamed`. The singular arms above are unchanged under either value — the
-/// Hobble family is out of this function's scope and keeps today's binding.
+/// `SourceNamed`. The singular arms above are unchanged under either value.
 ///
 /// Returns the condition unchanged when no permitted arm matches.
 pub(crate) fn rewrite_self_pronoun_subject(condition: &str, subject: PrintedSubject) -> String {
@@ -1048,8 +1044,7 @@ fn exact_tail<'a>(tail: &'static str) -> impl FnMut(&'a str) -> OracleResult<'a,
 /// attacked …" bound-pronoun subjects the doc comment on that function
 /// enumerates. Runs on lowercase text and emits the canonical `~ …` templating
 /// the context-free grammar (`oracle_nom::condition`) already types. Permitted
-/// for every printed subject (pre-existing behavior; see the Hobble standing
-/// constraint).
+/// for every printed subject (see the standing constraint on guard #1).
 fn parse_singular_pronoun_rewrite(input: &str) -> OracleResult<'_, String> {
     alt((
         // CR 508.1k / CR 509.1g / CR 509.1h: combat-state pronoun siblings of the
@@ -2129,7 +2124,7 @@ mod rewrite_self_pronoun_subject_tests {
     /// The `terminated(tag(..), eof)` anchor is the whole exact-tail contract: a
     /// trailing word must survive for a later parse path instead of collapsing
     /// into the canonical form, and an off-list predicate must pass through
-    /// untouched (the Hobble standing constraint in the doc comment).
+    /// untouched (the standing constraint in the doc comment).
     #[test]
     fn rewrite_self_pronoun_leaves_inexact_tails_alone() {
         // Positive reach guard: the rewrite itself is live, so the identity

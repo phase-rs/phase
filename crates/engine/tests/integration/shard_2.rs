@@ -15,6 +15,7 @@
 pub mod support;
 
 mod anzrag_must_be_blocked;
+mod attached_restriction_subjects;
 mod black_market_first_main_mana;
 
 mod a_girl_and_her_dogs;
