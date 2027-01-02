@@ -60011,8 +60011,8 @@ fn resolution_spell_face_mana_values_are_per_half_and_skip_aftermath_outside_gra
 }
 
 /// CR 108.4a + CR 709.3a: reading a split card's showing half in a graveyard
-/// still answers "you" with its owner, whoever the object names as controller,
-/// and shows no type of the other half.
+/// still answers "you" with its owner, whoever the object or the last-known
+/// record names as controller, and shows no type of the other half.
 #[test]
 fn a_showing_half_in_a_graveyard_is_read_under_its_owner() {
     let mut state = setup_game_at_main_phase();
@@ -60037,6 +60037,20 @@ fn a_showing_half_in_a_graveyard_is_read_under_its_owner() {
     let instant = yours(TypeFilter::Instant);
     assert!(!matches_as_cast_half(
         &state, spell, graveyard, &instant, &ctx
+    ));
+
+    // An opponent cast it last: the card names its owner again, but the
+    // last-known record still names the opponent.
+    let last_known = state.objects[&spell].snapshot_public_characteristics();
+    assert_eq!(last_known.controller, PlayerId(1));
+    state.lki_cache.insert(spell, last_known);
+    state
+        .objects
+        .get_mut(&spell)
+        .expect("fixture spell exists")
+        .controller = PlayerId(0);
+    assert!(matches_as_cast_half(
+        &state, spell, graveyard, &sorcery, &ctx
     ));
 }
 

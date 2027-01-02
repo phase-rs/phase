@@ -6445,7 +6445,9 @@ pub(crate) fn matches_target_filter_as_showing_half(
     let mut showing = live.clone();
     showing.cast_face_committed = true;
     let mut controller_lookup = ControllerLookup::LiveOrLki;
-    if zone.is_some_and(is_owner_scoped_zone) && showing.controller != showing.owner {
+    // CR 108.4a: also when the card already names its owner, so that a stale
+    // last-known controller isn't consulted.
+    if zone.is_some_and(is_owner_scoped_zone) {
         showing.controller = showing.owner;
         controller_lookup = ControllerLookup::OwnerZone;
     }
