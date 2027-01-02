@@ -150,7 +150,9 @@ const supplementarySections = [
 
 type SupplementarySection = (typeof supplementarySections)[number][0];
 
-type DeckSection = "main" | "sideboard" | "commander" | "companion" | "signature_spell" | SupplementarySection;
+/** `ignored` holds cards a list names without playing them, such as a maybeboard. */
+type DeckSection =
+  | "main" | "sideboard" | "commander" | "companion" | "signature_spell" | "ignored" | SupplementarySection;
 
 // Mirrors the per-section name-list ceilings in lobby-broker/src/inbound_guard.rs.
 const MAX_SUPPLEMENTARY_SECTION_ENTRIES = 200;
@@ -164,6 +166,16 @@ const MAX_IMPORTED_CARDS = 2000;
 
 const SIMPLE_DECK_LINE_PATTERN = /^\d+x?\s+.+$/;
 const COLON_SECTION_RE = /:$/;
+/** Headings may be written as a comment and may carry a card count: "// Sideboard", "Sideboard (15)". */
+const SECTION_COMMENT_RE = /^\/\/\s*/;
+const SECTION_COUNT_RE = /\s*\(\d+\)$/;
+/** `.dec` files mark each sideboard card on its own line: "SB: 3 Pyroblast". */
+const SIDEBOARD_LINE_RE = /^SB:\s*(?=\d)/i;
+/** Main-deck headings that are not sections of their own: "//Main", "Main Deck". */
+const MAIN_DECK_RE = /^main( ?deck)?$/;
+/** Headings that group a deck by card type: "Creatures (24)", "// Lands". */
+const CARD_TYPE_GROUP_RE =
+  /^(creature|instant|sorcery|sorceries|artifact|enchantment|planeswalker|battle|land|spell|kindred)s?$/;
 
 // Archidekt / Moxfield category annotations on an individual card line:
 //   "1 Zimone (SOC) 10 [Commander {top}]"  /  "1x Zimone *CMDR*"  /  "[Companion]"
@@ -195,9 +207,33 @@ function ignoredFinishIntent(annotation: string | undefined): FinishIntent | und
   return token === "<surge foil>" ? "surge" : normalizedFinishIntent(token);
 }
 
+function normalizeHeading(line: string): string {
+  return line.trim().toLowerCase()
+    .replace(SECTION_COMMENT_RE, "")
+    .replace(COLON_SECTION_RE, "")
+    .replace(SECTION_COUNT_RE, "")
+    .replace(COLON_SECTION_RE, "");
+}
+
+/**
+ * Whether a line that is neither a card nor a named section returns the list to
+ * the main deck. A main-deck heading does, and so does a card type, except in a
+ * sideboard with a heading of its own. Any other heading ends a commander section or a maybeboard, and a
+ * comment ends one only when the section's own heading is a comment.
+ */
+function returnsToMain(
+  line: string, section: DeckSection, sectionHeading: string, explicitSideboard: boolean,
+): boolean {
+  const heading = normalizeHeading(line);
+  if (MAIN_DECK_RE.test(heading)) return true;
+  if (CARD_TYPE_GROUP_RE.test(heading)) return section !== "sideboard" || !explicitSideboard;
+  return (section === "commander" || section === "ignored")
+    && (!SECTION_COMMENT_RE.test(line) || SECTION_COMMENT_RE.test(sectionHeading));
+}
+
 // "Commanders" is the section label Archidekt uses when exporting with categories.
 function getNamedSection(line: string): DeckSection | null {
-  const normalized = line.trim().toLowerCase().replace(COLON_SECTION_RE, "");
+  const normalized = normalizeHeading(line);
   if (normalized === "deck" || normalized === "[main]" || normalized === "mainboard") return "main";
   if (normalized === "sideboard" || normalized === "[sideboard]") return "sideboard";
   const heading = normalized.replace(/^\[(.*)\]$/, "$1");
@@ -222,6 +258,8 @@ function getNamedSection(line: string): DeckSection | null {
     case "companion": return "companion";
     case "signature spell":
     case "signature spells": return "signature_spell";
+    case "maybeboard":
+    case "considering": return "ignored";
   }
   return null;
 }
@@ -613,6 +651,7 @@ export function parseDeckFile(content: string): ParsedDeck {
   const deck: ParsedDeck = { main: [], sideboard: [] };
   const commanderEntries: DeckEntry[] = [];
   let currentSection: DeckSection = "main";
+  let sectionHeading = "";
   let explicitCommander = false;
   let explicitSideboard = false;
   let mtgoSideboardBlock = false;
@@ -631,6 +670,7 @@ export function parseDeckFile(content: string): ParsedDeck {
     const namedSection = getNamedSection(line);
     if (namedSection) {
       currentSection = namedSection;
+      sectionHeading = line;
       if (namedSection === "commander") explicitCommander = true;
       if (namedSection === "sideboard") explicitSideboard = true;
       mtgoSideboardBlock = namedSection === "sideboard" && COLON_SECTION_RE.test(line);
@@ -638,10 +678,16 @@ export function parseDeckFile(content: string): ParsedDeck {
       continue;
     }
 
-    const parsed = parseDeckEntryLine(line);
+    const cardLine = line.replace(SIDEBOARD_LINE_RE, "");
+    const parsed = parseDeckEntryLine(cardLine);
     if (parsed) {
       const { entry, annotation } = parsed;
-      if (annotation === "commander" || currentSection === "commander" || sideboardSeparated) {
+      if (cardLine !== line) {
+        deck.sideboard.push(entry);
+        explicitSideboard = true;
+      } else if (currentSection === "ignored") {
+        continue;
+      } else if (annotation === "commander" || currentSection === "commander" || sideboardSeparated) {
         commanderEntries.push(entry);
         if (annotation === "commander") explicitCommander = true;
       } else if (annotation === "companion" || currentSection === "companion") {
@@ -656,6 +702,8 @@ export function parseDeckFile(content: string): ParsedDeck {
       } else {
         pushSupplementaryEntry(deck, currentSection, entry);
       }
+    } else if (returnsToMain(line, currentSection, sectionHeading, explicitSideboard)) {
+      currentSection = "main";
     }
   }
 
@@ -676,7 +724,8 @@ const MTGA_LINE_PATTERN = /^\d+x?\s+.+\s+\([A-Za-z0-9]*\)\s+\S+(\s+\S.*)?$/;
 /**
  * Parse an MTGA text format deck.
  * Format: "count CardName (SET) CollectorNumber" per line.
- * A blank line or "Sideboard" header switches to sideboard section.
+ * A "Sideboard" header switches to sideboard section. Without one, a blank line after main-deck
+ * cards usually does too, until a card-type header ("Lands") returns to the main deck.
  * "Commander" header switches to commander section.
  * Named supplementary sections hold one name per registered copy.
  * Header labels like "Deck", "Companion" are skipped.
@@ -686,11 +735,26 @@ export function parseMtgaDeck(content: string): ParsedDeck {
   const deck: ParsedDeck = { main: [], sideboard: [] };
   const commanderEntries: DeckEntry[] = [];
   let currentSection: DeckSection = "main";
+  let sectionHeading = "";
+  let sectionAfterCompanion: DeckSection = "main";
   let seenCards = false;
   let explicitCommander = false;
   let explicitSideboard = false;
   let mtgoSideboardBlock = false;
   let sideboardSeparated = false;
+  // Blank lines only separate groups in a list that names its sideboard, and in one
+  // without printings whose section headings all carry a count or are comments.
+  const namesSideboard = lines.some((line) =>
+    getNamedSection(line) === "sideboard" || SIDEBOARD_LINE_RE.test(line.trim()));
+  const headings = lines.map((line) => line.trim()).filter((line) => {
+    const section = getNamedSection(line);
+    return section !== null && section !== "ignored";
+  });
+  const blankLineStartsSideboard = !namesSideboard && (
+    headings.length === 0
+    || headings.some((line) => !SECTION_COMMENT_RE.test(line) && !SECTION_COUNT_RE.test(line))
+    || lines.some((line) => MTGA_LINE_PATTERN.test(line.trim()))
+  );
 
   for (const raw of lines) {
     const line = raw.trim();
@@ -699,7 +763,9 @@ export function parseMtgaDeck(content: string): ParsedDeck {
 
     const namedSection = getNamedSection(line);
     if (namedSection) {
+      sectionAfterCompanion = currentSection === "sideboard" ? "sideboard" : "main";
       currentSection = namedSection;
+      sectionHeading = line;
       if (namedSection === "commander") explicitCommander = true;
       if (namedSection === "sideboard") explicitSideboard = true;
       mtgoSideboardBlock = namedSection === "sideboard" && COLON_SECTION_RE.test(line);
@@ -718,24 +784,33 @@ export function parseMtgaDeck(content: string): ParsedDeck {
         continue;
       }
       if (
-        seenCards && currentSection !== "attraction_deck"
+        seenCards && currentSection !== "ignored" && currentSection !== "attraction_deck"
         && currentSection !== "contraption_deck" && currentSection !== "sticker_sheets"
       ) {
-        currentSection = "sideboard";
+        // A blank line ends the main deck, or a section that came before it.
+        if (currentSection !== "sideboard") {
+          currentSection = deck.main.length > 0 && blankLineStartsSideboard ? "sideboard" : "main";
+        }
       }
       continue;
     }
 
-    const parsed = parseDeckEntryLine(line);
+    const cardLine = line.replace(SIDEBOARD_LINE_RE, "");
+    const parsed = parseDeckEntryLine(cardLine);
     if (parsed) {
       const { entry, annotation } = parsed;
-      if (annotation === "commander" || currentSection === "commander" || sideboardSeparated) {
+      if (cardLine !== line) {
+        deck.sideboard.push(entry);
+        explicitSideboard = true;
+      } else if (currentSection === "ignored") {
+        continue;
+      } else if (annotation === "commander" || currentSection === "commander" || sideboardSeparated) {
         commanderEntries.push(entry);
         if (annotation === "commander") explicitCommander = true;
       } else if (annotation === "companion" || currentSection === "companion") {
         // Preserve the declaration for format-aware migration/projection.
         deck.companion = entry.name;
-        if (currentSection === "companion") currentSection = "main";
+        if (currentSection === "companion") currentSection = sectionAfterCompanion;
       } else if (currentSection === "signature_spell") {
         deck.signature_spell = [entry.name];
         currentSection = "main";
@@ -745,6 +820,8 @@ export function parseMtgaDeck(content: string): ParsedDeck {
         pushSupplementaryEntry(deck, currentSection, entry);
       }
       seenCards = true;
+    } else if (returnsToMain(line, currentSection, sectionHeading, explicitSideboard)) {
+      currentSection = "main";
     }
   }
 
@@ -773,7 +850,8 @@ export function detectAndParseDeck(content: string): ParsedDeck {
 
   const hasNamedSections = lines.some((line) => {
     const trimmed = line.trim();
-    return getNamedSection(trimmed) !== null;
+    const section = getNamedSection(trimmed);
+    return section !== null && section !== "ignored";
   });
 
   const hasSimpleDeckLines = lines.some((line) => {

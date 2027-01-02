@@ -1400,6 +1400,57 @@ describe('registered supplementary decks', () => {
     }
   });
 
+  it.each([
+    ['.dec "SB:" lines', '4 Lightning Bolt\n20 Mountain\nSB: 3 Pyroblast'],
+    ['.dec "SB:" lines with printings', '4 Lightning Bolt (STA) 42\n20 Mountain (FDN) 280\nSB: 3 Pyroblast (ICE) 213'],
+    ['a counted heading', 'Deck (24)\n4 Lightning Bolt\n20 Mountain\n\nSideboard (3)\n3 Pyroblast'],
+    ['a commented heading', '4 Lightning Bolt\n20 Mountain\n// Sideboard\n3 Pyroblast'],
+    ['a main deck grouped by type', 'Instants (4)\n4 Lightning Bolt\n\nLands (20)\n20 Mountain\n\nSideboard (3)\n3 Pyroblast'],
+    ['a main deck in unnamed groups', '4 Lightning Bolt\n\n20 Mountain\n\nSideboard\n3 Pyroblast'],
+    ['groups before ".dec" lines', '4 Lightning Bolt (STA) 42\n\n20 Mountain (FDN) 280\nSB: 3 Pyroblast (ICE) 213'],
+    ['grouped cards without a sideboard heading', '4 Lightning Bolt\n// Lands\n20 Mountain (FDN) 280\n\n3 Pyroblast'],
+    ['a comment in the sideboard', '4 Lightning Bolt (STA) 42\n20 Mountain (FDN) 280\n\n// red hate\n3 Pyroblast (ICE) 213'],
+    ['an unknown sideboard heading', 'Deck\n4 Lightning Bolt\n20 Mountain\n\nSideboard: 3 cards\n3 Pyroblast'],
+    ['a commented companion in the sideboard', 'Deck\n4 Lightning Bolt\n20 Mountain\n\nSideboard\n// Companion\n1 Lurrus of the Dream-Den\n3 Pyroblast'],
+    ['a blank line before a commented maybeboard', '4 Lightning Bolt (STA) 42\n20 Mountain (FDN) 280\n\n3 Pyroblast (ICE) 213\n\n// Maybeboard\n1 Shock (FDN) 1'],
+    ['a maybeboard', '4 Lightning Bolt\n\nMaybeboard\n1 Shock\n\nLands\n20 Mountain\n\nSideboard\n3 Pyroblast'],
+  ])('separates the main deck from the sideboard in a list with %s', (_case, content) => {
+    const names = (entries: DeckEntry[]) => entries.map(({ count, name }) => `${count} ${name}`);
+    const deck = detectAndParseDeck(content);
+    expect(names(deck.main)).toEqual(['4 Lightning Bolt', '20 Mountain']);
+    expect(names(deck.sideboard)).toEqual(['3 Pyroblast']);
+  });
+
+  it.each(['Commander (1)', '// Commander', 'Planes (1)'])('ends "%s" at the next card-type heading', (heading) => {
+    const deck = detectAndParseDeck(`${heading}\n1 Akoum\nCreatures (2)\n1 Goblin Guide\n1 Goblin King\nLands (36)\n36 Mountain`);
+    expect(deck.main.map((entry) => entry.name)).toEqual(['Goblin Guide', 'Goblin King', 'Mountain']);
+  });
+
+  it.each([
+    'Commander (1)\n1 Atraxa\n\nRamp (1)\n1 Sol Ring\n\nDraw (1)\n1 Opt',
+    '// Commander\n1 Atraxa\n// Ramp\n1 Sol Ring\n\n// Draw\n1 Opt',
+    '//Main\n1 Sol Ring\n\n//Draw\n1 Opt',
+    'Mainboard (2)\n1 Sol Ring\n\nDraw (1)\n1 Opt',
+  ])('keeps custom groups in the main deck: %j', (content) => {
+    const deck = detectAndParseDeck(content);
+    expect(deck.main.map((entry) => entry.name)).toEqual(['Sol Ring', 'Opt']);
+    expect(deck.sideboard).toEqual([]);
+  });
+
+  it('keeps partners apart from the main deck across a comment', () => {
+    const deck = detectAndParseDeck('Commander\n1 Tymna\n// partner\n1 Thrasios\n\nDeck\n1 Opt');
+    expect(deck.commander).toHaveLength(2);
+    expect(deck.main.map((entry) => entry.name)).toEqual(['Opt']);
+  });
+
+  it.each(['', ' (FDN) 1'])('starts the main deck at the blank line after a leading section (printing "%s")', (suffix) => {
+    for (const heading of ['Commander', 'Companion', 'Signature Spell']) {
+      const deck = detectAndParseDeck(`${heading}\n1 Opt${suffix}\n\n1 Sol Ring${suffix}\n\n1 Shock${suffix}`);
+      expect(deck.main.map((entry) => entry.name)).toEqual(['Sol Ring']);
+      expect(deck.sideboard.map((entry) => entry.name)).toEqual(['Shock']);
+    }
+  });
+
   it('retains the implicit MTGA sideboard after the main deck', () => {
     const deck = detectAndParseDeck('Deck\n1 Island (M21) 265\n\n1 Forest (M21) 274');
     expect(deck.main[0].name).toBe('Island');
