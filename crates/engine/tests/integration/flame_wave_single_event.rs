@@ -11,22 +11,27 @@
 //! artifact creature is dealt 8 and dies.
 
 use crate::support::shared_card_db;
+use engine::database::{CardDatabase, ComboTable};
 use engine::game::ability_utils::declared_targets_in_chain;
+use engine::game::deck_loading::{DeckList, PlayerDeckList};
 use engine::game::effects::search_library::is_zone_choice;
+use engine::game::engine::apply;
 use engine::game::object_reads::Reader;
-use engine::game::replay::{ReplayError, ReplayPlayer};
+use engine::game::replay::{reconstruct_initial_state, ReplayError, ReplayPlayer};
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
-use engine::types::actions::GameAction;
+use engine::types::actions::{DebugAction, GameAction, MulliganChoice};
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    AutoPassMode, CastPaymentMode, GameState, TurnBoundary, WaitingFor,
+    AutoPassMode, AutoPassRequest, CastPaymentMode, GameState, TurnBoundary, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+use engine::types::match_config::MatchConfig;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::replay::{
@@ -34,6 +39,7 @@ use engine::types::replay::{
     STACK_EXIT_EXILE_FORMAT_VERSION, TARGET_SWEEP_DAMAGE_FORMAT_VERSION,
 };
 use engine::types::zones::Zone;
+use std::sync::Arc;
 
 const P2: PlayerId = PlayerId(2);
 const FLAME_WAVE: &str = "Flame Wave deals 4 damage to target player or planeswalker and each creature that player or that planeswalker's controller controls.";
@@ -406,6 +412,7 @@ fn the_great_works_first_chapter_deals_one_event() {
         .act(GameAction::ActivateAbility {
             source_id: urabrask,
             ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
         })
         .expect("transform Urabrask");
     let events = resolve_aiming_triggers_at(&mut runner, P2);
@@ -646,69 +653,205 @@ fn until_stack_empty(initial_stack_len: usize) -> AutoPassMode {
     }
 }
 
+/// A game started from `decks`, recorded from its first action, the way a client writes it.
+struct RecordedGame {
+    db: Arc<CardDatabase>,
+    log: ReplayLog,
+    live: GameState,
+}
+
+impl RecordedGame {
+    fn start(decks: [&[&str]; 2]) -> Self {
+        let names = decks
+            .concat()
+            .into_iter()
+            .chain(["Forest"])
+            .map(str::to_owned)
+            .collect();
+        let db = shared_card_db().expect("integration card fixture");
+        let db = Arc::new(
+            CardDatabase::from_json_str(&db.export_subset_json(&names)).expect("these cards"),
+        );
+        let [player, opponent] = decks.map(|cards| {
+            let mut main_deck: Vec<String> = cards.iter().copied().map(str::to_owned).collect();
+            main_deck.resize(60, "Forest".to_owned());
+            PlayerDeckList {
+                main_deck,
+                ..Default::default()
+            }
+        });
+        let header = ReplayHeader {
+            format_config: FormatConfig::standard(),
+            match_config: MatchConfig::default(),
+            player_count: 2,
+            first_player: Some(0),
+            seed: 7,
+            deck_data: Some(DeckList {
+                player,
+                opponent,
+                ..Default::default()
+            }),
+            accepted_registrations: None,
+        };
+        let live = reconstruct_initial_state(&header, Some(&db), &ComboTable::default())
+            .expect("the game starts");
+        let mut game = Self {
+            db,
+            log: ReplayLog::new(header),
+            live,
+        };
+        while game.live.phase != Phase::PreCombatMain {
+            if let WaitingFor::MulliganDecision { pending, .. } = &game.live.waiting_for {
+                let player = pending[0].player;
+                let choice = MulliganChoice::Keep;
+                game.act_as(player, GameAction::MulliganDecision { choice });
+            } else {
+                game.act(GameAction::PassPriority);
+            }
+        }
+        game
+    }
+
+    fn act_as(&mut self, actor: PlayerId, action: GameAction) {
+        let result = apply(&mut self.live, actor, action.clone()).expect("a legal action");
+        self.log
+            .push_action_with_events(actor, action, &result.events);
+    }
+
+    fn act(&mut self, action: GameAction) {
+        let actor = self.live.waiting_for.acting_player().expect("an actor");
+        self.act_as(actor, action);
+    }
+
+    fn debug(&mut self, action: DebugAction) {
+        self.act_as(P0, GameAction::Debug(action));
+    }
+
+    fn put(&mut self, name: &str, to_zone: Zone) -> ObjectId {
+        let object_id = self
+            .live
+            .objects
+            .values()
+            .find(|object| object.name == name)
+            .expect("a card of one of the decks")
+            .id;
+        self.debug(DebugAction::MoveToZone {
+            object_id,
+            to_zone,
+            library_position: None,
+            simulate: false,
+        });
+        object_id
+    }
+
+    fn aim(&mut self, target: TargetRef) {
+        self.act(GameAction::ChooseTarget {
+            target: Some(target),
+        });
+    }
+
+    fn activate(&mut self, source_id: ObjectId, ability_index: usize) {
+        self.act(GameAction::ActivateAbility {
+            source_id,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        });
+    }
+
+    fn empty_the_stack(&mut self) {
+        while !self.live.stack.is_empty()
+            && matches!(self.live.waiting_for, WaitingFor::Priority { .. })
+        {
+            self.act(GameAction::PassPriority);
+        }
+    }
+
+    /// The public loader reads the saved recording as one from format `version`.
+    fn load(&self, version: u32) -> ReplayPlayer {
+        let mut log = self.log.clone();
+        log.format_version = Some(version);
+        let saved = serde_json::to_vec(&log).expect("the recording is saved");
+        let log = serde_json::from_slice(&saved).expect("and read back");
+        ReplayPlayer::load(log, Some(&self.db), &ComboTable::default()).expect("it loads")
+    }
+}
+
 /// CR 113.7a + CR 704.5i: Spark Double as Chandra, Pyrogenius pays all its loyalty for the last
 /// ability and is a plain Spark Double in the graveyard when automatic passes resolve it, in the
 /// action that chose the target. The refusal still finds the sweep.
 #[test]
 fn older_recordings_of_a_departed_copys_loyalty_ability_are_refused() {
-    let db = shared_card_db().expect("integration card fixture");
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let pyrogenius = scenario.add_real_card(P0, "Chandra, Pyrogenius", Zone::Battlefield, db);
-    let spark = scenario.add_real_card(P0, "Spark Double", Zone::Hand, db);
-    let coating = scenario.add_real_card(P0, "Liquimetal Coating", Zone::Battlefield, db);
-    let karn = scenario.add_real_card(P0, "Karn, Silver Golem", Zone::Battlefield, db);
-    let nalaar = scenario.add_real_card(P1, "Chandra Nalaar", Zone::Battlefield, db);
-    scenario.with_counter(nalaar, CounterType::Loyalty, 1);
-    scenario.with_mana_pool(P0, mana(ManaType::Blue, 5));
-    let mut runner = scenario.build();
+    let mut game = RecordedGame::start([
+        &[
+            "Chandra, Pyrogenius",
+            "Spark Double",
+            "Liquimetal Coating",
+            "Karn, Silver Golem",
+        ],
+        &["Chandra Nalaar"],
+    ]);
+    let pyrogenius = game.put("Chandra, Pyrogenius", Zone::Battlefield);
+    let coating = game.put("Liquimetal Coating", Zone::Battlefield);
+    let karn = game.put("Karn, Silver Golem", Zone::Battlefield);
+    let nalaar = game.put("Chandra Nalaar", Zone::Battlefield);
+    let spark = game.put("Spark Double", Zone::Hand);
+    game.debug(DebugAction::AddMana {
+        player_id: P0,
+        mana: vec![ManaType::Blue; 5],
+    });
 
-    let cast = cast_action(runner.state(), spark);
-    runner.act(cast).expect("cast Spark Double");
-    runner.advance_until_stack_empty();
-    runner
-        .act(GameAction::ChooseReplacement { index: 0 })
-        .expect("enter as a copy");
-    runner
-        .act(GameAction::ChooseTarget {
-            target: Some(TargetRef::Object(pyrogenius)),
-        })
-        .expect("copy Chandra, Pyrogenius");
-    assert_eq!(loyalty(runner.state(), spark), Some(6));
-    // Two turns of "+2: Chandra deals 2 damage to each opponent."
-    runner
-        .state_mut()
-        .objects
-        .get_mut(&spark)
-        .expect("Spark Double")
-        .counters_mut(Reader::Outside)
-        .insert(CounterType::Loyalty, 10);
-    runner.activate(coating, 0).target_object(nalaar).resolve();
-    runner.activate(karn, 0).target_object(nalaar).resolve();
-    assert_eq!(loyalty(runner.state(), nalaar), Some(7));
-    runner
-        .act(GameAction::ActivateAbility {
-            source_id: spark,
-            ability_index: 2,
-        })
-        .expect("activate the last loyalty ability");
-    pass_automatically(&mut runner, until_stack_empty(1));
-    let initial = runner.state().clone();
-    let (log, _) = record(
-        &mut runner,
-        GameAction::ChooseTarget {
-            target: Some(TargetRef::Object(nalaar)),
-        },
-        |_| None,
-    );
+    let cast = cast_action(&game.live, spark);
+    game.act(cast);
+    game.empty_the_stack();
+    game.act(GameAction::ChooseReplacement { index: 0 });
+    game.aim(TargetRef::Object(pyrogenius));
+    assert_eq!(loyalty(&game.live, spark), Some(6));
+    // As if Chandra's "+2" had been used twice, and Chandra Nalaar's "+1" once.
+    for (object_id, delta) in [(spark, 4), (nalaar, 1)] {
+        game.debug(DebugAction::ModifyCounters {
+            object_id,
+            counter_type: CounterType::Loyalty,
+            delta,
+        });
+    }
+    for source in [coating, karn] {
+        game.activate(source, 0);
+        game.aim(TargetRef::Object(nalaar));
+        game.empty_the_stack();
+    }
+    game.activate(spark, 2);
+    for player in [P0, P1] {
+        game.act_as(
+            player,
+            GameAction::SetAutoPass {
+                mode: AutoPassRequest::UntilStackEmpty,
+            },
+        );
+    }
+    let aimed_at = game.log.actions.len() as u32;
+    game.aim(TargetRef::Object(nalaar));
 
-    let state = runner.state();
-    assert_eq!(log.actions.len(), 1);
+    let state = &game.live;
     assert!(state.stack.is_empty());
     assert_eq!(state.objects[&spark].zone, Zone::Graveyard);
     assert_eq!(state.objects[&spark].name, "Spark Double");
     assert_eq!(loyalty(state, nalaar), Some(1));
-    assert_refused_for_its_sweep(log, initial);
+
+    let mut older = game.load(STACK_EXIT_EXILE_FORMAT_VERSION);
+    older.seek(aimed_at).expect("the actions before the sweep");
+    match older.seek(aimed_at + 1) {
+        Err(ReplayError::Desync { index, message }) => {
+            assert_eq!(index, aimed_at);
+            assert!(
+                message.contains(&format!("version {TARGET_SWEEP_DAMAGE_FORMAT_VERSION}")),
+                "{message}"
+            );
+        }
+        other => panic!("expected a refusal, got {:?}", other.map(|_| "a replay")),
+    }
+    let mut current = game.load(REPLAY_FORMAT_VERSION);
+    let replayed = current.seek(aimed_at + 1).expect("a current recording");
+    assert_eq!(loyalty(replayed, nalaar), Some(1));
 }
 
 /// CR 707.10a: a Twincast copy of Pyroclasm is made, resolves and ceases to exist in the action

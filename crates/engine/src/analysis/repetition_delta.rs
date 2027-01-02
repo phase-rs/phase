@@ -577,6 +577,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         next_pip_id,
         next_spell_announcement,
         resolved_rules_journal,
+        // Kept only for `ReplayPlayer`, which reads and clears it after each step.
+        emptied_journals: _,
         ability_onset_record,
         active_payment_pins,
         active_rules_execution_node,

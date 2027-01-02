@@ -23,7 +23,7 @@ use crate::game::replacement::departed_choice_sits_in_surviving_work;
 use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AbilityKind, AbilityProvenance, AbilityTag,
     CharacteristicSetRef, ChoiceType, Comparator, ContinuousModification, Effect, EffectKind,
-    PlayerFilter, PlayerScope, QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter, TargetRef,
+    PlayerScope, QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::actions::GameAction;
 use crate::types::events::{
