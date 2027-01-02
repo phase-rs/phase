@@ -5,8 +5,10 @@ import { useGameStore } from "../stores/gameStore.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { skipsDrawMotion, subscribeDrawMotion } from "./cardFlightTiming.ts";
 
+const MUTATE_GOLD = "#ffd66e";
+
 const glows = new Map<ObjectId, {
-  key: number; controller: number; incarnation: number | undefined;
+  key: number; kind: "ControllerChanged" | "Mutated"; controller: number; incarnation: number | undefined;
   style: { color: string; animationDuration: string };
   start: (node: HTMLSpanElement | null) => void;
   stopCopies: () => void;
@@ -49,10 +51,16 @@ useGameStore.subscribe((next, previous) => {
   if (reports && reports !== previous.presentedEvents) {
     const multiplier = pace();
     if (multiplier) for (const event of reports) {
-      if (event.type !== "ControllerChanged" || glows.has(event.data.object_id)) continue;
-      const id = event.data.object_id;
+      if (event.type !== "ControllerChanged" && event.type !== "Mutated") continue;
+      // A mutate merge (CR 702.140c): the surviving creature glows gold.
+      const mutated = event.type === "Mutated";
+      const id = event.type === "Mutated" ? event.data.merged_id : event.data.object_id;
+      if (!mutated && glows.has(id)) continue;
       const before = previous.gameState?.objects[id], after = next.gameState?.objects[id];
-      if (before?.zone !== "Battlefield" || after?.zone !== "Battlefield" || before.incarnation !== after.incarnation || before.controller === after.controller) continue;
+      if (before?.zone !== "Battlefield" || after?.zone !== "Battlefield" || before.incarnation !== after.incarnation) continue;
+      // The control ring always wins: gold shows only where there is none, and a later merge takes its place.
+      if (mutated ? before.controller !== after.controller || glows.get(id)?.kind === "ControllerChanged" : before.controller === after.controller) continue;
+      glows.get(id)?.stopCopies();
       const at = performance.now(), duration = 450 * multiplier;
       const startTime = document.timeline?.currentTime;
       let copies: Set<HTMLElement> | undefined;
@@ -68,8 +76,8 @@ useGameStore.subscribe((next, previous) => {
         (copies ??= new Set()).add(copy);
       };
       const glow = {
-        key: ++glowSequence, controller: after.controller, incarnation: after.incarnation,
-        style: { color: getSeatColor(after.controller, next.gameState?.seat_order), animationDuration: `${duration}ms` },
+        key: ++glowSequence, kind: event.type, controller: after.controller, incarnation: after.incarnation,
+        style: { color: mutated ? MUTATE_GOLD : getSeatColor(after.controller, next.gameState?.seat_order), animationDuration: `${duration}ms` },
         start(node: HTMLSpanElement | null) {
           if (node) { setPhase(node); copyGlow.set(node, carry); }
         },
