@@ -7,6 +7,7 @@
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -170,4 +171,86 @@ fn second_sentence_target_opponent_offers_only_opponents() {
         selection.current_legal_targets,
         vec![TargetRef::Player(P1), TargetRef::Player(P2)]
     );
+}
+
+/// Cast Blessed Alliance's life gain and sacrifice modes, choose `caster` for the
+/// life gain, and report who is offered for the sacrifice.
+fn sacrifice_targets_for(
+    mut scenario: GameScenario,
+    caster: PlayerId,
+    before_cast: impl FnOnce(&mut GameRunner),
+) -> Vec<TargetRef> {
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(caster, "Blessed Alliance", true, BLESSED_ALLIANCE)
+        .id();
+    let mut runner = scenario.build();
+    before_cast(&mut runner);
+    for _ in 0..8 {
+        if matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == caster)
+        {
+            break;
+        }
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    let pool = &mut runner.state_mut().players[usize::from(caster.0)].mana_pool;
+    for _ in 0..8 {
+        pool.add(ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]));
+    }
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Blessed Alliance");
+    runner
+        .act(GameAction::SelectModes {
+            indices: vec![0, 2],
+        })
+        .expect("choose modes");
+    offered_after(&mut runner, caster)
+}
+
+#[test]
+fn a_teammate_is_not_offered_as_target_opponent() {
+    let scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    let offered = sacrifice_targets_for(scenario, P0, |_| {});
+    assert_eq!(
+        offered,
+        vec![TargetRef::Player(P2), TargetRef::Player(PlayerId(3))]
+    );
+}
+
+#[test]
+fn a_caster_outside_their_own_turn_is_not_offered() {
+    let scenario = GameScenario::new_n_player(3, 42);
+    let offered = sacrifice_targets_for(scenario, P1, |_| {});
+    assert_eq!(offered, vec![TargetRef::Player(P0), TargetRef::Player(P2)]);
+}
+
+#[test]
+fn a_conceded_opponent_is_not_offered() {
+    let scenario = GameScenario::new_n_player(3, 42);
+    let offered = sacrifice_targets_for(scenario, P0, |runner| {
+        runner
+            .act(GameAction::Concede { player_id: P1 })
+            .expect("concede");
+    });
+    assert_eq!(offered, vec![TargetRef::Player(P2)]);
+}
+
+/// CR 702.11c: a hexproof opponent can't be targeted, and that leaves no opening
+/// for the caster.
+#[test]
+fn a_hexproof_opponent_is_not_offered() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario
+        .add_creature(P1, "Leyline of Sanctity", 0, 0)
+        .as_enchantment()
+        .from_oracle_text("You have hexproof.");
+    let offered = sacrifice_targets_for(scenario, P0, |_| {});
+    assert_eq!(offered, vec![TargetRef::Player(P2)]);
 }
