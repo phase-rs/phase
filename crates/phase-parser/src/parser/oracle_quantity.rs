@@ -2939,16 +2939,9 @@ pub(crate) fn parse_for_each_clause_expr_deferred(
 /// Uses `All` (not `Controller`) because Oracle text counts every other
 /// spell, including opponents'.
 fn parse_other_spells_cast_this_turn_for_each(clause: &str) -> Option<QuantityExpr> {
-    let (rest, _) = (
-        tag::<_, _, OracleError<'_>>("other "),
-        alt((tag("spell"), tag("spells"))),
-        tag(" cast this turn"),
-    )
+    all_consuming(nom_quantity::parse_other_spells_cast_this_turn)
         .parse(clause.trim())
         .ok()?;
-    if !rest.trim().is_empty() {
-        return None;
-    }
     Some(QuantityExpr::ClampMin {
         inner: Box::new(QuantityExpr::Offset {
             inner: Box::new(QuantityExpr::Ref {
