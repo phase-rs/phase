@@ -88,7 +88,8 @@ pub use filter::{
 #[cfg(feature = "test-support")]
 pub use land_development::analyze_land_plays_with_work;
 pub use land_development::{
-    analyze_land_plays, LandAnalysis, LandAnalysisLimits, LandAnalysisWork, LandPlayFacts,
+    analyze_land_plays, LandAnalysis, LandAnalysisLimits, LandAnalysisWork, LandMana,
+    LandPlayFacts, PaidLand,
 };
 pub use land_return::{
     is_mandatory_land_return_trigger, mandatory_land_return_prompt, LandReturnOption,
@@ -1746,6 +1747,7 @@ fn classify_flat_priority_action(action: &GameAction) -> FlatPriorityActionClass
         | GameAction::ChooseStartingPlayer { .. }
         | GameAction::ChooseDrawStepPlayer { .. }
         | GameAction::ChooseOption { .. }
+        | GameAction::SubmitBid { .. }
         | GameAction::SubmitVoteCandidate { .. }
         | GameAction::SubmitSpellbookDraft { .. }
         | GameAction::SubmitPilePartition { .. }

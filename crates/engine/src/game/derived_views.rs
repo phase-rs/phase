@@ -1038,7 +1038,18 @@ pub enum MoveDestination {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
+pub enum SearchedCard {
+    BasicLand,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
 pub enum ChoiceQuestion {
+    /// CR 701.23a: what the player may search for, regardless of what they can find.
+    SearchLibrary {
+        library: PlayerRef,
+        find: Option<SearchedCard>,
+    },
     /// CR 400.6: identify the proposed move between zones.
     MoveCard {
         card: VisibleCard,
@@ -1100,6 +1111,10 @@ pub struct FixedDamageInstruction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChoiceOutcomeLabel {
+    SearchLibrary {
+        library: PlayerRef,
+    },
+    DontSearch,
     /// CR 603.5: choose whether to perform the move as the trigger resolves.
     MoveCard {
         answer: AutoMayChoice,
@@ -1272,7 +1287,8 @@ fn choice_default(
     outcomes: &[ChoiceOutcomeView; 2],
 ) -> Option<AutoMayChoice> {
     match question {
-        ChoiceQuestion::MoveCard { .. }
+        ChoiceQuestion::SearchLibrary { .. }
+        | ChoiceQuestion::MoveCard { .. }
         | ChoiceQuestion::PayResolutionMana { .. }
         | ChoiceQuestion::ChooseCastingCost { .. }
         | ChoiceQuestion::PayKeywordCost { .. }
@@ -2552,6 +2568,91 @@ fn damaged_player_return(
         ) == Some(TargetRef::Player(owner))
 }
 
+/// CR 701.23a + CR 603.5: the library the asked player may search, when this answer
+/// decides whether they search it at all.
+fn library_search(
+    state: &GameState,
+    filtered: &GameState,
+    ability: &crate::types::ability::ResolvedAbility,
+    viewer: PlayerId,
+) -> Option<(PlayerRef, Option<SearchedCard>)> {
+    use crate::types::ability::{FilterProp, SearchSelectionConstraint, TypeFilter};
+    use crate::types::card_type::Supertype;
+    let Effect::SearchLibrary {
+        source_zones,
+        filter,
+        count,
+        target_player,
+        selection_constraint,
+        split,
+        ..
+    } = &ability.effect
+    else {
+        return None;
+    };
+    let (searcher, owner) =
+        super::effects::search_library::offered_search_participants(state, ability)?;
+    if !ability.optional
+        || ability.player_scope.is_some()
+        || ability.repeat_for.is_some()
+        || ability.repeat_until.is_some()
+        || source_zones.as_slice() != [Zone::Library]
+        || state.shared_zone_holder(Zone::Library).is_some()
+        || searcher != owner
+        || !super::players::is_alive(state, searcher)
+    {
+        return None;
+    }
+    for wait in [&filtered.waiting_for, &state.waiting_for] {
+        if !matches!(wait, WaitingFor::OptionalEffectChoice {
+            player, source_id, decision_subject_id: None, description: Some(text), ..
+        } if *player == searcher && *source_id == ability.source_id && !text.trim().is_empty())
+        {
+            return None;
+        }
+    }
+    // CR 701.23h: a later instruction can add a card to a search already underway.
+    match (target_player, &ability.optional_player) {
+        (
+            Some(TargetFilter::ParentTargetController),
+            Some(TargetFilter::ParentTargetController),
+        ) if !super::effects::bound_to_a_player_by_an_instruction(ability) => {}
+        (None | Some(TargetFilter::Player), None) => {
+            let context = ability.trigger_source.as_ref()?;
+            let captured = context.identity.reference;
+            let root = ability.triggered_definition()?.execute.as_deref()?;
+            // CR 114.4: a nested emblem trigger has its own command-zone definition.
+            if matches!(context.source_read(state), TriggerSourceRead::ExactLive(obj) if obj.is_emblem)
+                || captured.object_id != ability.source_id
+                || ability.trigger_definition_ref.as_ref()?.source != captured
+                || !root.optional
+                || *root.effect != ability.effect
+                || root.optional_player.is_some()
+                || root.player_scope.is_some()
+                || root.repeat_for.is_some()
+                || root.repeat_until.is_some()
+                || root.condition.is_some()
+                || ability.condition.is_some()
+                || split.is_some()
+                || ability.controller != searcher
+            {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    let basic = positive_fixed(count) == Some(1)
+        && matches!(selection_constraint, SearchSelectionConstraint::None)
+        && split.is_none()
+        && matches!(filter, TargetFilter::Typed(t) if t.controller.is_none()
+            && t.type_filters == [TypeFilter::Land]
+            && t.properties == [FilterProp::HasSupertype { value: Supertype::Basic }]);
+    Some((
+        PlayerRef::relative(owner, viewer),
+        basic.then_some(SearchedCard::BasicLand),
+    ))
+}
+
 fn typed_choice(
     state: &GameState,
     filtered: &GameState,
@@ -2564,6 +2665,19 @@ fn typed_choice(
     use ChoiceOutcomeLabel as Label;
     let ability = &frame.ability;
     match &ability.effect {
+        Effect::SearchLibrary { .. } => {
+            let (library, find) = library_search(state, filtered, ability, viewer)?;
+            Some((
+                ChoiceQuestion::SearchLibrary { library, find },
+                neutral_outcomes(
+                    remember,
+                    Label::SearchLibrary { library },
+                    Label::AlwaysAccept,
+                    Label::DontSearch,
+                    Label::AlwaysDecline,
+                ),
+            ))
+        }
         Effect::ChangeZone { .. } => Some((
             graveyard_return(state, filtered, frame, viewer)?,
             neutral_outcomes(
@@ -3505,6 +3619,7 @@ fn private_library_pile_display(
         | WaitingFor::ChooseAnnouncingOpponent { .. }
         | WaitingFor::ClashCardPlacement { .. }
         | WaitingFor::PhysicalContest { .. }
+        | WaitingFor::AuctionBid { .. }
         | WaitingFor::VoteChoice { .. }
         | WaitingFor::SeparatePilesChooseOpponent { .. }
         | WaitingFor::SecretAgendaChoice { .. }
@@ -6764,6 +6879,7 @@ fn choice_source(state: &GameState, filtered: &GameState) -> Option<ChoiceSource
         | WaitingFor::ChooseAnnouncingOpponent { .. }
         | WaitingFor::ClashCardPlacement { .. }
         | WaitingFor::PhysicalContest { .. }
+        | WaitingFor::AuctionBid { .. }
         | WaitingFor::VoteChoice { .. }
         | WaitingFor::SeparatePilesChooseOpponent { .. }
         | WaitingFor::SeparatePilesPartition { .. }

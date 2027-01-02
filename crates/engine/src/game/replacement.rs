@@ -2822,7 +2822,7 @@ fn replacement_order_choice_player(
 
 /// CR 614.17d: only a proven move carries a destination. A prohibition
 /// observed before payment warns the payer without predicting the final move.
-pub(super) enum EntryBranch<T> {
+pub(crate) enum EntryBranch<T> {
     Proven(T),
     /// The dry run reached a battlefield move and admission failed.
     Refused,
@@ -2832,7 +2832,7 @@ pub(super) enum EntryBranch<T> {
 }
 
 /// CR 614.12: facts established for this specific entry proposal, before delivery.
-pub(super) enum EntryPayment {
+pub(crate) enum EntryPayment {
     /// CR 119.4 + CR 118.11: paying life loses that much, but an effect can change
     /// the loss, so the cost and the totals are separate.
     Life {
@@ -2969,7 +2969,7 @@ pub(crate) fn fixed_untapped_entry_life(definitions: &[ReplacementDefinition]) -
 /// CR 614.12a: classify only the unpaid self-entry decision. Compare against
 /// the plain definitions so additional costs, conditions, riders and future
 /// executable fields cannot silently inherit these labels.
-pub(super) fn entry_payment(
+pub(crate) fn entry_payment(
     state: &GameState,
     source: ObjectId,
     player: PlayerId,
@@ -12075,34 +12075,84 @@ fn damage_prevention_disabled_with_statics(
             state,
             prepared,
             StaticModeKind::DamagePreventionDisabled,
-            |(host, definition)| {
-                let StaticMode::DamagePreventionDisabled { combat_scope } = &definition.mode else {
-                    return false;
-                };
-                combat_scope
-                    .as_ref()
-                    .is_none_or(|scope| scope.matches(is_combat))
-                    && definition.affected.as_ref().is_none_or(|filter| {
-                        // CR 400.7: The static refers to its current carrier's incarnation.
-                        let carrier =
-                            super::triggers::trigger_source_context_for_latch(state, host);
-                        let context = FilterContext::from_trigger_source_with_controller(
-                            &carrier,
-                            definition.source_controller.unwrap_or(host.controller),
-                        );
-                        match source_incarnation {
-                            Some(incarnation) => super::filter::source_incarnation_matches_filter(
-                                state,
-                                source,
-                                incarnation,
-                                filter,
-                                &context,
-                            ),
-                            None => matches_target_filter(state, source, filter, &context),
-                        }
-                    })
+            |damage_static| {
+                damage_prevention_static_applies(
+                    state,
+                    damage_static,
+                    source,
+                    source_incarnation,
+                    is_combat,
+                )
             },
         )
+        || source_spell_disables_prevention(state, source, source_incarnation, is_combat)
+}
+
+/// CR 615.12: whether this functioning static makes `source`'s damage of this kind
+/// unpreventable.
+fn damage_prevention_static_applies(
+    state: &GameState,
+    (host, definition): DamageStatic<'_>,
+    source: ObjectId,
+    source_incarnation: Option<u64>,
+    is_combat: bool,
+) -> bool {
+    let StaticMode::DamagePreventionDisabled { combat_scope } = &definition.mode else {
+        return false;
+    };
+    combat_scope
+        .as_ref()
+        .is_none_or(|scope| scope.matches(is_combat))
+        && definition.affected.as_ref().is_none_or(|filter| {
+            // CR 400.7: The static refers to its current carrier's incarnation.
+            let carrier = super::triggers::trigger_source_context_for_latch(state, host);
+            let context = FilterContext::from_trigger_source_with_controller(
+                &carrier,
+                definition.source_controller.unwrap_or(host.controller),
+            );
+            match source_incarnation {
+                Some(incarnation) => super::filter::source_incarnation_matches_filter(
+                    state,
+                    source,
+                    incarnation,
+                    filter,
+                    &context,
+                ),
+                None => matches_target_filter(state, source, filter, &context),
+            }
+        })
+}
+
+/// CR 113.6 + CR 604.2 + CR 615.12: a spell's own "the damage can't be prevented"
+/// (Banefire, Demonfire) functions while that spell is on the stack, so it is read from
+/// the damage source itself and ends when the spell leaves the stack (CR 608.2n).
+/// CR 400.7: a later object on the same card is a different source.
+fn source_spell_disables_prevention(
+    state: &GameState,
+    source: ObjectId,
+    source_incarnation: Option<u64>,
+    is_combat: bool,
+) -> bool {
+    state
+        .objects
+        .get(&source)
+        .filter(|spell| {
+            spell.zone == Zone::Stack
+                && source_incarnation.is_none_or(|incarnation| incarnation == spell.incarnation)
+        })
+        .is_some_and(|spell| {
+            super::functioning_abilities::active_static_definitions(state, spell).any(
+                |definition| {
+                    damage_prevention_static_applies(
+                        state,
+                        (spell, definition),
+                        source,
+                        source_incarnation,
+                        is_combat,
+                    )
+                },
+            )
+        })
 }
 
 /// CR 702.16e + CR 615.12: check whether protection prevents pending damage
@@ -12237,6 +12287,7 @@ pub(crate) fn damage_may_have_unpreventable_rider(
                 GameRestriction::DamagePreventionDisabled { .. }
             )
         })
+        && !source_spell_disables_prevention(state, source, source_incarnation, false)
     {
         return false;
     }

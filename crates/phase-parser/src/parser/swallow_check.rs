@@ -61,11 +61,11 @@ use crate::types::ability::{
     CombatRelationSubject, Comparator, ContinuousModification, CopyManaValueLimit,
     CopyRetargetPermission, DamageAssignmentBasis, DamageModification, DelayedTriggerCondition,
     Duration, Effect, FilterProp, ManaProduction, ModalSelectionConstraint, OpponentMayScope,
-    ParsedCondition, PerPlayerScope, PlayerFilter, QuantityExpr, QuantityRef, ReplacementCondition,
-    ReplacementDefinition, ReplacementMode, RestrictionExpiry, SpellStackToGraveyardReplacement,
-    StaticCondition, StaticDefinition, TargetFilter, TargetReadOrigin, ThisWayCause, TieResolution,
-    TriggerCondition, TriggerConstraint, TriggerDefinition, TypeFilter, UnlessPayScaling,
-    VoteSubject, VoteTally, ZoneOwner,
+    ParsedCondition, PerPlayerScope, PlayerFilter, PlayerScope, QuantityExpr, QuantityRef,
+    ReplacementCondition, ReplacementDefinition, ReplacementMode, RestrictionExpiry,
+    SpellStackToGraveyardReplacement, StaticCondition, StaticDefinition, TargetFilter,
+    TargetReadOrigin, ThisWayCause, TieResolution, TriggerCondition, TriggerConstraint,
+    TriggerDefinition, TypeFilter, UnlessPayScaling, VoteSubject, VoteTally, ZoneOwner,
 };
 use crate::types::ability::{HistoryWindow, TurnWindow};
 use crate::types::ability_visit::nodes::visit_ability_def as visit_ability_def_nodes;
@@ -2902,7 +2902,8 @@ fn def_tree_has_apnap_ordering(def: &AbilityDefinition) -> bool {
     }
     // CR 701.38a: a Vote always carries `starting_with` as a non-optional field, so the
     // variant's presence IS the ordering fact.
-    if matches!(&*def.effect, Effect::Vote { .. }) {
+    // CR 608.2c: BidLife orders each round starting after the high bidder.
+    if matches!(&*def.effect, Effect::Vote { .. } | Effect::BidLife { .. }) {
         return true;
     }
     if let Effect::CreateDelayedTrigger { effect, .. } = &*def.effect {
@@ -5333,7 +5334,12 @@ fn player_counter_difference_guard(sentence: &str, def: &AbilityDefinition) -> O
         && def.multi_target.is_none()
         && **inner
             == QuantityExpr::Ref {
-                qty: QuantityRef::TargetControllerCounter { kind },
+                qty: QuantityRef::SinglePlayerCounter {
+                    kind,
+                    player: PlayerScope::ParentObjectTarget {
+                        possession: crate::types::ability::PossessionAxis::Controller,
+                    },
+                },
             })
     .then_some(())
 }
@@ -5441,7 +5447,19 @@ fn detect_condition_if(
     // CR 701.38a: the "If <choice> gets more votes[ or the vote is tied], …"
     // sentences of a scope-free top-tally vote are the `Effect::Vote`'s own
     // per-choice branches and tie breaker, not swallowed conditions.
-    let stripped = strip_represented_vote_threshold_sentences(&stripped, parsed);
+    let mut stripped = strip_represented_vote_threshold_sentences(&stripped, parsed);
+    // CR 608.2c: BidLife represents only the bidding stop condition.
+    if evidence.any_effect(|effect| matches!(effect, Effect::BidLife { .. })) {
+        use crate::parser::oracle_effect::auction::bidding_end;
+        use nom::Offset;
+        if let Some(sentence) = split_sentence_units(&stripped)
+            .into_iter()
+            .find_map(|s| all_consuming(bidding_end).parse(s).ok().map(|(_, end)| end))
+        {
+            let start = stripped.as_str().offset(sentence);
+            stripped.replace_range(start..start + sentence.len(), "");
+        }
+    }
     // CR 608.2h: the "if it has <quality>" of a recipient-qualified grant list is
     // each definition's affected filter, not a swallowed condition.
     let stripped = strip_represented_recipient_qualified_grants(&stripped, parsed, evidence);
@@ -7934,6 +7952,31 @@ mod tests {
         found[0]
     }
 
+    #[test]
+    fn life_auctions_only_exempt_the_bidding_stop_condition() {
+        let text = "Each player may bid life. You start the bidding with a bid of any number. In turn order, each player may top the high bid. The bidding ends if the high bid stands. The high bidder loses life equal to the high bid and draws four cards.";
+        let parsed = parse(text, &["Sorcery"]);
+        let evidence = UnitEvidence::of(&parsed);
+        assert!(evidence.any_effect(|effect| matches!(effect, Effect::BidLife { .. })));
+        assert!(swallows_for(&parsed, "Condition_If").is_empty());
+        let mut warnings = Vec::new();
+        let extra = format!("{text} If all your commanders have been revealed, gain 1 life.");
+        super::detect_condition_if(
+            &extra.to_lowercase(),
+            &extra,
+            &evidence,
+            &parsed,
+            &mut warnings,
+        );
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            warnings[0].gap(),
+            Some(&ClauseGap::Condition {
+                guard: "all your commanders have been revealed".into()
+            })
+        );
+    }
+
     /// `Condition_If` reports the first `if`-guard its ladder rejects, in both
     /// the leading-trigger position and the trailing position.
     #[test]
@@ -8247,21 +8290,22 @@ this way, shuffle if you sang a song the whole time you were searching and shuff
     /// `DynamicQty` reports the rejected operand.
     #[test]
     fn dynamic_qty_swallow_carries_the_rejected_operand() {
-        // Phyresis Outbreak. The operand is spanned by the marker's own
+        // Lethal Exploit. The operand is spanned by the marker's own
         // `OperandSpan` and bounded by its own `end_bounds`; a hand-rolled split
         // would produce a different string.
         let parsed = parse_named(
-            "Each opponent gets a poison counter. Then each creature your opponents control \
-             gets -1/-1 until end of turn for each poison counter its controller has.",
-            "Phyresis Outbreak",
-            &["Sorcery"],
+            "Target creature gets -2/-2 until end of turn. It gets an additional -1/-1 until \
+             end of turn for each modified creature you controlled as you cast this spell. \
+             (Equipment, Auras you control, and counters are modifications.)",
+            "Lethal Exploit",
+            &["Instant"],
         );
         let warning = only_swallow(&parsed, "DynamicQty");
 
         assert_eq!(
             warning.gap(),
             Some(&ClauseGap::Quantity {
-                operand: "poison counter its controller has".to_string()
+                operand: "modified creature you controlled as you cast this spell".to_string()
             }),
             "full warning: {warning:?}"
         );
@@ -21071,8 +21115,11 @@ mod typed_carrier_tests {
                 };
                 **inner = QuantityExpr::Offset {
                     inner: Box::new(QuantityExpr::Ref {
-                        qty: QuantityRef::TargetControllerCounter {
+                        qty: QuantityRef::SinglePlayerCounter {
                             kind: PlayerCounterKind::Poison,
+                            player: PlayerScope::ParentObjectTarget {
+                                possession: crate::types::ability::PossessionAxis::Controller,
+                            },
                         },
                     }),
                     offset: -9,

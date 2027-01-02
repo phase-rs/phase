@@ -34,7 +34,7 @@ use crate::types::ability::{
     TargetRef, TypeFilter, TypedFilter,
 };
 use crate::types::card::CardFace;
-use crate::types::card_type::{CoreType, Supertype};
+use crate::types::card_type::{CardType, CoreType, Supertype};
 use crate::types::counter::CounterMatch;
 use crate::types::events::EventObjectSnapshot;
 use crate::types::game_state::{
@@ -324,6 +324,7 @@ fn filter_prop_uses_object_population(prop: &FilterProp) -> bool {
         | FilterProp::HasAttachment { .. }
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::ColorCount { .. }
         | FilterProp::CardTypeCount { .. }
@@ -1070,6 +1071,8 @@ fn filter_prop_characteristic_reads_at(
         | FilterProp::Foretold
         | FilterProp::HasAdventure
         | FilterProp::WasKicked
+        // CR 601.2h: the sources' type lines were captured when they made the mana.
+        | FilterProp::CastWithManaFrom { .. }
         | FilterProp::InZone { .. }
         | FilterProp::AttachedTo { to: AttachmentReferent::Source }
         | FilterProp::AttachedTo { to: AttachmentReferent::Recipient }
@@ -1281,6 +1284,7 @@ fn entered_object_perturbs_filter_prop(
         | FilterProp::HasAttachment { .. }
         | FilterProp::HasAnyAttachmentOf { .. }
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::ColorCount { .. }
         | FilterProp::CardTypeCount { .. }
@@ -3374,17 +3378,17 @@ fn filter_prop_contains_input(
                     )
                 })
             }
-            FilterProp::Targets { filter } | FilterProp::TargetsOnly { filter } => {
-                filter_contains_input(
-                    filter,
-                    predicate,
-                    raw_reference,
-                    scalar_filter,
-                    population_leaf,
-                    object_information_available,
-                    slot_context,
-                )
-            }
+            FilterProp::Targets { filter }
+            | FilterProp::TargetsOnly { filter }
+            | FilterProp::CastWithManaFrom { filter } => filter_contains_input(
+                filter,
+                predicate,
+                raw_reference,
+                scalar_filter,
+                population_leaf,
+                object_information_available,
+                slot_context,
+            ),
             FilterProp::Not { prop } => filter_prop_contains_input(
                 prop,
                 predicate,
@@ -3908,7 +3912,7 @@ fn quantity_ref_contains_input(
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::CountersOn { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }
@@ -4356,6 +4360,7 @@ fn declared_group_controller(prop: &mut FilterProp) -> Option<&mut ControllerRef
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
         | FilterProp::HasXInManaCost
@@ -5022,6 +5027,7 @@ fn absent_search_property_truth(prop: &FilterProp) -> Option<bool> {
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
         | FilterProp::HasXInManaCost
@@ -8298,6 +8304,7 @@ fn record_property_threshold_reads_candidate(prop: &FilterProp) -> bool {
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
         | FilterProp::HasXInManaCost
@@ -10934,6 +10941,7 @@ fn is_exiled_face_down(obj: &GameObject) -> bool {
 /// Check if an object matches a TypeFilter variant.
 /// Check if an object's card types match a `TypeFilter`.
 /// CR 205.2a: Each card type has its own rules for how it behaves.
+/// CR 709.4c: a split card off the stack has the card types of both halves.
 /// Public for use by trigger_matchers and other modules that need type checking.
 pub fn type_filter_matches(
     tf: &TypeFilter,
@@ -10971,30 +10979,30 @@ pub fn type_filter_matches(
         };
     }
     match tf {
-        TypeFilter::Creature => obj.card_types.core_types.contains(&CoreType::Creature),
-        TypeFilter::Land => obj.card_types.core_types.contains(&CoreType::Land),
+        TypeFilter::Creature => obj.has_core_type(CoreType::Creature),
+        TypeFilter::Land => obj.has_core_type(CoreType::Land),
         // CR 301: Artifact type check.
-        TypeFilter::Artifact => obj.card_types.core_types.contains(&CoreType::Artifact),
-        TypeFilter::Enchantment => obj.card_types.core_types.contains(&CoreType::Enchantment),
+        TypeFilter::Artifact => obj.has_core_type(CoreType::Artifact),
+        TypeFilter::Enchantment => obj.has_core_type(CoreType::Enchantment),
         // CR 304: Instant type check.
-        TypeFilter::Instant => obj.card_types.core_types.contains(&CoreType::Instant),
-        TypeFilter::Sorcery => obj.card_types.core_types.contains(&CoreType::Sorcery),
+        TypeFilter::Instant => obj.has_core_type(CoreType::Instant),
+        TypeFilter::Sorcery => obj.has_core_type(CoreType::Sorcery),
         // CR 306: Planeswalker type check.
-        TypeFilter::Planeswalker => obj.card_types.core_types.contains(&CoreType::Planeswalker),
+        TypeFilter::Planeswalker => obj.has_core_type(CoreType::Planeswalker),
         // CR 310: Battle type check.
-        TypeFilter::Battle => obj.card_types.core_types.contains(&CoreType::Battle),
+        TypeFilter::Battle => obj.has_core_type(CoreType::Battle),
         // CR 308.1: Kindred type check.
-        TypeFilter::Kindred => obj.card_types.core_types.contains(&CoreType::Kindred),
+        TypeFilter::Kindred => obj.has_core_type(CoreType::Kindred),
         // CR 314.1: Scheme type check.
-        TypeFilter::Scheme => obj.card_types.core_types.contains(&CoreType::Scheme),
+        TypeFilter::Scheme => obj.has_core_type(CoreType::Scheme),
         // CR 403.3: Permanents exist only on the battlefield — creatures, artifacts, enchantments, lands, planeswalkers, battles.
         TypeFilter::Permanent => {
-            obj.card_types.core_types.contains(&CoreType::Creature)
-                || obj.card_types.core_types.contains(&CoreType::Artifact)
-                || obj.card_types.core_types.contains(&CoreType::Enchantment)
-                || obj.card_types.core_types.contains(&CoreType::Land)
-                || obj.card_types.core_types.contains(&CoreType::Planeswalker)
-                || obj.card_types.core_types.contains(&CoreType::Battle)
+            obj.has_core_type(CoreType::Creature)
+                || obj.has_core_type(CoreType::Artifact)
+                || obj.has_core_type(CoreType::Enchantment)
+                || obj.has_core_type(CoreType::Land)
+                || obj.has_core_type(CoreType::Planeswalker)
+                || obj.has_core_type(CoreType::Battle)
         }
         TypeFilter::Card | TypeFilter::Any => true,
         TypeFilter::Non(inner) => !type_filter_matches(inner, obj, all_creature_types),
@@ -11767,6 +11775,7 @@ pub(super) fn filter_reads_pt(filter: &TargetFilter) -> bool {
             | FilterProp::FaceDown
             | FilterProp::Transformed
             | FilterProp::TargetsOnly { .. }
+            | FilterProp::CastWithManaFrom { .. }
             | FilterProp::Targets { .. }
             | FilterProp::CouldBeTargetedByTriggeringSpell
             | FilterProp::HasXInManaCost
@@ -12170,6 +12179,20 @@ fn spell_record_matches_type_filter(
     }
 }
 
+/// CR 106.3: whether a source of the mana matches `filter`, which
+/// `type_line_filter_is_evaluable` limits to questions a type line answers.
+fn mana_source_types_match(source_types: &[CardType], filter: &TargetFilter) -> bool {
+    source_types.iter().any(|source| {
+        let source = SpellCastRecord {
+            core_types: source.core_types.clone(),
+            supertypes: source.supertypes.clone(),
+            subtypes: source.subtypes.clone(),
+            ..SpellCastRecord::default()
+        };
+        spell_record_matches_filter(&source, filter, PlayerId(0), &[])
+    })
+}
+
 fn spell_record_matches_property(
     record: &SpellCastRecord,
     prop: &FilterProp,
@@ -12327,6 +12350,12 @@ fn spell_record_matches_property(
         // as it became cast (CR 601.2i), so the positive answer and its
         // `FilterProp::Not` / `TargetFilter::Not` inversion are both exact.
         FilterProp::PrepareSpell => record.prepared_copy_source.is_some(),
+        FilterProp::CastWithManaFrom { filter } => {
+            mana_source_types_match(
+                record.mana_source_types.as_deref().unwrap_or_default(),
+                filter,
+            )
+        }
         // All remaining props require on-battlefield or stack state unavailable from a snapshot.
         // CR 607 (by analogy): the controller's per-player anchor label is a
         // live-game read, not a cast-time snapshot property — fail closed.
@@ -14129,6 +14158,9 @@ fn matches_filter_prop(
         FilterProp::HasAdventure => obj.back_face.as_ref().is_some_and(|face| {
             face.layout_kind == Some(crate::types::card::LayoutKind::Adventure)
         }),
+        FilterProp::CastWithManaFrom { filter } => {
+            mana_source_types_match(&obj.mana_source_types(), filter)
+        }
         // CR 107.3 + CR 202.1: "spell with {X} in its mana cost" — inspects the
         // printed mana cost for an `{X}` shard. Applies to spells on the stack
         // and to any live-object evaluation path (e.g. static-ability filters).
@@ -15059,7 +15091,7 @@ pub(crate) fn only_object_target(
 /// CR 115.9b: each chosen target of a stack entry, `None` when it is ignored —
 /// an object no longer in the zone it was targeted in, or a player who left
 /// the game.
-fn stack_entry_counted_targets(
+pub(crate) fn stack_entry_counted_targets(
     state: &GameState,
     entry: &crate::types::game_state::StackEntry,
 ) -> Vec<Option<TargetRef>> {
@@ -15805,6 +15837,7 @@ fn zone_change_record_matches_property(
         // object id; a zone-change snapshot does not carry it. Fail closed.
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         // CR 107.3 + CR 202.1: X-in-cost is a spell-cast-time predicate; it has no
         // meaning for a zone-change record (the object has already left the stack
@@ -17592,8 +17625,11 @@ mod tests {
             },
             PlayerFilter::PlayerAttribute {
                 relation: crate::types::ability::PlayerRelation::All,
-                attr: Box::new(QuantityRef::TargetControllerCounter {
+                attr: Box::new(QuantityRef::SinglePlayerCounter {
                     kind: crate::types::player::PlayerCounterKind::Poison,
+                    player: crate::types::ability::PlayerScope::ParentObjectTarget {
+                        possession: crate::types::ability::PossessionAxis::Controller,
+                    },
                 }),
                 comparator: Comparator::GE,
                 value: Box::new(QuantityExpr::Fixed { value: 0 }),
@@ -17623,7 +17659,7 @@ mod tests {
                     visits.set(visits.get() + 1);
                     matches!(
                         reference,
-                        QuantityRef::TrackedSetSize | QuantityRef::TargetControllerCounter { .. }
+                        QuantityRef::TrackedSetSize | QuantityRef::SinglePlayerCounter { .. }
                     )
                 },
                 &|_, information, context| {
@@ -19934,6 +19970,17 @@ mod tests {
             keywords: vec![Keyword::Flying],
             ..blank()
         };
+        let paid_from = |source: TypedFilter| FilterProp::CastWithManaFrom {
+            filter: Box::new(TargetFilter::Typed(source)),
+        };
+        let paid_with = |subtype: &str| SpellCastRecord {
+            mana_source_types: Some(vec![CardType {
+                core_types: vec![CoreType::Artifact],
+                subtypes: vec![subtype.to_string()],
+                ..CardType::default()
+            }]),
+            ..blank()
+        };
 
         let rows: Vec<(FilterProp, SpellCastRecord, SpellCastRecord)> = vec![
             (
@@ -20028,6 +20075,11 @@ mod tests {
                     ..blank()
                 },
                 blank(),
+            ),
+            (
+                paid_from(TypedFilter::default().subtype("Treasure".to_string())),
+                paid_with("Treasure"),
+                paid_with("Food"),
             ),
             (
                 FilterProp::WasKicked,
@@ -20167,6 +20219,10 @@ mod tests {
             TargetFilter::Named {
                 name: "Zoo".to_string(),
             },
+            // The record holds type lines of the mana's sources, not who controlled them.
+            typed(paid_from(
+                TypedFilter::creature().controller(ControllerRef::You),
+            )),
             // The record does not say whether a card represented the spell.
             typed(FilterProp::RepresentedByCard),
             TargetFilter::HasChosenName,
@@ -22009,6 +22065,7 @@ mod tests {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
+            mana_source_types: None,
         };
         let filter = TargetFilter::Typed(
             TypedFilter::creature()
@@ -22131,6 +22188,7 @@ mod tests {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
+            mana_source_types: None,
         };
         let non_x_record = SpellCastRecord {
             has_x_in_cost: false,
@@ -22317,6 +22375,7 @@ mod tests {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
+            mana_source_types: None,
         };
         let exile_record = SpellCastRecord {
             from_zone: Zone::Exile,
@@ -31209,6 +31268,7 @@ mod tests {
                 spell_object_id: None,
                 from_outside_game: false,
                 prepared_copy_source: None,
+                mana_source_types: None,
             }
         };
 
@@ -31882,6 +31942,7 @@ mod tests {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
+            mana_source_types: None,
         };
         let dragon_filter = make_subtype_filter("Dragon");
         let plains_filter = make_subtype_filter("Plains");
@@ -33730,6 +33791,7 @@ mod characteristic_read_classification_tests {
             | FilterProp::FaceDown
             | FilterProp::Transformed
             | FilterProp::TargetsOnly { .. }
+            | FilterProp::CastWithManaFrom { .. }
             | FilterProp::Targets { .. }
             | FilterProp::CouldBeTargetedByTriggeringSpell
             | FilterProp::HasXInManaCost
