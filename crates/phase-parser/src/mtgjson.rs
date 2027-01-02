@@ -166,6 +166,14 @@ pub struct SetCard {
     pub name: String,
     #[serde(default)]
     pub face_name: Option<String>,
+    /// The alternate name this printing carries (CR 201.6), such as "Balin's Tomb"
+    /// on Ancient Tomb. A two-sided card holds both sides' names here. MTGJSON also
+    /// puts some printings' localized names here, such as the Japanese one.
+    #[serde(default)]
+    pub flavor_name: Option<String>,
+    /// This side's part of `flavor_name` on a two-sided card.
+    #[serde(default)]
+    pub face_flavor_name: Option<String>,
     #[serde(default)]
     pub rarity: String,
     #[serde(default)]

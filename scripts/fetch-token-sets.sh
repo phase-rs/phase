@@ -29,10 +29,12 @@ done < <(
   # tr strips the \r that Windows jq appends to every line — a code with a
   # trailing \r malforms the download URL (curl exit 3: "URL rejected") for
   # every set, and the resulting .missing markers then mask the retries.
+  # `masterpiece` sets (FCA, SDS, MAR, ...) have no tokens of their own, but
+  # oracle-gen reads the alternate card names their printings carry.
   jq -r '(reduce .data[].code as $code ({}; .[$code] = true)) as $known_codes
     | .data[]
-    | select(.tokenSetCode != null and .tokenSetCode != "")
-    | .code, (.tokenSetCode | select($known_codes[.]))' "$SET_LIST" | tr -d '\r' | sort -u
+    | select((.tokenSetCode != null and .tokenSetCode != "") or .type == "masterpiece")
+    | .code, (.tokenSetCode // empty | select($known_codes[.]))' "$SET_LIST" | tr -d '\r' | sort -u
 )
 
 if [ "${#CODES[@]}" -eq 0 ]; then

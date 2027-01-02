@@ -68,4 +68,38 @@ describe.skipIf(!INPUTS_PRESENT)("canonicalCardNames — over the real engine", 
       { count: 1, name: "Summon: Choco/Mog" },
     ]);
   }, 300_000);
+
+  it("resolves an alternate printed name and keeps its printing", async () => {
+    const { canonicalizeDeckNames } = await import("../canonicalCardNames");
+    const { parseMtgaDeck } = await import("../deckParser");
+
+    const result = await canonicalizeDeckNames(parseMtgaDeck("1 Balin's Tomb (LTC) 357"));
+
+    expect(result.main).toEqual([
+      {
+        count: 1,
+        name: "Ancient Tomb",
+        sourcePrinting: { setCode: "ltc", collectorNumber: "357" },
+      },
+    ]);
+  }, 300_000);
+
+  // FCA has no token set, so only the masterpiece selection in
+  // scripts/fetch-token-sets.sh puts this name into the card data.
+  it("resolves an alternate name printed only in a masterpiece set", async () => {
+    const { canonicalizeDeckNames } = await import("../canonicalCardNames");
+    const { parseMtgaDeck } = await import("../deckParser");
+
+    const result = await canonicalizeDeckNames(
+      parseMtgaDeck("1 Vaan, Aspiring Sky Pirate (FCA) 38"),
+    );
+
+    expect(result.main).toEqual([
+      {
+        count: 1,
+        name: "Captain Lannery Storm",
+        sourcePrinting: { setCode: "fca", collectorNumber: "38" },
+      },
+    ]);
+  }, 300_000);
 });

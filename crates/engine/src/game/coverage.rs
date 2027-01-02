@@ -22598,8 +22598,9 @@ mod tests {
         //
         // Basis: a clean, complete pipeline run for vintage 2026-07-21 yields
         // total_tokens=2858, rules_text_tokens>=1490, source_card_refs=8644. The
-        // count reflects the reproducible fetch scope (`SetList.json` token-bearing
-        // sets). An earlier hand-committed catalog carried source_card_refs=9821 from
+        // count reflects the reproducible fetch scope of that date (`SetList.json`
+        // token-bearing sets; `masterpiece` sets were added later and only add
+        // source_card_refs). An earlier hand-committed catalog carried source_card_refs=9821 from
         // a developer's local `data/mtgjson/sets/` dir that had accumulated extra
         // reprint set files beyond that scope — inflated printings a clean CI fetch
         // does not reproduce. Do NOT re-pin a floor to a hand-regen count; the
