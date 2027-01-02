@@ -63087,6 +63087,86 @@ fn mutilate_all_creatures_for_each_is_pump_all() {
     }
 }
 
+/// CR 107.3i + CR 613.4c: Nuclear Fallout scales the announced X in both P/T
+/// components, and its second sentence reads the same X.
+#[test]
+fn nuclear_fallout_twice_minus_x_scales_the_announced_x() {
+    let x = QuantityExpr::Ref {
+        qty: QuantityRef::Variable {
+            name: "X".to_string(),
+        },
+    };
+    let twice_minus_x = PtValue::Quantity(QuantityExpr::Multiply {
+        factor: -2,
+        inner: Box::new(x.clone()),
+    });
+    let def = parse_effect_chain(
+        "Each creature gets twice -X/-X until end of turn. Each player gets X rad counters.",
+        AbilityKind::Spell,
+    );
+    match &*def.effect {
+        Effect::PumpAll {
+            power, toughness, ..
+        } => {
+            assert_eq!(power, &twice_minus_x);
+            assert_eq!(toughness, &twice_minus_x);
+        }
+        other => panic!("expected PumpAll, got {other:?}"),
+    }
+    assert_eq!(def.duration, Some(Duration::UntilEndOfTurn));
+    let rad = def.sub_ability.as_ref().expect("rad counter clause");
+    assert_eq!(rad.player_scope, Some(PlayerFilter::All));
+    assert!(
+        matches!(
+            &*rad.effect,
+            Effect::GivePlayerCounter {
+                counter_kind: PlayerCounterKind::Rad,
+                count,
+                ..
+            } if *count == x
+        ),
+        "expected X rad counters, got {:?}",
+        rad.effect
+    );
+}
+
+/// The multiplier covers fixed amounts and "N times", keeps the sign, and a
+/// modification without one is unchanged. Nuclear Fallout is the only printed
+/// card with a multiplier here, so the other rows are synthetic.
+#[test]
+fn pump_modifier_multiplier_scales_each_component() {
+    let times_x = |factor| {
+        PtValue::Quantity(QuantityExpr::Multiply {
+            factor,
+            inner: Box::new(QuantityExpr::Ref {
+                qty: QuantityRef::Variable {
+                    name: "X".to_string(),
+                },
+            }),
+        })
+    };
+    for (input, power, toughness) in [
+        ("twice -x/-x", times_x(-2), times_x(-2)),
+        ("three times +x/-0", times_x(3), PtValue::Fixed(0)),
+        ("twice +2/-1", PtValue::Fixed(4), PtValue::Fixed(-2)),
+        (
+            "-x/-x",
+            PtValue::Variable("-X".to_string()),
+            PtValue::Variable("-X".to_string()),
+        ),
+    ] {
+        let (rest, parsed) =
+            lower::parse_pump_modifier_phrase(input).unwrap_or_else(|e| panic!("{input}: {e:?}"));
+        assert_eq!((rest, parsed), ("", (power, toughness)), "{input}");
+    }
+    for rejected in ["twice", "twice as many", "twice +2147483647/+0"] {
+        assert!(
+            lower::parse_pump_modifier_phrase(rejected).is_err(),
+            "{rejected}"
+        );
+    }
+}
+
 #[test]
 fn self_ref_for_each_stays_pump() {
     // Preserves single-object promotion: "~ gets +1/+0 until end of turn for
