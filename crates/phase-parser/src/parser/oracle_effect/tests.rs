@@ -89741,7 +89741,7 @@ fn nested_chosen_color_is_seen_at_every_depth_of_the_filter_closure() {
 /// distinction matters enough to spell out. `FilterProp::IsChosenColor` is
 /// stamped by the printed-qualifier arm inside the GENERAL type-phrase parser
 /// (`parser/oracle_target.rs` `parse_type_phrase_folding_with_ctx`), gated only on
-/// `ChosenColorQualifierScope::ChainBound` — which `oracle_effect/mod.rs` sets
+/// `PrintedChoiceQualifierScope::ChainBound` — which `oracle_effect/mod.rs` sets
 /// for EVERY chunk of EVERY chain. So the grammar does not forbid the prop from
 /// landing in a sibling mass-effect object filter: `ChangeZoneAll`, `PumpAll`,
 /// `GainControlAll`, `PutCounterAll`, `CounterAll` and `GoadAll` all carry an
@@ -89749,7 +89749,7 @@ fn nested_chosen_color_is_seen_at_every_depth_of_the_filter_closure() {
 /// below. They answer `false` because on the 2026-08-28 pool (the vintage in
 /// `crates/phase-ast/data/mtgjson-vintage`) no card reaches them with the printed
 /// qualifier — the same dated-census idiom used for the 4-face card list on
-/// `inject_printed_color_choice_filter` — NOT because the compiler proved they
+/// `inject_printed_choice_filter` — NOT because the compiler proved they
 /// cannot. Re-measure rather than trusting it.
 ///
 /// What the exhaustiveness DOES buy is unchanged and is the point: every one of
@@ -90128,16 +90128,8 @@ fn anaphor_color_cards_are_unchanged_by_the_printed_qualifier_arm() {
 /// V-UNIMPL (SHAPE) — the `Effect::Unimplemented` guard is applied to the
 /// CARRYING clause, not to the chain head.
 ///
-/// The fixture must be MULTI-CLAUSE: a single-clause refusal cannot reach the
-/// guard, because if the clause lowered to `Unimplemented` then
-/// `parse_type_phrase_folding_with_ctx` generally never ran on it, so
-/// `printed_color_choice` is `None` and the injector's `Some(_) | None` arm is
-/// taken instead — indistinguishable from the guard firing. That same argument
-/// is why the guard's own negative arm (the CARRIER itself refused, so
-/// `assembly.rs` filters it out and no chooser is injected) has no constructible
-/// fixture: consuming the printed qualifier is what stamps the provenance in the
-/// first place. The arm is retained as fail-closed defence, not as live
-/// behaviour, and is asserted here only through the positive it gates.
+/// The fixture must be MULTI-CLAUSE: with one clause the head and the carrier are
+/// the same node, so the two places the guard could sit cannot be told apart.
 ///
 /// This fixture is a head ≠ carrier chain: the HEAD is refused and a LATER
 /// clause printed the qualifier. The chooser IS injected, because the guard's
@@ -90159,7 +90151,7 @@ fn a_refused_head_still_gets_the_carrying_clauses_printed_color_choice() {
     let carrier_index = ir
         .clauses
         .iter()
-        .position(|c| matches!(c.printed_color_choice, Some(ChoiceType::Color { .. })))
+        .position(|c| c.printed_choice == Some(PrintedChoiceKind::Color))
         .expect("a later clause must carry the printed colour provenance");
     assert!(
         carrier_index > 0,
@@ -90258,7 +90250,7 @@ fn later_clause_printed_color_choice_is_refused_not_reordered() {
         .collect();
     let carrier_index = surviving
         .iter()
-        .position(|c| matches!(c.printed_color_choice, Some(ChoiceType::Color { .. })))
+        .position(|c| c.printed_choice == Some(PrintedChoiceKind::Color))
         .expect("a surviving clause must carry the printed colour provenance");
     assert_eq!(
         carrier_index, 1,
@@ -90267,7 +90259,7 @@ fn later_clause_printed_color_choice_is_refused_not_reordered() {
     assert_eq!(
         surviving
             .iter()
-            .filter(|c| matches!(c.printed_color_choice, Some(ChoiceType::Color { .. })))
+            .filter(|c| c.printed_choice == Some(PrintedChoiceKind::Color))
             .count(),
         1,
         "exactly one carrier, so the multi-carrier arm is not the one under test: {ir:#?}"
@@ -90286,7 +90278,7 @@ fn later_clause_printed_color_choice_is_refused_not_reordered() {
     // THE ASSERTIONS THAT FLIP if the scope axis is reverted.
     assert_eq!(
         unimplemented_name(&def),
-        Some("later_clause_printed_color_choice"),
+        Some("later_clause_printed_choice"),
         "a later-clause carrier must be refused by its own named arm: {def:#?}"
     );
     assert_eq!(
@@ -90307,7 +90299,7 @@ fn later_clause_printed_color_choice_is_refused_not_reordered() {
     );
     assert_eq!(
         unimplemented_name(&head_of_many),
-        Some("printed_color_choice_not_sole_clause"),
+        Some("printed_choice_not_sole_clause"),
         "clause 0 of many must refuse under its OWN name: {head_of_many:#?}"
     );
 
@@ -90320,7 +90312,7 @@ fn later_clause_printed_color_choice_is_refused_not_reordered() {
     );
     assert_eq!(
         unimplemented_name(&activated),
-        Some("later_clause_printed_color_choice"),
+        Some("later_clause_printed_choice"),
         "the `Choose a color.` + later-carrier chain refuses too: {activated:#?}"
     );
 
@@ -90404,10 +90396,10 @@ fn chosen_color_pairing_violation(def: &AbilityDefinition) -> bool {
 /// never be stamped into a lowered tree that has no `Effect::Choose(Color)` to
 /// bind it.
 ///
-/// This is the runnable half of `ChosenColorQualifierScope`'s clone-inheritance
+/// This is the runnable half of `PrintedChoiceQualifierScope`'s clone-inheritance
 /// rule. The hazard it detects is not hypothetical in shape: a throwaway
 /// `ParseContext` clone inherits `ChainBound`, stamps the filter, and then drops
-/// the `pending_printed_color_choice` that would have injected the chooser —
+/// the `pending_printed_choice` that would have injected the chooser —
 /// which is why every such site now spells `clone_throwaway()`.
 ///
 /// A test that can only pass is not a detector, so this has BOTH halves:
@@ -90439,7 +90431,7 @@ fn chosen_color_filter_is_always_paired_with_a_color_chooser() {
     );
     // Prismatic Strands {2}{W} Instant — verbatim, INCLUDING the flashback line.
     // The sibling seam: already correct before this change, and its chooser is
-    // emitted by its own parser route, not by `inject_printed_color_choice_filter`.
+    // emitted by its own parser route, not by `inject_printed_choice_filter`.
     let prismatic_strands = parse_oracle_text(
         "Prevent all damage that sources of the color of your choice would deal this turn.\n\
          Flashback—Tap an untapped white creature you control. (You may cast this card from your \
@@ -90561,10 +90553,11 @@ fn chosen_color_filter_is_always_paired_with_a_color_chooser() {
 /// multi-carrier arm uses.
 #[test]
 fn printed_color_choice_over_an_existing_color_chooser_is_refused() {
-    fn sole_color_carrier() -> Vec<PrintedColorCarrier> {
-        vec![PrintedColorCarrier {
-            choice: ChoiceType::color(),
-            scope: PrintedColorCarrierScope::SoleClause,
+    fn sole_color_carrier() -> Vec<PrintedChoiceCarrier> {
+        vec![PrintedChoiceCarrier {
+            kind: PrintedChoiceKind::Color,
+            reader: PrintedChoiceReader::ResolutionPopulation,
+            scope: PrintedChoiceCarrierScope::SoleClause,
         }]
     }
     fn chooser_head(choice_type: ChoiceType) -> AbilityDefinition {
@@ -90582,14 +90575,14 @@ fn printed_color_choice_over_an_existing_color_chooser_is_refused() {
     // THE NEGATIVE: a colour chooser already at the head refuses under its own
     // named arm.
     let mut over_chooser = chooser_head(ChoiceType::color());
-    inject_printed_color_choice_filter(
+    inject_printed_choice_filter(
         &mut over_chooser,
         &sole_color_carrier(),
         "of the color of your choice",
     );
     assert_eq!(
         unimplemented_name(&over_chooser),
-        Some("printed_color_choice_over_existing_color_chooser"),
+        Some("printed_choice_over_existing_chooser"),
         "a chooser already at the head must be refused: {over_chooser:#?}"
     );
     assert!(
@@ -90607,7 +90600,7 @@ fn printed_color_choice_over_an_existing_color_chooser_is_refused() {
             target: TargetFilter::Controller,
         },
     );
-    inject_printed_color_choice_filter(
+    inject_printed_choice_filter(
         &mut plain,
         &sole_color_carrier(),
         "of the color of your choice",
@@ -90624,12 +90617,12 @@ fn printed_color_choice_over_an_existing_color_chooser_is_refused() {
         "the displaced effect must ride beneath the injected chooser: {plain:#?}"
     );
 
-    // SIBLING: the guard is COLOUR-scoped. A head that is a chooser of some
-    // other value is wrapped normally.
+    // SIBLING: the guard compares choice kinds. A head that chooses a different
+    // kind of value is wrapped normally.
     let mut over_creature_type = chooser_head(ChoiceType::CreatureType {
         options: Vec::new(),
     });
-    inject_printed_color_choice_filter(
+    inject_printed_choice_filter(
         &mut over_creature_type,
         &sole_color_carrier(),
         "of the color of your choice",
@@ -90643,7 +90636,7 @@ fn printed_color_choice_over_an_existing_color_chooser_is_refused() {
     // over the same chooser head — the refusal is driven by the carrier, not by
     // the head alone.
     let mut untouched = chooser_head(ChoiceType::color());
-    inject_printed_color_choice_filter(&mut untouched, &[], "");
+    inject_printed_choice_filter(&mut untouched, &[], "");
     assert!(
         is_color_choice(&untouched) && untouched.sub_ability.is_none(),
         "an empty carrier slice must leave the def untouched: {untouched:#?}"
@@ -90662,12 +90655,11 @@ fn printed_color_choice_over_an_existing_color_chooser_is_refused() {
 /// takes: `apply_choice_attributes` ACCUMULATES colours and both
 /// `game/filter.rs` readers now take the LAST.) The parser
 /// cannot model the shape until follow-up **F6** wraps each carrying clause at
-/// its own node, so `inject_printed_color_choice_filter` REFUSES the chain
+/// its own node, so `inject_printed_choice_filter` REFUSES the chain
 /// instead of collapsing it.
 ///
-/// Unreachable from card text — the census on that function (re-measured
-/// 2026-08-29 against the 2026-08-28 pool) finds the printed form on 4 faces,
-/// with no ability line printing it twice — so the fixture is synthetic. It
+/// Unreachable from card text — the census on that function finds no ability
+/// line printing it twice — so the fixture is synthetic. It
 /// exists because "unreachable today" is not a fix: this is the test that fails
 /// if the provenance selection in `assembly.rs` ever regresses to a first-wins
 /// `find_map`.
@@ -90685,7 +90677,7 @@ fn two_printed_color_choices_in_one_chain_are_refused_not_collapsed() {
         .clauses
         .iter()
         .filter(|clause| !matches!(clause.parsed.effect, Effect::Unimplemented { .. }))
-        .filter(|clause| matches!(clause.printed_color_choice, Some(ChoiceType::Color { .. })))
+        .filter(|clause| clause.printed_choice == Some(PrintedChoiceKind::Color))
         .collect();
     assert_eq!(
         carriers.len(),
@@ -90738,6 +90730,180 @@ fn two_printed_color_choices_in_one_chain_are_refused_not_collapsed() {
         tree_has_is_chosen_color(&single),
         "one carrier still stamps its filter: {single:#?}"
     );
+}
+
+/// CR 608.2d + CR 611.2a: each clause gets one creature-type choice, with the effect that
+/// reads it, and that effect's printed duration, beneath it.
+#[test]
+fn printed_creature_type_choice_wraps_each_resolution_population() {
+    let eot = Some(Duration::UntilEndOfTurn);
+    for (name, text, core, duration) in [
+        ("Witch's Vengeance", "Creatures of the creature type of your choice get -3/-3 until end of turn.", "Sorcery", eot.clone()),
+        ("Defensive Maneuvers", "Creatures of the creature type of your choice get +0/+4 until end of turn.", "Instant", eot.clone()),
+        ("Tribal Unity", "Creatures of the creature type of your choice get +X/+X until end of turn.", "Instant", eot.clone()),
+        ("Karona, False God", "Whenever Karona attacks, creatures of the creature type of your choice get +3/+3 until end of turn.", "Creature", eot.clone()),
+        ("Tribal Forcemage", "When this creature is turned face up, creatures of the creature type of your choice get +2/+2 and gain trample until end of turn.", "Creature", eot),
+        ("Extinction", "Destroy all creatures of the creature type of your choice.", "Sorcery", None),
+        ("Riptide Chronologist", "{U}, Sacrifice this creature: Untap all creatures of the creature type of your choice.", "Creature", None),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &[core.to_string()], &[]);
+        let nodes = all_card_defs(&parsed);
+        assert_eq!(nodes.iter().filter(|d| is_unimplemented_def(d)).count(), 0, "{name}");
+        let choosers: Vec<_> = nodes
+            .iter()
+            .filter(|d| matches!(
+                &*d.effect,
+                Effect::Choose { choice_type: ChoiceType::CreatureType { .. }, persist: false, .. }
+            ))
+            .collect();
+        assert_eq!(choosers.len(), 1, "{name}: exactly one choice");
+        assert_eq!(choosers[0].duration, None, "{name}: the choice has no duration");
+        let reader = choosers[0].sub_ability.as_deref().expect("the effect is under the choice");
+        assert_eq!(
+            printed_choice_reader(&reader.effect, PrintedChoiceKind::CreatureType),
+            PrintedChoiceReader::ResolutionPopulation,
+            "{name}"
+        );
+        assert_eq!(reader.duration, duration, "{name}");
+    }
+}
+
+/// CR 601.2c + CR 611.2c: a printed choice is refused when the effect reads it from its
+/// targets or from a live population, does not read it, or prints it on a second subject.
+#[test]
+fn printed_creature_type_choice_without_a_resolution_population_is_refused() {
+    fn has_creature_type_choice(def: &AbilityDefinition) -> bool {
+        matches!(
+            &*def.effect,
+            Effect::Choose {
+                choice_type: ChoiceType::CreatureType { .. },
+                ..
+            }
+        )
+    }
+    const NO_POPULATION: &str = "printed_choice_without_resolution_population";
+
+    for (name, text, core, expected) in [
+        (
+            "Aphetto Dredging",
+            "Return up to three target creature cards of the creature type of your choice from \
+             your graveyard to your hand.",
+            "Sorcery",
+            NO_POPULATION,
+        ),
+        (
+            "Selective Snare",
+            "Return X target creatures of the creature type of your choice to their owner's hand.",
+            "Sorcery",
+            NO_POPULATION,
+        ),
+        (
+            "Walking Desecration",
+            "{B}, {T}: Creatures of the creature type of your choice attack this turn if able.",
+            "Creature",
+            NO_POPULATION,
+        ),
+        // Synthetic: no printed card has these shapes. Nearest printed cards: Walking
+        // Desecration ("Creatures of the creature type of your choice attack this turn if
+        // able.") for the "attack you" and "can't be sacrificed" rows, Witch's Vengeance for
+        // the "deal 1 damage to you" row, and Zealous Persecution for the second-subject row.
+        (
+            "Attack You Probe",
+            "Creatures of the creature type of your choice attack you this turn if able.",
+            "Sorcery",
+            NO_POPULATION,
+        ),
+        (
+            "Rule Change Probe",
+            "Creatures of the creature type of your choice can't be sacrificed this turn.",
+            "Sorcery",
+            NO_POPULATION,
+        ),
+        (
+            "Unread Choice Probe",
+            "Creatures of the creature type of your choice deal 1 damage to you.",
+            "Sorcery",
+            NO_POPULATION,
+        ),
+        (
+            "Second Subject Probe",
+            "Creatures you control get +1/+1 and creatures of the creature type of your choice \
+             gain flying until end of turn.",
+            "Sorcery",
+            "printed_choice_on_second_subject",
+        ),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &[core.to_string()], &[]);
+        let nodes = all_card_defs(&parsed);
+        let refusals: Vec<_> = nodes
+            .iter()
+            .filter_map(|def| unimplemented_name(def))
+            .collect();
+        assert_eq!(refusals, [expected], "{name}: {parsed:#?}");
+        assert!(
+            !nodes.iter().any(|def| has_creature_type_choice(def)),
+            "{name}: a refused clause must not ask for a choice: {parsed:#?}"
+        );
+        if expected == "printed_choice_on_second_subject" {
+            assert!(
+                matches!(&*nodes[0].effect, Effect::PumpAll { .. })
+                    && nodes[0]
+                        .sub_ability
+                        .as_deref()
+                        .is_some_and(is_unimplemented_def),
+                "{name}: only the second conjunct is refused: {parsed:#?}"
+            );
+        }
+    }
+
+    // Reach guard: the same phrase over a population fixed at resolution is wrapped.
+    let vengeance = parse_effect_chain(
+        "Creatures of the creature type of your choice get -3/-3 until end of turn.",
+        AbilityKind::Spell,
+    );
+    assert!(has_creature_type_choice(&vengeance), "{vengeance:#?}");
+}
+
+/// "becomes the creature type of your choice" makes its own choice and does not use the
+/// printed-choice wrap.
+#[test]
+fn becomes_the_creature_type_of_your_choice_keeps_its_own_choice() {
+    let parsed = parse_oracle_text(
+        "This creature has defender as long as it's a Wall.\n{1}: This creature becomes the \
+         creature type of your choice until end of turn.",
+        "Mistform Wall",
+        &[],
+        &["Creature".to_string()],
+        &["Illusion".to_string(), "Wall".to_string()],
+    );
+    let [ability] = parsed.abilities.as_slice() else {
+        panic!("Mistform Wall has one activated ability: {parsed:#?}");
+    };
+    assert!(
+        matches!(
+            &*ability.effect,
+            Effect::Choose {
+                choice_type: ChoiceType::CreatureType { .. },
+                persist: false,
+                ..
+            }
+        ),
+        "{ability:#?}"
+    );
+    assert_eq!(ability.duration, Some(Duration::UntilEndOfTurn));
+
+    let becomes = ability.sub_ability.as_deref().expect("the type change");
+    let Effect::GenericEffect {
+        static_abilities,
+        duration,
+        ..
+    } = &*becomes.effect
+    else {
+        panic!("{becomes:#?}");
+    };
+    assert_eq!(static_abilities[0].affected, Some(TargetFilter::SelfRef));
+    assert_eq!(*duration, Some(Duration::UntilEndOfTurn));
+    assert_eq!(becomes.duration, Some(Duration::UntilEndOfTurn));
 }
 
 /// Every `Effect::Choose { Color }` a card lowers to, with its `persist` flag, in

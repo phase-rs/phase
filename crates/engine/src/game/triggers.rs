@@ -20663,7 +20663,9 @@ fn latched_property_kind(
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::IsChosenCreatureType {
-            chosen_by: crate::types::ability::ChosenCreatureTypeBy::AnyPlayer,
+            chosen_by:
+                crate::types::ability::ChosenCreatureTypeBy::AnyPlayer
+                | crate::types::ability::ChosenCreatureTypeBy::Resolution,
         }
         | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
@@ -23309,6 +23311,9 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         // naming choice; it is NOT persisted on the source like the
         // `chosen_attributes` family below.
         | FilterProp::MatchesLastChosenCardPredicate
+        | FilterProp::IsChosenCreatureType {
+            chosen_by: crate::types::ability::ChosenCreatureTypeBy::Resolution,
+        }
 
         // ---- TRIGGER-EVENT READ WITH NO DETECTION FALLBACK. ----
         //
@@ -23357,7 +23362,11 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         // CR 613.1 + CR 607.2d: choices PERSISTED on the source or on a player,
         // read live from the same place on both legs — the prop-level
         // counterpart of `TargetFilter::HasChosenName`.
-        | FilterProp::IsChosenCreatureType { .. }
+        | FilterProp::IsChosenCreatureType {
+            chosen_by:
+                crate::types::ability::ChosenCreatureTypeBy::Source
+                | crate::types::ability::ChosenCreatureTypeBy::AnyPlayer,
+        }
         | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::ControllerChoseLabel { .. }
@@ -41850,6 +41859,9 @@ pub mod tests {
                 id: crate::types::identifiers::TrackedSetId(1),
             },
             FilterProp::MatchesLastChosenCardPredicate,
+            FilterProp::IsChosenCreatureType {
+                chosen_by: crate::types::ability::ChosenCreatureTypeBy::Resolution,
+            },
             FilterProp::SameNameAsExiledBySource,
             // Reads `current_trigger_event` with no detection-time fallback.
             FilterProp::CouldBeTargetedByTriggeringSpell,

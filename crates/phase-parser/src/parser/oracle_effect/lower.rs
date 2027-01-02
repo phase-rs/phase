@@ -2388,7 +2388,7 @@ pub(crate) fn lower_effect_chain_ir_with_provenance(
 /// CR 608.2c + CR 608.2d + CR 118.12: the accepting-player seed's bindings for one
 /// "any opponent / any player / any other player may" body. The player who accepts
 /// performs the body, so its third-person anaphors name that player. The body is
-/// parsed twice on throwaway contexts (`ChosenColorQualifierScope` rule 1), once under
+/// parsed twice on throwaway contexts (`PrintedChoiceQualifierScope` rule 1), once under
 /// `with_player_scope(ScopedPlayer)`, so every difference between the two parses, in
 /// the returned clauses or in the contexts they leave behind, is the seed's. A
 /// difference is recorded only where it sits in the direct operand

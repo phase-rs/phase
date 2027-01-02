@@ -44,6 +44,7 @@ use super::super::oracle_nom::condition as nom_condition;
 use super::super::oracle_nom::defender_exception;
 use super::super::oracle_nom::duration::parse_duration;
 use super::super::oracle_nom::error::{oracle_err, OracleResult};
+use super::super::oracle_nom::filter::PrintedChoiceKind;
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::quantity as nom_quantity;
 use super::super::oracle_nom::target::{
@@ -6193,6 +6194,8 @@ struct NewSubjectSplit {
     tail_predicate: String,
     /// The duration printed after the second conjunct.
     tail_duration: Option<Duration>,
+    /// The choice the second conjunct's subject printed, if any.
+    tail_printed_choice: Option<PrintedChoiceKind>,
 }
 
 /// CR 608.2c: whether a clause is led by a subject that refers back to an object already
@@ -6264,8 +6267,10 @@ fn new_subject_split_at(head: &str, tail: &str, ctx: &ParseContext) -> Option<Ne
         return None;
     }
     let subject = tail[..verb_start].trim();
+    let mut tail_ctx = ctx.clone();
+    tail_ctx.pending_printed_choice = None;
     let tail_application =
-        parse_subject_application_for(subject, &mut ctx.clone(), AnaphorConsumer::AffectedObject)?;
+        parse_subject_application_for(subject, &mut tail_ctx, AnaphorConsumer::AffectedObject)?;
     if tail_application.target.is_some()
         || tail_application.multi_target.is_some()
         || tail_application.inherits_parent
@@ -6288,6 +6293,7 @@ fn new_subject_split_at(head: &str, tail: &str, ctx: &ParseContext) -> Option<Ne
         tail_application,
         tail_predicate: tail_predicate.to_string(),
         tail_duration,
+        tail_printed_choice: tail_ctx.pending_printed_choice,
     })
 }
 
@@ -6311,6 +6317,7 @@ fn attach_new_subject_conjunct(
         mut tail_application,
         tail_predicate,
         tail_duration,
+        tail_printed_choice,
     } = split;
     // CR 608.2c + CR 115.10a: after a targeted first conjunct, "other creatures you
     // control" means other than that target, and is not itself a target.
@@ -6325,9 +6332,17 @@ fn attach_new_subject_conjunct(
         stated_clause_duration: duration.clone(),
         ..ctx.clone()
     };
-    // CR 613.4c + CR 613.1f: the tail is its own power/toughness or ability-adding effect.
-    let mut tail =
-        build_continuous_clause(tail_application, &tail_predicate, &tail_ctx, names_deferred)?;
+    let mut tail = if tail_printed_choice.is_some() {
+        // CR 608.2d: a choice printed on the second subject has no clause of its own
+        // to declare it, so that conjunct is refused.
+        super::parsed_clause(Effect::unimplemented(
+            "printed_choice_on_second_subject",
+            tail_predicate.as_str(),
+        ))
+    } else {
+        // CR 613.4c + CR 613.1f: the tail is its own power/toughness or ability-adding effect.
+        build_continuous_clause(tail_application, &tail_predicate, &tail_ctx, names_deferred)?
+    };
     if let Some(duration) = duration.clone() {
         tail = with_clause_duration(tail, duration);
     }
@@ -17949,6 +17964,7 @@ mod tests {
                 tail_application: untargeted(affected),
                 tail_predicate: tail.to_string(),
                 tail_duration: duration,
+                tail_printed_choice: None,
             })
         };
 

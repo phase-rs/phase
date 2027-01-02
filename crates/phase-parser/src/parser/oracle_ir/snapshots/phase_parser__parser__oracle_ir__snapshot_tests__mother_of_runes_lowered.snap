@@ -52,7 +52,7 @@ expression: "&lowered"
         },
         "cost": null,
         "sub_ability": null,
-        "duration": null,
+        "duration": "UntilEndOfTurn",
         "description": null,
         "target_prompt": null,
         "condition": null,
@@ -60,7 +60,7 @@ expression: "&lowered"
         "optional": false,
         "forward_result": false
       },
-      "duration": "UntilEndOfTurn",
+      "duration": null,
       "description": "{T}: Target creature you control gains protection from the color of your choice until end of turn.",
       "target_prompt": null,
       "condition": null,

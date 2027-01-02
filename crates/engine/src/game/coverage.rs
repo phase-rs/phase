@@ -1246,6 +1246,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                 match chosen_by {
                     ChosenCreatureTypeBy::Source => "chosen creature type",
                     ChosenCreatureTypeBy::AnyPlayer => "creature type chosen by any player",
+                    ChosenCreatureTypeBy::Resolution => "creature type chosen on resolution",
                 }
                 .into(),
             ),
@@ -20877,6 +20878,12 @@ mod tests {
                 chosen_by: ChosenCreatureTypeBy::AnyPlayer
             }),
             "creature type chosen by any player"
+        );
+        assert_eq!(
+            format(FilterProp::IsChosenCreatureType {
+                chosen_by: ChosenCreatureTypeBy::Resolution
+            }),
+            "creature type chosen on resolution"
         );
     }
 

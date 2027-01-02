@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Add ChosenCreatureTypeBy::Resolution to creature-type filters (Karona, False God; Witch's Vengeance); an older peer cannot read a filter whose type is chosen while the ability resolves"
+}

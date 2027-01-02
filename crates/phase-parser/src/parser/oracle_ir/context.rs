@@ -4,6 +4,7 @@
 //! All parser branches import from this single location (Phase 50, D-01).
 
 use super::diagnostic::OracleDiagnostic;
+use crate::parser::oracle_nom::filter::PrintedChoiceKind;
 use crate::parser::oracle_nom::target::{ControllerPhrase, ControllerSubject, PlayerAnaphor};
 use crate::parser::oracle_target::type_filter_admits_permanent_noun;
 use crate::types::ability::{
@@ -285,59 +286,38 @@ pub enum TriggerConditionScope {
     Delayed,
 }
 
-/// CR 105.4: whether THIS parse can supply the `Effect::Choose(Color)` that a
-/// printed "of the color of your choice" object-filter qualifier needs.
+/// CR 608.2d: whether THIS parse can supply the `Effect::Choose` that a printed
+/// object-filter choice ("of the color of your choice", "of the creature type of
+/// your choice") needs.
 ///
-/// CONTAINMENT, stated honestly: `ChainBound` is WRITTEN at exactly one
-/// struct-literal line (the effect-chain chunk context in
-/// `oracle_effect/mod.rs`), but `ParseContext` derives `Clone`, so the value is
-/// INHERITED by every context cloned from that one. A clone-derived context
-/// whose result is merged back with `*ctx = ..` propagates its
-/// `pending_printed_color_choice` correctly; a throwaway clone DISCARDS it,
-/// which would stamp `FilterProp::IsChosenColor` with no injected chooser — a
-/// fail-closed, match-NOTHING filter with no `Effect::Unimplemented` and
-/// therefore no coverage signal.
+/// `ChainBound` is WRITTEN only by the effect-chain chunk context in
+/// `oracle_effect/mod.rs`, but `ParseContext` derives `Clone`, so every context
+/// cloned from that one inherits it. A clone merged back with `*ctx = ..` carries
+/// its `pending_printed_choice` along. A dropped clone loses it, and the filter it
+/// stamped then matches nothing, with no `Effect::Unimplemented`.
 ///
 /// RULE, both halves — the same two hazards `pending_damage_multi_target`
 /// documents below:
 ///   1. A clone-derived `ParseContext` that is NOT merged back with `*ctx = ..`
-///      must reset this field to `Unbound` at construction. Use
-///      [`ParseContext::clone_throwaway`] rather than `.clone()` at those sites —
-///      it is the named, greppable spelling of this half of the rule, and the
-///      plain `.clone()` that remains is then a positive signal that the site
-///      really does merge back.
-///   2. A speculative sub-parse that runs against the REAL `&mut ctx` and can
-///      abandon its result must clear `pending_printed_color_choice` on the
-///      abandonment path — otherwise the surviving context carries a pending
-///      choice for a clause that was never emitted, and the chain gets a
-///      spurious colour prompt with no `IsChosenColor` anywhere. The
-///      alternative, and the shape already used elsewhere in this file's
-///      neighbourhood, is to run against a clone and commit with
-///      `*ctx = tentative_ctx` only on success.
+///      must close this gate at construction: use
+///      [`ParseContext::clone_throwaway`] rather than `.clone()`.
+///   2. A speculative sub-parse on the REAL `&mut ctx` that abandons its result
+///      leaves its pending choice behind. Run it on a clone and commit with
+///      `*ctx = tentative_ctx` only on success, or clear the field.
 ///
-///      AUDIT, so the next reader inherits it rather than re-deriving it: one
-///      site structurally matches this half — `parse_leading_subject_application`
-///      (`oracle_effect/subject.rs`), which is called with the real `chunk_ctx`
-///      and can abandon its result. It is UNREACHABLE for this hazard: it
-///      extracts the SUBJECT phrase, and the printed qualifier is only ever
-///      consumed off an object filter in predicate position (no card in the pool
-///      prints "of the color of your choice" in subject position). Left unedited
-///      deliberately; revisit if a subject-position printed qualifier ever
-///      appears. No other site runs a speculative sub-parse against the real
-///      `&mut ctx` while this gate is `ChainBound`.
+///      The bare-plural subject arm (`oracle_effect/subject.rs`) does neither: it
+///      records the choice before its predicate is known. When the predicate
+///      lowers to an effect that does not read the choice ("creatures of the color
+///      of your choice deal 1 damage to you"), `printed_choice_reader`
+///      (`oracle_effect/mod.rs`) finds no reader and the chain is refused.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ChosenColorQualifierScope {
-    /// Default, and the value every `ParseContext::default()` carries — which
-    /// is every `parse_type_phrase_folding` call site, by construction of the wrapper
-    /// in `oracle_target.rs`. The printed form must NOT be consumed here.
+pub enum PrintedChoiceQualifierScope {
+    /// The default, so every `ParseContext::default()` carries it. The printed
+    /// form is not consumed here.
     #[default]
     Unbound,
-    /// An effect-chain chunk parse. This is the SINGLE context that both opens
-    /// this channel and reads `pending_printed_color_choice` back
-    /// (`oracle_effect/mod.rs`: the chunk-ctx literal and the chunk loop's
-    /// `.push()` sites), so "consumed" and "supplied" are one decision made in
-    /// one place. Phrased by role rather than by count so it cannot go stale
-    /// when the loop grows another emit arm.
+    /// An effect-chain chunk parse: the one context that opens this gate and also
+    /// reads `pending_printed_choice` back.
     ChainBound,
 }
 
@@ -388,7 +368,7 @@ pub struct PriorZoneChoicePartition {
 /// silently dropped state would make every one of those commits erase the
 /// enclosing trigger's authority — the same defect
 /// [`ParseContext::clone_throwaway`] was written to avoid for
-/// `ChosenColorQualifierScope`.
+/// `PrintedChoiceQualifierScope`.
 ///
 /// Entering an INDEPENDENT body is therefore spelled by NAME, never implied by
 /// a clone: [`ParseContext::clone_for_independent_body`] for a body that is kept
@@ -1227,17 +1207,13 @@ pub struct ParseContext {
     /// `Some`. Threaded across chunks beside `pending_choice_type`; parse-time
     /// accumulator, never serialized.
     pub pending_card_name_characteristic: Option<crate::types::ability::TypeFilter>,
-    /// CR 105.4: gate for the printed chosen-colour object-filter qualifier.
-    /// See `ChosenColorQualifierScope`, including its clone-inheritance rule.
-    pub chosen_color_qualifier: ChosenColorQualifierScope,
-    /// CR 105.4 + CR 608.2c: this chunk's type-phrase parse consumed a printed
-    /// "of the color of your choice" qualifier, so the chunk's clause must be
-    /// wrapped in an injected `Effect::Choose(Color)`. Carries the `ChoiceType`
-    /// the injector needs rather than a yes/no. Lifted into
-    /// `ClauseIr.printed_color_choice` by the chain chunk loop. Set and consumed
-    /// within a single chunk parse; never serialized. A speculative sub-parse that
-    /// discards its cloned context also discards this — see the scope enum's rule.
-    pub pending_printed_color_choice: Option<crate::types::ability::ChoiceType>,
+    /// CR 608.2d: gate for the printed-choice object-filter qualifier.
+    /// See `PrintedChoiceQualifierScope`, including its clone-inheritance rule.
+    pub printed_choice_qualifier: PrintedChoiceQualifierScope,
+    /// CR 608.2d: the choice this chunk's object filter printed. The chain chunk
+    /// loop lifts it into `ClauseIr.printed_choice`. Set and consumed within a
+    /// single chunk parse; never serialized. It holds one kind.
+    pub pending_printed_choice: Option<PrintedChoiceKind>,
     /// CR 115.1 + CR 701.9b: Target selection mode for the most recent target
     /// phrase parsed via `parse_target_with_ctx`. The chunk loop in
     /// `parse_effect_chain_ir` snapshots this into the produced `ClauseIr` and
@@ -1913,15 +1889,12 @@ impl ParseContext {
         result
     }
 
-    /// CR 105.4: clone this context for a sub-parse whose CONTEXT is DISCARDED —
+    /// CR 608.2d: clone this context for a sub-parse whose CONTEXT is DISCARDED —
     /// the parsed value is kept, but `*ctx = <derived>` never runs.
     ///
-    /// This is the runnable half of `ChosenColorQualifierScope`'s rule 1. A plain
-    /// `.clone()` inherits `ChainBound`, so a throwaway derived context can stamp
-    /// `FilterProp::IsChosenColor` on a filter it keeps while dropping the
-    /// `pending_printed_color_choice` that would have injected the matching
-    /// `Effect::Choose(Color)` — a fail-closed, match-NOTHING filter with no
-    /// `Effect::Unimplemented` and therefore no coverage signal.
+    /// This is `PrintedChoiceQualifierScope`'s rule 1. A plain `.clone()` inherits
+    /// `ChainBound`, so a dropped context could stamp a chosen-value filter while
+    /// losing the `pending_printed_choice` that supplies its `Effect::Choose`.
     ///
     /// Deliberately NOT a `Clone` impl: a `Clone` that silently drops state is a
     /// worse defect than the one it fixes, and the merge-back sites
@@ -1931,7 +1904,7 @@ impl ParseContext {
     pub fn clone_throwaway(&self) -> Self {
         Self {
             life_gain_player: None,
-            chosen_color_qualifier: ChosenColorQualifierScope::Unbound,
+            printed_choice_qualifier: PrintedChoiceQualifierScope::Unbound,
             // CR 603.7 + CR 603.12: a discarded sub-parse still KEEPS its parsed
             // value, so a probe or branch alternative must not be able to emit a
             // `ZoneChangeObjectMatchesFilter` on authority it does not own. The

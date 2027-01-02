@@ -3097,8 +3097,9 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     // published are this resolution's; no other stack object may read them.
     state.die_results_this_resolution.clear();
     // CR 201.4 + CR 608.2b: this object's target recheck must not read a name
-    // chosen outside its own resolution.
+    // or color chosen outside its own resolution.
     state.named_card_name_this_resolution = None;
+    state.named_color_this_resolution = None;
     // CR 705.2 + CR 608.2c: likewise the coin-flip results.
     state.coin_flips_this_resolution.clear();
 

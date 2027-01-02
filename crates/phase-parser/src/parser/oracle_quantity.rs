@@ -337,8 +337,8 @@ pub(crate) fn parse_quantity_ref_with_context(
     // The shared controller binder selects the referent of "they control" /
     // "that player controls"; an optional actor is not an antecedent.
     // The read runs on a tentative clone committed back only on
-    // success (the `ChosenColorQualifierScope` merge-back rule), so a pending
-    // printed-colour choice it records reaches the chain.
+    // success (the `PrintedChoiceQualifierScope` merge-back rule), so a pending
+    // printed choice it records reaches the chain.
     if let Ok((population, _)) = alt((
         tag::<_, _, OracleError<'_>>("the total number of "),
         tag("the number of "),
@@ -4460,9 +4460,9 @@ fn with_target_controller(filter: TargetFilter, controller: ControllerRef) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parser::oracle_ir::context::{ChainPriorPublishers, ChosenColorQualifierScope};
+    use crate::parser::oracle_ir::context::{ChainPriorPublishers, PrintedChoiceQualifierScope};
+    use crate::parser::oracle_nom::filter::PrintedChoiceKind;
     use crate::types::ability::AttackRelationReading;
-    use crate::types::ability::ChoiceType;
     use crate::types::ability::{
         CardTypeSetSource, Comparator, ControllerRef, FilterProp, PtStat, PtValueScope,
         RoundingMode, SubtypeExclusion, TypeFilter, TypedFilter,
@@ -11279,7 +11279,7 @@ mod tests {
         // cannot publish the chooser it would need for IsChosenColor.
         let ctx = ParseContext {
             relative_player_scope: Some(ControllerRef::Opponent),
-            chosen_color_qualifier: ChosenColorQualifierScope::ChainBound,
+            printed_choice_qualifier: PrintedChoiceQualifierScope::ChainBound,
             ..Default::default()
         };
         assert_eq!(
@@ -11289,7 +11289,7 @@ mod tests {
             ),
             None,
         );
-        assert_eq!(ctx.pending_printed_color_choice, None);
+        assert_eq!(ctx.pending_printed_choice, None);
         assert_eq!(
             parse_for_each_clause_with_context("creatures they control", &ctx),
             Some(QuantityRef::ObjectCount {
@@ -11313,7 +11313,7 @@ mod tests {
             "the number of +1/+1 counters on creatures they control of the color of your choice";
         let mut chain = ParseContext {
             relative_player_scope: Some(ControllerRef::Opponent),
-            chosen_color_qualifier: ChosenColorQualifierScope::ChainBound,
+            printed_choice_qualifier: PrintedChoiceQualifierScope::ChainBound,
             ..Default::default()
         };
         assert_eq!(
@@ -11328,8 +11328,8 @@ mod tests {
             })
         );
         assert_eq!(
-            chain.pending_printed_color_choice,
-            Some(ChoiceType::color()),
+            chain.pending_printed_choice,
+            Some(PrintedChoiceKind::Color),
             "the chooser request is committed to the caller's context"
         );
         assert_eq!(
@@ -11346,7 +11346,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(parse_quantity_ref_with_context(text, &mut unbound), None);
-        assert_eq!(unbound.pending_printed_color_choice, None);
+        assert_eq!(unbound.pending_printed_choice, None);
     }
 
     #[test]

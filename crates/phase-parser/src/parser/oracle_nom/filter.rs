@@ -17,8 +17,8 @@ use super::primitives::{
 };
 use super::quantity::{parse_number_disjunction, parse_quantity_expr_number, parse_quantity_ref};
 use crate::types::ability::{
-    AggregateFunction, Comparator, FilterProp, ObjectProperty, PtStat, PtValueScope, QuantityExpr,
-    SourceExclusion,
+    AggregateFunction, ChoiceType, ChosenCreatureTypeBy, Comparator, FilterProp, ObjectProperty,
+    PtStat, PtValueScope, QuantityExpr, SourceExclusion,
 };
 use crate::types::card_type::CoreType;
 #[cfg(test)]
@@ -685,16 +685,54 @@ fn parse_with_counter_property(input: &str) -> OracleResult<'_, FilterProp> {
     ))
 }
 
-/// CR 105.4: the trailing "of the color of your choice" object-filter
-/// qualifier — the clause PRINTS its own colour choice (Wash Out,
-/// Root Greevil).
+/// CR 608.2d: a value the clause itself tells the player to choose for its object filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum PrintedChoiceKind {
+    /// "of the color of your choice" (Wash Out, Root Greevil).
+    Color,
+    /// "of the creature type of your choice" (Witch's Vengeance, Extinction).
+    CreatureType,
+}
+
+impl PrintedChoiceKind {
+    /// The filter property that reads the answer.
+    pub(crate) fn filter_prop(self) -> FilterProp {
+        match self {
+            Self::Color => FilterProp::CHOSEN_COLOR,
+            Self::CreatureType => FilterProp::IsChosenCreatureType {
+                chosen_by: ChosenCreatureTypeBy::Resolution,
+            },
+        }
+    }
+
+    /// Whether the answer is stored on the source, where `filter_prop` reads it. A
+    /// creature type is read from the resolution itself, so that it can't become a
+    /// linked choice of whatever the source later copies (CR 607.5a).
+    pub(crate) fn persists(self) -> bool {
+        match self {
+            Self::Color => true,
+            Self::CreatureType => false,
+        }
+    }
+
+    /// The choice the player makes.
+    pub(crate) fn choice_type(self) -> ChoiceType {
+        match self {
+            Self::Color => ChoiceType::color(),
+            Self::CreatureType => ChoiceType::creature_type(),
+        }
+    }
+}
+
+/// CR 608.2d: the trailing "of the [value] of your choice" object-filter
+/// qualifier, where the clause prints its own choice.
 ///
 /// The tag is SPACE-FREE: the caller trims and tracks the separating
 /// whitespace itself, exactly as the sibling chosen-TYPE arm in
 /// `oracle_target.rs` does, so an upstream suffix arm that already consumed
 /// the space cannot silently defeat this one.
 ///
-/// The ANAPHOR forms ("of the chosen color", "of that color") are
+/// The ANAPHOR colour forms ("of the chosen color", "of that color") are
 /// deliberately NOT recognized here. Their referent is a colour chosen by an
 /// EARLIER clause, and no in-chain "Choose a color." currently persists that
 /// colour onto its source (`ChoiceType::Color` is absent from the `persist:`
@@ -702,8 +740,18 @@ fn parse_with_counter_property(input: &str) -> OracleResult<'_, FilterProp> {
 /// would be a fail-closed match-NOTHING filter. They stay with the existing
 /// count-phrase recognizer `parse_pre_controller_chosen_filter_suffix`
 /// (`oracle_nom/quantity.rs`), unchanged, until that gap is fixed.
-pub(crate) fn parse_printed_color_choice_qualifier(input: &str) -> OracleResult<'_, FilterProp> {
-    value(FilterProp::CHOSEN_COLOR, tag("of the color of your choice")).parse(input)
+pub(crate) fn parse_printed_choice_qualifier(input: &str) -> OracleResult<'_, PrintedChoiceKind> {
+    preceded(
+        tag("of the "),
+        terminated(
+            alt((
+                value(PrintedChoiceKind::Color, tag("color")),
+                value(PrintedChoiceKind::CreatureType, tag("creature type")),
+            )),
+            tag(" of your choice"),
+        ),
+    )
+    .parse(input)
 }
 
 /// CR 607.2d + CR 608.2d: which KIND of chosen-colour reference a
@@ -1764,7 +1812,7 @@ mod tests {
         assert!(parse_card_type_count_property("with two or more card type").is_err());
     }
 
-    /// V-FORMS (SHAPE) — CR 105.4. The printed chosen-colour qualifier must
+    /// V-FORMS (SHAPE) — CR 105.4 + CR 205.3e + CR 608.2d. The printed choice qualifier must
     /// CHOMP (not peek) its text and must reject every adjacent form.
     ///
     /// The anaphor rejections are load-bearing, not incidental: the anaphor
@@ -1773,20 +1821,24 @@ mod tests {
     /// stamping `IsChosenColor` for them would produce a fail-closed
     /// match-NOTHING filter.
     #[test]
-    fn printed_color_choice_qualifier_chomps_and_rejects_adjacent_forms() {
+    fn printed_choice_qualifier_chomps_and_rejects_adjacent_forms() {
         // Positive reach-guards, in this same test, so the negatives below
         // cannot pass vacuously on a combinator that matches nothing at all.
-        let (rest, prop) =
-            parse_printed_color_choice_qualifier("of the color of your choice").unwrap();
-        assert_eq!(prop, FilterProp::CHOSEN_COLOR);
+        let (rest, kind) = parse_printed_choice_qualifier("of the color of your choice").unwrap();
+        assert_eq!(kind, PrintedChoiceKind::Color);
         assert_eq!(rest, "", "the bare form must be fully consumed, not peeked");
 
-        let (rest, prop) = parse_printed_color_choice_qualifier(
-            "of the color of your choice to their owners' hands",
-        )
-        .unwrap();
-        assert_eq!(prop, FilterProp::CHOSEN_COLOR);
+        let (rest, kind) =
+            parse_printed_choice_qualifier("of the color of your choice to their owners' hands")
+                .unwrap();
+        assert_eq!(kind, PrintedChoiceKind::Color);
         assert_eq!(rest, " to their owners' hands");
+
+        let (rest, kind) =
+            parse_printed_choice_qualifier("of the creature type of your choice get -3/-3")
+                .unwrap();
+        assert_eq!(kind, PrintedChoiceKind::CreatureType);
+        assert_eq!(rest, " get -3/-3");
 
         for adjacent in [
             "of the chosen color",
@@ -1795,10 +1847,12 @@ mod tests {
             "of your choice",
             "of the chosen type",
             "of the colors of your choice",
+            "becomes the creature type of your choice",
+            "of the creature types of your choice",
         ] {
             assert!(
-                parse_printed_color_choice_qualifier(adjacent).is_err(),
-                "{adjacent:?} must NOT be recognized as the printed chosen-colour qualifier"
+                parse_printed_choice_qualifier(adjacent).is_err(),
+                "{adjacent:?} must NOT be recognized as the printed choice qualifier"
             );
         }
     }

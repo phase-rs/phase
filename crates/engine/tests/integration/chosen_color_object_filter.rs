@@ -5,9 +5,9 @@
 //! qualifier arm but no chosen-COLOUR sibling, so the colour restriction was
 //! silently dropped: Wash Out returned EVERY permanent and Root Greevil
 //! destroyed EVERY enchantment. The fix adds the arm (gated on
-//! `ChosenColorQualifierScope::ChainBound`) plus an assembly-time
+//! `PrintedChoiceQualifierScope::ChainBound`) plus an assembly-time
 //! `Effect::Choose { ChoiceType::Color, persist: true }` injection driven by
-//! declared per-clause provenance (`ClauseIr.printed_color_choice`).
+//! declared per-clause provenance (`ClauseIr.printed_choice`).
 //!
 //! Built via the `/card-test` recipe: `GameScenario` +
 //! `GameRunner::cast(..)/activate(..).resolve()` + `CastOutcome`/`Outcome`
@@ -421,63 +421,79 @@ fn two_wash_outs_bind_their_own_choices_independently() {
 
 /// V3 (RUNTIME) — CR 105.4 + CR 400.7j. Root Greevil destroys only the chosen
 /// colour's enchantments, even though its own source was sacrificed as part of
-/// the activation COST and is in the graveyard when the ability resolves.
+/// the activation COST and is in the graveyard when the ability resolves, or was
+/// a token copy and no longer exists (CR 113.7a).
 ///
 /// Multi-authority hostile fixture (b): a second Greevil-like source already
 /// carrying `ChosenAttribute::Color(Red)` must not govern this activation.
 #[test]
 fn root_greevil_destroys_only_the_chosen_colors_enchantments() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
+    for is_token in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
 
-    let blue_aura = scenario
-        .add_enchantment_from_oracle(P0, "Blue Enchantment", "")
-        .with_mana_cost(one_color(ManaCostShard::Blue))
-        .id();
-    let red_aura = scenario
-        .add_enchantment_from_oracle(P0, "Red Enchantment", "")
-        .with_mana_cost(one_color(ManaCostShard::Red))
-        .id();
-    // The type filter still applies alongside the colour prop: a BLUE creature
-    // is not an enchantment and must survive.
-    let blue_bear = scenario
-        .add_creature(P0, "Blue Bear", 2, 2)
-        .with_mana_cost(one_color(ManaCostShard::Blue))
-        .id();
+        let blue_aura = scenario
+            .add_enchantment_from_oracle(P0, "Blue Enchantment", "")
+            .with_mana_cost(one_color(ManaCostShard::Blue))
+            .id();
+        let red_aura = scenario
+            .add_enchantment_from_oracle(P0, "Red Enchantment", "")
+            .with_mana_cost(one_color(ManaCostShard::Red))
+            .id();
+        // The type filter still applies alongside the colour prop: a BLUE creature
+        // is not an enchantment and must survive.
+        let blue_bear = scenario
+            .add_creature(P0, "Blue Bear", 2, 2)
+            .with_mana_cost(one_color(ManaCostShard::Blue))
+            .id();
 
-    let greevil = scenario
-        .add_creature_from_oracle(P0, "Root Greevil", 2, 3, ROOT_GREEVIL)
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::Green],
-            generic: 3,
-        })
-        .id();
-    // Multi-authority decoy: another source that chose Red on an earlier turn.
-    let stale_chooser = scenario
-        .add_creature(P0, "Stale Chooser", 1, 1)
-        .with_mana_cost(one_color(ManaCostShard::Green))
-        .id();
-    scenario.with_mana_pool(P0, pool(&[(ManaType::Green, 1), (ManaType::Colorless, 2)]));
+        let greevil = scenario
+            .add_creature_from_oracle(P0, "Root Greevil", 2, 3, ROOT_GREEVIL)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Green],
+                generic: 3,
+            })
+            .id();
+        // Multi-authority decoy: another source that chose Red on an earlier turn.
+        let stale_chooser = scenario
+            .add_creature(P0, "Stale Chooser", 1, 1)
+            .with_mana_cost(one_color(ManaCostShard::Green))
+            .id();
+        scenario.with_mana_pool(P0, pool(&[(ManaType::Green, 1), (ManaType::Colorless, 2)]));
 
-    let mut runner = scenario.build();
-    runner
-        .state_mut()
-        .objects
-        .get_mut(&stale_chooser)
-        .expect("decoy exists")
-        .chosen_attributes
-        .push(ChosenAttribute::Color(ManaColor::Red));
+        let mut runner = scenario.build();
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&greevil)
+            .expect("the source")
+            .is_token = is_token;
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&stale_chooser)
+            .expect("decoy exists")
+            .chosen_attributes
+            .push(ChosenAttribute::Color(ManaColor::Red));
 
-    let outcome = runner.activate(greevil, 0).choose_option("Blue").resolve();
+        let outcome = runner.activate(greevil, 0).choose_option("Blue").resolve();
 
-    // POSITIVE REACH-GUARD: the destroy genuinely ran.
-    outcome.assert_zone(&[blue_aura], Zone::Graveyard);
-    // THE REVERT-FAILING ASSERTION: today (pre-fix) both enchantments die.
-    outcome.assert_zone(&[red_aura], Zone::Battlefield);
-    outcome.assert_zone(&[blue_bear], Zone::Battlefield);
-    // CR 400.7j: the source moved to a public zone as a COST, and the ability's
-    // own effect still found it to read the chosen colour.
-    outcome.assert_zone(&[greevil], Zone::Graveyard);
+        // The destroy ran, and matched the chosen colour for a token source too.
+        outcome.assert_zone(&[blue_aura], Zone::Graveyard);
+        // The red enchantment dies when the printed colour is not read.
+        outcome.assert_zone(&[red_aura], Zone::Battlefield);
+        outcome.assert_zone(&[blue_bear], Zone::Battlefield);
+        // CR 400.7j + CR 111.7: the source moved to a public zone as a COST, where a
+        // token copy ceased to exist. The effect still knows the chosen colour.
+        assert_eq!(
+            runner
+                .state()
+                .objects
+                .get(&greevil)
+                .map(|source| source.zone),
+            (!is_token).then_some(Zone::Graveyard)
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

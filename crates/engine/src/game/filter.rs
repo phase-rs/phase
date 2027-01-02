@@ -9745,6 +9745,8 @@ fn filter_inner_for_object(
                         player_chosen_color(state, obj.controller).is_none(),
                     FilterProp::IsChosenCreatureType { chosen_by: ChosenCreatureTypeBy::AnyPlayer } =>
                         player_chosen_creature_types(state).next().is_none(),
+                    FilterProp::IsChosenCreatureType { chosen_by: ChosenCreatureTypeBy::Resolution } =>
+                        resolution_creature_type(state).is_none(),
                     _ => false,
                 }
             });
@@ -12003,7 +12005,7 @@ fn spell_object_matches_property(
                 .is_some_and(|color| record.colors.contains(&color))
         }),
         FilterProp::IsChosenCreatureType {
-            chosen_by: ChosenCreatureTypeBy::AnyPlayer,
+            chosen_by: ChosenCreatureTypeBy::AnyPlayer | ChosenCreatureTypeBy::Resolution,
         }
         | FilterProp::IsChosenColor {
             chosen_by: ChosenColorBy::ObjectController | ChosenColorBy::SourceLinked,
@@ -12820,15 +12822,19 @@ fn source_context_from_filter<'a>(
                 intensity: 0,
             });
         // CR 113.7a + CR 608.2c: a source that has ceased to exist could not
-        // store the name this resolution chose, and its last known information
-        // may hold an earlier one. With no choice in this resolution, a name
-        // chosen before it left still counts.
+        // store the name or color this resolution chose, and its last known
+        // information may hold an earlier one. With no choice in this resolution,
+        // one made before it left still counts.
         if source_obj.is_none() && ability.is_some() {
             if let Some(name) = &state.named_card_name_this_resolution {
                 lki.chosen_attributes
                     .retain(|attribute| !matches!(attribute, ChosenAttribute::CardName(_)));
                 lki.chosen_attributes
                     .push(ChosenAttribute::CardName(name.clone()));
+            }
+            // The newest color is the one read.
+            if let Some(color) = state.named_color_this_resolution {
+                lki.chosen_attributes.push(ChosenAttribute::Color(color));
             }
         }
         (
@@ -12870,6 +12876,15 @@ fn source_context_from_filter<'a>(
         granting_object,
         ability_targets: None,
         last_created_set: None,
+    }
+}
+
+/// CR 608.2d: the creature type announced by the resolving effect, which
+/// `last_named_choice` holds while the chooser's continuation drains.
+fn resolution_creature_type(state: &GameState) -> Option<&str> {
+    match &state.last_named_choice {
+        Some(ChoiceValue::CreatureType(creature_type)) => Some(creature_type),
+        _ => None,
     }
 }
 
@@ -14572,6 +14587,10 @@ fn matches_filter_prop(
             .chosen_creature_type
             .as_ref()
             .is_some_and(|chosen| object_matches_subtype(obj, chosen, &state.all_creature_types)),
+        FilterProp::IsChosenCreatureType {
+            chosen_by: ChosenCreatureTypeBy::Resolution,
+        } => resolution_creature_type(state)
+            .is_some_and(|chosen| object_matches_subtype(obj, chosen, &state.all_creature_types)),
         // CR 205.3m: Object's creature type ties for highest count
         // among creature cards in the named player's named zone. Scope picks
         // the player whose zone is inspected; `Opponent` falls back to the
@@ -15377,6 +15396,11 @@ fn zone_change_record_matches_property(
         FilterProp::IsChosenCreatureType { chosen_by: ChosenCreatureTypeBy::AnyPlayer } => {
             player_chosen_creature_types(state).any(|chosen| subtype_matches_with_changeling(
                 chosen, &record.subtypes, &record.keywords, &[chosen],
+            ))
+        }
+        FilterProp::IsChosenCreatureType { chosen_by: ChosenCreatureTypeBy::Resolution } => {
+            resolution_creature_type(state).is_some_and(|chosen| subtype_matches_with_changeling(
+                chosen, &record.subtypes, &record.keywords, &state.all_creature_types,
             ))
         }
         FilterProp::MostPrevalentCreatureTypeIn { .. } => false,

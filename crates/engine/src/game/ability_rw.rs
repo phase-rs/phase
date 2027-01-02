@@ -4720,7 +4720,9 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
         | FilterProp::IsChosenCreatureType {
-            chosen_by: crate::types::ability::ChosenCreatureTypeBy::Source,
+            chosen_by:
+                crate::types::ability::ChosenCreatureTypeBy::Source
+                | crate::types::ability::ChosenCreatureTypeBy::Resolution,
         }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::IsChosenColor {
