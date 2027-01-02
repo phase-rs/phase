@@ -11711,6 +11711,7 @@ fn needs_land_type_setting_selection(effects: &[&ActiveContinuousEffect]) -> boo
                     && unstarted_effect_generator_is_suppressed(
                         other,
                         &HashSet::from([other.source_id]),
+                        &StartedContinuousEffectSets::new(),
                     )
             })
     })
@@ -12281,7 +12282,11 @@ fn live_type_selection_providers(
     // CR 613.6: an effect that has started keeps its set, and one whose ability
     // is gone selects nothing. A type change alters neither.
     if candidates.is_empty()
-        || unstarted_effect_generator_is_suppressed(dependent, abilities_suppressed)
+        || unstarted_effect_generator_is_suppressed(
+            dependent,
+            abilities_suppressed,
+            started_effect_sets,
+        )
         || continuous_effect_group_key(state, dependent)
             .is_some_and(|key| started_effect_sets.contains_key(&key))
     {
@@ -12448,7 +12453,7 @@ fn live_land_type_setting_dependencies(
             if dependent_position != provider_position
                 // CR 613.8a(c): only effects of the same CDA class can depend.
                 && dependent.characteristic_defining == setting.characteristic_defining
-                && unstarted_effect_generator_is_suppressed(dependent, &reach)
+                && unstarted_effect_generator_is_suppressed(dependent, &reach, started_effect_sets)
                 && continuous_effect_group_key(state, dependent)
                     .is_none_or(|key| !started_effect_sets.contains_key(&key))
             {
@@ -13269,7 +13274,7 @@ fn ability_removal_dependencies(
             if dependent_position != removal_position
                 // CR 613.8a(c): only effects of the same CDA class can depend.
                 && dependent.characteristic_defining == removal.characteristic_defining
-                && unstarted_effect_generator_is_suppressed(dependent, &reach)
+                && unstarted_effect_generator_is_suppressed(dependent, &reach, started_effect_sets)
                 // One ability's own modifications never depend on each other.
                 && continuous_effect_group_key(state, dependent)
                     .zip(continuous_effect_group_key(state, removal))
@@ -13300,9 +13305,31 @@ fn apply_ability_effects_in_dependency_order(
 ) {
     let mut pending = order_by_timestamp(effects);
     while !pending.is_empty() {
+        // CR 613.8c: with no ability removal and no referenced reader left, the
+        // rest needs no reevaluation after each effect and takes the fixed order.
+        if !pending.iter().any(|effect| {
+            matches!(
+                effect.modification,
+                ContinuousModification::RemoveAllAbilities
+            ) || is_referenced_grant(effect)
+        }) {
+            for effect in order_active_continuous_effects(Layer::Ability, &pending, state) {
+                apply_continuous_effect_filtered(
+                    state,
+                    &effect,
+                    restrict_to,
+                    abilities_suppressed,
+                    zone_cache,
+                    started_effect_sets,
+                );
+            }
+            break;
+        }
         // Selection-local observations expire before pending changes or the
         // chosen effect mutates real state; AFTER previews use fresh state.
         let next = {
+            #[cfg(feature = "test-support")]
+            crate::game::perf_counters::record_ability_dependency_selection();
             let mut edges = vec![Vec::new(); pending.len()];
             let mut before_outputs: Vec<Option<ReferencedGrantOutput>> = vec![None; pending.len()];
             let mut before_parent_sets: Vec<Option<Vec<ObjectId>>> = vec![None; pending.len()];
@@ -14653,12 +14680,14 @@ fn granted_static_parent_qualifies(
 
 /// CR 613.1f + CR 613.6: Ability removal prevents an effect that has not begun
 /// applying from starting in a later layer. Synthesized granted statics depend
-/// on both the granting source and the recipient that carries the granted
-/// ability. Other synthetic effects (such as CR 123.8 P/T stickers) do not carry
-/// this explicit grant provenance and remain independent of ability removal.
+/// on the recipient that carries the granted ability, and on the granting source
+/// only until the grant has started for that recipient. Other synthetic effects
+/// (such as CR 123.8 P/T stickers) do not carry this explicit grant provenance
+/// and remain independent of ability removal.
 fn unstarted_effect_generator_is_suppressed(
     effect: &ActiveContinuousEffect,
     abilities_suppressed: &HashSet<ObjectId>,
+    started_effect_sets: &StartedContinuousEffectSets,
 ) -> bool {
     if effect.def_index.is_some() {
         return abilities_suppressed.contains(&effect.source_id);
@@ -14667,13 +14696,18 @@ fn unstarted_effect_generator_is_suppressed(
         return false;
     }
 
-    let Some(TriggerProducerOrigin::Static { source, .. }) =
+    let Some(origin @ TriggerProducerOrigin::Static { source, .. }) =
         effect.trigger_producer_origin.as_ref()
     else {
         return false;
     };
     abilities_suppressed.contains(&effect.source_id)
-        || abilities_suppressed.contains(&source.object_id)
+        // CR 613.6: a grant that started in an earlier layer continues to apply
+        // after its source loses the ability (Dancer's Chakrams under Stop Cold).
+        || (abilities_suppressed.contains(&source.object_id)
+            && !started_effect_sets
+                .get(&granted_static_parent_group_key(origin))
+                .is_some_and(|affected| affected.contains(&effect.source_id)))
 }
 
 /// CR 611.3a + CR 611.3b: computes the set of zones `apply_continuous_effect_filtered`
@@ -15023,7 +15057,7 @@ fn unstarted_effect_can_start(
     // CR 613.1f: A printed static on an object that lost all abilities this
     // pass must not re-apply in later layers (Death's Shadow CDA after
     // Abigale — issue #1321).
-    !unstarted_effect_generator_is_suppressed(effect, abilities_suppressed)
+    !unstarted_effect_generator_is_suppressed(effect, abilities_suppressed, started_effect_sets)
         // CR 613.6: qualify every granted-static carrier through its exact
         // original grant before any inner part starts its own set.
         && granted_static_parent_qualifies(

@@ -5,9 +5,16 @@
 
 use engine::game::layers::{flush_layers, mark_layers_full};
 use engine::game::object_reads::Reader;
+use engine::game::perf_counters::{
+    ability_dependency_selections, reset_ability_dependency_selections,
+};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{ContinuousModification, StaticDefinition, TargetFilter, TypedFilter};
+use engine::types::ability::{
+    ContinuousModification, StaticDefinition, TargetFilter, TypeFilter, TypedFilter,
+};
+use engine::types::actions::GameAction;
+use engine::types::format::FormatConfig;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -453,4 +460,250 @@ fn one_ability_applies_its_own_parts_in_written_order() {
     flush_layers(runner.state_mut());
 
     assert!(!runner.state().objects[&source].has_keyword(&Keyword::Flying));
+}
+
+const STOP_COLD: &str = "Flash\nEnchant artifact or creature\nWhen this Aura enters, tap \
+                         enchanted permanent.\nEnchanted permanent loses all abilities and \
+                         doesn't untap during its controller's untap step.";
+const GRANTED_LORD: &str = "commanders you control get +2/+2 and have lifelink";
+
+/// Two-player Commander: P0 casts Isamaru from the command zone, then Dancer's
+/// Chakrams, whose job select Hero holds the granted lord ability. P1 holds
+/// Stop Cold and enough mana for it. With `equip` false the job select trigger
+/// is left on the stack.
+struct Chakrams {
+    runner: GameRunner,
+    isamaru: ObjectId,
+    chakrams: ObjectId,
+    stop_colds: Vec<ObjectId>,
+}
+
+impl Chakrams {
+    fn cast(equip: bool) -> Option<Chakrams> {
+        let db = shared_card_db()?;
+        let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 2, 0x1332);
+        scenario.at_phase(Phase::PreCombatMain);
+        let isamaru = scenario.add_real_card(P0, "Isamaru, Hound of Konda", Zone::Hand, db);
+        scenario.with_commander(isamaru);
+        let chakrams = scenario.add_real_card(P0, "Dancer's Chakrams", Zone::Hand, db);
+        // The scenario builder doesn't read a two-type Enchant line, so the
+        // printed "Enchant artifact or creature" is added as the card export has it.
+        let enchant = Keyword::Enchant(TargetFilter::Or {
+            filters: vec![
+                TargetFilter::Typed(TypedFilter::new(TypeFilter::Artifact)),
+                TargetFilter::Typed(TypedFilter::creature()),
+            ],
+        });
+        let stop_colds: Vec<ObjectId> = (0..2)
+            .map(|_| {
+                scenario
+                    .add_spell_to_hand_from_oracle(P1, "Stop Cold", false, STOP_COLD)
+                    .as_enchantment()
+                    .with_subtypes(vec!["Aura"])
+                    .from_oracle_text_with_keywords(&["Flash"], STOP_COLD)
+                    .with_keyword(enchant.clone())
+                    .id()
+            })
+            .collect();
+        let mana =
+            |kind: ManaType, n: usize| vec![ManaUnit::new(kind, ObjectId(0), false, vec![]); n];
+        scenario.with_mana_pool(P0, mana(ManaType::White, 5));
+        scenario.with_mana_pool(P1, mana(ManaType::Blue, 8));
+        let mut runner = scenario.build();
+        runner.cast(isamaru).resolve();
+        runner.cast(chakrams).commit();
+        runner.pass_both_players();
+        let mut game = Chakrams {
+            runner,
+            isamaru,
+            chakrams,
+            stop_colds,
+        };
+        assert_eq!(game.runner.state().stack.len(), 1, "job select triggered");
+        if equip {
+            game.runner.pass_both_players();
+        }
+        Some(game)
+    }
+
+    /// P1 casts a Stop Cold on `target` in response to whatever is on the stack.
+    fn stop_cold(&mut self, target: ObjectId) {
+        let aura = self.stop_colds.pop().expect("a Stop Cold in hand");
+        self.runner
+            .act(GameAction::PassPriority)
+            .expect("P0 passes priority");
+        self.runner.cast(aura).target_object(target).commit();
+        while !self.runner.state().stack.is_empty() {
+            self.runner.pass_both_players();
+        }
+        let aura = &self.runner.state().objects[&aura];
+        assert_eq!(aura.zone, Zone::Battlefield);
+        assert_eq!(
+            aura.attached_to.and_then(|host| host.as_object()),
+            Some(target)
+        );
+    }
+
+    fn hero(&self) -> ObjectId {
+        let state = self.runner.state();
+        *state
+            .battlefield
+            .iter()
+            .find(|id| state.objects[id].name == "Hero")
+            .expect("job select made a Hero")
+    }
+
+    /// Power, toughness, lifelink and whether the object has the granted lord.
+    fn read(&mut self, id: ObjectId) -> (i32, i32, bool, bool) {
+        flush_layers(self.runner.state_mut());
+        let object = &self.runner.state().objects[&id];
+        (
+            object.power(Reader::Outside).expect("a creature"),
+            object.toughness(Reader::Outside).expect("a creature"),
+            object.has_keyword(&Keyword::Lifelink),
+            object
+                .static_definitions
+                .iter_all()
+                .any(|definition| definition.description.as_deref() == Some(GRANTED_LORD)),
+        )
+    }
+
+    /// The Hero and Isamaru, after an incremental pass and after a full one.
+    fn assert_board(&mut self, hero: (i32, i32, bool, bool), isamaru: (i32, i32, bool, bool)) {
+        let (hero_id, isamaru_id) = (self.hero(), self.isamaru);
+        assert_eq!(self.read(hero_id), hero, "Hero");
+        assert_eq!(self.read(isamaru_id), isamaru, "Isamaru");
+        mark_layers_full(self.runner.state_mut());
+        assert_eq!(self.read(hero_id), hero, "Hero after a full pass");
+        assert_eq!(self.read(isamaru_id), isamaru, "Isamaru after a full pass");
+    }
+
+    fn is_performer(&self) -> bool {
+        self.runner.state().objects[&self.hero()]
+            .card_types
+            .subtypes
+            .iter()
+            .any(|subtype| subtype == "Performer")
+    }
+}
+
+/// CR 613.6: Dancer's Chakrams starts applying in layer 4, so the Hero keeps the
+/// granted ability after the Equipment loses all abilities in layer 6.
+#[test]
+fn a_blanked_equipment_leaves_its_started_lord_grant_working() {
+    let Some(mut game) = Chakrams::cast(true) else {
+        return;
+    };
+    game.assert_board((3, 3, true, true), (4, 4, true, false));
+
+    game.stop_cold(game.chakrams);
+
+    assert!(game.runner.state().objects[&game.chakrams].tapped);
+    assert!(game.is_performer());
+    game.assert_board((3, 3, true, true), (4, 4, true, false));
+}
+
+/// The same when the Equipment is already blank as job select attaches it.
+#[test]
+fn an_equipment_blanked_before_it_attaches_still_grants_the_lord() {
+    let Some(mut game) = Chakrams::cast(false) else {
+        return;
+    };
+
+    game.stop_cold(game.chakrams);
+
+    game.assert_board((3, 3, true, true), (4, 4, true, false));
+}
+
+/// CR 613.1f: the Hero's own loss of abilities still removes the granted one,
+/// whether or not the Equipment has also lost its abilities.
+#[test]
+fn a_blanked_carrier_loses_the_granted_lord() {
+    for blank_equipment_first in [false, true] {
+        let Some(mut game) = Chakrams::cast(true) else {
+            return;
+        };
+        if blank_equipment_first {
+            game.stop_cold(game.chakrams);
+        }
+
+        let hero = game.hero();
+        game.stop_cold(hero);
+
+        // With the Equipment blank first, its layer 6 grant predates the Hero's
+        // loss (CR 613.7), so the Hero loses lifelink and the granted ability.
+        assert!(game.is_performer());
+        game.assert_board((3, 3, false, false), (2, 2, false, false));
+    }
+}
+
+/// Synthetic: no layer 4 part, so the grant has not started when its source
+/// loses all abilities (CR 613.8a) and the recipient never gets the ability.
+#[test]
+fn a_blanked_source_stops_a_grant_that_never_started() {
+    let mut scenario = scenario();
+    let source = scenario
+        .add_artifact_from_oracle(
+            P0,
+            "Synthetic banner",
+            "Creatures you control have \"Other creatures you control get +1/+1.\"",
+        )
+        .id();
+    let first = scenario.add_creature(P0, "First", 2, 2).id();
+    let second = scenario.add_creature(P0, "Second", 2, 2).id();
+    let blank = aura(
+        &mut scenario,
+        "Synthetic blank",
+        "Enchant artifact\nEnchanted artifact loses all abilities.",
+    );
+    let mut runner = scenario.build();
+    assert_eq!(read(&mut runner, first), (3, 3, false));
+
+    runner.cast(blank).target_object(source).resolve();
+
+    assert_eq!(read(&mut runner, first), (2, 2, false));
+    assert_eq!(read(&mut runner, second), (2, 2, false));
+}
+
+/// CR 613.8c: after Humility has applied, nothing left in layer 6 depends on the
+/// state, so the selector stops instead of comparing every pair again.
+#[test]
+fn the_selector_stops_once_no_removal_is_left() {
+    let mut scenario = scenario();
+    for _ in 0..4 {
+        chieftain(&mut scenario);
+    }
+    let goblin = piker(&mut scenario);
+    scenario.add_enchantment_from_oracle(P0, "Humility", HUMILITY);
+    let mut runner = scenario.build();
+    mark_layers_full(runner.state_mut());
+    reset_ability_dependency_selections();
+
+    assert_eq!(read(&mut runner, goblin), (1, 1, false));
+
+    assert_eq!(ability_dependency_selections(), 1);
+}
+
+/// The effects left after the removal keep their timestamp order.
+#[test]
+fn effects_after_the_removal_keep_timestamp_order() {
+    for gain_is_newer in [false, true] {
+        let mut scenario = scenario();
+        chieftain(&mut scenario);
+        let goblin = piker(&mut scenario);
+        scenario.add_enchantment_from_oracle(P0, "Humility", HUMILITY);
+        let gain = "Creatures you control have haste.";
+        let lose = "Creatures you control lose haste.";
+        let texts = if gain_is_newer {
+            [lose, gain]
+        } else {
+            [gain, lose]
+        };
+        for text in texts {
+            scenario.add_enchantment_from_oracle(P0, "Synthetic enchantment", text);
+        }
+        let mut runner = scenario.build();
+
+        assert_eq!(read(&mut runner, goblin), (1, 1, gain_is_newer));
+    }
 }

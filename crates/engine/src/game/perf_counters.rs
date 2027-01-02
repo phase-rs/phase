@@ -90,6 +90,28 @@ thread_local! {
     static LANDWALK_DEFENDER_RESOLUTIONS: Cell<u64> = const { Cell::new(0) };
 }
 
+// CR 613.8c: rounds of the one-at-a-time layer-6 selector, each comparing every
+// ordered pair of pending effects. Standalone for the same reason as above.
+#[cfg(feature = "test-support")]
+thread_local! {
+    static ABILITY_DEPENDENCY_SELECTIONS: Cell<u64> = const { Cell::new(0) };
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn record_ability_dependency_selection() {
+    ABILITY_DEPENDENCY_SELECTIONS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(feature = "test-support")]
+pub fn ability_dependency_selections() -> u64 {
+    ABILITY_DEPENDENCY_SELECTIONS.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub fn reset_ability_dependency_selections() {
+    ABILITY_DEPENDENCY_SELECTIONS.with(|count| count.set(0));
+}
+
 /// Recorded once per landwalk defending-player resolution. The landwalk gate must
 /// reach that resolution only for an attacker that still holds a Landwalk
 /// qualifier, so for an ordinary block pair the landwalk gate itself does no
