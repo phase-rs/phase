@@ -11,7 +11,8 @@ use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
 use crate::features::spellslinger_prowess::{
-    play_origin_admits, trigger_only_sacrifices_its_source, PayoffCast,
+    play_origin_admits, trigger_only_sacrifices_its_source, valid_card_admits_instant_or_sorcery,
+    PayoffCast,
 };
 
 /// Pre-computed synergy scores for each card in a deck.
@@ -270,10 +271,17 @@ fn has_spellcast_trigger(card: &CardFace) -> bool {
         // only casts from that origin, which deck density does not supply.
         // CR 701.21a: a trigger that only sacrifices its own source (Juju
         // Bubble) is a drawback, not a spellcast payoff.
-        matches!(
-            trigger.mode,
-            TriggerMode::SpellCast | TriggerMode::SpellCastOrCopy | TriggerMode::PlayCard
-        ) && play_origin_admits(trigger, PayoffCast::AnyCast)
+        // CR 205.2a: a `PlayCard` trigger that watches a card filter (Rendmaw,
+        // Creaking Nest's "a card with two or more card types") pays off only
+        // the spells that filter admits, so it needs one an instant or sorcery
+        // can meet.
+        let mode_ok = match trigger.mode {
+            TriggerMode::SpellCast | TriggerMode::SpellCastOrCopy => true,
+            TriggerMode::PlayCard => valid_card_admits_instant_or_sorcery(trigger),
+            _ => false,
+        };
+        mode_ok
+            && play_origin_admits(trigger, PayoffCast::AnyCast)
             && !trigger_only_sacrifices_its_source(trigger)
     })
 }
@@ -281,12 +289,13 @@ fn has_spellcast_trigger(card: &CardFace) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::spellslinger_prowess::is_cast_payoff_parts;
     use engine::game::zones::create_object;
     use engine::parser::oracle::parse_oracle_text;
     use engine::types::ability::{
-        AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, OriginConstraint, PtValue,
-        QuantityExpr, SacrificeCost, SacrificeSelection, TargetFilter, TriggerDefinition,
-        TypeFilter, TypedFilter,
+        AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, Comparator, FilterProp,
+        OriginConstraint, PtValue, QuantityExpr, SacrificeCost, SacrificeSelection, TargetFilter,
+        TriggerDefinition, TypeFilter, TypedFilter,
     };
     use engine::types::card_type::CardType;
     use engine::types::identifiers::CardId;
@@ -535,9 +544,10 @@ mod tests {
         );
     }
 
-    /// CR 601.1a: "playing a card" includes casting it as a spell, so The
-    /// Endstone's parsed `PlayCard` trigger ("play a land or cast a spell") is a
-    /// spellcast trigger, like Inexorable Tide's parsed `SpellCast` trigger.
+    /// CR 601.1a: "playing a card" includes casting it as a spell, so Recycle's
+    /// parsed `PlayCard` trigger ("Whenever you play a card") is a spellcast
+    /// trigger, like Inexorable Tide's parsed `SpellCast` trigger and The
+    /// Endstone's `SpellCast` half of "play a land or cast a spell" (CR 603.2).
     /// Voltaic Visionary's linked-exile `PlayCard` trigger is not (CR 607.2a).
     #[test]
     fn parsed_play_card_trigger_is_spellcast_trigger() {
@@ -561,6 +571,29 @@ mod tests {
             .any(|t| t.mode == TriggerMode::SpellCast));
         assert!(has_spellcast_trigger(&tide));
 
+        let recycle = face(
+            "Skip your draw step.\nWhenever you play a card, draw a card.\nYour maximum hand size is two.",
+            "Recycle",
+            "Enchantment",
+        );
+        assert!(
+            recycle
+                .triggers
+                .iter()
+                .any(|t| t.mode == TriggerMode::PlayCard),
+            "got {:?}",
+            recycle.triggers
+        );
+        assert!(
+            !recycle.triggers.iter().any(|t| matches!(
+                t.mode,
+                TriggerMode::SpellCast | TriggerMode::SpellCastOrCopy
+            )),
+            "the cast half must come only from PlayCard: {:?}",
+            recycle.triggers
+        );
+        assert!(has_spellcast_trigger(&recycle));
+
         let endstone = face(
             "Whenever you play a land or cast a spell, draw a card.\nAt the beginning of your end step, your life total becomes half your starting life total, rounded up.",
             "The Endstone",
@@ -570,16 +603,8 @@ mod tests {
             endstone
                 .triggers
                 .iter()
-                .any(|t| t.mode == TriggerMode::PlayCard),
+                .any(|t| t.mode == TriggerMode::SpellCast),
             "got {:?}",
-            endstone.triggers
-        );
-        assert!(
-            !endstone.triggers.iter().any(|t| matches!(
-                t.mode,
-                TriggerMode::SpellCast | TriggerMode::SpellCastOrCopy
-            )),
-            "the cast half must come only from PlayCard: {:?}",
             endstone.triggers
         );
         assert!(has_spellcast_trigger(&endstone));
@@ -606,7 +631,7 @@ mod tests {
 
     /// CR 701.21a: a trigger whose only instruction sacrifices its own source
     /// (Juju Bubble, Illusory Demon, Skittering Skirge) is a drawback the cast
-    /// sets off, not spellcast synergy. The Endstone's draw and Dreamcatcher's
+    /// sets off, not spellcast synergy. The Endstone's cast half and Dreamcatcher's
     /// "you may sacrifice this creature. If you do, draw a card." pay off the
     /// cast and keep their density bonus.
     #[test]
@@ -779,8 +804,9 @@ mod tests {
     /// CR 601.2a: Klaw, Master of Sound's "Whenever you play a card from exile"
     /// and Shadow of the Goblin's "Whenever you play a land or cast a spell from
     /// anywhere other than your hand" pay off only casts from a named origin,
-    /// which deck spell density does not supply. The Endstone's unqualified
-    /// "Whenever you play a land or cast a spell" keeps its bonus (CR 601.1a).
+    /// which deck spell density does not supply. Recycle's unqualified
+    /// "Whenever you play a card" keeps its bonus (CR 601.1a), as does The
+    /// Endstone's `SpellCast` half of "Whenever you play a land or cast a spell".
     #[test]
     fn origin_constrained_play_trigger_is_not_spellcast_synergy() {
         let face = |oracle: &str, name: &str, card_type: &str| {
@@ -804,6 +830,11 @@ mod tests {
             "Shadow of the Goblin",
             "Enchantment",
         );
+        let recycle = face(
+            "Skip your draw step.\nWhenever you play a card, draw a card.\nYour maximum hand size is two.",
+            "Recycle",
+            "Enchantment",
+        );
         let endstone = face(
             "Whenever you play a land or cast a spell, draw a card.\nAt the beginning of your end step, your life total becomes half your starting life total, rounded up.",
             "The Endstone",
@@ -814,7 +845,7 @@ mod tests {
         for (entry, origin) in [
             (&klaw, OriginConstraint::Equals(Zone::Exile)),
             (&shadow, OriginConstraint::NotEquals(Zone::Hand)),
-            (&endstone, OriginConstraint::Any),
+            (&recycle, OriginConstraint::Any),
         ] {
             let found: Vec<_> = entry
                 .card
@@ -836,6 +867,7 @@ mod tests {
             assert_eq!(t.play_origin_qualifier, None);
             assert!(!trigger_only_sacrifices_its_source(t));
         }
+        assert!(has_spellcast_trigger(&recycle.card));
         assert!(has_spellcast_trigger(&endstone.card));
         assert!(!has_spellcast_trigger(&klaw.card));
         assert!(!has_spellcast_trigger(&shadow.card));
@@ -846,11 +878,107 @@ mod tests {
             spell_entry("Counterspell"),
             klaw,
             shadow,
+            recycle,
             endstone,
         ];
         let graph = SynergyGraph::build(&deck);
+        assert!(graph.card_score("Recycle") > 0.0);
         assert!(graph.card_score("The Endstone") > 0.0);
         assert_eq!(graph.card_score("Klaw, Master of Sound"), 0.0);
         assert_eq!(graph.card_score("Shadow of the Goblin"), 0.0);
+    }
+
+    /// CR 603.2 + CR 205.2a: Rendmaw, Creaking Nest's "whenever you play a card
+    /// with two or more card types" fires only for a played card with two or
+    /// more card types. Dark Ritual and Duress each have one card type, and the
+    /// density inputs cannot prove a two-type card, so their density gives
+    /// Rendmaw no spellcast credit. Recycle's unfiltered "Whenever you play a
+    /// card" and The Endstone's "cast a spell" half keep theirs.
+    #[test]
+    fn filtered_play_trigger_gets_no_density_credit_from_incompatible_spells() {
+        let face = |oracle: &str, name: &str, card_type: &str| {
+            let parsed = parse_oracle_text(oracle, name, &[], &[card_type.to_string()], &[]);
+            DeckEntry {
+                card: CardFace {
+                    name: name.to_string(),
+                    triggers: parsed.triggers,
+                    ..Default::default()
+                },
+                count: 1,
+            }
+        };
+        let rendmaw = face(
+            "Reach, menace\nWhen Rendmaw enters and whenever you play a card with two or more card types, each player creates a tapped 2/2 black Bird creature token with flying. The tokens are goaded for the rest of the game. (They attack each combat if able and attack a player other than you if able.)",
+            "Rendmaw, Creaking Nest",
+            "Creature",
+        );
+        let recycle = face(
+            "Skip your draw step.\nWhenever you play a card, draw a card.\nYour maximum hand size is two.",
+            "Recycle",
+            "Enchantment",
+        );
+        let endstone = face(
+            "Whenever you play a land or cast a spell, draw a card.\nAt the beginning of your end step, your life total becomes half your starting life total, rounded up.",
+            "The Endstone",
+            "Artifact",
+        );
+        // Dark Ritual (Instant): "Add {B}{B}{B}." Duress (Sorcery): "Target
+        // opponent reveals their hand. You choose a noncreature, nonland card
+        // from it. That player discards that card." One card type each.
+        let dark_ritual = spell_entry("Dark Ritual");
+        let mut duress = spell_entry("Duress");
+        duress.card.card_type.core_types = vec![CoreType::Sorcery];
+
+        // Reach guards.
+        let play_cards = |entry: &DeckEntry, mode: TriggerMode| -> Vec<TriggerDefinition> {
+            entry
+                .card
+                .triggers
+                .iter()
+                .filter(|t| t.mode == mode)
+                .cloned()
+                .collect()
+        };
+        let rendmaw_play = play_cards(&rendmaw, TriggerMode::PlayCard);
+        assert_eq!(rendmaw_play.len(), 1, "got {:?}", rendmaw.card.triggers);
+        assert_eq!(
+            rendmaw_play[0].valid_card,
+            Some(TargetFilter::Typed(TypedFilter {
+                type_filters: vec![TypeFilter::Card],
+                properties: vec![FilterProp::CardTypeCount {
+                    comparator: Comparator::GE,
+                    count: 2,
+                }],
+                ..TypedFilter::default()
+            }))
+        );
+        assert_eq!(rendmaw_play[0].spell_cast_origin, OriginConstraint::Any);
+        assert_eq!(rendmaw_play[0].valid_target, Some(TargetFilter::Controller));
+        let recycle_play = play_cards(&recycle, TriggerMode::PlayCard);
+        assert_eq!(recycle_play.len(), 1, "got {:?}", recycle.card.triggers);
+        assert_eq!(recycle_play[0].valid_card, None);
+        assert_eq!(
+            play_cards(&endstone, TriggerMode::SpellCast).len(),
+            1,
+            "got {:?}",
+            endstone.card.triggers
+        );
+        assert!(!is_cast_payoff_parts(&rendmaw.card.triggers));
+
+        // Paired positives.
+        assert!(has_spellcast_trigger(&recycle.card));
+        assert!(has_spellcast_trigger(&endstone.card));
+        let deck = vec![dark_ritual, duress, rendmaw.clone(), recycle, endstone];
+        let graph = SynergyGraph::build(&deck);
+        assert!(graph.card_score("Recycle") > 0.0);
+        assert!(graph.card_score("The Endstone") > 0.0);
+
+        // Red at 5bc5277: the PlayCard arm had no `valid_card` check.
+        let rendmaw_credit = has_spellcast_trigger(&rendmaw.card);
+        let rendmaw_score = graph.card_score("Rendmaw, Creaking Nest");
+        assert!(
+            !rendmaw_credit && rendmaw_score == 0.0,
+            "Rendmaw spellcast trigger: {rendmaw_credit}; score: {rendmaw_score}"
+        );
     }
 }

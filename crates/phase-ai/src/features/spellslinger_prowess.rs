@@ -358,6 +358,12 @@ fn trigger_is_cast_payoff(t: &TriggerDefinition, cast: PayoffCast) -> bool {
     }
 
     // 3. valid_card: None (any spell) or a filter that allows Instant/Sorcery.
+    valid_card_admits_instant_or_sorcery(t)
+}
+
+/// CR 205.2a: whether the cards a trigger watches can be instants or sorceries: it names no
+/// card filter, or a filter that admits an instant or a sorcery.
+pub(crate) fn valid_card_admits_instant_or_sorcery(t: &TriggerDefinition) -> bool {
     match &t.valid_card {
         None => true,
         Some(filter) => filter_matches_instant_or_sorcery(filter),
@@ -782,9 +788,10 @@ mod tests {
         assert!(!f.payoff_names.iter().any(|i| i == "Esper Sentinel Shape"));
     }
 
-    /// CR 601.1a: "playing a card" includes casting it as a spell, so The
-    /// Endstone's parsed `PlayCard` trigger ("play a land or cast a spell") is a
-    /// cast payoff, like Inexorable Tide's parsed `SpellCast` trigger. Voltaic
+    /// CR 601.1a: "playing a card" includes casting it as a spell, so Recycle's
+    /// parsed `PlayCard` trigger ("Whenever you play a card") is a cast payoff,
+    /// like Inexorable Tide's parsed `SpellCast` trigger and The Endstone's
+    /// `SpellCast` half of "play a land or cast a spell" (CR 603.2). Voltaic
     /// Visionary's linked-exile `PlayCard` trigger is not (CR 607.2a).
     #[test]
     fn parsed_play_card_trigger_is_cast_payoff() {
@@ -801,20 +808,41 @@ mod tests {
             .any(|t| t.mode == TriggerMode::SpellCast));
         assert!(is_cast_payoff_parts(&tide.triggers));
 
+        let recycle = parse_oracle_text(RECYCLE, "Recycle", &[], &["Enchantment".to_string()], &[]);
+        let play_card: Vec<_> = recycle
+            .triggers
+            .iter()
+            .filter(|t| t.mode == TriggerMode::PlayCard)
+            .collect();
+        assert_eq!(play_card.len(), 1, "got {:?}", recycle.triggers);
+        assert!(is_cast_payoff_parts(play_card));
+
         let endstone = parse_oracle_text(
-            "Whenever you play a land or cast a spell, draw a card.\nAt the beginning of your end step, your life total becomes half your starting life total, rounded up.",
+            THE_ENDSTONE,
             "The Endstone",
             &[],
             &["Artifact".to_string()],
             &[],
         );
-        let play_card: Vec<_> = endstone
-            .triggers
-            .iter()
-            .filter(|t| t.mode == TriggerMode::PlayCard)
-            .collect();
-        assert_eq!(play_card.len(), 1, "got {:?}", endstone.triggers);
-        assert!(is_cast_payoff_parts(play_card));
+        assert!(
+            !endstone
+                .triggers
+                .iter()
+                .any(|t| t.mode == TriggerMode::PlayCard),
+            "got {:?}",
+            endstone.triggers
+        );
+        assert_eq!(
+            endstone
+                .triggers
+                .iter()
+                .filter(|t| t.mode == TriggerMode::SpellCast)
+                .count(),
+            1,
+            "got {:?}",
+            endstone.triggers
+        );
+        assert!(is_cast_payoff_parts(&endstone.triggers));
 
         // CR 607.2a: Voltaic Visionary's `PlayCard` trigger is scoped to cards
         // exiled with it, so it is not a cast payoff. The reach guard pins the
@@ -860,6 +888,8 @@ mod tests {
     const JUJU_BUBBLE: &str = "Cumulative upkeep {1} (At the beginning of your upkeep, put an age counter on this permanent, then sacrifice it unless you pay its upkeep cost for each age counter on it.)\nWhen you play a card, sacrifice this artifact.\n{2}: You gain 1 life.";
     const ILLUSORY_DEMON: &str = "Flying\nWhen you cast a spell, sacrifice this creature.";
     const THE_ENDSTONE: &str = "Whenever you play a land or cast a spell, draw a card.\nAt the beginning of your end step, your life total becomes half your starting life total, rounded up.";
+    const RECYCLE: &str =
+        "Skip your draw step.\nWhenever you play a card, draw a card.\nYour maximum hand size is two.";
     const DREAMCATCHER: &str = "Whenever you cast a Spirit or Arcane spell, you may sacrifice this creature. If you do, draw a card.";
 
     /// The one trigger of `mode` on `face`, caster-scoped, any card, no origin
@@ -895,37 +925,37 @@ mod tests {
     /// CR 701.21a: Juju Bubble's "When you play a card, sacrifice this
     /// artifact." and Illusory Demon's "When you cast a spell, sacrifice this
     /// creature." only move their own source to the graveyard, so the cast they
-    /// watch costs their controller the permanent and pays nothing off. The
-    /// Endstone's "Whenever you play a land or cast a spell, draw a card." is a
-    /// cast payoff (CR 601.1a).
+    /// watch costs their controller the permanent and pays nothing off.
+    /// Recycle's "Whenever you play a card, draw a card." is a cast payoff
+    /// (CR 601.1a).
     #[test]
     fn self_sacrifice_cast_trigger_is_not_a_cast_payoff() {
         let juju = parsed_face(JUJU_BUBBLE, "Juju Bubble", CoreType::Artifact);
         let demon = parsed_face(ILLUSORY_DEMON, "Illusory Demon", CoreType::Creature);
-        let endstone = parsed_face(THE_ENDSTONE, "The Endstone", CoreType::Artifact);
+        let recycle = parsed_face(RECYCLE, "Recycle", CoreType::Enchantment);
         self_sacrifice_trigger(&juju, TriggerMode::PlayCard);
         self_sacrifice_trigger(&demon, TriggerMode::SpellCast);
-        assert!(endstone
+        assert!(recycle
             .triggers
             .iter()
             .any(|t| t.mode == TriggerMode::PlayCard && t.play_origin_qualifier.is_none()));
 
-        let f = detect(&[entry(juju, 4), entry(demon, 4), entry(endstone, 1)]);
-        assert_eq!(f.payoff_names, vec!["The Endstone".to_string()]);
+        let f = detect(&[entry(juju, 4), entry(demon, 4), entry(recycle, 1)]);
+        assert_eq!(f.payoff_names, vec!["Recycle".to_string()]);
         assert_eq!(f.cast_payoff_count, 1);
         assert!(!f.payoff_names.iter().any(|n| n == "Juju Bubble"));
         assert!(!f.payoff_names.iter().any(|n| n == "Illusory Demon"));
     }
 
     /// CR 701.21a: the predicate holds for a trigger whose only instruction
-    /// sacrifices its source (Juju Bubble, Illusory Demon), and not for The
-    /// Endstone's draw or Dreamcatcher's "you may sacrifice this creature. If
+    /// sacrifices its source (Juju Bubble, Illusory Demon), and not for
+    /// Recycle's draw or Dreamcatcher's "you may sacrifice this creature. If
     /// you do, draw a card.", whose sacrifice buys a card.
     #[test]
     fn trigger_only_sacrifices_its_source_keeps_a_sacrifice_that_buys_something() {
         let juju = parsed_face(JUJU_BUBBLE, "Juju Bubble", CoreType::Artifact);
         let demon = parsed_face(ILLUSORY_DEMON, "Illusory Demon", CoreType::Creature);
-        let endstone = parsed_face(THE_ENDSTONE, "The Endstone", CoreType::Artifact);
+        let recycle = parsed_face(RECYCLE, "Recycle", CoreType::Enchantment);
         let dreamcatcher = parsed_face(DREAMCATCHER, "Dreamcatcher", CoreType::Creature);
         assert!(trigger_only_sacrifices_its_source(self_sacrifice_trigger(
             &juju,
@@ -935,12 +965,12 @@ mod tests {
             &demon,
             TriggerMode::SpellCast
         )));
-        let endstone_play = endstone
+        let recycle_play = recycle
             .triggers
             .iter()
             .find(|t| t.mode == TriggerMode::PlayCard)
-            .expect("The Endstone parses a PlayCard trigger");
-        assert!(!trigger_only_sacrifices_its_source(endstone_play));
+            .expect("Recycle parses a PlayCard trigger");
+        assert!(!trigger_only_sacrifices_its_source(recycle_play));
         let dreamcatcher_cast: Vec<_> = dreamcatcher
             .triggers
             .iter()
@@ -1041,7 +1071,7 @@ mod tests {
     /// and Shadow of the Goblin's "Whenever you play a land or cast a spell from
     /// anywhere other than your hand" pay off only casts from a named origin,
     /// which a deck-time walk cannot supply, so neither is a spellslinger
-    /// payoff. The Endstone's unqualified trigger is (CR 601.1a).
+    /// payoff. Recycle's unqualified trigger is (CR 601.1a).
     #[test]
     fn origin_constrained_play_trigger_is_not_a_deck_cast_payoff() {
         let klaw = parsed_face(
@@ -1054,7 +1084,7 @@ mod tests {
             "Shadow of the Goblin",
             CoreType::Enchantment,
         );
-        let endstone = parsed_face(THE_ENDSTONE, "The Endstone", CoreType::Artifact);
+        let recycle = parsed_face(RECYCLE, "Recycle", CoreType::Enchantment);
         assert_eq!(
             sole_play_card_trigger(&klaw).spell_cast_origin,
             OriginConstraint::Equals(Zone::Exile)
@@ -1064,12 +1094,12 @@ mod tests {
             OriginConstraint::NotEquals(Zone::Hand)
         );
         assert_eq!(
-            sole_play_card_trigger(&endstone).spell_cast_origin,
+            sole_play_card_trigger(&recycle).spell_cast_origin,
             OriginConstraint::Any
         );
 
-        let f = detect(&[entry(klaw, 4), entry(shadow, 4), entry(endstone, 1)]);
-        assert_eq!(f.payoff_names, vec!["The Endstone".to_string()]);
+        let f = detect(&[entry(klaw, 4), entry(shadow, 4), entry(recycle, 1)]);
+        assert_eq!(f.payoff_names, vec!["Recycle".to_string()]);
         assert_eq!(f.cast_payoff_count, 1);
     }
 
@@ -1079,8 +1109,8 @@ mod tests {
     /// CR 601.1a + CR 601.2a + CR 607.2a + CR 400.11: origin compatibility on
     /// the parsed real triggers. Klaw, Master of Sound ("from exile") and
     /// Shadow of the Goblin ("from anywhere other than your hand") admit only a
-    /// matching live cast and nothing at deck time; The Endstone admits every
-    /// cast; Voltaic Visionary's linked exile admits none; Fire Lord Zuko's
+    /// matching live cast and nothing at deck time; Recycle admits every cast,
+    /// as does The Endstone's `SpellCast` half; Voltaic Visionary's linked exile admits none; Fire Lord Zuko's
     /// `SpellCast` "from exile" is origin-checked live and keeps its
     /// pre-existing deck-time credit.
     #[test]
@@ -1095,12 +1125,13 @@ mod tests {
             "Shadow of the Goblin",
             CoreType::Enchantment,
         );
+        let recycle = parsed_face(RECYCLE, "Recycle", CoreType::Enchantment);
         let endstone = parsed_face(THE_ENDSTONE, "The Endstone", CoreType::Artifact);
         let visionary = parsed_face(VOLTAIC_VISIONARY, "Voltaic Visionary", CoreType::Creature);
         let zuko = parsed_face(FIRE_LORD_ZUKO, "Fire Lord Zuko", CoreType::Creature);
         let klaw_t = sole_play_card_trigger(&klaw);
         let shadow_t = sole_play_card_trigger(&shadow);
-        let endstone_t = sole_play_card_trigger(&endstone);
+        let recycle_t = sole_play_card_trigger(&recycle);
         let visionary_t: Vec<_> = visionary
             .triggers
             .iter()
@@ -1137,14 +1168,14 @@ mod tests {
         assert!(!play_origin_admits(shadow_t, live(Some(Zone::Hand))));
         assert!(play_origin_admits(shadow_t, live(None)));
         assert!(!play_origin_admits(shadow_t, PayoffCast::AnyCast));
-        // The Endstone: any origin.
+        // Recycle: any origin.
         for cast in [
             live(Some(Zone::Hand)),
             live(Some(Zone::Exile)),
             live(None),
             PayoffCast::AnyCast,
         ] {
-            assert!(play_origin_admits(endstone_t, cast), "{cast:?}");
+            assert!(play_origin_admits(recycle_t, cast), "{cast:?}");
             assert!(!play_origin_admits(visionary_t, cast), "{cast:?}");
         }
         // Fire Lord Zuko's `SpellCast` "from exile".
@@ -1159,6 +1190,10 @@ mod tests {
         ));
         assert!(!is_cast_payoff_for_cast_parts(
             &klaw.triggers,
+            Some(Zone::Hand)
+        ));
+        assert!(is_cast_payoff_for_cast_parts(
+            &recycle.triggers,
             Some(Zone::Hand)
         ));
         assert!(is_cast_payoff_for_cast_parts(

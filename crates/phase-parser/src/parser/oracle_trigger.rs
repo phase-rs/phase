@@ -1080,12 +1080,18 @@ pub(crate) fn parse_trigger_lines_at_index_ir(
         )];
     }
 
-    // CR 601.1a + CR 603.2: "play a land or cast a spell" is one trigger event ("playing a card"),
-    // so a condition the PlayCard subject parser claims is one definition. The or-event
-    // splitter would otherwise cut it at " or cast", and the land half would lose any shared tail
-    // (Shadow of the Goblin's "from anywhere other than your hand", #13260). An owner-named origin
-    // (`Err`) also stays whole, so the single-line route reports it as Unknown.
-    if parse_play_card_trigger_subject(&cond_lower).is_some() {
+    // CR 601.1a + CR 603.2: "play a land or cast a spell" names two disjoint events, so the
+    // or-event splitter may lower it to a LandPlayed + SpellCast pair that triggers identically.
+    // A shared tail it would strand on the cast half stays one PlayCard definition: an origin
+    // (Shadow of the Goblin's "from anywhere other than your hand", #13260), a card filter, or a
+    // linked-exile qualifier. An owner-named origin (`Err`) also stays whole, so the single-line
+    // route reports it as Unknown.
+    let keeps_whole = match parse_play_card_trigger_subject(&cond_lower) {
+        Some(Err(_)) => true,
+        Some(Ok(subject)) => subject.has_shared_tail(),
+        None => false,
+    };
+    if keeps_whole {
         return vec![parse_trigger_line_with_index_ir(
             text,
             card_name,
@@ -29799,6 +29805,17 @@ struct PlayCardSubject {
     qualifier: Option<PlayOriginQualifier>,
 }
 
+impl PlayCardSubject {
+    /// CR 601.1a + CR 603.2: a tail the split LandPlayed and SpellCast halves could not each
+    /// keep — an origin, a card filter, or a linked-exile qualifier. `player` is not one: both
+    /// halves carry it.
+    fn has_shared_tail(&self) -> bool {
+        self.origin != OriginConstraint::Any
+            || self.card_filter.is_some()
+            || self.qualifier.is_some()
+    }
+}
+
 /// CR 601.1a + CR 701.18b: Parse "whenever/when you play a card" — the
 /// play-a-card trigger subject. A player "plays a card" by playing a land or
 /// casting a spell, so a single `PlayCard` trigger mode covers both events
@@ -29808,8 +29825,8 @@ struct PlayCardSubject {
 /// second-person parser, including its played-card and zone qualifiers.
 ///
 /// It is also the guard that stops the compound trigger splitters in
-/// `parse_trigger_lines_at_index_ir`: a condition it reads in full stays one
-/// definition.
+/// `parse_trigger_lines_at_index_ir` when the subject it reads carries a shared
+/// tail ([`PlayCardSubject::has_shared_tail`]).
 fn parse_play_card_trigger_subject(lower: &str) -> Option<Result<PlayCardSubject, &str>> {
     let (after_prefix, _) = alt((tag::<_, _, OracleError<'_>>("whenever "), tag("when ")))
         .parse(lower)

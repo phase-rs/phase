@@ -1191,9 +1191,8 @@ mod tests {
         );
     }
 
-    /// CR 601.1a: The Endstone's "Whenever you play a land or cast a spell"
-    /// fires for a cast from any zone (Juju Bubble ruling: "It does not matter
-    /// if the card is played from your hand or from somewhere else."), so the
+    /// CR 601.2 + CR 603.2: The Endstone's "Whenever you play a land or cast a
+    /// spell" fires for a cast from any zone through its cast half, so the
     /// hand-cast ritual is its payoff.
     #[test]
     fn the_endstone_pays_off_a_hand_cast_dark_ritual() {
@@ -1201,6 +1200,25 @@ mod tests {
         sole_cast_trigger(
             runner.state(),
             endstone.unwrap(),
+            TriggerMode::SpellCast,
+            OriginConstraint::Any,
+        );
+        assert_neutral(
+            registry_ritual_verdict(runner.state(), ritual),
+            "ritual_sink_cast_payoff",
+        );
+    }
+
+    /// CR 601.1a: Recycle's "Whenever you play a card" fires for a cast from
+    /// any zone (Juju Bubble ruling: "It does not matter if the card is played
+    /// from your hand or from somewhere else."), so the hand-cast ritual is its
+    /// payoff.
+    #[test]
+    fn recycle_pays_off_a_hand_cast_dark_ritual() {
+        let (runner, ritual, recycle) = real_board(Some("Recycle"), Zone::Hand);
+        sole_cast_trigger(
+            runner.state(),
+            recycle.unwrap(),
             TriggerMode::PlayCard,
             OriginConstraint::Any,
         );

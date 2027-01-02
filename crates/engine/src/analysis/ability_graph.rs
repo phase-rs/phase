@@ -44,10 +44,10 @@ use crate::game::mana_abilities::is_mana_ability;
 use crate::game::mana_payment::{shard_to_mana_type, ShardRequirement};
 use crate::game::triggers::trigger_definition_functions_in_zone;
 use crate::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, ContinuousModification, DamageKindFilter, Effect,
-    FilterProp, ManaProduction, OriginConstraint, PlayOriginQualifier, PlayerFilter, QuantityExpr,
-    ReplacementDefinition, StaticDefinition, TapStateChange, TargetFilter, TriggerDefinition,
-    TypeFilter, VoteSubject,
+    AbilityCost, AbilityDefinition, AbilityKind, ContinuousModification, ControllerRef,
+    DamageKindFilter, DelayedTriggerCondition, Effect, FilterProp, ManaProduction,
+    OriginConstraint, PlayOriginQualifier, PlayerFilter, QuantityExpr, ReplacementDefinition,
+    StaticDefinition, TapStateChange, TargetFilter, TriggerDefinition, TypeFilter, VoteSubject,
 };
 use crate::types::card::CardFace;
 use crate::types::card_type::{CardType, CoreType};
@@ -67,6 +67,65 @@ use crate::types::zones::Zone;
 /// at "any target" / "target player" is keyed to [`OPPONENT`].
 const CONTROLLER: PlayerId = PlayerId(0);
 const OPPONENT: PlayerId = PlayerId(1);
+
+// ---------------------------------------------------------------------------
+// CastObject / PlayOrigin — what a cast puts on the stack, and the origin a play trigger demands
+// ---------------------------------------------------------------------------
+
+/// CR 601.2 + CR 707.12 + CR 108.2: what a cast put on the stack — a card, or a copy of a
+/// card, which is not a card and so is never "played".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CastObject {
+    /// CR 601.2a: a card, moved from where it is to the stack.
+    Card,
+    /// CR 707.12 + CR 707.13: a copy of a card, created in the card's zone (or outside the game)
+    /// and cast.
+    CardCopy,
+}
+
+/// CR 601.2a: the origin a "play a card" trigger demands — a `Copy + Ord` mirror of its
+/// `spell_cast_origin` (`OriginConstraint` is neither: `OneOf` holds a `Vec`). Shadow of the
+/// Goblin: `NotEquals(Hand)`; Klaw, Master of Sound: `Equals(Exile)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PlayOrigin {
+    /// A cast from any zone.
+    Any,
+    /// A cast from this zone ("from exile").
+    Equals(Zone),
+    /// A cast from any zone but this one ("from anywhere other than your hand").
+    NotEquals(Zone),
+}
+
+impl PlayOrigin {
+    /// The mirror of a trigger's cast origin. `OneOf` has no printed PlayCard carrier, so it
+    /// gives no requirement.
+    fn of(c: &OriginConstraint) -> Option<Self> {
+        match c {
+            OriginConstraint::Any => Some(Self::Any),
+            OriginConstraint::Equals(z) => Some(Self::Equals(*z)),
+            OriginConstraint::NotEquals(z) => Some(Self::NotEquals(*z)),
+            OriginConstraint::OneOf(_) => None,
+        }
+    }
+
+    /// The trigger constraint this mirrors.
+    fn constraint(self) -> OriginConstraint {
+        match self {
+            Self::Any => OriginConstraint::Any,
+            Self::Equals(z) => OriginConstraint::Equals(z),
+            Self::NotEquals(z) => OriginConstraint::NotEquals(z),
+        }
+    }
+
+    /// CR 601.2a + CR 603.2: a cast from `from` meets this origin exactly when the runtime's
+    /// cast matcher says so ([`OriginConstraint::matches_cast_origin`], the single authority).
+    /// `from = None` is an origin the producer's typed data does not name. Like the runtime's
+    /// `None`, it meets `NotEquals` (Shadow of the Goblin) and fails `Equals` (Klaw). The graph
+    /// proposes candidates, and replay applies the runtime matcher.
+    fn admits(self, from: Option<Zone>) -> bool {
+        self.constraint().matches_cast_origin(from)
+    }
+}
 
 // ---------------------------------------------------------------------------
 // AxisKey — the magnitude/player-agnostic edge-matching key
@@ -135,6 +194,14 @@ pub enum AxisKey {
     /// axis; injected directly into a node's produces/requires sets. Consumed by copy
     /// triggers, never by a cast or play trigger.
     SpellCopies,
+    /// CR 601.2a + CR 707.12: a cast of a card or of a copy of a card, from the zone it was cast
+    /// from (`None`: a zone the typed data does not name). Produced beside `Casts`; has no
+    /// `ResourceVector` axis.
+    Cast(CastObject, Option<Zone>),
+    /// CR 601.1a + CR 701.18b: a **requires-only** key for a "play a card" trigger: a card cast
+    /// from an origin the trigger admits, never a copy of one (CR 707.12 + CR 108.2). Matched
+    /// against `Cast` producers by [`axis_matches`]; never produced.
+    PlayedCard(PlayOrigin),
 }
 
 /// HIGH-2 compile-time drift gate: an exhaustive **no-wildcard** projection of
@@ -384,7 +451,8 @@ enum EventSubject {
     },
     /// An `Or` whose branches choose in different zones, read per branch.
     AnyOf(Vec<EventSubject>),
-    /// CR 707.2: a token copy of what `of` names.
+    /// CR 707.2 + CR 707.12 + CR 707.13: a copy of what `of` names — a token copy, or a card
+    /// copy to be cast.
     Copy {
         of: Box<EventSubject>,
     },
@@ -406,6 +474,14 @@ struct NodeScope<'a> {
     parent: Option<EventSubject>,
     /// The subject of the last mint.
     minted: Option<EventSubject>,
+    /// CR 601.2a + CR 608.2c: the zone where the nearest earlier instruction left the object it
+    /// named, which a later "cast it" casts from.
+    placed: Option<Zone>,
+    /// CR 603.7 + CR 603.2: the trigger whose event the current instruction's "that spell" /
+    /// "that ability" names.
+    governing: Option<&'a TriggerDefinition>,
+    /// The instruction after the current one, which may cast what it copies (CR 707.12).
+    next: Option<&'a Effect>,
 }
 
 impl NodeScope<'_> {
@@ -452,6 +528,340 @@ fn move_origin(target: &TargetFilter, origin: Option<Zone>) -> Option<Zone> {
         [zone] => Some(*zone),
         _ => None,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Casts and copies — what a cast or copy instruction puts on the stack, and from where
+// ---------------------------------------------------------------------------
+
+/// CR 707.10 + CR 707.12: what a copy effect copies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopiedObject {
+    /// CR 707.10: a spell on the stack; the copy is put onto the stack, not cast.
+    Spell,
+    /// CR 707.10: an ability on the stack; the copy is an ability.
+    Ability,
+    /// CR 707.12: a card, copied to be cast by the next instruction.
+    Card,
+    /// The governing event does not say whether "that" is a spell, an ability or a permanent.
+    Unknown,
+}
+
+/// CR 707.10: whether every alternative `filter` admits is an ability on the stack.
+fn every_clause_names_an_ability(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::StackAbility { .. } => true,
+        TargetFilter::Or { filters } => {
+            !filters.is_empty() && filters.iter().all(every_clause_names_an_ability)
+        }
+        TargetFilter::And { filters } => filters.iter().any(every_clause_names_an_ability),
+        _ => false,
+    }
+}
+
+/// CR 707.10 + CR 707.12: what a copy effect with `target` copies. `next` is the instruction
+/// after it, `unmodified` whether it copies with no exceptions, and `governing` the trigger
+/// whose event a referent target ("copy it", "copy that ability") names.
+fn copied_object(
+    target: &TargetFilter,
+    next: Option<&Effect>,
+    unmodified: bool,
+    governing: Option<&TriggerDefinition>,
+) -> CopiedObject {
+    // CR 707.10: an ability on the stack is copied as an ability.
+    if matches!(target, TargetFilter::StackAbility { .. }) {
+        return CopiedObject::Ability;
+    }
+    // CR 707.12: a copy the next instruction casts is a copy of a card (Isochron Scepter,
+    // Demilich).
+    let cast_next = matches!(
+        next,
+        Some(
+            Effect::CastFromZone {
+                target: TargetFilter::ParentTarget | TargetFilter::Any,
+                ..
+            } | Effect::CastCopyOfCard { .. }
+        )
+    );
+    if unmodified && cast_next {
+        return CopiedObject::Card;
+    }
+    match target {
+        // CR 707.10: "copy this spell" (Chain Lightning).
+        TargetFilter::SelfRef => CopiedObject::Spell,
+        // CR 603.2 + CR 608.2c: "copy it" / "copy that ability" names the governing event's object.
+        TargetFilter::TriggeringSource | TargetFilter::ParentTarget | TargetFilter::Any => {
+            governed_copy(governing)
+        }
+        _ if every_clause_names_an_ability(target) => CopiedObject::Ability,
+        _ => CopiedObject::Spell,
+    }
+}
+
+/// CR 603.2 + CR 707.10: what a referent copy copies, read from the event of the trigger that
+/// governs it. No governing trigger (a spell, or an activated ability) copies a spell.
+fn governed_copy(governing: Option<&TriggerDefinition>) -> CopiedObject {
+    let Some(trigger) = governing else {
+        return CopiedObject::Spell;
+    };
+    match &trigger.mode {
+        // CR 601.2 + CR 707.10: "that spell" is the spell cast or copied.
+        TriggerMode::SpellCast | TriggerMode::SpellCopy | TriggerMode::SpellCastOrCopy => {
+            CopiedObject::Spell
+        }
+        // CR 602.2 + CR 603.2: "that ability" is the ability activated or triggered.
+        TriggerMode::AbilityActivated
+        | TriggerMode::LoyaltyAbilityActivated
+        | TriggerMode::KeywordAbilityActivated(..)
+        | TriggerMode::AbilityTriggered { .. } => CopiedObject::Ability,
+        // CR 115.1: "that spell or ability" is the targeting source.
+        TriggerMode::BecomesTarget => match &trigger.valid_source {
+            Some(source) if every_clause_names_an_ability(source) => CopiedObject::Ability,
+            _ => CopiedObject::Spell,
+        },
+        // Any other event leaves "that" unknown; reading it as unmodeled fails closed, so a
+        // newly added mode lands here safely.
+        _ => CopiedObject::Unknown,
+    }
+}
+
+/// CR 707.12: whether `effect` copies a card for the next instruction to cast.
+fn copies_a_card(effect: &Effect, scope: &NodeScope) -> bool {
+    matches!(
+        effect,
+        Effect::CopySpell {
+            target,
+            additional_modifications,
+            ..
+        } if copied_object(
+            target,
+            scope.next,
+            additional_modifications.is_empty(),
+            scope.governing,
+        ) == CopiedObject::Card
+    )
+}
+
+/// CR 601.2a + CR 400.3: the zones a filter-form cast target names its card in. A hand holds
+/// only its owner's cards, so a hand clause names your hand only when it is, or conjoins, a
+/// `Typed` leaf you control; a card in another player's hand is cast from somewhere other
+/// than your hand.
+fn filter_cast_zones(target: &TargetFilter) -> Vec<Zone> {
+    let yours = |leaf: &TargetFilter| match leaf {
+        TargetFilter::Typed(typed) => typed.controller == Some(ControllerRef::You),
+        _ => false,
+    };
+    [
+        Zone::Hand,
+        Zone::Graveyard,
+        Zone::Exile,
+        Zone::Library,
+        Zone::Command,
+    ]
+    .into_iter()
+    .filter(|zone| {
+        let clauses = target.clauses_naming_zone(*zone);
+        if *zone == Zone::Hand {
+            clauses.iter().any(|clause| {
+                yours(clause)
+                    || matches!(clause, TargetFilter::And { filters } if filters.iter().any(yours))
+            })
+        } else {
+            !clauses.is_empty()
+        }
+    })
+    .collect()
+}
+
+/// CR 608.2c + CR 603.7c: whether a cast target names what an earlier instruction chose,
+/// placed or created, rather than describing its card.
+fn names_an_earlier_object(target: &TargetFilter) -> bool {
+    matches!(
+        target,
+        TargetFilter::ParentTarget
+            | TargetFilter::ParentTargetSlot { .. }
+            | TargetFilter::TrackedSet { .. }
+            | TargetFilter::TrackedSetFiltered { .. }
+            | TargetFilter::Any
+            | TargetFilter::LastCreated
+    )
+}
+
+/// CR 601.2a: the zones a `CastFromZone` casts its card from: the zones its filter names, or
+/// where the nearest earlier instruction left the object its reference names.
+fn cast_from_zone_origins(target: &TargetFilter, scope: &NodeScope) -> Vec<Zone> {
+    if names_an_earlier_object(target) {
+        scope.placed.into_iter().collect()
+    } else {
+        filter_cast_zones(target)
+    }
+}
+
+/// CR 707.12: a cast of what names a copy of a card casts that copy.
+fn cast_object(target: &TargetFilter, scope: &NodeScope) -> CastObject {
+    match subject_of(target, None, scope) {
+        Some(EventSubject::Copy { .. }) => CastObject::CardCopy,
+        _ => CastObject::Card,
+    }
+}
+
+/// CR 601.2a: the cast keys of a cast of `object` from each of `zones`, or from an origin the
+/// typed data does not name (`None`) when there are none.
+fn cast_keys(
+    object: CastObject,
+    zones: impl IntoIterator<Item = Zone>,
+) -> impl Iterator<Item = AxisKey> {
+    let mut zones = zones.into_iter().peekable();
+    let unnamed = zones
+        .peek()
+        .is_none()
+        .then_some(AxisKey::Cast(object, None));
+    zones
+        .map(move |zone| AxisKey::Cast(object, Some(zone)))
+        .chain(unnamed)
+}
+
+/// Where an instruction leaves the object it names, for a later instruction's cast of it.
+enum Placement {
+    /// It is in this zone.
+    Zone(Zone),
+    /// It stays where the earlier instruction left it.
+    Keep,
+    /// Its zone is unknown.
+    Clear,
+}
+
+/// CR 601.2a: a zone a card can be cast from.
+fn cast_capable(zone: Zone) -> bool {
+    matches!(
+        zone,
+        Zone::Hand | Zone::Graveyard | Zone::Exile | Zone::Library | Zone::Command
+    )
+}
+
+/// CR 601.2a + CR 608.2c: where `effect` leaves the object a later "cast it" names, read from
+/// its typed fields; `chosen` is what its own choice names. `None` leaves the placement to the
+/// choice: a choosing instruction clears it, any other keeps it.
+fn placed_zone(
+    effect: &Effect,
+    chosen: Option<&EventSubject>,
+    scope: &NodeScope,
+) -> Option<Placement> {
+    let capable = |zone: Zone, otherwise: Option<Placement>| {
+        if cast_capable(zone) {
+            Some(Placement::Zone(zone))
+        } else {
+            otherwise
+        }
+    };
+    match effect {
+        // CR 601.2a: a move leaves its object in its destination.
+        Effect::ChangeZone { destination, .. } | Effect::ChangeZoneAll { destination, .. } => {
+            capable(*destination, None)
+        }
+        // CR 406.1: the exiled cards are in exile.
+        Effect::ExileTop { .. } | Effect::ExileFromTopUntil { .. } => {
+            Some(Placement::Zone(Zone::Exile))
+        }
+        // CR 701.20e + CR 701.20b: a look that keeps nothing leaves the cards in the library.
+        Effect::Dig {
+            keep_count: Some(0),
+            ..
+        } => Some(Placement::Zone(Zone::Library)),
+        // CR 601.2a: the kept cards are in the dig's destination.
+        Effect::Dig {
+            destination: Some(zone),
+            ..
+        } => capable(*zone, None),
+        // CR 701.20a + CR 701.20b: a revealed top card stays in the library.
+        Effect::RevealTop { .. } => Some(Placement::Zone(Zone::Library)),
+        // CR 701.20a + CR 701.20b + CR 608.2c: the card revealed is put in its kept destination
+        // before the next instruction.
+        Effect::RevealUntil {
+            kept_destination, ..
+        } => capable(*kept_destination, Some(Placement::Clear)),
+        // CR 701.17a: milled cards are in the mill's destination.
+        Effect::Mill { destination, .. } => capable(*destination, Some(Placement::Clear)),
+        // CR 701.9a: a discarded card is in its owner's graveyard.
+        Effect::Discard { .. } => Some(Placement::Zone(Zone::Graveyard)),
+        // CR 608.2d + CR 400.1: a card chosen from one zone is in that zone.
+        Effect::ChooseFromZone {
+            zone,
+            additional_zones,
+            ..
+        } => {
+            if additional_zones.is_empty() {
+                capable(*zone, Some(Placement::Clear))
+            } else {
+                Some(Placement::Clear)
+            }
+        }
+        // CR 702.75a: hideaway exiles the card face down.
+        Effect::HideawayConceal { .. } => Some(Placement::Zone(Zone::Exile)),
+        // CR 701.23a + CR 115.1: a search or a target choice moves nothing, so the card is in
+        // the one zone it was chosen in.
+        Effect::SearchLibrary { .. } | Effect::TargetOnly { .. } => match chosen {
+            Some(EventSubject::Chosen { zones, .. }) => match zones.as_slice() {
+                [zone] => capable(*zone, None),
+                _ => None,
+            },
+            _ => None,
+        },
+        // CR 707.12: a copy of a card is created in the copied card's zone.
+        Effect::CopySpell { target, .. } if copies_a_card(effect, scope) => {
+            Some(if target.references_exiled_by_source() {
+                Placement::Zone(Zone::Exile)
+            } else {
+                match filter_cast_zones(target).as_slice() {
+                    [zone] => Placement::Zone(*zone),
+                    _ => Placement::Keep,
+                }
+            })
+        }
+        // CR 707.13: a copy of a card created from a name is created outside the game.
+        Effect::CreateCardCopyByName { .. } => Some(Placement::Clear),
+        // Every other instruction names no zone it leaves an object in.
+        _ => None,
+    }
+}
+
+/// CR 603.7 + CR 603.2: for each flattened instruction, the trigger whose event its "that
+/// spell" / "that ability" names: the innermost delayed-trigger or boon event whose effect
+/// holds it, else the node's own trigger.
+fn governing_triggers<'a>(
+    effects: &[ScopedEffect<'a>],
+    own: Option<&'a TriggerDefinition>,
+) -> Vec<Option<&'a TriggerDefinition>> {
+    let mut enclosing: Vec<(usize, &'a TriggerDefinition)> = Vec::new();
+    let mut out = Vec::with_capacity(effects.len());
+    for (i, (effect, _)) in effects.iter().enumerate() {
+        while enclosing.last().is_some_and(|(end, _)| *end <= i) {
+            enclosing.pop();
+        }
+        out.push(enclosing.last().map(|(_, trigger)| *trigger).or(own));
+        let nested: Option<(&'a TriggerDefinition, &'a AbilityDefinition)> = match effect {
+            Effect::CreateDelayedTrigger {
+                condition, effect, ..
+            } => match condition {
+                DelayedTriggerCondition::WhenNextEvent { trigger, .. }
+                | DelayedTriggerCondition::WheneverEvent { trigger, .. } => {
+                    Some((&**trigger, &**effect))
+                }
+                _ => None,
+            },
+            Effect::CreateBoon { trigger, .. } => trigger
+                .execute
+                .as_deref()
+                .map(|execute| (&**trigger, execute)),
+            _ => None,
+        };
+        if let Some((trigger, body)) = nested {
+            let mut held = Vec::new();
+            collect_effects(body, &mut held);
+            enclosing.push((i + 1 + held.len(), trigger));
+        }
+    }
+    out
 }
 
 /// The object `target`, moved from `origin`, names; `None` for a player form.
@@ -616,6 +1026,14 @@ fn mint_subject(member: &Effect, scope: &NodeScope) -> EventSubject {
 
 /// CR 608.2c: the subject an effect's own choice names, which a later instruction's "it" names.
 fn chosen_by(effect: &Effect, scope: &NodeScope) -> Option<EventSubject> {
+    // CR 707.12: a copy of a card the next instruction casts names the copy, not the card.
+    if let Effect::CopySpell { target, .. } = effect {
+        if copies_a_card(effect, scope) {
+            return Some(EventSubject::Copy {
+                of: Box::new(subject_of(target, None, scope).unwrap_or(EventSubject::Unknown)),
+            });
+        }
+    }
     // CR 701.23a: a search chooses a card its filter admits in the zones it searches.
     if let Effect::SearchLibrary {
         filter,
@@ -1144,19 +1562,75 @@ fn effect_projection(effect: &Effect, scope: &NodeScope) -> Projection {
                 b.requires.insert(AxisKey::Tap);
             }
         },
-        // CR 707.10 + CR 702.50a: a direct spell copy is put onto the stack, not cast.
-        Effect::CopySpell { .. } | Effect::EpicCopy { .. } => {
+        // CR 707.10: a spell copy is put onto the stack, not cast. An ability copy is an ability
+        // whose axis is unknown. CR 707.12: a card copy the next instruction casts has no copy
+        // axis; that cast produces it.
+        Effect::CopySpell {
+            target,
+            additional_modifications,
+            ..
+        } => match copied_object(
+            target,
+            scope.next,
+            additional_modifications.is_empty(),
+            scope.governing,
+        ) {
+            CopiedObject::Spell => {
+                b.produces.insert(AxisKey::SpellCopies);
+            }
+            CopiedObject::Card => {}
+            CopiedObject::Ability | CopiedObject::Unknown => return Projection::Unmodeled,
+        },
+        // CR 702.50a: epic copies the spell, and the copies are not cast.
+        Effect::EpicCopy { .. } => {
             b.produces.insert(AxisKey::SpellCopies);
         }
         // ----- CAST family (CR 601.2a, CR 707.12) -----
-        Effect::CastCopyOfCard { .. }
-        | Effect::CastFromZone { .. }
-        | Effect::FreeCastFromZones { .. }
-        | Effect::Cascade
-        | Effect::Ripple { .. }
-        | Effect::MiracleCast { .. }
-        | Effect::MadnessCast { .. } => {
+        // CR 601.2a: a cast from the zones its filter names, or from where an earlier instruction
+        // left the object its reference names.
+        Effect::CastFromZone { target, .. } => {
             b.vector.casts_this_step += 1;
+            b.produces.extend(cast_keys(
+                cast_object(target, scope),
+                cast_from_zone_origins(target, scope),
+            ));
+        }
+        // CR 601.2a: a free cast from each listed zone.
+        Effect::FreeCastFromZones { zones, .. } => {
+            b.vector.casts_this_step += 1;
+            b.produces
+                .extend(cast_keys(CastObject::Card, zones.iter().copied()));
+        }
+        // CR 707.12 + CR 108.2: a copy of a card is cast, and the copy is not a card.
+        Effect::CastCopyOfCard { target, .. } => {
+            b.vector.casts_this_step += 1;
+            let zones = filter_cast_zones(target);
+            let zones = if zones.is_empty() {
+                scope.placed.into_iter().collect()
+            } else {
+                zones
+            };
+            b.produces.extend(cast_keys(CastObject::CardCopy, zones));
+        }
+        // CR 702.85a: cascade casts the exiled card from exile.
+        Effect::Cascade => {
+            b.vector.casts_this_step += 1;
+            b.produces.extend(cast_keys(CastObject::Card, [Zone::Exile]));
+        }
+        // CR 702.60a: ripple casts the revealed cards from the library.
+        Effect::Ripple { .. } => {
+            b.vector.casts_this_step += 1;
+            b.produces.extend(cast_keys(CastObject::Card, [Zone::Library]));
+        }
+        // CR 702.94a: a miracle is cast from the hand it was drawn into.
+        Effect::MiracleCast { .. } => {
+            b.vector.casts_this_step += 1;
+            b.produces.extend(cast_keys(CastObject::Card, [Zone::Hand]));
+        }
+        // CR 702.35a: a madness card is cast from exile.
+        Effect::MadnessCast { .. } => {
+            b.vector.casts_this_step += 1;
+            b.produces.extend(cast_keys(CastObject::Card, [Zone::Exile]));
         }
         // CR 702.141a + CR 702.116a: encore and myriad create token copies; nothing is cast.
         // Their tokens are not a mint `resolution_token_mint` models, so they have no axis.
@@ -1642,23 +2116,19 @@ fn trigger_axis(trig: &TriggerDefinition) -> Option<AxisKey> {
         // CR 707.10: "Whenever you copy a spell" fires only on copies, which are not cast, so a
         // copy trigger consumes the copy axis.
         TriggerMode::SpellCopy | TriggerMode::SpellAbilityCopy => Some(AxisKey::SpellCopies),
-        // CR 601.1a: "playing a card" includes casting it as a spell, so an unqualified play-card
-        // trigger consumes the cast axis (its land-play half has no modeled producer axis).
-        // CR 601.2a: one limited to a cast origin ("from exile": Klaw, Master of Sound, Prosper,
-        // Tome-Bound, Scalesoul Gnome; "from anywhere other than your hand": Shadow of the Goblin)
-        // fires only for a cast from that zone. A modeled cast producer names no origin, so it
-        // consumes nothing (Kari Zev's Expertise casts from the hand).
+        // CR 601.1a + CR 701.18b: "playing a card" is playing it as a land or casting it as a
+        // spell, so a play-card trigger requires a played card: a card cast, never a copy of one
+        // (CR 707.12 + CR 108.2). Its land-play half has no modeled producer axis.
+        // CR 601.2a: a trigger limited to a cast origin ("from exile": Klaw, Master of Sound,
+        // Prosper, Tome-Bound, Scalesoul Gnome; "from anywhere other than your hand": Shadow of
+        // the Goblin) admits a cast by the runtime's `OriginConstraint::matches_cast_origin`. A
+        // cast whose origin the typed data does not name meets "other than your hand" and fails
+        // "from exile".
         // CR 607.2a: one scoped to cards "exiled with [this object]" (Voltaic Visionary, Prowl,
         // Stoic Strategist) fires only for a card from its linked exile, so it consumes nothing.
-        TriggerMode::PlayCard => match (&trig.play_origin_qualifier, &trig.spell_cast_origin) {
-            (None, OriginConstraint::Any) => Some(AxisKey::Casts),
-            (
-                None,
-                OriginConstraint::Equals(_)
-                | OriginConstraint::NotEquals(_)
-                | OriginConstraint::OneOf(_),
-            ) => None,
-            (Some(PlayOriginQualifier::ExiledWithSource), _) => None,
+        TriggerMode::PlayCard => match trig.play_origin_qualifier {
+            Some(PlayOriginQualifier::ExiledWithSource) => None,
+            None => PlayOrigin::of(&trig.spell_cast_origin).map(AxisKey::PlayedCard),
         },
         // CR 122.1: counter-added triggers fire on any counter producer (R3-COUNTER-FUNGIBILITY).
         TriggerMode::CounterAdded
@@ -2857,18 +3327,21 @@ fn build_node(
 
 /// [`build_node`], also paying `spell_cost`, the mana cost of the card a spell ability casts, and
 /// resolving its references against `scope`.
-fn build_node_paying(
+fn build_node_paying<'a>(
     origin: NodeOrigin,
-    def: &AbilityDefinition,
+    def: &'a AbilityDefinition,
     trigger_req: impl IntoIterator<Item = AxisKey>,
     spell_cost: Option<&ManaCost>,
-    mut scope: NodeScope,
+    mut scope: NodeScope<'a>,
 ) -> AbilityNode {
     let mut acc = NodeAcc::default();
     let mut effects = Vec::new();
     collect_effects(def, &mut effects);
+    let governing = governing_triggers(&effects, scope.trigger);
     // CR 608.2c: instructions are read in order, so a later "it" names an earlier choice or mint.
-    for (effect, players) in effects {
+    for (i, &(effect, players)) in effects.iter().enumerate() {
+        scope.governing = governing[i];
+        scope.next = effects.get(i + 1).map(|(next, _)| *next);
         fold_projection(&mut acc, scoped_projection(effect, players, &scope));
         acc.self_moves.extend(effect_self_move(effect));
         if resolution_token_mint(effect).is_some() {
@@ -2877,7 +3350,22 @@ fn build_node_paying(
                 .last()
                 .map(|member| mint_subject(member, &scope));
         }
-        if let Some(chosen) = chosen_by(effect, &scope) {
+        // CR 707.13: a card copy created from a name is a copy of a card, cast by a later
+        // "cast it".
+        if matches!(effect, Effect::CreateCardCopyByName { .. }) {
+            scope.minted = Some(EventSubject::Copy {
+                of: Box::new(EventSubject::Unknown),
+            });
+        }
+        let chosen = chosen_by(effect, &scope);
+        match placed_zone(effect, chosen.as_ref(), &scope) {
+            Some(Placement::Zone(zone)) => scope.placed = Some(zone),
+            Some(Placement::Keep) => {}
+            Some(Placement::Clear) => scope.placed = None,
+            None if chosen.is_some() => scope.placed = None,
+            None => {}
+        }
+        if let Some(chosen) = chosen {
             scope.parent = Some(chosen);
         }
     }
@@ -3224,7 +3712,8 @@ pub type AbilityGraph = DiGraph<AbilityNode, ResourceEdge>;
 
 /// Does a produced axis satisfy a required axis? Plain equality, except the
 /// requires-only [`AxisKey::AnyCounter`] wildcard matches any `Counter(_, _)`
-/// producer (R3-COUNTER-FUNGIBILITY). The mana/landfall collapses already
+/// producer (R3-COUNTER-FUNGIBILITY), and the requires-only [`AxisKey::PlayedCard`]
+/// matches a cast of a card from an origin it admits. The mana/landfall collapses already
 /// happened in [`AxisKey::from`], so they need no special casing here.
 fn axis_matches(produced: &AxisKey, required: &AxisKey) -> bool {
     // CR 500.7 + CR 500.1 + CR 502.3: an extra turn's untap step untaps its player's permanents.
@@ -3233,6 +3722,11 @@ fn axis_matches(produced: &AxisKey, required: &AxisKey) -> bool {
     }
     match required {
         AxisKey::AnyCounter => matches!(produced, AxisKey::Counter(_, _)),
+        // CR 601.1a + CR 601.2a + CR 707.12: a play-card trigger is met by a card cast from an
+        // origin it admits, never by a cast of a copy.
+        AxisKey::PlayedCard(need) => {
+            matches!(produced, AxisKey::Cast(CastObject::Card, from) if need.admits(*from))
+        }
         _ => produced == required,
     }
 }
@@ -3473,7 +3967,9 @@ fn axis_key_to_resource(key: &AxisKey, net: &ResourceVector) -> Option<ResourceA
         | AxisKey::AnyCounter
         | AxisKey::ReturnToHand
         | AxisKey::MainPhase
-        | AxisKey::SpellCopies => None,
+        | AxisKey::SpellCopies
+        | AxisKey::Cast(..)
+        | AxisKey::PlayedCard(_) => None,
     }
 }
 
@@ -5825,23 +6321,21 @@ mod tests {
         );
     }
 
-    // CR 601.1a: "playing a card" includes casting it as a spell, so a `PlayCard`
-    // trigger consumes the cast axis, the same answer a `SpellCast` trigger gets.
-    // The whole-card parser represents "whenever you play a land or cast a spell"
-    // as one `PlayCard` trigger (#13260), so this keeps the Casts edge The
-    // Endstone, Infernal Sovereign, Flubs the Fool, Cemetery Protector and
-    // Duelists' Convocation International had through their old `SpellCast` half.
-    // The land-play half has no modeled producer axis, so `LandPlayed` stays inert.
-    //
-    // Discrimination: pre-fix `PlayCard` sat in the inert `None` bucket, so the
-    // first two assertions returned `None` / an empty set and flip red under a revert.
+    // CR 601.1a + CR 707.12 + CR 108.2: "play a card" (Recycle) is a card played, which a cast
+    // of a copy is not, so it requires PlayedCard. "Play a land or cast a spell" with no shared
+    // tail parses as LandPlayed + SpellCast (CR 603.2), whose cast half requires Casts and so
+    // still takes copy casts (The Endstone, Infernal Sovereign, Flubs the Fool, Cemetery
+    // Protector, Duelists' Convocation International). The land-play half has no producer axis.
     #[test]
-    fn play_card_trigger_consumes_casts_axis() {
+    fn play_card_trigger_requires_a_played_card() {
         let play_card = TriggerDefinition::new(TriggerMode::PlayCard);
-        assert_eq!(trigger_axis(&play_card), Some(AxisKey::Casts));
+        assert_eq!(
+            trigger_axis(&play_card),
+            Some(AxisKey::PlayedCard(PlayOrigin::Any))
+        );
         assert_eq!(
             trigger_requirements(&play_card),
-            BTreeSet::from([AxisKey::Casts])
+            BTreeSet::from([AxisKey::PlayedCard(PlayOrigin::Any)])
         );
         // Paired positive: the cast trigger the class cards' old half used.
         assert_eq!(
@@ -5870,18 +6364,34 @@ mod tests {
         assert!(trigger_requirements(linked).is_empty());
         // CR 601.2a: Klaw, Master of Sound's "Whenever you play a card from exile" and Shadow
         // of the Goblin's "Whenever you play a land or cast a spell from anywhere other than
-        // your hand" fire only for a cast from that origin, which no modeled producer names,
-        // so they consume nothing. The default-`Any` `PlayCard` above is the paired positive.
-        for (oracle, name, core_type) in [
-            (KLAW_MASTER_OF_SOUND, "Klaw, Master of Sound", "Creature"),
-            (SHADOW_OF_THE_GOBLIN, "Shadow of the Goblin", "Enchantment"),
+        // your hand" require a card played from the origin they name.
+        for (oracle, name, core_type, need) in [
+            (
+                KLAW_MASTER_OF_SOUND,
+                "Klaw, Master of Sound",
+                "Creature",
+                PlayOrigin::Equals(Zone::Exile),
+            ),
+            (
+                SHADOW_OF_THE_GOBLIN,
+                "Shadow of the Goblin",
+                "Enchantment",
+                PlayOrigin::NotEquals(Zone::Hand),
+            ),
         ] {
             let face = parsed_face(oracle, name, core_type);
             let (_, play_card) = sole_trigger(&face, TriggerMode::PlayCard);
             assert_eq!(play_card.play_origin_qualifier, None, "{name}");
-            assert_ne!(play_card.spell_cast_origin, OriginConstraint::Any, "{name}");
-            assert_eq!(trigger_axis(play_card), None, "{name}");
-            assert!(trigger_requirements(play_card).is_empty(), "{name}");
+            assert_eq!(
+                trigger_axis(play_card),
+                Some(AxisKey::PlayedCard(need)),
+                "{name}"
+            );
+            assert_eq!(
+                trigger_requirements(play_card),
+                BTreeSet::from([AxisKey::PlayedCard(need)]),
+                "{name}"
+            );
         }
     }
 
@@ -5975,7 +6485,7 @@ mod tests {
         assert_eq!(recycle.spell_cast_origin, OriginConstraint::Any);
         assert_eq!(
             trigger_requirements(recycle),
-            BTreeSet::from([AxisKey::Casts])
+            BTreeSet::from([AxisKey::PlayedCard(PlayOrigin::Any)])
         );
         let (snipe_i, _) = sole_trigger(&faces[3], TriggerMode::SpellCast);
         let (apprentice_i, _) = sole_trigger(&faces[4], TriggerMode::SpellCastOrCopy);
@@ -5990,12 +6500,17 @@ mod tests {
         let apprentice_node = at(4, AbilitySlot::Trigger(apprentice_i));
 
         // Positives: a real cast feeds the play, cast and cast-or-copy triggers.
-        assert!(edge_via(&graph, plunder, recycle_node, AxisKey::Casts));
+        assert!(edge_via(
+            &graph,
+            plunder,
+            recycle_node,
+            AxisKey::Cast(CastObject::Card, Some(Zone::Graveyard))
+        ));
         assert!(edge_via(&graph, plunder, snipe_node, AxisKey::Casts));
         assert!(edge_via(&graph, plunder, apprentice_node, AxisKey::Casts));
 
         // Negatives: the copy is not cast.
-        assert!(!edge_via(&graph, twincast, recycle_node, AxisKey::Casts));
+        assert!(!edge_any(&graph, twincast, recycle_node));
         assert!(!edge_via(&graph, twincast, snipe_node, AxisKey::Casts));
         assert!(!node_at(&graph, twincast).produces.contains(&AxisKey::Casts));
 
@@ -6038,24 +6553,96 @@ mod tests {
         );
     }
 
-    /// CR 601.1a + CR 601.2a + CR 607.2a + CR 707.10: a play-card trigger consumes the cast
-    /// axis only when it names no origin. The Endstone's "Whenever you play a land or cast a
-    /// spell" takes the cast edge from Memory Plunder (a graveyard cast) and Kari Zev's
-    /// Expertise (a hand cast). Shadow of the Goblin's "cast a spell from anywhere other than
-    /// your hand" and Klaw, Master of Sound's "Whenever you play a card from exile" fire only
-    /// for a cast from that origin, which a modeled producer does not name; Voltaic
-    /// Visionary's "When you play a card exiled with this creature" fires only for its linked
-    /// exile. Twincast's copy is not cast, so it feeds none of them.
+    const CHAOS_WAND: &str = "{4}, {T}: Target opponent exiles cards from the top of their library until they exile an instant or sorcery card. You may cast that card without paying its mana cost. Then put the exiled cards that weren't cast this way on the bottom of that library in a random order.";
+    const GOLIATH_DAYDREAMER: &str = "Whenever you cast an instant or sorcery spell from your hand, exile that card with a dream counter on it instead of putting it into your graveyard as it resolves.\nWhenever this creature attacks, you may cast a spell from among cards you own in exile with dream counters on them without paying its mana cost.";
+    const INVOKE_CALAMITY: &str = "You may cast up to two instant and/or sorcery spells with total mana value 6 or less from your graveyard and/or hand without paying their mana costs. If those spells would be put into your graveyard, exile them instead. Exile Invoke Calamity.";
+    const OSKAR_RUBBISH_RECLAIMER: &str = "This spell costs {1} less to cast for each different mana value among cards in your graveyard.\nWhenever you discard a nonland card, you may cast it from your graveyard.";
+    const OMEN_MACHINE: &str = "Players can't draw cards.\nAt the beginning of each player's draw step, that player exiles the top card of their library. If it's a land card, the player puts it onto the battlefield. Otherwise, the player casts it without paying its mana cost if able.";
+    const MINDCLAW_SHAMAN: &str = "When this creature enters, target opponent reveals their hand. You may cast an instant or sorcery spell from among those cards without paying its mana cost.";
+
+    /// Whether `graph` has any edge `from` → `to`, on any axis.
+    fn edge_any(graph: &AbilityGraph, from: NodeOrigin, to: NodeOrigin) -> bool {
+        graph.edge_indices().any(|e| {
+            let (a, b) = graph.edge_endpoints(e).expect("an edge has endpoints");
+            graph[a].origin == from && graph[b].origin == to
+        })
+    }
+
+    /// The names of the `(from, to, name)` rows whose edge presence in `graph` is not `want`.
+    fn edge_rows_not<'n>(
+        graph: &AbilityGraph,
+        rows: &[(NodeOrigin, NodeOrigin, &'n str)],
+        want: bool,
+    ) -> Vec<&'n str> {
+        rows.iter()
+            .filter(|(from, to, _)| edge_any(graph, *from, *to) != want)
+            .map(|(_, _, name)| *name)
+            .collect()
+    }
+
+    /// The flattened instructions of `def`, in `collect_effects` order.
+    fn chain(def: &AbilityDefinition) -> Vec<&Effect> {
+        let mut effects = Vec::new();
+        collect_effects(def, &mut effects);
+        effects.into_iter().map(|(effect, _)| effect).collect()
+    }
+
+    /// The flattened instructions of a trigger's effect.
+    fn trigger_chain(t: &TriggerDefinition) -> Vec<&Effect> {
+        chain(t.execute.as_deref().expect("the trigger has an effect"))
+    }
+
+    /// Whether an instruction `first` admits is immediately followed by one `then` admits.
+    fn follows(
+        chain: &[&Effect],
+        first: impl Fn(&Effect) -> bool,
+        then: impl Fn(&Effect) -> bool,
+    ) -> bool {
+        chain.windows(2).any(|pair| first(pair[0]) && then(pair[1]))
+    }
+
+    /// The index of the one ability of `face` with an instruction `pred` admits.
+    fn sole_ability_with(face: &CardFace, pred: impl Fn(&Effect) -> bool) -> usize {
+        let found: Vec<usize> = face
+            .abilities
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| chain(a).into_iter().any(&pred))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(found.len(), 1, "{}: got {:?}", face.name, face.abilities);
+        found[0]
+    }
+
+    /// CR 601.2a + CR 603.2: a play-card trigger limited to a cast origin admits a cast by the
+    /// runtime's `OriginConstraint::matches_cast_origin`. Memory Plunder's graveyard cast and
+    /// Chaos Wand's exile cast meet Shadow of the Goblin's "from anywhere other than your hand";
+    /// Kari Zev's Expertise's hand cast does not. Only the exile casts meet Klaw, Master of
+    /// Sound's "from exile". A cast whose origin the parse does not name meets "other than your
+    /// hand" and fails "from exile": Oskar, Rubbish Reclaimer casts the discarded card from the
+    /// graveyard (CR 701.9a), so both verdicts hold. Mindclaw Shaman casts from an opponent's
+    /// hand, which is not your hand (CR 400.3), so it meets Shadow and not Klaw. Twincast's copy
+    /// is not cast (CR 707.10), so it feeds none of them.
     #[test]
-    fn an_origin_limited_or_linked_exile_play_trigger_takes_no_generic_cast_edge() {
+    fn a_play_trigger_is_fed_only_by_casts_from_an_admitted_origin() {
         let faces = [
             parsed_face(MEMORY_PLUNDER, "Memory Plunder", "Instant"),
             parsed_face(KARI_ZEVS_EXPERTISE, "Kari Zev's Expertise", "Sorcery"),
-            parsed_face(THE_ENDSTONE, "The Endstone", "Artifact"),
+            parsed_face(RECYCLE, "Recycle", "Enchantment"),
             parsed_face(VOLTAIC_VISIONARY, "Voltaic Visionary", "Creature"),
             parsed_face(SHADOW_OF_THE_GOBLIN, "Shadow of the Goblin", "Enchantment"),
             parsed_face(KLAW_MASTER_OF_SOUND, "Klaw, Master of Sound", "Creature"),
             parsed_face(TWINCAST, "Twincast", "Instant"),
+            parsed_face(CHAOS_WAND, "Chaos Wand", "Artifact"),
+            parsed_face(GOLIATH_DAYDREAMER, "Goliath Daydreamer", "Creature"),
+            parsed_face(INVOKE_CALAMITY, "Invoke Calamity", "Instant"),
+            parsed_face(
+                OSKAR_RUBBISH_RECLAIMER,
+                "Oskar, Rubbish Reclaimer",
+                "Creature",
+            ),
+            parsed_face(OMEN_MACHINE, "Omen Machine", "Artifact"),
+            parsed_face(MINDCLAW_SHAMAN, "Mindclaw Shaman", "Creature"),
         ];
 
         // Reach guards.
@@ -6064,10 +6651,8 @@ mod tests {
             "got {:?}",
             faces[0].abilities
         );
-        let mut expertise_effects = Vec::new();
-        collect_effects(&faces[1].abilities[0], &mut expertise_effects);
         assert!(
-            expertise_effects.iter().any(|(effect, _)| matches!(
+            chain(&faces[1].abilities[0]).into_iter().any(|effect| matches!(
                 effect,
                 Effect::CastFromZone { target, .. } if target.extract_in_zone() == Some(Zone::Hand)
             )),
@@ -6079,10 +6664,9 @@ mod tests {
             "got {:?}",
             faces[6].abilities
         );
-        let (endstone_i, endstone) = sole_trigger(&faces[2], TriggerMode::PlayCard);
-        assert_eq!(endstone_i, 0);
-        assert_eq!(endstone.play_origin_qualifier, None);
-        assert_eq!(endstone.spell_cast_origin, OriginConstraint::Any);
+        let (recycle_i, recycle) = sole_trigger(&faces[2], TriggerMode::PlayCard);
+        assert_eq!(recycle.play_origin_qualifier, None);
+        assert_eq!(recycle.spell_cast_origin, OriginConstraint::Any);
         let (visionary_i, visionary) = sole_trigger(&faces[3], TriggerMode::PlayCard);
         assert_eq!(visionary.valid_target, Some(TargetFilter::Controller));
         assert_eq!(visionary.valid_card, None);
@@ -6102,42 +6686,876 @@ mod tests {
             klaw.spell_cast_origin,
             OriginConstraint::Equals(Zone::Exile)
         );
+        let wand_i =
+            sole_ability_with(&faces[7], |e| matches!(e, Effect::ExileFromTopUntil { .. }));
+        assert!(
+            follows(
+                &chain(&faces[7].abilities[wand_i]),
+                |e| matches!(e, Effect::ExileFromTopUntil { .. }),
+                |e| matches!(
+                    e,
+                    Effect::CastFromZone {
+                        target: TargetFilter::ParentTarget,
+                        ..
+                    }
+                ),
+            ),
+            "got {:?}",
+            faces[7].abilities
+        );
+        let (goliath_i, goliath) = sole_trigger(&faces[8], TriggerMode::Attacks);
+        assert!(
+            trigger_chain(goliath).into_iter().any(|effect| matches!(
+                effect,
+                Effect::CastFromZone { target, .. } if target.extract_in_zone() == Some(Zone::Exile)
+            )),
+            "got {goliath:?}"
+        );
+        let invoke_i = sole_ability_with(
+            &faces[9],
+            |e| matches!(e, Effect::FreeCastFromZones { zones, .. } if zones.contains(&Zone::Graveyard)),
+        );
+        let (oskar_i, oskar) = sole_trigger(&faces[10], TriggerMode::Discarded);
+        let oskar_chain = trigger_chain(oskar);
+        assert!(
+            matches!(
+                oskar_chain.as_slice(),
+                [Effect::CastFromZone { target, .. }]
+                    if *target == TargetFilter::ParentTarget && target.extract_in_zone().is_none()
+            ),
+            "got {oskar_chain:?}"
+        );
+        let (omen_i, omen) = sole_trigger(&faces[11], TriggerMode::Phase);
+        let omen_chain = trigger_chain(omen);
+        assert!(
+            matches!(
+                omen_chain.as_slice(),
+                [
+                    Effect::ExileTop { .. },
+                    Effect::ChangeZone {
+                        destination: Zone::Battlefield,
+                        ..
+                    },
+                    Effect::CastFromZone {
+                        target: TargetFilter::ParentTarget,
+                        ..
+                    },
+                ]
+            ),
+            "got {omen_chain:?}"
+        );
+        let (mindclaw_i, mindclaw) = sole_trigger(&faces[12], TriggerMode::ChangesZone);
+        assert!(
+            trigger_chain(mindclaw).into_iter().any(|effect| matches!(
+                effect,
+                Effect::CastFromZone { target: TargetFilter::Typed(typed), .. }
+                    if typed.controller == Some(ControllerRef::Opponent)
+                        && typed.properties.contains(&FilterProp::InZone { zone: Zone::Hand })
+            )),
+            "got {mindclaw:?}"
+        );
 
         let sources: Vec<AbilitySource> = faces.iter().map(AbilitySource::from).collect();
         let graph = ability_graph_from_sources(&sources);
         let at = |source: usize, slot: AbilitySlot| NodeOrigin { source, slot };
         let plunder = at(0, AbilitySlot::Ability(0));
         let expertise = at(1, AbilitySlot::Ability(0));
-        let endstone_node = at(2, AbilitySlot::Trigger(endstone_i));
+        let recycle_node = at(2, AbilitySlot::Trigger(recycle_i));
         let visionary_node = at(3, AbilitySlot::Trigger(visionary_i));
         let shadow_node = at(4, AbilitySlot::Trigger(shadow_i));
         let klaw_node = at(5, AbilitySlot::Trigger(klaw_i));
         let twincast = at(6, AbilitySlot::Ability(0));
-        for node in [endstone_node, visionary_node, shadow_node, klaw_node] {
+        let wand = at(7, AbilitySlot::Ability(wand_i));
+        let goliath_node = at(8, AbilitySlot::Trigger(goliath_i));
+        let invoke = at(9, AbilitySlot::Ability(invoke_i));
+        let oskar_node = at(10, AbilitySlot::Trigger(oskar_i));
+        let omen_node = at(11, AbilitySlot::Trigger(omen_i));
+        let mindclaw_node = at(12, AbilitySlot::Trigger(mindclaw_i));
+        for node in [recycle_node, visionary_node, shadow_node, klaw_node] {
             node_at(&graph, node);
+        }
+        // The untyped-origin casts are projected, so their negatives below are not vacuous.
+        for node in [oskar_node, omen_node, mindclaw_node] {
+            assert!(
+                node_at(&graph, node).produces.contains(&AxisKey::Casts),
+                "{node:?}"
+            );
         }
 
         // Positives: a real cast from any zone feeds the unqualified play-card trigger.
-        assert!(edge_via(&graph, plunder, endstone_node, AxisKey::Casts));
-        assert!(edge_via(&graph, expertise, endstone_node, AxisKey::Casts));
+        assert!(edge_any(&graph, plunder, recycle_node));
+        assert!(edge_any(&graph, expertise, recycle_node));
+        let card_from = |zone| AxisKey::Cast(CastObject::Card, zone);
+        assert!(edge_via(
+            &graph,
+            plunder,
+            recycle_node,
+            card_from(Some(Zone::Graveyard))
+        ));
+        assert!(edge_via(
+            &graph,
+            expertise,
+            recycle_node,
+            card_from(Some(Zone::Hand))
+        ));
+        // CR 601.2a: the origin each producer's typed data names; `None` where it names none
+        // (CR 400.3: Mindclaw Shaman casts from an opponent's hand, not yours).
+        for (node, zone) in [
+            (wand, Some(Zone::Exile)),
+            (goliath_node, Some(Zone::Exile)),
+            (invoke, Some(Zone::Graveyard)),
+            (invoke, Some(Zone::Hand)),
+            (oskar_node, None),
+            (omen_node, None),
+            (mindclaw_node, None),
+        ] {
+            assert!(
+                node_at(&graph, node).produces.contains(&card_from(zone)),
+                "{node:?} casts from {zone:?}"
+            );
+        }
 
-        // Negatives, each into the card's `PlayCard` trigger node via `Casts`. Other nodes of
-        // these cards may take unrelated edges (Kari Zev's Expertise's untap → Voltaic
-        // Visionary's {T} ability via `Tap`); those are not asserted.
-        for producer in [plunder, expertise] {
-            for consumer in [shadow_node, klaw_node, visionary_node] {
-                assert!(
-                    !edge_via(&graph, producer, consumer, AxisKey::Casts),
-                    "{producer:?} -> {consumer:?}"
+        // Negatives. Other nodes of these cards may take unrelated edges (Kari Zev's Expertise's
+        // untap → Voltaic Visionary's {T} ability via `Tap`); those are not asserted. Omen
+        // Machine → Klaw is a CR-true exile cast the graph misses, so it is not asserted.
+        let absent = [
+            (expertise, shadow_node, "Kari Zev's Expertise -> Shadow"),
+            (oskar_node, klaw_node, "Oskar -> Klaw"),
+            (mindclaw_node, klaw_node, "Mindclaw Shaman -> Klaw"),
+            (expertise, klaw_node, "Kari Zev's Expertise -> Klaw"),
+            (plunder, klaw_node, "Memory Plunder -> Klaw"),
+            (invoke, klaw_node, "Invoke Calamity -> Klaw"),
+            (plunder, visionary_node, "Memory Plunder -> Visionary"),
+            (
+                expertise,
+                visionary_node,
+                "Kari Zev's Expertise -> Visionary",
+            ),
+            (twincast, recycle_node, "Twincast -> Recycle"),
+            (twincast, shadow_node, "Twincast -> Shadow"),
+            (twincast, klaw_node, "Twincast -> Klaw"),
+            (twincast, visionary_node, "Twincast -> Visionary"),
+        ];
+        let wrong = edge_rows_not(&graph, &absent, false);
+        assert!(wrong.is_empty(), "false edges: {wrong:?}");
+
+        // Red at 5bc5277: an origin-qualified PlayCard got no requirement.
+        let present = [
+            (plunder, shadow_node, "Memory Plunder -> Shadow"),
+            (wand, shadow_node, "Chaos Wand -> Shadow"),
+            (wand, klaw_node, "Chaos Wand -> Klaw"),
+            (goliath_node, shadow_node, "Goliath Daydreamer -> Shadow"),
+            (goliath_node, klaw_node, "Goliath Daydreamer -> Klaw"),
+            (invoke, shadow_node, "Invoke Calamity -> Shadow"),
+            (oskar_node, shadow_node, "Oskar -> Shadow"),
+            (omen_node, shadow_node, "Omen Machine -> Shadow"),
+            (mindclaw_node, shadow_node, "Mindclaw Shaman -> Shadow"),
+        ];
+        let missing = edge_rows_not(&graph, &present, true);
+        assert!(missing.is_empty(), "missing edges: {missing:?}");
+    }
+
+    const DJINN_OF_WISHES: &str = "Flying\nThis creature enters with three wish counters on it.\n{2}{U}{U}, Remove a wish counter from this creature: Reveal the top card of your library. You may play that card without paying its mana cost. If you don't, exile it.";
+    const JACES_MINDSEEKER: &str = "Flying\nWhen this creature enters, target opponent mills five cards. You may cast an instant or sorcery spell from among them without paying its mana cost.";
+    const DAUTHI_VOIDWALKER: &str = "Shadow (This creature can block or be blocked by only creatures with shadow.)\nIf a card would be put into an opponent's graveyard from anywhere, instead exile it with a void counter on it.\n{T}, Sacrifice this creature: Choose an exiled card an opponent owns with a void counter on it. You may play it this turn without paying its mana cost.";
+    const ILLUSIONARY_MASK: &str = "{X}: You may choose a creature card in your hand whose mana cost could be paid by some amount of, or all of, the mana you spent on {X}. If you do, you may cast that card face down as a 2/2 creature spell without paying its mana cost. If the creature that spell becomes as it resolves has not been turned face up and would assign or deal damage, be dealt damage, or become tapped, instead it's turned face up and assigns or deals damage, is dealt damage, or becomes tapped. Activate only as a sorcery.";
+
+    /// CR 601.2a + CR 701.20b + CR 701.17a + CR 608.2d: a cast takes the card from the zone an
+    /// earlier instruction left it in — a revealed top card stays in the library (Djinn of
+    /// Wishes), milled cards are in the graveyard (Jace's Mindseeker), and a card chosen from
+    /// exile is in exile (Dauthi Voidwalker). A card chosen from a hand is cast from the hand
+    /// (Illusionary Mask), which neither Shadow of the Goblin nor Klaw, Master of Sound admits.
+    /// Reading that zone matters: an unread origin would meet Shadow's 'other than your hand'.
+    #[test]
+    fn a_play_trigger_reads_the_zone_a_reveal_mill_or_choice_leaves_the_card_in() {
+        let faces = [
+            parsed_face(DJINN_OF_WISHES, "Djinn of Wishes", "Creature"),
+            parsed_face(JACES_MINDSEEKER, "Jace's Mindseeker", "Creature"),
+            parsed_face(DAUTHI_VOIDWALKER, "Dauthi Voidwalker", "Creature"),
+            parsed_face(ILLUSIONARY_MASK, "Illusionary Mask", "Artifact"),
+            parsed_face(SHADOW_OF_THE_GOBLIN, "Shadow of the Goblin", "Enchantment"),
+            parsed_face(KLAW_MASTER_OF_SOUND, "Klaw, Master of Sound", "Creature"),
+        ];
+        let cast_of_parent = |e: &Effect| {
+            matches!(
+                e,
+                Effect::CastFromZone {
+                    target: TargetFilter::ParentTarget,
+                    ..
+                }
+            )
+        };
+
+        // Reach guards.
+        let djinn_i = sole_ability_with(&faces[0], |e| matches!(e, Effect::RevealTop { .. }));
+        assert!(
+            follows(
+                &chain(&faces[0].abilities[djinn_i]),
+                |e| matches!(e, Effect::RevealTop { .. }),
+                cast_of_parent,
+            ),
+            "got {:?}",
+            faces[0].abilities
+        );
+        let (mindseeker_i, mindseeker) = sole_trigger(&faces[1], TriggerMode::ChangesZone);
+        assert!(
+            follows(
+                &trigger_chain(mindseeker),
+                |e| matches!(
+                    e,
+                    Effect::Mill {
+                        destination: Zone::Graveyard,
+                        ..
+                    }
+                ),
+                |e| matches!(
+                    e,
+                    Effect::CastFromZone {
+                        target: TargetFilter::TrackedSetFiltered { .. },
+                        ..
+                    }
+                ),
+            ),
+            "got {mindseeker:?}"
+        );
+        let voidwalker_i =
+            sole_ability_with(&faces[2], |e| matches!(e, Effect::ChooseFromZone { .. }));
+        assert!(
+            follows(
+                &chain(&faces[2].abilities[voidwalker_i]),
+                |e| matches!(
+                    e,
+                    Effect::ChooseFromZone {
+                        zone: Zone::Exile,
+                        ..
+                    }
+                ),
+                cast_of_parent,
+            ),
+            "got {:?}",
+            faces[2].abilities
+        );
+        let mask_i = sole_ability_with(&faces[3], |e| matches!(e, Effect::ChooseFromZone { .. }));
+        assert!(
+            follows(
+                &chain(&faces[3].abilities[mask_i]),
+                |e| matches!(
+                    e,
+                    Effect::ChooseFromZone {
+                        zone: Zone::Hand,
+                        ..
+                    }
+                ),
+                cast_of_parent,
+            ),
+            "got {:?}",
+            faces[3].abilities
+        );
+        let (shadow_i, _) = sole_trigger(&faces[4], TriggerMode::PlayCard);
+        let (klaw_i, _) = sole_trigger(&faces[5], TriggerMode::PlayCard);
+
+        let sources: Vec<AbilitySource> = faces.iter().map(AbilitySource::from).collect();
+        let graph = ability_graph_from_sources(&sources);
+        let at = |source: usize, slot: AbilitySlot| NodeOrigin { source, slot };
+        let djinn = at(0, AbilitySlot::Ability(djinn_i));
+        let mindseeker_node = at(1, AbilitySlot::Trigger(mindseeker_i));
+        let voidwalker = at(2, AbilitySlot::Ability(voidwalker_i));
+        let mask = at(3, AbilitySlot::Ability(mask_i));
+        let shadow_node = at(4, AbilitySlot::Trigger(shadow_i));
+        let klaw_node = at(5, AbilitySlot::Trigger(klaw_i));
+
+        // Paired positives: each cast is projected, so no negative below is vacuous.
+        for node in [djinn, mindseeker_node, voidwalker, mask] {
+            assert!(
+                node_at(&graph, node).produces.contains(&AxisKey::Casts),
+                "{node:?}"
+            );
+        }
+        // CR 701.20b + CR 701.17a + CR 608.2d: the zone the card is in when it is cast.
+        for (node, zone) in [
+            (djinn, Zone::Library),
+            (mindseeker_node, Zone::Graveyard),
+            (voidwalker, Zone::Exile),
+            (mask, Zone::Hand),
+        ] {
+            assert!(
+                node_at(&graph, node)
+                    .produces
+                    .contains(&AxisKey::Cast(CastObject::Card, Some(zone))),
+                "{node:?} casts from {zone:?}"
+            );
+        }
+
+        // Discriminating negatives: Library and Graveyard are not Exile; a hand cast meets
+        // neither trigger.
+        let absent = [
+            (djinn, klaw_node, "Djinn of Wishes -> Klaw"),
+            (mindseeker_node, klaw_node, "Jace's Mindseeker -> Klaw"),
+            (mask, shadow_node, "Illusionary Mask -> Shadow"),
+            (mask, klaw_node, "Illusionary Mask -> Klaw"),
+        ];
+        let wrong = edge_rows_not(&graph, &absent, false);
+        assert!(wrong.is_empty(), "false edges: {wrong:?}");
+
+        // Red at 5bc5277: an origin-qualified PlayCard got no requirement.
+        let present = [
+            (djinn, shadow_node, "Djinn of Wishes -> Shadow"),
+            (mindseeker_node, shadow_node, "Jace's Mindseeker -> Shadow"),
+            (voidwalker, klaw_node, "Dauthi Voidwalker -> Klaw"),
+            (voidwalker, shadow_node, "Dauthi Voidwalker -> Shadow"),
+        ];
+        let missing = edge_rows_not(&graph, &present, true);
+        assert!(missing.is_empty(), "missing edges: {missing:?}");
+    }
+
+    const MIZZIXS_MASTERY: &str = "Exile target card that's an instant or sorcery from your graveyard. For each card exiled this way, copy it, and you may cast the copy without paying its mana cost. Exile Mizzix's Mastery.\nOverload {5}{R}{R}{R} (You may cast this spell for its overload cost. If you do, change \"target\" in its text to \"each.\")";
+    const ISOCHRON_SCEPTER: &str = "Imprint — When this artifact enters, you may exile an instant card with mana value 2 or less from your hand.\n{2}, {T}: You may copy the exiled card. If you do, you may cast the copy without paying its mana cost.";
+    const DEMILICH: &str = "This spell costs {U} less to cast for each instant and sorcery spell you've cast this turn.\nWhenever this creature attacks, exile up to one target instant or sorcery card from your graveyard. Copy it. You may cast the copy.\nYou may cast this card from your graveyard by exiling four instant and/or sorcery cards from your graveyard in addition to paying its other costs.";
+    const GARTH_ONE_EYE: &str = "{T}: Choose a card name that hasn't been chosen from among Disenchant, Braingeyser, Terror, Shivan Dragon, Regrowth, and Black Lotus. Create a copy of the card with the chosen name. You may cast the copy. (You still pay its costs.)";
+
+    /// CR 707.12 + CR 108.2 + CR 601.2a: casting a copy of a card is casting a spell, but the
+    /// copy is not a card, so it is never "played". Mizzix's Mastery ("copy it, and you may cast
+    /// the copy"), Isochron Scepter ("copy the exiled card … cast the copy"), Demilich ("Copy
+    /// it. You may cast the copy.") and Garth One-Eye ("Create a copy of the card … You may cast
+    /// the copy.") feed Guttersnipe's "Whenever you cast an instant or sorcery spell" and The
+    /// Endstone's "cast a spell" half, never Recycle's "Whenever you play a card" (Recycle
+    /// ruling: "…a spell that's a card (and not a copy of a card)"). Demilich's copy is made to
+    /// be cast, so it is not a spell copy for Witherbloom Apprentice's "cast or copy"; its cast
+    /// is. Memory Plunder's real card cast feeds Recycle.
+    #[test]
+    fn a_card_copy_cast_is_a_cast_but_not_a_played_card() {
+        let faces = [
+            parsed_face(MIZZIXS_MASTERY, "Mizzix's Mastery", "Sorcery"),
+            parsed_face(ISOCHRON_SCEPTER, "Isochron Scepter", "Artifact"),
+            parsed_face(DEMILICH, "Demilich", "Creature"),
+            parsed_face(GARTH_ONE_EYE, "Garth One-Eye", "Creature"),
+            parsed_face(MEMORY_PLUNDER, "Memory Plunder", "Instant"),
+            parsed_face(RECYCLE, "Recycle", "Enchantment"),
+            parsed_face(GUTTERSNIPE, "Guttersnipe", "Creature"),
+            parsed_face(THE_ENDSTONE, "The Endstone", "Artifact"),
+            parsed_face(WITHERBLOOM_APPRENTICE, "Witherbloom Apprentice", "Creature"),
+        ];
+
+        // Reach guards.
+        let mizzix_i = sole_ability_with(&faces[0], |e| matches!(e, Effect::CastCopyOfCard { .. }));
+        let isochron_i = sole_ability_with(&faces[1], |e| matches!(e, Effect::CopySpell { .. }));
+        let (demilich_i, demilich) = sole_trigger(&faces[2], TriggerMode::Attacks);
+        let demilich_chain = trigger_chain(demilich);
+        assert!(
+            matches!(
+                demilich_chain.as_slice(),
+                [
+                    Effect::ChangeZone { .. },
+                    Effect::CopySpell {
+                        target: TargetFilter::ParentTarget,
+                        ..
+                    },
+                    Effect::CastFromZone {
+                        target: TargetFilter::ParentTarget,
+                        ..
+                    },
+                ]
+            ),
+            "got {demilich_chain:?}"
+        );
+        let garth_i = sole_ability_with(&faces[3], |e| {
+            matches!(e, Effect::CreateCardCopyByName { .. })
+        });
+        assert!(
+            follows(
+                &chain(&faces[3].abilities[garth_i]),
+                |e| matches!(e, Effect::CreateCardCopyByName { .. }),
+                |e| matches!(
+                    e,
+                    Effect::CastFromZone {
+                        target: TargetFilter::LastCreated,
+                        ..
+                    }
+                ),
+            ),
+            "got {:?}",
+            faces[3].abilities
+        );
+        let (recycle_i, _) = sole_trigger(&faces[5], TriggerMode::PlayCard);
+        let (snipe_i, _) = sole_trigger(&faces[6], TriggerMode::SpellCast);
+        let (endstone_i, _) = sole_trigger(&faces[7], TriggerMode::SpellCast);
+        let (apprentice_i, _) = sole_trigger(&faces[8], TriggerMode::SpellCastOrCopy);
+
+        let sources: Vec<AbilitySource> = faces.iter().map(AbilitySource::from).collect();
+        let graph = ability_graph_from_sources(&sources);
+        let at = |source: usize, slot: AbilitySlot| NodeOrigin { source, slot };
+        let mizzix = at(0, AbilitySlot::Ability(mizzix_i));
+        let isochron = at(1, AbilitySlot::Ability(isochron_i));
+        let demilich_node = at(2, AbilitySlot::Trigger(demilich_i));
+        let garth = at(3, AbilitySlot::Ability(garth_i));
+        let plunder = at(4, AbilitySlot::Ability(0));
+        let recycle_node = at(5, AbilitySlot::Trigger(recycle_i));
+        let snipe_node = at(6, AbilitySlot::Trigger(snipe_i));
+        let endstone_node = at(7, AbilitySlot::Trigger(endstone_i));
+        let apprentice_node = at(8, AbilitySlot::Trigger(apprentice_i));
+
+        // Paired positives: a copy cast is a spell cast (CR 707.12).
+        for (producer, consumer) in [
+            (mizzix, snipe_node),
+            (isochron, snipe_node),
+            (demilich_node, snipe_node),
+            (mizzix, apprentice_node),
+            (mizzix, endstone_node),
+            (isochron, endstone_node),
+        ] {
+            assert!(
+                edge_via(&graph, producer, consumer, AxisKey::Casts),
+                "{producer:?} -> {consumer:?}"
+            );
+        }
+        assert!(edge_any(&graph, plunder, recycle_node));
+        assert!(edge_via(
+            &graph,
+            plunder,
+            recycle_node,
+            AxisKey::Cast(CastObject::Card, Some(Zone::Graveyard))
+        ));
+        // CR 707.12: the copy is created in exile, where the card was, and cast from there;
+        // CR 707.13: Garth's copy is created outside the game, so its origin is not named.
+        for (node, zone) in [
+            (isochron, Some(Zone::Exile)),
+            (demilich_node, Some(Zone::Exile)),
+            (garth, None),
+        ] {
+            assert!(
+                node_at(&graph, node)
+                    .produces
+                    .contains(&AxisKey::Cast(CastObject::CardCopy, zone)),
+                "{node:?} casts a copy from {zone:?}"
+            );
+        }
+
+        // Red at 5bc5277: every cast bumped `Casts`, which an unqualified PlayCard consumed,
+        // and every CopySpell produced `SpellCopies`.
+        let absent = [
+            (mizzix, recycle_node, "Mizzix's Mastery -> Recycle"),
+            (isochron, recycle_node, "Isochron Scepter -> Recycle"),
+            (demilich_node, recycle_node, "Demilich -> Recycle"),
+            (garth, recycle_node, "Garth One-Eye -> Recycle"),
+        ];
+        let wrong = edge_rows_not(&graph, &absent, false);
+        let demilich_copies =
+            edge_via(&graph, demilich_node, apprentice_node, AxisKey::SpellCopies);
+        assert!(
+            wrong.is_empty() && !demilich_copies,
+            "false edges: {wrong:?}; Demilich -> Apprentice via SpellCopies: {demilich_copies}"
+        );
+    }
+
+    const STRIONIC_RESONATOR: &str = "{2}, {T}: Copy target triggered ability you control. You may choose new targets for the copy. (A triggered ability uses the words \"when,\" \"whenever,\" or \"at.\")";
+    const WALL_OF_OMENS: &str = "Defender\nWhen this creature enters, draw a card.";
+    const BATTLEMAGES_BRACERS: &str = "Equipped creature has haste.\nWhenever an ability of equipped creature is activated, if it isn't a mana ability, you may pay {1}. If you do, copy that ability. You may choose new targets for the copy.\nEquip {2}";
+    const FIREBENDER_ASCENSION: &str = "When this enchantment enters, create a 2/2 red Soldier creature token with firebending 1.\nWhenever a creature you control attacking causes a triggered ability of that creature to trigger, put a quest counter on this enchantment. Then if it has four or more quest counters on it, you may copy that ability. You may choose new targets for the copy.";
+    const MIRROR_SHIELD_HOPLITE: &str = "Vigilance\nWhenever a creature you control becomes the target of a backup ability, copy that ability. You may choose new targets for the copy. This ability triggers only once each turn.";
+    const THE_MAGIC_BANDIT: &str = "When The Magic Bandit deals combat damage to an opponent, exile the top card of that player's library. You may cast that card for as long as it remains exiled, and mana of any type can be spent to cast that spell.\nWhenever you cast a spell or play a land you don't own, copy it.";
+    const REFLECTIVE_RIMEKIN: &str = "When this creature enters, you get a one-time boon with \"When you cast an instant or sorcery spell with mana value 3 or less, copy it. You may choose new targets for the copy.\"";
+    const LITHOFORM_ENGINE: &str = "{2}, {T}: Copy target activated or triggered ability you control. You may choose new targets for the copy.\n{3}, {T}: Copy target instant or sorcery spell you control. You may choose new targets for the copy.\n{4}, {T}: Copy target permanent spell you control. (The copy becomes a token.)";
+    const CHAIN_LIGHTNING: &str = "Chain Lightning deals 3 damage to any target. Then that player or that permanent's controller may pay {R}{R}. If the player does, they may copy this spell and may choose a new target for that copy.";
+    const UNBOUND_FLOURISHING: &str = "Whenever you cast a permanent spell with a mana cost that contains {X}, double the value of X.\nWhenever you cast an instant or sorcery spell or activate an ability, if that spell's mana cost or that ability's activation cost contains {X}, copy that spell or ability. You may choose new targets for the copy.";
+    const RINGS_OF_BRIGHTHEARTH: &str = "Whenever you activate an ability, if it isn't a mana ability, you may pay {2}. If you do, copy that ability. You may choose new targets for the copy.";
+    const DOUBLECAST: &str = "When you next cast an instant or sorcery spell this turn, copy that spell. You may choose new targets for the copy.";
+
+    /// The trigger of `mode` on `face` whose effect copies, and its index.
+    fn copying_trigger(face: &CardFace, mode: TriggerMode) -> (usize, &TriggerDefinition) {
+        let found: Vec<_> = face
+            .triggers
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                t.mode == mode
+                    && t.execute.as_deref().is_some_and(|execute| {
+                        chain(execute)
+                            .into_iter()
+                            .any(|e| matches!(e, Effect::CopySpell { .. }))
+                    })
+            })
+            .collect();
+        assert_eq!(found.len(), 1, "{}: got {:?}", face.name, face.triggers);
+        found[0]
+    }
+
+    /// Whether the node is unmodeled and produces no spell copy: an ability copy (CR 707.10).
+    fn copies_an_ability(node: &AbilityNode) -> bool {
+        node.completeness == ModelCompleteness::ContainsUnmodeled
+            && !node.produces.contains(&AxisKey::SpellCopies)
+    }
+
+    /// CR 707.10: copying an ability is not copying a spell, so it feeds no "copy a spell"
+    /// trigger. Strionic Resonator's "Copy target triggered ability you control" (say, of Wall of
+    /// Omens' "When this creature enters, draw a card."), Battlemage's Bracers, Firebender
+    /// Ascension and Mirror-Shield Hoplite copy abilities, which give no edge into Witherbloom
+    /// Apprentice's "Whenever you cast or copy an instant or sorcery spell" (Battlemage's Bracers
+    /// ruling: "Copying abilities doesn't cause magecraft abilities to trigger."). The Magic
+    /// Bandit's copy of "a land you don't own" copies no spell either. Twincast's copy of a spell
+    /// does feed it. Isochron Scepter's copy is a card copy made to be cast (CR 707.12), whose
+    /// cast feeds it.
+    #[test]
+    fn an_ability_copy_is_not_a_spell_copy() {
+        let faces = [
+            parsed_face(STRIONIC_RESONATOR, "Strionic Resonator", "Artifact"),
+            parsed_face(WALL_OF_OMENS, "Wall of Omens", "Creature"),
+            parsed_face(BATTLEMAGES_BRACERS, "Battlemage's Bracers", "Artifact"),
+            parsed_face(FIREBENDER_ASCENSION, "Firebender Ascension", "Enchantment"),
+            parsed_face(MIRROR_SHIELD_HOPLITE, "Mirror-Shield Hoplite", "Creature"),
+            parsed_face(THE_MAGIC_BANDIT, "The Magic Bandit", "Creature"),
+            parsed_face(ISOCHRON_SCEPTER, "Isochron Scepter", "Artifact"),
+            parsed_face(TWINCAST, "Twincast", "Instant"),
+            parsed_face(WITHERBLOOM_APPRENTICE, "Witherbloom Apprentice", "Creature"),
+            parsed_face(REFLECTIVE_RIMEKIN, "Reflective Rimekin", "Creature"),
+        ];
+        let copy_of = |target: &TargetFilter| {
+            let target = target.clone();
+            move |e: &Effect| matches!(e, Effect::CopySpell { target: t, .. } if *t == target)
+        };
+
+        // Reach guards: the measured shapes.
+        let resonator_i = sole_ability_with(&faces[0], |e| {
+            matches!(
+                e,
+                Effect::CopySpell {
+                    target: TargetFilter::StackAbility { .. },
+                    ..
+                }
+            )
+        });
+        sole_trigger(&faces[1], TriggerMode::ChangesZone);
+        let (bracers_i, bracers) = sole_trigger(&faces[2], TriggerMode::AbilityActivated);
+        assert!(
+            follows(
+                &trigger_chain(bracers),
+                |e| matches!(e, Effect::PayCost { .. }),
+                copy_of(&TargetFilter::ParentTarget),
+            ),
+            "got {bracers:?}"
+        );
+        let firebender: Vec<_> = faces[3]
+            .triggers
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| matches!(t.mode, TriggerMode::AbilityTriggered { .. }))
+            .collect();
+        assert_eq!(firebender.len(), 1, "got {:?}", faces[3].triggers);
+        let (firebender_i, firebender) = firebender[0];
+        assert!(
+            follows(
+                &trigger_chain(firebender),
+                |e| matches!(
+                    e,
+                    Effect::PutCounter {
+                        target: TargetFilter::SelfRef,
+                        ..
+                    }
+                ),
+                copy_of(&TargetFilter::ParentTarget),
+            ),
+            "got {firebender:?}"
+        );
+        let (hoplite_i, hoplite) = sole_trigger(&faces[4], TriggerMode::BecomesTarget);
+        assert!(
+            matches!(
+                hoplite.valid_source,
+                Some(TargetFilter::StackAbility { .. })
+            ),
+            "got {hoplite:?}"
+        );
+        assert!(
+            trigger_chain(hoplite)
+                .into_iter()
+                .any(copy_of(&TargetFilter::ParentTarget)),
+            "got {hoplite:?}"
+        );
+        let (bandit_spell_i, bandit_spell) = sole_trigger(&faces[5], TriggerMode::SpellCast);
+        let (bandit_land_i, bandit_land) = sole_trigger(&faces[5], TriggerMode::LandPlayed);
+        for half in [bandit_spell, bandit_land] {
+            assert!(
+                trigger_chain(half)
+                    .into_iter()
+                    .any(copy_of(&TargetFilter::TriggeringSource)),
+                "got {half:?}"
+            );
+        }
+        let isochron_i = sole_ability_with(&faces[6], |e| matches!(e, Effect::CopySpell { .. }));
+        let (apprentice_i, _) = sole_trigger(&faces[8], TriggerMode::SpellCastOrCopy);
+        let (rimekin_i, rimekin) = sole_trigger(&faces[9], TriggerMode::ChangesZone);
+        assert!(
+            follows(
+                &trigger_chain(rimekin),
+                |e| matches!(e, Effect::CreateBoon { trigger, .. } if trigger.mode == TriggerMode::SpellCast),
+                copy_of(&TargetFilter::TriggeringSource),
+            ),
+            "got {rimekin:?}"
+        );
+
+        let sources: Vec<AbilitySource> = faces.iter().map(AbilitySource::from).collect();
+        let graph = ability_graph_from_sources(&sources);
+        let at = |source: usize, slot: AbilitySlot| NodeOrigin { source, slot };
+        let resonator = at(0, AbilitySlot::Ability(resonator_i));
+        let bracers_node = at(2, AbilitySlot::Trigger(bracers_i));
+        let firebender_node = at(3, AbilitySlot::Trigger(firebender_i));
+        let hoplite_node = at(4, AbilitySlot::Trigger(hoplite_i));
+        let bandit_spell_node = at(5, AbilitySlot::Trigger(bandit_spell_i));
+        let bandit_land_node = at(5, AbilitySlot::Trigger(bandit_land_i));
+        let isochron = at(6, AbilitySlot::Ability(isochron_i));
+        let twincast = at(7, AbilitySlot::Ability(0));
+        let apprentice_node = at(8, AbilitySlot::Trigger(apprentice_i));
+        let rimekin_node = at(9, AbilitySlot::Trigger(rimekin_i));
+
+        // Paired positives: a spell copy (CR 707.10) and a copy's cast (CR 707.12) feed
+        // magecraft; a spell cast copies a spell.
+        assert!(edge_via(
+            &graph,
+            twincast,
+            apprentice_node,
+            AxisKey::SpellCopies
+        ));
+        assert!(edge_via(&graph, isochron, apprentice_node, AxisKey::Casts));
+        assert!(node_at(&graph, bandit_spell_node)
+            .produces
+            .contains(&AxisKey::SpellCopies));
+        assert!(node_at(&graph, rimekin_node)
+            .produces
+            .contains(&AxisKey::SpellCopies));
+        assert!(edge_via(
+            &graph,
+            rimekin_node,
+            apprentice_node,
+            AxisKey::SpellCopies
+        ));
+
+        // Red at 5bc5277: every CopySpell produced `SpellCopies`.
+        let ability_copies: Vec<_> = [
+            (resonator, "Strionic Resonator"),
+            (bracers_node, "Battlemage's Bracers"),
+            (firebender_node, "Firebender Ascension"),
+            (hoplite_node, "Mirror-Shield Hoplite"),
+        ]
+        .into_iter()
+        .filter(|(node, _)| !copies_an_ability(node_at(&graph, *node)))
+        .map(|(_, name)| name)
+        .collect();
+        let bandit_land_modeled =
+            node_at(&graph, bandit_land_node).completeness != ModelCompleteness::ContainsUnmodeled;
+        let absent = [
+            (
+                resonator,
+                apprentice_node,
+                "Strionic Resonator -> Apprentice",
+            ),
+            (
+                bracers_node,
+                apprentice_node,
+                "Battlemage's Bracers -> Apprentice",
+            ),
+            (
+                firebender_node,
+                apprentice_node,
+                "Firebender Ascension -> Apprentice",
+            ),
+            (
+                hoplite_node,
+                apprentice_node,
+                "Mirror-Shield Hoplite -> Apprentice",
+            ),
+            (
+                bandit_land_node,
+                apprentice_node,
+                "The Magic Bandit (land) -> Apprentice",
+            ),
+        ];
+        let wrong = edge_rows_not(&graph, &absent, false);
+        let isochron_copies = edge_via(&graph, isochron, apprentice_node, AxisKey::SpellCopies);
+        assert!(
+            ability_copies.is_empty()
+                && !bandit_land_modeled
+                && wrong.is_empty()
+                && !isochron_copies,
+            "spell-copy nodes: {ability_copies:?}; Bandit land half modeled: \
+             {bandit_land_modeled}; false edges: {wrong:?}; Isochron -> Apprentice via \
+             SpellCopies: {isochron_copies}"
+        );
+    }
+
+    /// CR 707.10: the CopySpell sweep. Lithoform Engine's "Copy target activated or triggered
+    /// ability you control" and the ability halves of Unbound Flourishing and Rings of
+    /// Brighthearth copy abilities; Lithoform Engine's spell copies, Chain Lightning's "copy this
+    /// spell", Unbound Flourishing's spell half and Doublecast's "copy that spell" copy spells.
+    #[test]
+    fn a_copy_effect_copies_a_spell_or_an_ability_by_its_target() {
+        let faces = [
+            parsed_face(LITHOFORM_ENGINE, "Lithoform Engine", "Artifact"),
+            parsed_face(CHAIN_LIGHTNING, "Chain Lightning", "Sorcery"),
+            parsed_face(UNBOUND_FLOURISHING, "Unbound Flourishing", "Enchantment"),
+            parsed_face(RINGS_OF_BRIGHTHEARTH, "Rings of Brighthearth", "Artifact"),
+            parsed_face(DOUBLECAST, "Doublecast", "Sorcery"),
+        ];
+
+        // Reach guards.
+        assert_eq!(faces[0].abilities.len(), 3, "got {:?}", faces[0].abilities);
+        for ability in &faces[0].abilities {
+            assert!(
+                matches!(&*ability.effect, Effect::CopySpell { .. }),
+                "got {ability:?}"
+            );
+        }
+        let chain_i = sole_ability_with(&faces[1], |e| matches!(e, Effect::CopySpell { .. }));
+        let (unbound_spell_i, _) = copying_trigger(&faces[2], TriggerMode::SpellCast);
+        let (unbound_ability_i, _) = copying_trigger(&faces[2], TriggerMode::AbilityActivated);
+        let (rings_i, _) = copying_trigger(&faces[3], TriggerMode::AbilityActivated);
+        let doublecast_i = sole_ability_with(&faces[4], |e| {
+            matches!(e, Effect::CreateDelayedTrigger { .. })
+        });
+
+        let sources: Vec<AbilitySource> = faces.iter().map(AbilitySource::from).collect();
+        let graph = ability_graph_from_sources(&sources);
+        let at = |source: usize, slot: AbilitySlot| NodeOrigin { source, slot };
+
+        // Guards: the spell copies stay spell copies.
+        for (node, name) in [
+            (at(0, AbilitySlot::Ability(1)), "Lithoform Engine 2"),
+            (at(0, AbilitySlot::Ability(2)), "Lithoform Engine 3"),
+            (at(1, AbilitySlot::Ability(chain_i)), "Chain Lightning"),
+            (
+                at(2, AbilitySlot::Trigger(unbound_spell_i)),
+                "Unbound Flourishing (spell)",
+            ),
+            (at(4, AbilitySlot::Ability(doublecast_i)), "Doublecast"),
+        ] {
+            assert!(
+                node_at(&graph, node)
+                    .produces
+                    .contains(&AxisKey::SpellCopies),
+                "{name}"
+            );
+        }
+
+        // Red at 5bc5277: every CopySpell produced `SpellCopies`.
+        let spell_copies: Vec<_> = [
+            (at(0, AbilitySlot::Ability(0)), "Lithoform Engine 1"),
+            (
+                at(2, AbilitySlot::Trigger(unbound_ability_i)),
+                "Unbound Flourishing (ability)",
+            ),
+            (
+                at(3, AbilitySlot::Trigger(rings_i)),
+                "Rings of Brighthearth",
+            ),
+        ]
+        .into_iter()
+        .filter(|(node, _)| !copies_an_ability(node_at(&graph, *node)))
+        .map(|(_, name)| name)
+        .collect();
+        assert!(
+            spell_copies.is_empty(),
+            "spell-copy nodes: {spell_copies:?}"
+        );
+    }
+
+    /// CR 601.2a: each keyword cast names the zone its card is cast from. CR 702.35a: Fiery
+    /// Temper's synthesized madness trigger casts it from exile. No parsed face carries a
+    /// `Cascade`, `Ripple` or `MiracleCast` effect, so those are built as values; the nearest
+    /// printed carriers are Bloodbraid Elf ("Cascade (When you cast this spell, exile cards from
+    /// the top of your library until you exile a nonland card that costs less. You may cast it
+    /// without paying its mana cost. Put the exiled cards on the bottom in a random order.)"),
+    /// Surging Flame ("Ripple 4 (When you cast this spell, you may reveal the top four cards of
+    /// your library. You may cast spells with the same name as this spell from among those
+    /// cards without paying their mana costs. Put the rest on the bottom of your library.)")
+    /// and Temporal Mastery ("Miracle {1}{U} (You may cast this card for its miracle cost when
+    /// you draw it if it's the first card you drew this turn.)").
+    #[test]
+    fn cast_family_projection_names_its_cr_origin() {
+        let temper = oracle_face(serde_json::json!({
+            "name": "Fiery Temper",
+            "manaCost": "{1}{R}{R}",
+            "colors": ["R"],
+            "colorIdentity": ["R"],
+            "text": "Fiery Temper deals 3 damage to any target.\nMadness {R} (If you discard this card, discard it into exile. When you do, cast it for its madness cost or put it into your graveyard.)",
+            "layout": "normal",
+            "type": "Instant",
+            "types": ["Instant"],
+            "subtypes": [],
+            "keywords": ["Madness"],
+            "manaValue": 3.0,
+            "identifiers": {},
+        }));
+        let madness_i = temper
+            .triggers
+            .iter()
+            .position(|t| {
+                t.execute
+                    .as_deref()
+                    .is_some_and(|e| matches!(&*e.effect, Effect::MadnessCast { .. }))
+            })
+            .unwrap_or_else(|| panic!("got {:?}", temper.triggers));
+        let graph = ability_graph_from_sources(&[AbilitySource::from(&temper)]);
+        let madness = NodeOrigin {
+            source: 0,
+            slot: AbilitySlot::Trigger(madness_i),
+        };
+        assert!(node_at(&graph, madness)
+            .produces
+            .contains(&AxisKey::Cast(CastObject::Card, Some(Zone::Exile))));
+
+        let miracle_cost = ManaCost::Cost {
+            shards: vec![crate::types::mana::ManaCostShard::Blue],
+            generic: 1,
+        };
+        for (effect, zone) in [
+            (Effect::Cascade, Zone::Exile),
+            (Effect::Ripple { count: 4 }, Zone::Library),
+            (Effect::MiracleCast { cost: miracle_cost }, Zone::Hand),
+        ] {
+            let Projection::Modeled {
+                vector, produces, ..
+            } = effect_projection(&effect, &NodeScope::default())
+            else {
+                panic!("{effect:?} must be modeled");
+            };
+            assert_eq!(vector.casts_this_step, 1, "{effect:?}");
+            assert!(
+                produces.contains(&AxisKey::Cast(CastObject::Card, Some(zone))),
+                "{effect:?}"
+            );
+        }
+
+        // CR 601.2a + CR 603.2: an origin the typed data does not name meets "other than your
+        // hand" and fails "from exile", as the runtime's matcher reads it.
+        assert!(PlayOrigin::Any.admits(None));
+        assert!(PlayOrigin::NotEquals(Zone::Hand).admits(None));
+        assert!(!PlayOrigin::Equals(Zone::Exile).admits(None));
+        // `admits` is the runtime's cast matcher, and `of` / `constraint` round-trip.
+        let zones = [
+            Zone::Library,
+            Zone::Hand,
+            Zone::Battlefield,
+            Zone::Graveyard,
+            Zone::Stack,
+            Zone::Exile,
+            Zone::Command,
+        ];
+        let origins = std::iter::once(PlayOrigin::Any).chain(
+            zones
+                .iter()
+                .flat_map(|z| [PlayOrigin::Equals(*z), PlayOrigin::NotEquals(*z)]),
+        );
+        for need in origins {
+            assert_eq!(PlayOrigin::of(&need.constraint()), Some(need));
+            for from in std::iter::once(None).chain(zones.iter().copied().map(Some)) {
+                assert_eq!(
+                    need.admits(from),
+                    need.constraint().matches_cast_origin(from),
+                    "{need:?} {from:?}"
                 );
             }
         }
-        for consumer in [endstone_node, shadow_node, klaw_node, visionary_node] {
-            assert!(
-                !edge_via(&graph, twincast, consumer, AxisKey::Casts),
-                "Twincast -> {consumer:?}"
-            );
-        }
+        assert_eq!(
+            PlayOrigin::of(&OriginConstraint::OneOf(vec![Zone::Exile])),
+            None
+        );
     }
 
     /// A face built from its MTGJSON fields through the full Oracle pipeline, keyword synthesis
@@ -6151,8 +7569,8 @@ mod tests {
     /// CR 702.141a + CR 702.116a + CR 601.1a: encore and myriad create token copies, and
     /// nothing is cast, so Angel of Indemnity's encore ability and Battle Angels of Tyr's
     /// myriad trigger give no cast edge into Recycle's "Whenever you play a card" or The
-    /// Endstone's "Whenever you play a land or cast a spell". Memory Plunder's real cast
-    /// (CR 601.2a) edges into both.
+    /// Endstone's SpellCast half of "Whenever you play a land or cast a spell". Memory
+    /// Plunder's real cast (CR 601.2a) edges into both.
     #[test]
     fn encore_and_myriad_token_copies_take_no_cast_or_play_edge() {
         let faces = [
@@ -6202,9 +7620,9 @@ mod tests {
         let (recycle_i, recycle) = sole_trigger(&faces[1], TriggerMode::PlayCard);
         assert_eq!(
             trigger_requirements(recycle),
-            BTreeSet::from([AxisKey::Casts])
+            BTreeSet::from([AxisKey::PlayedCard(PlayOrigin::Any)])
         );
-        let (endstone_i, endstone) = sole_trigger(&faces[2], TriggerMode::PlayCard);
+        let (endstone_i, endstone) = sole_trigger(&faces[2], TriggerMode::SpellCast);
         assert_eq!(
             trigger_requirements(endstone),
             BTreeSet::from([AxisKey::Casts])
@@ -6236,18 +7654,25 @@ mod tests {
         node_at(&graph, encore);
         node_at(&graph, myriad);
 
-        // Positives: a real cast feeds both play-card triggers.
-        assert!(edge_via(&graph, plunder, recycle_node, AxisKey::Casts));
+        // Positives: a real cast feeds the play-card and cast triggers.
+        assert!(edge_via(
+            &graph,
+            plunder,
+            recycle_node,
+            AxisKey::Cast(CastObject::Card, Some(Zone::Graveyard))
+        ));
         assert!(edge_via(&graph, plunder, endstone_node, AxisKey::Casts));
 
         // Negatives: the token copies are not cast.
         for (producer, name) in [(encore, "encore"), (myriad, "myriad")] {
-            for consumer in [recycle_node, endstone_node] {
-                assert!(
-                    !edge_via(&graph, producer, consumer, AxisKey::Casts),
-                    "{name} -> {consumer:?}"
-                );
-            }
+            assert!(
+                !edge_any(&graph, producer, recycle_node),
+                "{name} -> {recycle_node:?}"
+            );
+            assert!(
+                !edge_via(&graph, producer, endstone_node, AxisKey::Casts),
+                "{name} -> {endstone_node:?}"
+            );
             assert!(
                 !node_at(&graph, producer).produces.contains(&AxisKey::Casts),
                 "{name}"
