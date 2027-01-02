@@ -3,7 +3,8 @@
 //! member for every member (phase issues #12956 and #8121).
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::actions::AlternativeCastDecision;
+use engine::types::actions::{AlternativeCastDecision, GameAction};
+use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -16,6 +17,9 @@ const MARCH_OF_PROGRESS: &str = "Choose target artifact creature you control. Fo
 const RED_SUNS_TWILIGHT: &str = "Destroy up to X target artifacts. If X is 5 or more, for each artifact destroyed this way, create a token that's a copy of it. Those tokens gain haste. Exile them at the beginning of the next end step.";
 
 const RAISE_THE_ALARM: &str = "Create two 1/1 white Soldier creature tokens.";
+
+const ANOINTED_PROCESSION: &str = "If an effect would create one or more tokens under your control, it creates twice that many of those tokens instead.";
+const ADAPTIVE_AUTOMATON: &str = "As this creature enters, choose a creature type.\nThis creature is the chosen type in addition to its other types.\nOther creatures you control of the chosen type get +1/+1.";
 
 /// Enough mana of every color for any spell below.
 fn fill_mana_pool(scenario: &mut GameScenario) {
@@ -129,6 +133,135 @@ fn foggy_swamp_visions_for_zero_sacrifices_no_other_tokens() {
     runner.advance_to_phase(Phase::End);
     runner.advance_until_stack_empty();
     assert_eq!(token_names(&runner).len(), 4);
+}
+
+/// Advances to the end step and lets the delayed sacrifice resolve.
+fn resolve_end_step(runner: &mut GameRunner) {
+    runner.advance_to_phase(Phase::End);
+    assert_eq!(runner.state().phase, Phase::End);
+    runner.advance_until_stack_empty();
+}
+
+/// CR 603.7c + CR 110.2: the cards are an opponent's, the copies are yours, and
+/// "those tokens" takes exactly the copies, not a token made afterwards.
+#[test]
+fn foggy_swamp_visions_sacrifices_only_its_copies_of_an_opponents_cards() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let giant = scenario
+        .add_creature_to_graveyard(P1, "Hill Giant", 3, 3)
+        .id();
+    let bears = scenario
+        .add_creature_to_graveyard(P1, "Grizzly Bears", 2, 2)
+        .id();
+    let black = ManaCostShard::Black;
+    let visions = scenario
+        .add_spell_to_hand_from_oracle(P0, "Foggy Swamp Visions", false, FOGGY_SWAMP_VISIONS)
+        .with_mana_cost(x_cost(&[black, black], 0, 1))
+        .id();
+    let later = free_sorcery(&mut scenario, "Raise the Alarm", RAISE_THE_ALARM);
+    fill_mana_pool(&mut scenario);
+    let mut runner = scenario.build();
+
+    runner
+        .cast(visions)
+        .x(2)
+        .target_objects(&[giant, bears])
+        .resolve();
+    assert_eq!(token_names(&runner), ["Grizzly Bears", "Hill Giant"]);
+    let state = runner.state();
+    assert!(state
+        .battlefield
+        .iter()
+        .map(|id| &state.objects[id])
+        .all(|object| object.controller == P0));
+    runner.cast(later).resolve();
+    assert_eq!(token_names(&runner).len(), 4);
+
+    resolve_end_step(&mut runner);
+    assert_eq!(token_names(&runner), ["Soldier", "Soldier"]);
+}
+
+/// CR 614.1a + CR 603.7c: a token doubler's extra copies are among "those
+/// tokens" too.
+#[test]
+fn foggy_swamp_visions_sacrifices_doubled_copies() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P0, "Anointed Procession", ANOINTED_PROCESSION);
+    let giant = scenario
+        .add_creature_to_graveyard(P0, "Hill Giant", 3, 3)
+        .id();
+    let bears = scenario
+        .add_creature_to_graveyard(P0, "Grizzly Bears", 2, 2)
+        .id();
+    let black = ManaCostShard::Black;
+    let visions = scenario
+        .add_spell_to_hand_from_oracle(P0, "Foggy Swamp Visions", false, FOGGY_SWAMP_VISIONS)
+        .with_mana_cost(x_cost(&[black, black], 0, 1))
+        .id();
+    fill_mana_pool(&mut scenario);
+    let mut runner = scenario.build();
+
+    runner
+        .cast(visions)
+        .x(2)
+        .target_objects(&[giant, bears])
+        .resolve();
+    assert_eq!(
+        token_names(&runner),
+        ["Grizzly Bears", "Grizzly Bears", "Hill Giant", "Hill Giant"]
+    );
+
+    resolve_end_step(&mut runner);
+    assert_eq!(token_names(&runner), Vec::<String>::new());
+}
+
+/// A copy that stops to ask "as this creature enters" must still be followed by
+/// the next copy, and both must be sacrificed.
+#[test]
+fn foggy_swamp_visions_resumes_after_each_copys_entry_choice() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let automatons = [0, 1].map(|_| {
+        scenario
+            .add_creature_to_graveyard(P0, "Adaptive Automaton", 2, 2)
+            .as_artifact_creature()
+            .from_oracle_text(ADAPTIVE_AUTOMATON)
+            .id()
+    });
+    let black = ManaCostShard::Black;
+    let visions = scenario
+        .add_spell_to_hand_from_oracle(P0, "Foggy Swamp Visions", false, FOGGY_SWAMP_VISIONS)
+        .with_mana_cost(x_cost(&[black, black], 0, 1))
+        .id();
+    fill_mana_pool(&mut scenario);
+    let mut runner = scenario.build();
+
+    runner
+        .cast(visions)
+        .x(2)
+        .target_objects(&automatons)
+        .resolve();
+    for creature_type in ["Elf", "Giant"] {
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::NamedChoice { .. }),
+            "{:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::ChooseOption {
+                choice: creature_type.to_string(),
+            })
+            .expect("choose a creature type");
+    }
+    assert_eq!(
+        token_names(&runner),
+        ["Adaptive Automaton", "Adaptive Automaton"]
+    );
+
+    resolve_end_step(&mut runner);
+    assert_eq!(token_names(&runner), Vec::<String>::new());
 }
 
 fn artifact_creatures(scenario: &mut GameScenario) -> [ObjectId; 2] {
