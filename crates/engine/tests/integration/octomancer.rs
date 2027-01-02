@@ -916,10 +916,9 @@ fn an_older_saves_unnamed_tokens_share_their_name_with_new_ones() {
     }
 }
 
-/// A save written by the released v0.154.0 engine while Jinnie Fay's replacement is asked, loaded
-/// the way the game loads it, with the replacement then declined. How the files were produced is
+/// A save written by the released v0.154.0 engine, loaded the way the game loads it. How the files were produced is
 /// recorded in `goblin_assault_v0_154.provenance`; never regenerate them.
-fn released_save_after_declining_jinnie(save: &[u8]) -> GameRunner {
+fn released_save(save: &[u8]) -> GameRunner {
     let mut json = String::new();
     flate2::read::GzDecoder::new(save)
         .read_to_string(&mut json)
@@ -928,9 +927,7 @@ fn released_save_after_declining_jinnie(save: &[u8]) -> GameRunner {
         .expect("the released save reads")
         .into_game_state()
         .expect("the released save loads");
-    let mut runner = GameRunner::from_state(state);
-    decline_jinnie(&mut runner);
-    runner
+    GameRunner::from_state(state)
 }
 
 fn decline_jinnie(runner: &mut GameRunner) {
@@ -970,9 +967,10 @@ fn pulse_leaves_no_goblin(runner: &mut GameRunner, target: ObjectId) {
 /// Maelstrom Pulse destroys both.
 #[test]
 fn a_goblin_paused_in_a_released_save_shares_its_name_with_the_next_one() {
-    let mut runner = released_save_after_declining_jinnie(include_bytes!(
+    let mut runner = released_save(include_bytes!(
         "../fixtures/goblin_assault_v0_154_paused_goblin.json.gz"
     ));
+    decline_jinnie(&mut runner);
     let first = only_token_of(&runner, P0, "Goblin");
     assert_eq!(runner.state().objects[&first].name, "Goblin Token");
 
@@ -996,15 +994,44 @@ fn a_goblin_paused_in_a_released_save_shares_its_name_with_the_next_one() {
 /// CR 707.2: the same for a copy of that Goblin that Cackling Counterpart was creating.
 #[test]
 fn a_token_copy_paused_in_a_released_save_shares_its_name_with_the_copied_token() {
-    let mut runner = released_save_after_declining_jinnie(include_bytes!(
+    let mut runner = released_save(include_bytes!(
         "../fixtures/goblin_assault_v0_154_paused_copy.json.gz"
     ));
+    decline_jinnie(&mut runner);
     let goblins = tokens_of(&runner, P0, "Goblin");
     assert_eq!(goblins.len(), 2, "the Goblin and its copy");
     for &goblin in &goblins {
         assert_eq!(runner.state().objects[&goblin].name, "Goblin Token");
     }
     pulse_leaves_no_goblin(&mut runner, goblins[0]);
+}
+
+/// CR 616.1c + CR 707.2: the same for a Clone that had chosen that Goblin and, with Rhythm of the
+/// Wild, was waiting for its riot choice before it entered.
+#[test]
+fn a_clone_paused_in_a_released_save_shares_its_name_with_the_copied_token() {
+    let mut runner = released_save(include_bytes!(
+        "../fixtures/goblin_assault_v0_154_paused_clone.json.gz"
+    ));
+    let goblin = only_token_of(&runner, P0, "Goblin");
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("riot is answered");
+    assert_settled(&runner);
+    let goblins: Vec<_> = runner
+        .state()
+        .battlefield
+        .iter()
+        .map(|id| &runner.state().objects[id])
+        .filter(|object| object.card_types.subtypes.iter().any(|s| s == "Goblin"))
+        .collect();
+    assert_eq!(goblins.len(), 2, "the Goblin and the Clone");
+    for object in &goblins {
+        assert_eq!(object.name, "Goblin Token");
+    }
+    let clone = goblins.iter().find(|object| !object.is_token).unwrap().id;
+    pulse_leaves_no_goblin(&mut runner, goblin);
+    assert!(!runner.state().battlefield.contains(&clone));
 }
 
 /// CR 707.2: a token that copies a card has the card's name, without the word "Token", even when that name

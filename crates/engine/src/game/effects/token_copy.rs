@@ -31,16 +31,14 @@ use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::{
-    settle_copied_token_name, CopiedDoubleFaces, CopiedFaceUp, CopyTokenSpec, CounterCause,
-    EtbTapState, ProposedEvent, TokenAttackRequest, TokenBlockingChoice, TokenCharacteristics,
-    TokenSpec,
+    CopiedDoubleFaces, CopiedFaceUp, CopyTokenSpec, CounterCause, EtbTapState, ProposedEvent,
+    TokenAttackRequest, TokenBlockingChoice, TokenCharacteristics, TokenSpec,
 };
 use crate::types::resolution::ChildStackDepth;
 use crate::types::resolved_commands::{
     ResolvedContinuousEffectEdit, ResolvedCopyBodyModifications, ResolvedRulesCommand,
     ResolvedTokenBody, ResolvedTokenCreationCommand,
 };
-use crate::types::token_spec::TokenNameRules;
 use crate::types::zones::Zone;
 use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
@@ -1944,12 +1942,6 @@ fn apply_copy_token_batch_on_board(
     redirected_to: Option<Zone>,
     events: &mut Vec<GameEvent>,
 ) -> CopyTokenApplyStatus {
-    // CR 111.4 + CR 707.2: an older save that waited for an answer before this creation holds the
-    // older name of the token it copies.
-    let mut copy = copy;
-    if state.token_name_rules == TokenNameRules::default() {
-        settle_copied_token_name(&mut copy.values, &copy.display);
-    }
     // CR 800.4b + CR 707.2: a token copy is a created token like any other; when
     // its settled controller has left the game none of this batch is created.
     // Returning before any per-token or liminal work keeps the created referent
@@ -4264,6 +4256,32 @@ mod tests {
             donor: None,
             double_faced: None,
         }
+    }
+
+    /// CR 707.2: creating a copy never changes the copied name, also when a card is named like its
+    /// subtype and its copy shows token art. Only reading an older save renames a copy.
+    #[test]
+    fn a_created_copy_keeps_a_name_that_is_also_its_subtype() {
+        let mut state = GameState::new(crate::types::format::FormatConfig::commander(), 3, 42);
+        let source_id = add_copy_source(&mut state, "Bear");
+        let copy = named_attack_copy_spec(&state, source_id, Vec::new());
+        let status = apply_copy_token_after_replacement(
+            &mut state,
+            PlayerId(0),
+            copy,
+            EtbTapState::Tapped,
+            Vec::new(),
+            1,
+            &mut Vec::new(),
+        );
+        assert!(!matches!(
+            status.completion,
+            CopyTokenApplyCompletion::Paused
+        ));
+        let [token] = state.last_created_token_ids[..] else {
+            panic!("one token");
+        };
+        assert_eq!(state.objects[&token].name, "Bear");
     }
 
     /// CR 508.4: a non-liminal copy batch keeps its creation ordinal across a

@@ -1,12 +1,13 @@
 Frozen released-writer save fixtures: the persisted saves the released v0.154.0
-engine writes while Jinnie Fay's optional replacement of a token is being asked.
+engine writes while the creation or copy of an unnamed token waits for a choice.
 
 Never regenerate these files with a newer engine: their value is that they are
 what v0.154.0 wrote, byte for byte. They are written by the generator below,
 which runs on a clean checkout of the tag.
 
-P0 starts with Goblin Assault, Jinnie Fay, Jetmir's Second and six lands on the
-battlefield, and Maelstrom Pulse and Cackling Counterpart in hand.
+In the first two saves P0 starts with Goblin Assault, Jinnie Fay, Jetmir's Second and six lands on the
+battlefield, and Maelstrom Pulse and Cackling Counterpart in hand. In the third,
+P0 has Rhythm of the Wild instead of Jinnie Fay, and Clone in hand.
 
 paused_goblin: taken at P0's next upkeep, while Goblin Assault's trigger waits
   for the choice. No Goblin exists yet. The save holds its name as "Goblin",
@@ -14,6 +15,9 @@ paused_goblin: taken at P0's next upkeep, while Goblin Assault's trigger waits
 paused_copy: the same game later. P0 declined, so the Goblin exists, and cast
   Cackling Counterpart on it in the main phase. The save is taken while the copy
   waits for the choice. Both the Goblin and the pending copy are named "Goblin".
+paused_clone: P0 cast Clone in the main phase, chose the Goblin, and is asked
+  for the riot choice. Clone has not entered; its entry holds the copied name
+  "Goblin".
 
 Generating tag and commit: v0.154.0, d344f0583f893192d5f29af56b1df4687c35a3e1
 Toolchain: the tag's `rust-toolchain.toml` (nightly-2026-11-19), rustc
@@ -38,6 +42,8 @@ Result of the run:
   SHA-256 37fe28d67d2bd5eb9e0cb394cde17f32588a203b95cf880fd6e861752e575484
   goblin_assault_v0_154_paused_copy.json: 182461 bytes, turn 4, PreCombatMain,
   SHA-256 bb886b4d664b73433f0aa045e18f01f6dc85a5be17e8031222f48558fcdea2bb
+  goblin_assault_v0_154_paused_clone.json: 160879 bytes, turn 4, PreCombatMain,
+  SHA-256 9be280ba158d5174f2a30f1ff679696aafe22d6841141eca56275058480ade17
 
 Generator:
 
@@ -164,4 +170,71 @@ fn generate() {
     until_jinnie(&mut runner);
     assert_eq!(goblins(&runner), [goblin]);
     write(&runner, "goblin_assault_v0_154_paused_copy.json");
+    clone_waits_for_riot(&db);
+}
+
+fn clone_waits_for_riot(db: &CardDatabase) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        for _ in 0..16 {
+            scenario.add_real_card(player, "Island", Zone::Library, db);
+        }
+    }
+    for land in [
+        "Island", "Island", "Island", "Island", "Swamp", "Forest", "Swamp",
+    ] {
+        scenario.add_real_card(P0, land, Zone::Battlefield, db);
+    }
+    scenario.add_real_card(P0, "Goblin Assault", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Rhythm of the Wild", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Maelstrom Pulse", Zone::Hand, db);
+    let clone = scenario.add_real_card(P0, "Clone", Zone::Hand, db);
+    let mut runner = scenario.build();
+    while goblins(&runner).is_empty() || runner.state().phase != Phase::PreCombatMain {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ) {
+            runner.declare_attackers(&[]).expect("no attack");
+        } else {
+            runner.act(GameAction::PassPriority).expect("pass");
+        }
+    }
+    let [goblin] = goblins(&runner)[..] else {
+        panic!("one Goblin");
+    };
+    let card_id = runner.state().objects[&clone].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: clone,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Clone");
+    for _ in 0..2 {
+        runner.act(GameAction::PassPriority).expect("pass");
+    }
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("Clone copies");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(goblin)),
+        })
+        .expect("the Goblin");
+    let WaitingFor::ReplacementChoice { candidates, .. } = &runner.state().waiting_for else {
+        panic!("riot is asked, got {:?}", runner.state().waiting_for);
+    };
+    eprintln!(
+        "asked: turn={} phase={:?} candidates={:?}",
+        runner.state().turn_number,
+        runner.state().phase,
+        candidates
+            .iter()
+            .map(|c| (&c.source_name, &c.description))
+            .collect::<Vec<_>>()
+    );
+    write(&runner, "goblin_assault_v0_154_paused_clone.json");
 }

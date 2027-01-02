@@ -39123,17 +39123,18 @@ impl LiminalEntry {
             }
         }
         settle_older_token_name(token);
-        if let Some(copy) = &mut self.copy_resume {
-            settle_copied_token_name(&mut copy.values, &copy.display);
-        }
-        if let Some(spec) = &mut self.spec_resume {
-            spec.settle_name_of_an_older_save();
-        }
         if let Some(settlement) = &mut self.copy_settlement {
             if let LiminalEntrant::Token(TokenProjection(token)) = &mut settlement.original {
                 settle_older_token_name(token);
             }
+            let copied = settlement.copy_values.name.clone();
             settle_copied_token_name(&mut settlement.copy_values, &settlement.copy_display);
+            // The chosen copy's own exceptions may have given it another name, which stays.
+            if settlement.staged_name == copied {
+                settlement
+                    .staged_name
+                    .clone_from(&settlement.copy_values.name);
+            }
         }
     }
 }
@@ -64378,15 +64379,24 @@ mod tests {
         object.card_types = object.base_card_types.clone();
         let card = state.objects.remove(&id).unwrap();
         let token = || LiminalEntrant::Token(TokenProjection::materialize(card.clone()));
-        let values = Box::new(crate::game::printed_cards::intrinsic_copiable_values(&card));
-        let display = DisplayIdentity {
-            display_source: DisplaySource::Token,
-            ..Default::default()
+        let settlement = |original: LiminalEntrant| TokenCopySettlement {
+            target_id: id,
+            ability: ResolvedAbility::new(Effect::NoOp, Vec::new(), id, PlayerId(0)),
+            held_exceptions: Vec::new(),
+            original,
+            copy_values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(&card)),
+            copy_display: DisplayIdentity {
+                display_source: DisplaySource::Token,
+                ..Default::default()
+            },
+            copy_incarnation: ObjectIncarnationRef::from_object(&card),
+            staged_name: "Goblin".to_string(),
+            superseded_replacements: None,
         };
         let entry = |object: LiminalEntrant| LiminalEntry {
             required_attack: None,
             blocking_attacker: None,
-            copy_settlement: None,
+            copy_settlement: Some(Box::new(settlement(object.clone()))),
             object,
             name: "Goblin".to_string(),
             source_id: id,
@@ -64397,23 +64407,7 @@ mod tests {
             sacrifice_at: None,
             remaining_count: 1,
             created_ids: Vec::new(),
-            copy_resume: Some(Box::new(CopyTokenSpec {
-                required_attack: None,
-                blocking_attacker: None,
-                blocking_choice: Default::default(),
-                values: values.clone(),
-                display: display.clone(),
-                extra_keywords: Vec::new(),
-                additional_modifications: Vec::new(),
-                tapped: false,
-                enters_attacking: false,
-                attack_request: crate::types::proposed_event::TokenAttackRequest::Unspecified,
-                sacrifice_at: None,
-                source_id: id,
-                controller: PlayerId(0),
-                donor: None,
-                double_faced: None,
-            })),
+            copy_resume: None,
             spec_resume: None,
             enter_tapped: crate::types::proposed_event::EtbTapState::Unspecified,
             enter_with_counters: Vec::new(),
@@ -64430,11 +64424,19 @@ mod tests {
         let names = |id| {
             let entry = &state.liminal_entries[&ObjectId(id)];
             let object = entry.object.projected();
-            let copied = &entry.copy_resume.as_ref().unwrap().values.name;
-            [&entry.name, &object.name, &object.base_name, copied].map(|name| name.to_string())
+            let settlement = entry.copy_settlement.as_ref().unwrap();
+            [
+                &entry.name,
+                &object.name,
+                &object.base_name,
+                &settlement.original.projected().name,
+                &settlement.copy_values.name,
+                &settlement.staged_name,
+            ]
+            .map(|name| name.to_string())
         };
-        assert_eq!(names(900), ["Goblin Token"; 4]);
-        assert_eq!(names(901), ["Goblin"; 4]);
+        assert_eq!(names(900), ["Goblin Token"; 6]);
+        assert_eq!(names(901), ["Goblin"; 6]);
     }
 
     /// A per-entrant destination is omitted from the wire at its default, a
