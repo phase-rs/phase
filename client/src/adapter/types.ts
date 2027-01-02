@@ -4685,6 +4685,7 @@ export type GameEvent =
   | { type: "CardPredicateGuessMade"; data: { player_id: PlayerId; source_id: ObjectId | null; choice: string } }
   | { type: "FaceDilemmaPlaced"; data: { player_id: PlayerId } }
   | { type: "CardNamed"; data: { player_id: PlayerId; source_id: ObjectId | null; name: string } }
+  | { type: "CreatureTypeChosen"; data: { player_id: PlayerId; creature_type: string } }
   | { type: "DebugActionUsed"; data: { player_id: PlayerId; description: string } }
   | { type: "DebugPermissionGranted"; data: { host: PlayerId; player_id: PlayerId } }
   | { type: "DebugPermissionRevoked"; data: { host: PlayerId; player_id: PlayerId } }
