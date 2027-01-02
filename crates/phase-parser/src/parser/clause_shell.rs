@@ -430,15 +430,24 @@ fn try_peel_opponent_may_prefix(
     if super::oracle_effect::subject::classify_targeted_opponent_may(&lower).is_some() {
         return None;
     }
-    if let Some((_, rest)) = nom_on_lower(text, &lower, |i| {
-        value((), tag("each player may ")).parse(i)
+    // CR 608.2d: a relative clause can separate the population from "may".
+    if let Some((scope, rest)) = nom_on_lower(text, &lower, |i| {
+        alt((
+            delimited(
+                tag("each "),
+                super::oracle_quantity::parse_player_attribute_predicate,
+                tag(" may "),
+            ),
+            value(PlayerFilter::All, tag("each player may ")),
+        ))
+        .parse(i)
     }) {
         let rest_lower = rest.trim_start().to_lowercase();
         if alt((tag::<_, _, OracleError<'_>>("play "), tag("cast ")))
             .parse(rest_lower.as_str())
             .is_err()
         {
-            return Some((None, Some(PlayerFilter::All), rest.to_string()));
+            return Some((None, Some(scope), rest.to_string()));
         }
     }
     nom_on_lower(text, &lower, |input| {

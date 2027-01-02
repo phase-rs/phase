@@ -2577,7 +2577,7 @@
     "title": "Elegir oponente",
     "subtitle": "Elige qué oponente hace la elección.",
     "orderTitle": "Elegir siguiente jugador",
-    "orderSubtitle": "Elige a quién le corresponde la siguiente selección.",
+    "orderSubtitle": "Elige qué jugador sigue.",
     "substituteTitle": "Elegir jugador",
     "substituteSubtitle": "Elige quién hace esta elección."
   },
@@ -3257,6 +3257,7 @@
     "decline": "Pasar"
   },
   "voteChoice": {
+    "doneVoting": "Terminar de votar",
     "subjectName": "Jugador {{number}}",
     "titleLabel": "Etiquetar jugador",
     "titleVote": "Votar",

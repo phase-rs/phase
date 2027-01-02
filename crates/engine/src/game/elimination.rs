@@ -1386,7 +1386,19 @@ pub(crate) fn eliminate_players(
             tracing::error!(%refusal, "per-player zone choice was not reconciled after a departure");
         }
 
-        reconcile_table_quality_choice(state);
+        if let Some(leg) = super::effects::choose::pending_scoped_team_order(state) {
+            if let Some(prompt) = super::effects::choose::scoped_team_order_prompt(state, leg) {
+                super::public_state::sync_waiting_for(state, &prompt);
+            } else if matches!(leg.effect, Effect::Draw { .. }) {
+                // CR 800.4a + CR 608.2m: no order remains to choose.
+                state.set_waiting_for(WaitingFor::Priority {
+                    player: super::engine::living_priority_seat(state),
+                });
+                resume = DepartureResume::ResolutionTail;
+            }
+        } else {
+            reconcile_table_quality_choice(state);
+        }
 
         // CR 800.4a + CR 101.4 + CR 401.4: an open owner library arrangement is
         // reconciled with the players and objects still in the game — a departed
@@ -1632,8 +1644,8 @@ pub(crate) fn eliminate_players(
             }
         }
 
-        // CR 800.4a + CR 101.4 + CR 608.2m: a player bound to a "may" offer or an
-        // up-to zone choice (a seat of an "each player …" instruction or a single bound
+        // CR 800.4a + CR 101.4 + CR 608.2m: a player bound to a "may" offer or a
+        // zone choice (a seat of an "each player …" instruction or a single bound
         // player) who left while that choice was open makes no
         // choice; the walk goes on for the players still in the game. Runs after every
         // departure sweep and before the generic dead-actor repoint, which would
@@ -4820,26 +4832,6 @@ pub(crate) fn reconcile_table_quality_choice(state: &mut GameState) {
     use crate::types::ability::ChoiceType;
     use crate::types::game_state::SubstitutedQualityChoice;
 
-    if matches!(
-        state.waiting_for,
-        WaitingFor::NamedChoice {
-            choice_type: ChoiceType::Player { .. },
-            source: None,
-            persist_player: None,
-            ..
-        }
-    ) {
-        if let Some(prompt) = state.active_ability_continuation().and_then(|pending| {
-            super::effects::choose::table_quality_team_order_prompt(
-                state,
-                &pending.chain.context.table_quality_choice_team,
-            )
-        }) {
-            super::public_state::sync_waiting_for(state, &prompt);
-            return;
-        }
-    }
-
     let Some(entry) = state.resolving_stack_entry.as_ref() else {
         return;
     };
@@ -4988,7 +4980,7 @@ fn abandon_source_bound_resolution_prompt(
                 source: None,
                 persist_player: None,
                 ..
-            } if super::effects::choose::awaits_table_quality_team_order(state) => false,
+            } if super::effects::choose::pending_scoped_team_order(state).is_some() => false,
             WaitingFor::NamedChoice {
                 free_entry: None,
                 player: chooser,

@@ -1023,11 +1023,16 @@ impl IdNames for ActionIds<'_> {
             }
             FieldIds::VoteCandidates => {
                 let WaitingFor::VoteChoice {
-                    candidate_objects, ..
+                    candidate_objects,
+                    candidate_players,
+                    ..
                 } = &self.state.waiting_for
                 else {
                     return None;
                 };
+                if let Some(player) = candidate_players.get(index()?) {
+                    return Some(self.named(TargetRef::Player(*player)));
+                }
                 let candidate = *candidate_objects.get(index()?)?;
                 Some(self.named(TargetRef::Object(candidate)))
             }

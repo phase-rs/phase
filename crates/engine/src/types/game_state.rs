@@ -27526,6 +27526,7 @@ impl GameState {
         self.card_identity_rules = CardIdentityRules::default();
         self.stored_face_cleanup_rules = StoredFaceCleanupRules::default();
         self.solved_trigger_rules = SolvedTriggerRules::default();
+        self.shared_draw_count_rules = SharedDrawCountRules::default();
         self.settle_marks_of_an_older_save();
     }
 
@@ -30141,6 +30142,10 @@ pub enum PersistedRestoreError {
     PrioritySettlementFailed(String),
     #[error("persisted per-player choice cannot be restored: {0}")]
     InvalidPerPlayerChoice(String),
+    /// CR 701.38: a ballot names an entry of the open vote's choices, which its
+    /// tallies, labels, candidates and outcomes are parallel to.
+    #[error("persisted open vote cannot be restored: its ballots, tallies, candidates or outcomes do not match its choices")]
+    InvalidVoteRound,
     #[error("RESTORE_INCOMPATIBLE_ENTRY_TOKEN_STATUS: persisted battlefield entry for {object_id:?} has no token status and cannot be aligned with a zone change from the same turn")]
     UnrecoverableBattlefieldEntryTokenStatus { object_id: ObjectId },
     /// CR 707.10c / CR 601.2c: a parked copy target walk is structurally
@@ -30811,8 +30816,23 @@ fn reject_legacy_open_vote(state: &serde_json::Value) -> Result<(), String> {
     let object_vote = vote["candidate_objects"]
         .as_array()
         .is_some_and(|candidates| !candidates.is_empty());
+    let inconsistent_players = |prompt: &serde_json::Value| {
+        let has_players = prompt["candidate_players"]
+            .as_array()
+            .is_some_and(|ids| !ids.is_empty());
+        has_players == missing(prompt, "player_filter")
+            || (has_players
+                && prompt["candidate_objects"]
+                    .as_array()
+                    .is_some_and(|ids| !ids.is_empty()))
+    };
+    if inconsistent_players(&vote["suspended_vote"]) {
+        return Err(LEGACY_OPEN_VOTE_ERROR.to_string());
+    }
     let prompt_is_legacy = waiting_for["type"] == "VoteChoice"
-        && (missing(vote, "voter_scope") || (object_vote && missing(vote, "candidate_filter")));
+        && (inconsistent_players(vote)
+            || missing(vote, "voter_scope")
+            || (object_vote && missing(vote, "candidate_filter")));
 
     let resolution = state
         .get("resolution_frames")
@@ -31043,6 +31063,7 @@ impl PersistedGameState {
         state
             .validate_restored_life_setup()
             .map_err(PersistedRestoreError::UnsupportedFormat)?;
+        state.validate_restored_vote_round()?;
         state
             .validate_payment_transaction()
             .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
@@ -31069,6 +31090,7 @@ impl PersistedGameState {
                 .state
                 .validate_restored_life_setup()
                 .map_err(PersistedRestoreError::UnsupportedFormat)?;
+            checkpoint.state.validate_restored_vote_round()?;
             checkpoint
                 .state
                 .restore_legacy_battlefield_entry_token_status()?;
@@ -31259,8 +31281,8 @@ pub struct AuctionRound {
 
 /// CR 701.38: The round an open vote carries, as one value: every field of
 /// `WaitingFor::VoteChoice` (documented there). A ballot and a departure advance
-/// this value, and the election of a substitute for a departed friend-or-foe
-/// labeler holds it (`WaitingFor::ChooseFromZoneOpponentChooser.suspended_vote`).
+/// this value. The election of a substitute labeler or the choice of a team's voting
+/// order holds it (`WaitingFor::ChooseFromZoneOpponentChooser.suspended_vote`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoteRoundState {
     pub player: PlayerId,
@@ -31279,12 +31301,57 @@ pub struct VoteRoundState {
     pub actor: VoteActor,
     pub tally_mode: super::ability::VoteTally,
     pub candidate_objects: im::Vector<ObjectId>,
+    #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
+    pub candidate_players: im::Vector<PlayerId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_filter: Option<super::ability::PlayerFilter>,
     pub outcome_template: Option<Box<super::ability::AbilityDefinition>>,
     pub visibility: super::ability::VoteVisibility,
     pub chain_root_targets: Vec<super::ability::TargetRef>,
     pub voter_scope: super::ability::VoterScope,
     pub candidate_filter: Option<Box<super::ability::TargetFilter>>,
     pub withdrawn_candidates: Vec<u32>,
+}
+
+impl VoteRoundState {
+    /// CR 701.38: whether every ballot names one of the choices, the counts are the
+    /// ballots', and the lists parallel to the choices are complete. Only a damaged
+    /// save fails this.
+    fn is_well_formed(&self) -> bool {
+        let choices = self.options.len();
+        let candidates = vote_candidate_count(&self.candidate_objects, &self.candidate_players);
+        let has_candidates = self.player_filter.is_some()
+            || self.candidate_filter.is_some()
+            || self.outcome_template.is_some();
+        let candidates_match = candidates == if has_candidates { choices } else { 0 };
+        // A vote for a player has no outcome per choice, and a winning object uses
+        // the template instead.
+        let outcomes_match = self.player_filter.is_some()
+            || match self.tally_mode {
+                super::ability::VoteTally::PerVote => false,
+                super::ability::VoteTally::TopVotes { .. } => self.outcome_template.is_some(),
+            }
+            || self.per_choice_effect.len() == choices;
+        let mut counted = vec![0u32; choices];
+        for &(_, index) in &self.ballots {
+            let Some(count) = counted.get_mut(index as usize) else {
+                return false;
+            };
+            *count += 1;
+        }
+        self.option_labels.len() == choices
+            && self.tallies == counted
+            && candidates_match
+            && outcomes_match
+    }
+}
+
+/// CR 701.38b: indexed candidates occupy exactly one domain. Named choices have none.
+pub fn vote_candidate_count(
+    objects: &im::Vector<ObjectId>,
+    players: &im::Vector<PlayerId>,
+) -> usize {
+    objects.len() + players.len()
 }
 
 /// Why a controller is selecting a player for a zone choice.
@@ -32697,6 +32764,10 @@ pub enum WaitingFor {
         /// use an empty selection to skip their follow-up instead.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         decline_runs_continuation: bool,
+        /// CR 101.1 + CR 401.4: the player instructed to arrange this pick
+        /// for library placement, overriding the owner's default order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library_arranger: Option<PlayerId>,
         /// CR 608.2d: how many distinct `cards` a non-declining selection must
         /// hold. `Exactly { count: 1 }` (the default) is the historical single
         /// post-reveal pick. CR 107.1c + CR 701.20a: `AnyNumber` ("reveal any
@@ -34251,9 +34322,7 @@ pub enum WaitingFor {
         /// when `purpose == ZoneOpponentChooserPurpose::OutsideGameSubset`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outside_game_subset: Option<Box<PendingOutsideGameSubset>>,
-        /// CR 800.4g + CR 800.4h: the open `VoteChoice` round whose labeling
-        /// controller left the game, held while a `SubstituteChooser` election
-        /// picks who makes the remaining labels. `None` for every other choice.
+        /// The round awaiting a substitute labeler or a team's voting order.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         suspended_vote: Option<Box<VoteRoundState>>,
         /// CR 800.4g: the auction a `SubstituteChooser` choice suspended while the
@@ -34324,17 +34393,12 @@ pub enum WaitingFor {
         controller: PlayerId,
         source_id: ObjectId,
     },
-    /// CR 701.38: A player is voting on the listed choices. After this player
-    /// has cast all of their votes (1 + extras from "you may vote an additional
-    /// time" static abilities), the engine advances to the next player in
-    /// APNAP order until every non-eliminated player has voted, then resolves
-    /// the per-choice tally sub-effects. Lives in the engine — frontend just
-    /// renders the modal.
+    /// CR 701.38: a ballot prompt. The tally resolves after the last voter
+    /// casts or declines their remaining votes.
     VoteChoice {
         /// The voter currently making a choice.
         player: PlayerId,
-        /// CR 701.38d: Remaining votes this player must cast before passing
-        /// the turn to the next voter. Always >= 1 when this state is entered.
+        /// CR 701.38d: votes available now, including any optional extras.
         remaining_votes: u32,
         /// Lowercase choice identifiers as defined in `Effect::Vote.choices`.
         /// Persisted on `WaitingFor` (not just on the ability) so multiplayer
@@ -34401,6 +34465,14 @@ pub enum WaitingFor {
         /// Empty for named votes; ballots there carry the `options` index.
         #[serde(default)]
         candidate_objects: im::Vector<ObjectId>,
+        /// CR 701.38b: for a vote for a player, the players when the vote opened, in
+        /// turn order. Ballots index into it, as for `candidate_objects`.
+        #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
+        candidate_players: im::Vector<PlayerId>,
+        /// CR 701.38b: which of `candidate_players` the current voter may choose, read
+        /// from that voter's seat. Present exactly when `candidate_players` is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        player_filter: Option<super::ability::PlayerFilter>,
         /// CR 701.38b + CR 608.2c: For object-pool votes, the per-winner
         /// outcome template (e.g. single-target Exile). `resolve_top_votes_tally`
         /// resolves it once per winning object with that object injected as the
@@ -34408,8 +34480,8 @@ pub enum WaitingFor {
         #[serde(default)]
         outcome_template: Option<Box<super::ability::AbilityDefinition>>,
         /// Card-defined: whether this vote is public (`Open`) or secret
-        /// (`Secret` — Truth or Consequences). Under `Secret`, per-ballot
-        /// `VoteCast` events are suppressed and `filter_state_for_viewer`
+        /// (`Secret` — Truth or Consequences). Under `Secret`, the `VoteCast`
+        /// events wait until the last vote and `filter_state_for_viewer`
         /// scrubs running tallies/ballots until the simultaneous reveal.
         /// Defaults to `Open` so pre-existing serialized states deserialize
         /// unchanged.
@@ -34433,7 +34505,7 @@ pub enum WaitingFor {
         /// permanents and changes who controls them. `None` for named votes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         candidate_filter: Option<Box<super::ability::TargetFilter>>,
-        /// CR 608.2d + CR 800.4a: indices into `candidate_objects` that can no
+        /// CR 608.2d + CR 800.4a: indices into the active candidate list that can no
         /// longer be voted for. The entries stay in place so ballots already
         /// cast, and submissions already in flight, keep naming the same object.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -37102,6 +37174,20 @@ impl WaitingFor {
         self.forced_one_option_answer().is_some()
     }
 
+    /// CR 608.2c + CR 608.2d: the chooser can order a mandatory library
+    /// placement even when only one subset of the offered cards qualifies.
+    pub fn reveal_choice_is_ordered(&self) -> bool {
+        matches!(self, Self::RevealChoice {
+            player,
+            library_arranger: Some(arranger),
+            optional: false,
+            pending_mana_ability: None,
+            cardinality: super::ability::ObjectSelectionCardinality::Exactly { count },
+            cards,
+            ..
+        } if player == arranger && *count >= 2 && *count as usize <= cards.len())
+    }
+
     /// CR 603.3b + CR 601.2c + CR 608.2d: the decision point the every-option proof enumerates at this prompt.
     pub(crate) fn option_point(&self) -> Option<crate::analysis::decision_template::ChoicePoint> {
         use crate::analysis::decision_template::ChoicePoint;
@@ -37123,7 +37209,9 @@ impl WaitingFor {
                 cards,
                 cardinality,
                 ..
-            } if cardinality.has_multiple_selections(cards.len()) => {
+            } if cardinality.has_multiple_selections(cards.len())
+                || self.reveal_choice_is_ordered() =>
+            {
                 Some(ChoicePoint::ResolutionSet)
             }
             WaitingFor::ReplacementChoice {
@@ -37141,7 +37229,9 @@ impl WaitingFor {
                 optional: false,
                 cardinality,
                 ..
-            } if cardinality.forces_all_eligible(cards.len()) => {
+            } if cardinality.forces_all_eligible(cards.len())
+                && !self.reveal_choice_is_ordered() =>
+            {
                 Some(crate::types::actions::GameAction::SelectCards {
                     cards: cards.clone(),
                 })
@@ -40213,6 +40303,17 @@ pub enum StoredFaceCleanupRules {
     StaysInStoredFace,
 }
 
+/// When an instruction that has players draw one after another fixes each
+/// player's count.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SharedDrawCountRules {
+    /// CR 608.2h: determine the counts once when applying the instruction.
+    #[default]
+    SettledFirst,
+    /// Recordings before version 25 read each count as that player drew.
+    ReadAsEachPlayerDraws,
+}
+
 /// Whether a "Solved" triggered ability of an unsolved Case triggers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SolvedTriggerRules {
@@ -42775,6 +42876,10 @@ declare_game_state! {
     /// set up; anything but the default only while an older recording replays.
     #[serde(skip)]
     pub solved_trigger_rules: SolvedTriggerRules,
+    /// CR 608.2h: when a draw by several players fixes its counts. Chosen when the game is
+    /// set up; anything but the default only while an older recording replays.
+    #[serde(skip)]
+    pub shared_draw_count_rules: SharedDrawCountRules,
 
     /// CR 400.11: the sealed booster products this game can open packs from.
     /// Populated only when some card in the game carries
@@ -42955,6 +43060,9 @@ declare_game_state! {
     /// token's "enter as a copy" answer) does not clear it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub die_results_this_resolution: Vec<u8>,
+    /// CR 701.38b: one recipient per ballot in the latest player vote.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub votes_received_this_resolution: Vec<PlayerId>,
 
     /// CR 705.2 + CR 608.2c: What the kept coin of each flip showed, for the most recent
     /// `Effect::FlipCoins` instruction within the current top-level resolution,
@@ -54662,6 +54770,59 @@ impl GameState {
         rest.iter().all(|noun| noun == first).then(|| first.clone())
     }
 
+    /// CR 701.38: refuses a save whose open or suspended vote is damaged, which
+    /// would otherwise fail when the ballots are revealed or carried out.
+    fn validate_restored_vote_round(&self) -> Result<(), PersistedRestoreError> {
+        let Some(round) = VoteRoundState::from_waiting_for(self.waiting_for.clone()) else {
+            // An order prompt without a round belongs to a zone choice.
+            return match &self.waiting_for {
+                WaitingFor::ChooseFromZoneOpponentChooser {
+                    purpose: ZoneOpponentChooserPurpose::PerPlayerChoiceOrder,
+                    ..
+                } if self.active_per_player_zone_choice().is_none() => {
+                    Err(PersistedRestoreError::InvalidVoteRound)
+                }
+                _ => Ok(()),
+            };
+        };
+        if !round.is_well_formed() {
+            return Err(PersistedRestoreError::InvalidVoteRound);
+        }
+        if let WaitingFor::ChooseFromZoneOpponentChooser {
+            purpose: ZoneOpponentChooserPurpose::PerPlayerChoiceOrder,
+            player,
+            candidates,
+            ..
+        } = &self.waiting_for
+        {
+            let Some((representative, eligible)) = round.team_order(self) else {
+                return Err(PersistedRestoreError::InvalidVoteRound);
+            };
+            let mut seen = HashSet::new();
+            let queue = std::iter::once((round.player, round.remaining_votes))
+                .chain(round.remaining_voters.iter().copied());
+            if *player != representative
+                || *candidates != eligible
+                || queue
+                    .filter(|(p, _)| eligible.contains(p))
+                    .any(|(p, votes)| {
+                        !seen.insert(p)
+                            || votes == 0
+                            || crate::game::effects::vote::votes_due(
+                                self,
+                                round.voter_scope,
+                                round.controller,
+                                p,
+                            ) == 0
+                            || round.ballots.iter().any(|&(v, _)| v == p)
+                    })
+            {
+                return Err(PersistedRestoreError::InvalidVoteRound);
+            }
+        }
+        Ok(())
+    }
+
     fn validate_restored_life_setup(&self) -> Result<(), String> {
         if self.format_config.format == GameFormat::Horde {
             self.format_config.validate_restored_for_player_count(
@@ -55103,6 +55264,7 @@ impl GameState {
             copied_card_data: CopiedCardData::default(),
             stored_face_cleanup_rules: StoredFaceCleanupRules::default(),
             solved_trigger_rules: SolvedTriggerRules::default(),
+            shared_draw_count_rules: SharedDrawCountRules::default(),
             booster_shelf: Arc::new(BoosterShelf::default()),
             booster_pack_pool: None,
             log_player_names: Vec::new(),
@@ -55122,6 +55284,7 @@ impl GameState {
             exile_rider_countered_ids: Vec::new(),
             last_vote_ballots: im::Vector::new(),
             die_results_this_resolution: Vec::new(),
+            votes_received_this_resolution: Vec::new(),
             coin_flips_this_resolution: Vec::new(),
             player_actions_this_way: HashSet::new(),
             settled_discards_this_way: None,
@@ -60039,6 +60202,7 @@ impl GameState {
             copied_card_data: _,
             stored_face_cleanup_rules: _,
             solved_trigger_rules: _,
+            shared_draw_count_rules: _,
             booster_shelf: _,
             booster_pack_pool: _,
             log_player_names: _,
@@ -60054,6 +60218,7 @@ impl GameState {
             exile_rider_countered_ids: _,
             last_vote_ballots: _,
             die_results_this_resolution: _,
+            votes_received_this_resolution: _,
             coin_flips_this_resolution: _,
             player_actions_this_way: _,
             settled_discards_this_way: _,
@@ -61593,6 +61758,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         copied_card_data: _,
         stored_face_cleanup_rules: _,
         solved_trigger_rules: _,
+        shared_draw_count_rules: _,
         booster_shelf: _,
         booster_pack_pool: _,
         log_player_names: _,
@@ -61610,6 +61776,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         exile_rider_countered_ids: _,
         last_vote_ballots: _,
         die_results_this_resolution: _,
+        votes_received_this_resolution: _,
         coin_flips_this_resolution: _,
         player_actions_this_way: _,
         settled_discards_this_way: _,
@@ -62387,6 +62554,7 @@ impl PartialEq for GameState {
             && self.exile_rider_countered_ids == other.exile_rider_countered_ids
             && self.last_vote_ballots == other.last_vote_ballots
             && self.die_results_this_resolution == other.die_results_this_resolution
+            && self.votes_received_this_resolution == other.votes_received_this_resolution
             && self.coin_flips_this_resolution == other.coin_flips_this_resolution
             && self.player_actions_this_way == other.player_actions_this_way
             && self.settled_discards_this_way == other.settled_discards_this_way
@@ -62750,6 +62918,7 @@ mod option_point_tests {
             filter: crate::types::ability::default_target_filter_any(),
             optional,
             decline_runs_continuation: false,
+            library_arranger: None,
             cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE,
             purpose: RevealChoicePurpose::PickFromRevealed,
             pending_mana_ability: None,

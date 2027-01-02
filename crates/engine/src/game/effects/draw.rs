@@ -12,9 +12,10 @@ use crate::types::events::{GameEvent, PlayerActionKind};
 use crate::types::format::ZoneScope;
 use crate::types::game_state::{
     DrawDealer, DrawDealerSeat, DrawDealerStage, DrawSequenceFrameId, DrawSequenceOrigin,
-    GameState, PendingDrawDelivery,
+    GameState, PendingDrawDelivery, SharedDrawCountRules,
 };
 use crate::types::identifiers::ObjectId;
+use crate::types::player::PlayerId;
 use crate::types::proposed_event::{AppliedReplacementKey, DrawEventStage, ProposedEvent};
 use crate::types::statics::StaticMode;
 #[cfg(test)]
@@ -960,8 +961,8 @@ pub(crate) fn plan_simultaneous_draw(
     plan_coordinated_draw(state, seats)
 }
 
-/// CR 121.2a + CR 608.2e: Settle all drawers' counts before the first card
-/// moves. The dealer reads the appropriate library for each scheduled draw.
+/// CR 608.2h: Settle the eligible draw counts before the first card moves.
+/// The dealer reads the appropriate library for each scheduled draw.
 pub(super) fn plan_coordinated_draw(
     state: &GameState,
     seats: &[(crate::types::player::PlayerId, ResolvedAbility)],
@@ -998,6 +999,105 @@ pub(super) fn plan_coordinated_draw(
             })
         })
         .collect()
+}
+
+// A paused fan-out publishes individual draws. Keep whole-clause consumers synchronous.
+fn tail_reads_draw_result(state: &GameState, tail: &ResolvedAbility) -> bool {
+    use crate::types::ability::{
+        filter_grammar_any, player_filter_grammar_any, quantity_expr_grammar_any, AbilityCondition,
+        FilterGrammarNode, PlayerFilter, QuantityRef, RepeatContinuation,
+    };
+    // CR 608.2c: drawn cards join a set without a cause. A reader that names a
+    // cause, or one that follows an already published set, means that set.
+    let draws_supply_set = state.chain_tracked_set_id.is_none();
+    let reads_set = |qty: &QuantityRef| {
+        draws_supply_set && super::quantity_reads_tracked_population(qty, |cause| cause.is_none())
+    };
+    let reads_filter = |item: FilterGrammarNode<'_>| {
+        matches!(
+            item,
+            FilterGrammarNode::Player(PlayerFilter::PerformedActionThisWay {
+                action: PlayerActionKind::Draw,
+                ..
+            })
+        ) || (draws_supply_set && super::filter_node_reads_set(item, |cause| cause.is_none()))
+    };
+    let reads = |expr: &QuantityExpr| {
+        expr.any_ref(&mut |qty| {
+            matches!(
+                qty,
+                QuantityRef::EventContextAmount | QuantityRef::PreviousEffectAmount { .. }
+            ) || reads_set(qty)
+        }) || quantity_expr_grammar_any(expr, &reads_filter)
+    };
+    let gate_reads = |gate: &AbilityCondition| {
+        matches!(gate, AbilityCondition::PreviousEffectAmount { .. })
+            || gate.any_quantity_expr(&reads)
+            || gate.any_filter_grammar(&reads_filter)
+    };
+    let filter_reads = |filter: &TargetFilter| filter_grammar_any(filter, &reads_filter);
+    (draws_supply_set && super::implicitly_consumes_tracked_set(tail))
+        || super::effect_reads_inputs(&tail.effect, reads, filter_reads, filter_reads)
+        || tail
+            .player_scope
+            .as_ref()
+            .is_some_and(|scope| player_filter_grammar_any(scope, &reads_filter))
+        || tail.repeat_for.as_ref().is_some_and(reads)
+        || tail.condition.as_ref().is_some_and(gate_reads)
+        || matches!(&tail.repeat_until, Some(RepeatContinuation::WhileCondition { condition, .. }) if gate_reads(condition))
+        || tail
+            .child_links()
+            .any(|(_, child)| tail_reads_draw_result(state, child))
+}
+
+/// CR 121.2d + CR 608.2h: settle counts before the first draw. Only
+/// positive counts participate in a team's order decision.
+pub(super) fn plan_team_draws(
+    state: &GameState,
+    template: &ResolvedAbility,
+    tail: Option<&ResolvedAbility>,
+    players: &mut Vec<PlayerId>,
+    groups: &mut Vec<Vec<PlayerId>>,
+) -> Vec<DrawDealerSeat> {
+    if !matches!(template.effect, Effect::Draw { .. }) || template.sub_ability.is_some() {
+        return Vec::new();
+    }
+    // The incoming link belongs to the preceding instruction.
+    let view = super::standalone_view(template);
+    let seats: Vec<_> = players
+        .iter()
+        .map(|&p| (p, super::bind_scoped_seat(&view, template.controller, p)))
+        .collect();
+    let Some(draws) = plan_coordinated_draw(state, &seats) else {
+        return Vec::new();
+    };
+    let unordered = |draws| match state.shared_draw_count_rules {
+        SharedDrawCountRules::SettledFirst => draws,
+        SharedDrawCountRules::ReadAsEachPlayerDraws => Vec::new(),
+    };
+    if !state.format_config.topology().has_shared_team_turns()
+        || tail.is_some_and(|tail| tail_reads_draw_result(state, tail))
+    {
+        return unordered(draws);
+    }
+    let draws_cards = |p: &PlayerId| draws.iter().any(|d| d.player == *p && d.count > 0);
+    let mut teams = crate::game::topology::apnap_choice_groups_from(state, state.active_player);
+    for team in &mut teams {
+        team.retain(|p| players.contains(p));
+        team.sort_by_key(|p| !draws_cards(p));
+    }
+    if !teams
+        .iter()
+        .any(|team| team.iter().filter(|p| draws_cards(p)).count() > 1)
+    {
+        return unordered(draws);
+    }
+    *players = teams.iter().flatten().copied().collect();
+    for team in &mut teams {
+        team.retain(draws_cards);
+    }
+    *groups = teams;
+    draws
 }
 
 /// CR 121.2 + CR 121.2a: begin one simultaneous draw instruction over `seats`

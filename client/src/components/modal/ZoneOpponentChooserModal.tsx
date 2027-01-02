@@ -47,7 +47,7 @@ export function ZoneOpponentChooserModalContent({
           t("zoneOpponentChooser.orderTitle", "Choose Next Player"),
           t(
             "zoneOpponentChooser.orderSubtitle",
-            "Choose whose selection comes next.",
+            "Choose which player goes next.",
           ),
         ]
       : purpose === "SubstituteChooser" || purpose === "SubstituteArranger"
