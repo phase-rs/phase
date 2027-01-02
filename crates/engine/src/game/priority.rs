@@ -452,7 +452,7 @@ pub fn pass_priority_legality(state: &GameState, player: PlayerId) -> Result<(),
     // fires for it on shared windows.
     let strict_teammate_of_holder = match &state.waiting_for {
         WaitingFor::Priority { player: holder }
-            if *holder != player && super::topology::side_takes_shared_turn(state, *holder) =>
+            if *holder != player && super::engine::team_shares_window(state, *holder) =>
         {
             super::topology::team_members(state, *holder).contains(&player)
         }

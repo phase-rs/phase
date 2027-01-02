@@ -1063,7 +1063,7 @@ fn auntie_ward_replacement_checkpoint_settles_once() {
 }
 
 #[test]
-fn auntie_ward_recipient_owner_concession_counters_targeting_ability() {
+fn auntie_ward_recipient_owner_concession_preserves_targeting_ability() {
     let WardBoard {
         mut runner,
         auntie,
@@ -1077,15 +1077,14 @@ fn auntie_ward_recipient_owner_concession_counters_targeting_ability() {
     counter_order_index(&runner, P1, "Vorinclex, Monstrous Raider");
     assert!(on_stack(&runner, targeting_entry));
 
-    // CR 800.4a + CR 702.21a: the recipient leaves with its owner. Ward
-    // counters the targeting ability because the placement was abandoned.
+    // CR 800.4a + CR 118.12: the recipient leaves, but the choice to pay stands.
     let result = runner.act(GameAction::Concede { player_id: P2 }).unwrap();
     assert!(!result.events.iter().any(|event| matches!(event,
         GameEvent::CounterAdded { object_id, .. } if *object_id == recipient
     )));
     assert!(runner.state().players[2].is_eliminated);
     assert_eq!(runner.state().objects[&recipient].zone, Zone::Exile);
-    assert!(!on_stack(&runner, targeting_entry));
+    assert!(on_stack(&runner, targeting_entry));
     assert!(on_stack(&runner, lower_entry));
     assert!(!runner
         .state()
@@ -1094,6 +1093,16 @@ fn auntie_ward_recipient_owner_concession_counters_targeting_ability() {
         .any(|entry| entry.source_id == auntie));
     assert!(runner.state().pending_cost_move_resume.is_none());
     assert!(runner.state().pending_replacement.is_none());
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(
+        runner.state().objects[&auntie].damage_marked(Reader::Outside),
+        1
+    );
 }
 
 #[test]

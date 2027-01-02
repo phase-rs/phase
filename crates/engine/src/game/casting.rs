@@ -42391,12 +42391,15 @@ fn activate_with_cost_carrier_inner(
 
         let loyalty_no_targets =
             crate::types::ability::is_loyalty_ability_cost(cost) && !has_effect_targets;
+        // CR 601.2g + CR 602.2b + CR 701.68b: a blight leg waits for the mana
+        // too, so its prompt leaves out a creature sacrificed for mana.
         // CR 601.2g + CR 602.2b: a manually paid activation hoists its mana leg
         // through the shared residual dispatcher below, whatever its non-mana
         // suffix, so its opportunity follows its selected total.
         if !has_effect_targets
             && !payment_mode_pays_mana_manually(payment_mode)
             && (find_non_self_battlefield_removal_cost(cost).is_some()
+                || casting_costs::activation_blight_cost(cost).is_some()
                 || loyalty_no_targets
                 || has_untap_direction_tap_creatures_cost(cost))
         {
@@ -43442,7 +43445,7 @@ pub(crate) fn record_activation_announcement(
     // rather than the moved object's cleared state. The capture goes to its own
     // field: `source_incarnation` keeps the as-placed epoch for the consumers
     // that reconstruct the source as it was put on the stack (Embalm-family
-    // copy sources, host references, craft returns). An existing capture is
+    // copy sources, craft returns). An existing capture is
     // never overwritten: the earliest announcement wins.
     if ability.announced_source_incarnation.is_none() {
         ability.set_announced_source_incarnation_recursive(

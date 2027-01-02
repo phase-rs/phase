@@ -15502,11 +15502,55 @@ impl PartialEq for SpellPaymentInverse {
 
 impl Eq for SpellPaymentInverse {}
 
-/// CR 602.2b + CR 734.1: the restoration list back to an open activation's proposal start,
-/// folded at each action until its cost locks.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// CR 602.2b + CR 734.1: the payment inverse and any choices left after reversal.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ActivationReversal {
     pub undo: Vec<SpellCastUndo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<ManaHistory>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ManaHistory {
+    pub owner: PlayerId,
+    pub base: Vec<SpellCastUndo>,
+    pub knowledge: Box<ProductKnowledgeState>,
+    pub abilities: Vec<crate::game::derived_views::VisibleCard>,
+    pub steps: Vec<ManaStep>,
+    pub phase: ManaHistoryPhase,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) enum ManaHistoryPhase {
+    InProgress {
+        open: Vec<usize>,
+    },
+    Offered {
+        leaver: Option<PlayerId>,
+        rng_position: u128,
+        later: Vec<ManaStep>,
+        eligible: Vec<usize>,
+    },
+    /// CR 704.3 + CR 734.1: private replay must wait for the live loss decision.
+    #[serde(skip)]
+    Replaying {
+        undecided: Vec<PlayerId>,
+        /// The live check waited until the next step, whatever the replay changed.
+        check_waits: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ManaStep {
+    pub action: ResolutionPaymentTranscriptEntry,
+    pub occurrence: Option<usize>,
+    /// The generator's position before and after the step.
+    pub rng: std::ops::Range<u128>,
+    pub journal: std::ops::Range<usize>,
+    pub next_pip_id: u64,
+    pub next_object_id: u64,
+    /// CR 704.3: whether the state-based actions owed before this step waited.
+    pub check_waited: bool,
 }
 
 /// CR 734.1: inverse edits captured at the existing action boundary. Paths
@@ -38082,10 +38126,10 @@ impl ActionResult {
         self
     }
 
-    /// CR 602.2b + CR 601.2h: the action ended an in-progress activation that
-    /// could not be completed. The action boundary restores the state from
-    /// before the action and applies only `waiting_for`; the result carries no
-    /// events and is not a history entry.
+    /// CR 602.2b + CR 601.2h: report an unpayable activation. The boundary
+    /// undoes its reversible actions and retires any remaining announcement.
+    /// Only settlement of retained triggers can add events to this result.
+    /// The failed attempt creates no history entry.
     pub fn reversed(waiting_for: WaitingFor) -> Self {
         Self {
             events: Vec::new(),
@@ -38102,11 +38146,9 @@ impl ActionResult {
 pub enum ActionDisposition {
     #[default]
     Applied,
-    /// CR 602.2b + CR 601.2h: "Unpayable costs can't be paid." An activation
-    /// whose elected total cannot be paid is reversed to the state before it
-    /// began. The action boundary restored its pre-action snapshot, applied only
-    /// the reversal, ran no auto-pass, and committed no lifecycle facts; it is
-    /// not recorded as a takeback point.
+    /// CR 601.2h + CR 734.1: the elected total was unpayable. The boundary
+    /// discarded the attempt, restored the recorded payments and retired the
+    /// activation. It runs no auto-pass and records no takeback point.
     Reversed,
 }
 
@@ -42324,7 +42366,7 @@ declare_game_state! {
     /// Shared across action snapshots; viewer projections must redact it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) spell_cast_reversal: Option<std::sync::Arc<SpellCastReversal>>,
-    /// CR 602.2b + CR 734.1: the proposal start of an activation whose cost has not locked.
+    /// CR 602.2b + CR 734.1: reversible suffix of an unfinished activation.
     /// Viewer projections must redact it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) activation_reversal: Option<std::sync::Arc<ActivationReversal>>,

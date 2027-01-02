@@ -124,6 +124,7 @@
     "companionToHand": "行侣置于手牌",
     "confirmAttackers": "确认攻击者（{{count}}）",
     "confirmBlockers": "确认阻挡者（{{count}}）",
+    "undoManaAbility": "撤销{{name}}的法术力异能",
     "endContinuousEffect": "结束{{source}}的效应 ——",
     "endTurn": "结束回合",
     "passAll": "全部让过",

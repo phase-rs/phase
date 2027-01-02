@@ -641,6 +641,8 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
         )
         .is_some(),
         (WaitingFor::Priority { player }, _) if *player != acting_player => true,
+        (WaitingFor::Priority { .. }, GameAction::UntapLandForMana { object_id }) =>
+            crate::game::mana_sources::check_mana_tap_undoable(state,acting_player,*object_id).is_err(),
         (WaitingFor::Priority { .. }, GameAction::CastSpell { object_id, .. })
         | (WaitingFor::Priority { .. }, GameAction::Foretell { object_id, .. })
         | (WaitingFor::Priority { .. }, GameAction::PlayLand { object_id, .. })
@@ -669,7 +671,6 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                     },
             },
         )
-        | (WaitingFor::Priority { .. }, GameAction::UntapLandForMana { object_id })
         | (
             WaitingFor::Priority { .. },
             GameAction::ActivateNinjutsu {
@@ -2986,7 +2987,7 @@ pub fn unless_payment_only_continues(state: &GameState) -> bool {
 /// `legal_actions_full(state).0` because both read it from
 /// `with_flat_legal_actions`.
 ///
-/// Mana actions are omitted from the flat list returned by [`legal_actions`].
+/// Mana actions other than reversals before a loss are omitted from this list.
 /// They are still exposed through `legal_actions_by_object` by
 /// [`legal_actions_full`] so the frontend can render and dispatch
 /// engine-authoritative mana affordances without treating them as meaningful
@@ -3125,7 +3126,7 @@ fn target_selection_actions_with_nonterminal_fast_path(
 }
 
 /// The flat priority-action list: validated candidate actions minus mana
-/// abilities. This is the single authority for the non-target-selection action
+/// production. This is the single authority for the non-target-selection action
 /// body so the auto-pass probe (`priority_player_has_meaningful_action`) and
 /// `with_flat_legal_actions` (behind `legal_actions` and `legal_actions_full`)
 /// cannot drift. Auto-pass consumes only this list; it does
@@ -3142,7 +3143,10 @@ pub fn flat_priority_actions_with_probe(
     validated_candidate_actions_with_probe(state, probe)
         .into_iter()
         .map(|candidate| candidate.action)
-        .filter(|action| !action.is_mana_ability())
+        // Only a due loss puts a mana reversal in the priority candidates.
+        .filter(|action| {
+            !action.is_mana_ability() || matches!(action, GameAction::UntapLandForMana { .. })
+        })
         .collect()
 }
 
@@ -3316,12 +3320,11 @@ fn display_spell_costs(state: &GameState) -> HashMap<ObjectId, ManaCost> {
     // Objects are overwhelmingly single-owner (hands), so the merge rarely
     // collides; a shared-permission object both members can cast keeps the
     // last member's cost (viewer-scoped costs are the follow-up).
-    let cost_owners: Vec<PlayerId> =
-        if crate::game::topology::side_takes_shared_turn(state, *player) {
-            crate::game::topology::team_members(state, *player)
-        } else {
-            vec![*player]
-        };
+    let cost_owners: Vec<PlayerId> = if crate::game::engine::team_shares_window(state, *player) {
+        crate::game::topology::team_members(state, *player)
+    } else {
+        vec![*player]
+    };
     // Zone pre-filter is performance-only: skips the battlefield/stack/library
     // walk that has no chance of yielding a castable spell. Eligibility
     // (controller, foreign-cast permissions, zone) is decided centrally by
@@ -3899,7 +3902,7 @@ fn activatable_object_mana_actions(state: &GameState) -> Vec<GameAction> {
     // no collisions) instead of the holder's alone. The grouped map is what
     // the frontend offers each player (CR 605.3a).
     if matches!(&state.waiting_for, WaitingFor::Priority { .. })
-        && crate::game::topology::side_takes_shared_turn(state, player)
+        && crate::game::engine::team_shares_window(state, player)
     {
         return crate::game::topology::team_members(state, player)
             .into_iter()

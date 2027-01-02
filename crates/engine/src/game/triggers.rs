@@ -19454,6 +19454,11 @@ pub(super) fn can_drain_deferred_triggers(
     if state.deferred_triggers.is_empty() || !resolution_completion_can_settle(state) {
         return false;
     }
+    // CR 117.5 + CR 603.3b + CR 734.1: a check that waits for a mana reversal can
+    // still trigger abilities, which are ordered together with the queue.
+    if super::sba::check_waits_for_reversal(state) {
+        return false;
+    }
     // CR 603.3 + CR 603.3b + CR 608.2n: an instant or sorcery that still owes its
     // final part is still resolving; nothing that triggered during it goes on the
     // stack before that part runs, so the whole batch is placed together afterwards.

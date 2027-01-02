@@ -354,6 +354,7 @@
     "blockWithNoneConfirm": "Toque Novamente: Bloquear com Nenhum",
     "selectAttackerForBlocker": "Selecione o atacante contra o qual este bloqueador deve defender",
     "companionToHand": "Companheiro para a Mão",
+    "undoManaAbility": "Desfazer a habilidade de mana de {{name}}",
     "endContinuousEffect": "Encerrar o efeito de {{source}} —",
     "resolve": "Resolver",
     "resolveTooltip": "Passe a prioridade para que o item do topo da pilha possa resolver se todos os jogadores também passarem. Atalho: Espaço.",

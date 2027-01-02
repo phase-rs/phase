@@ -3271,6 +3271,9 @@ pub struct DerivedViews {
     /// from this list alone. Viewer-scoped, like `pending_payment_remaining`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub undoable_mana_taps: Vec<ObjectId>,
+    /// CR 734.1: sources without a tappable board undo, including ceased tokens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reversible_mana_abilities: Vec<VisibleCard>,
 
     /// CR 901: Engine-authored Planechase presentation state. The frontend
     /// renders this directly instead of deriving the active plane from command
@@ -5371,8 +5374,8 @@ fn derive_views_with_authority(
     if let Some(viewer) = viewer {
         views.pending_payment_remaining = pending_payment_remaining(state, authority, viewer);
         views.mana_ability_payment = mana_ability_payment_view(state, viewer);
-        views.undoable_mana_taps =
-            crate::game::interaction::undoable_mana_taps_for_submitter(state, viewer);
+        (views.undoable_mana_taps, views.reversible_mana_abilities) =
+            crate::game::interaction::mana_undos_for_submitter(state, viewer);
     }
 
     if state.format_config.format.is_planechase_family() {
@@ -5709,9 +5712,10 @@ pub fn derive_filtered_views(
     // viewer projection does not carry. The answer names only permanents whose
     // taps the viewer is authorized to undo, so it is read from authority like
     // the reducer reads it.
-    views.undoable_mana_taps = viewer.map_or_else(Vec::new, |viewer| {
-        crate::game::interaction::undoable_mana_taps_for_submitter(authoritative_state, viewer)
-    });
+    (views.undoable_mana_taps, views.reversible_mana_abilities) = viewer
+        .map_or_else(Default::default, |viewer| {
+            crate::game::interaction::mana_undos_for_submitter(authoritative_state, viewer)
+        });
     // CR 702.24a: whether the prompt continues a payment already begun is read
     // from the payment's parked owner, which the viewer projection drops.
     if let Some(draw) = views.unless_draw_cost.as_mut() {

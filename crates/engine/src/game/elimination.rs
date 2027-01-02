@@ -7,10 +7,10 @@ use crate::types::ability::{
 };
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
-    ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd, GameEndCause, GameState,
-    LeavingGameDeparture, PayCostKind, PayableResource, PendingCast, PendingCostMoveResume,
-    PendingSacrificeCostCompletion, SpellAlternativeCostElection, StackEntryKind, WaitingFor,
-    ZoneDeparture,
+    ActionDisposition, ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd,
+    GameEndCause, GameState, LeavingGameDeparture, PayCostKind, PayableResource, PendingCast,
+    PendingCostMoveResume, PendingSacrificeCostCompletion, SpellAlternativeCostElection,
+    StackEntryKind, WaitingFor, ZoneDeparture,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::match_config::MatchPhase;
@@ -24,6 +24,7 @@ use crate::types::zones::Zone;
 
 use super::ability_utils::{self, DepartureTargetAnswers, RebuiltDepartureTargetSelection};
 use super::players;
+use super::triggers::DeferredTriggerDrainPolicy;
 
 /// CR 800.4a + CR 608.2c: whether a retired transaction's continuation runs
 /// after the leave sweep. A staged payment resumes its failure tail only for
@@ -626,10 +627,27 @@ pub(crate) fn concede(
     player: PlayerId,
     events: &mut Vec<GameEvent>,
 ) -> DepartureOutcome {
-    eliminate_players(
+    concede_with_drain(
+        state,
+        player,
+        DeferredTriggerDrainPolicy::AdmitsAnnouncedCasts,
+        events,
+    )
+}
+
+/// CR 117.5 + CR 603.3b: an activation replay collects the same departure
+/// triggers but leaves their placement to the announcement boundary.
+pub(super) fn concede_with_drain(
+    state: &mut GameState,
+    player: PlayerId,
+    drain: DeferredTriggerDrainPolicy,
+    events: &mut Vec<GameEvent>,
+) -> DepartureOutcome {
+    eliminate_players_with_drain(
         state,
         &BTreeMap::from([(player, BTreeSet::from([LossReason::Conceded]))]),
         DepartureTriggers::CollectedByDeparture,
+        drain,
         events,
     )
 }
@@ -796,7 +814,7 @@ pub(crate) fn resolving_entry_is_restorable_to_stack(
 pub(crate) struct DepartureOutcome {
     pub(crate) resume: DepartureResume,
     pub(crate) looked_back: Option<LookedBackDeparture>,
-    /// CR 601.2h: a spell and its caster, if the departure left one of its costs unpayable.
+    /// CR 601.2h: an announcement and its controller if a cost became unpayable.
     pub(crate) unpayable_cast: Option<(PlayerId, Box<PendingCast>)>,
 }
 
@@ -875,6 +893,22 @@ pub(crate) fn eliminate_players(
     state: &mut GameState,
     losses: &BTreeMap<PlayerId, BTreeSet<LossReason>>,
     departure_triggers: DepartureTriggers,
+    events: &mut Vec<GameEvent>,
+) -> DepartureOutcome {
+    eliminate_players_with_drain(
+        state,
+        losses,
+        departure_triggers,
+        DeferredTriggerDrainPolicy::AdmitsAnnouncedCasts,
+        events,
+    )
+}
+
+fn eliminate_players_with_drain(
+    state: &mut GameState,
+    losses: &BTreeMap<PlayerId, BTreeSet<LossReason>>,
+    departure_triggers: DepartureTriggers,
+    drain: DeferredTriggerDrainPolicy,
     events: &mut Vec<GameEvent>,
 ) -> DepartureOutcome {
     let mut resume = DepartureResume::Settled;
@@ -1323,26 +1357,46 @@ pub(crate) fn eliminate_players(
         // CR 800.4a + CR 616.1: preserve the current proposal through the whole
         // departure transaction, then refresh candidates and authority before
         // any drain or generic dead-actor priority fallback can advance it.
-        let replacement_settlement =
-            match super::engine_replacement::settle_replacement_after_departure(
+        // CR 601.2h + CR 734.1: a blight whose activation can't pay its other
+        // costs any more is reversed instead, with its counters still waiting.
+        let unpayable_blight = state
+            .pending_cast
+            .as_ref()
+            .filter(|cast| {
+                super::casting_costs::activation_counters_in_flight(cast)
+                    && !super::casting_costs::activation_remainder_is_payable(
+                        state,
+                        cast.ability.controller,
+                        cast,
+                    )
+            })
+            .cloned();
+        let settled = match unpayable_blight {
+            Some(pending) => Err(EngineError::SpellCastReversed {
+                player: pending.ability.controller,
+                pending,
+            }),
+            None => super::engine_replacement::settle_replacement_after_departure(
                 state,
                 interrupted_replacement,
                 events,
-            ) {
-                Ok(settlement) => settlement,
-                Err(EngineError::SpellCastReversed { player, pending }) => {
-                    unpayable_cast = Some((player, pending));
-                    super::engine_resolution_choices::DepartureSettlement::NotSettled
-                }
-                Err(error) => {
-                    tracing::error!(%error, "parked replacement was not reconciled after a departure");
-                    debug_assert!(
-                        false,
-                        "parked replacement was not reconciled after a departure: {error}"
-                    );
-                    super::engine_resolution_choices::DepartureSettlement::NotSettled
-                }
-            };
+            ),
+        };
+        let replacement_settlement = match settled {
+            Ok(settlement) => settlement,
+            Err(EngineError::SpellCastReversed { player, pending }) => {
+                unpayable_cast = Some((player, pending));
+                super::engine_resolution_choices::DepartureSettlement::NotSettled
+            }
+            Err(error) => {
+                tracing::error!(%error, "parked replacement was not reconciled after a departure");
+                debug_assert!(
+                    false,
+                    "parked replacement was not reconciled after a departure: {error}"
+                );
+                super::engine_resolution_choices::DepartureSettlement::NotSettled
+            }
+        };
         // CR 121.6b + CR 117.2e: finish the draw a departed chooser left in flight; the
         // resolution it belongs to is then owed its remaining instructions.
         if left_inside_surviving_work
@@ -1939,6 +1993,36 @@ pub(crate) fn eliminate_players(
                 cast_answers.as_ref(),
             )
         };
+        // CR 800.4a + CR 701.68a + CR 701.68b: both presence and control
+        // can change. CR 601.2h + CR 734.1: an activation left without an
+        // eligible creature, or whose source left owing another cost, is
+        // reversed. A spell keeps its cancellation route.
+        if let WaitingFor::BlightChoice {
+            player,
+            counters,
+            creatures,
+            pending_cast,
+        } = &state.waiting_for
+        {
+            let eligible =
+                super::effects::blight::eligible_blight_creatures(state, *player, *counters);
+            if pending_cast.activation_ability_index.is_some()
+                && (eligible.is_empty()
+                    || !super::casting_costs::activation_remainder_is_payable(
+                        state,
+                        *player,
+                        pending_cast,
+                    ))
+            {
+                unpayable_cast = Some((*player, pending_cast.clone()));
+            } else if *creatures != eligible {
+                state.edit_waiting_for(|prompt| {
+                    if let WaitingFor::BlightChoice { creatures, .. } = prompt {
+                        *creatures = eligible;
+                    }
+                });
+            }
+        }
         if let Some(labels) = fanout_labels {
             restore_rebuilt_fanout_mode_labels(state, labels);
         }
@@ -2377,6 +2461,13 @@ pub(crate) fn eliminate_players(
         // abilities boundary. A caller-collected departure hands its events back
         // instead (see `DepartureTriggers`).
         if departure_triggers == DepartureTriggers::CollectedByDeparture {
+            // CR 117.5: on an inverse base even plain priority is provisional.
+            // Keep the queue intact until the activation has been retired.
+            if drain == DeferredTriggerDrainPolicy::Skip {
+                resume = resume.merge(DepartureResume::AnnouncementTail {
+                    events_from: events.len(),
+                });
+            }
             resume = resume.merge(announcement_resume);
             if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
                 resume = resume.merge(retired_turn_up);
@@ -3436,9 +3527,47 @@ fn try_departure_announcement_tail(
     }
 }
 
-/// CR 104.3a + CR 601.2h + CR 734.1: reverses the cast that a concession left unpayable
-/// ([`DepartureOutcome::unpayable_cast`]). `before` is the game before the concession, which
-/// isn't undone: the inverse of the cast is rebased on it first.
+/// CR 734.1 + CR 734.2: a partial reversal can leave the announcement live.
+/// Retire only that activation, keeping triggers from actions that stood.
+/// An activation has no stack entry of its own before it is finalized.
+pub(super) fn abandon_reversed_activation(
+    state: &mut GameState,
+    activation: &PendingCast,
+    disposition: ActionDisposition,
+) {
+    let mut retired = false;
+    let player = activation.ability.controller;
+    for owner in state.live_pending_cast_owners() {
+        let Some(pending) = state.pending_cast_at(owner) else {
+            continue;
+        };
+        if pending.object_id != activation.object_id
+            || pending.activation_ability_index.is_none()
+            || pending.activation_ability_index != activation.activation_ability_index
+        {
+            continue;
+        }
+        if pending.blight_in_flight.is_some() {
+            state.pending_replacement = None;
+            state.replacement_may_cost_paused = false;
+        }
+        if !disposition.is_applied() {
+            let pending = state.pending_cast_at(owner).unwrap().clone();
+            super::casting::handle_cancel_cast(state, &pending, &mut Vec::new());
+        } else {
+            super::announcement_triggers::publish_abandoned_announcement(state, owner);
+        }
+        state.retire_pending_cast_owner(owner, player);
+        retired = true;
+    }
+    if retired {
+        state.set_waiting_for(WaitingFor::Priority { player });
+    }
+}
+
+/// CR 104.3a + CR 601.2h + CR 734.1: rebase the inverse on the concession
+/// before reversing the unpayable announcement. A successful activation
+/// reversal publishes the departure on the restored board before settlement.
 pub(super) fn reverse_unpayable_cast(
     state: &mut GameState,
     before: &GameState,
@@ -3447,22 +3576,47 @@ pub(super) fn reverse_unpayable_cast(
     pending_cast: &PendingCast,
     events: &mut Vec<GameEvent>,
 ) -> DepartureResume {
-    try_departure_announcement_tail(state, events, |state, events| {
+    let mut disposition = ActionDisposition::Applied;
+    let resume = try_departure_announcement_tail(state, events, |state, events| {
+        let action = crate::types::actions::GameAction::Concede { player_id: leaver };
+        if pending_cast.activation_ability_index.is_some() {
+            let published = super::engine_casting::preserve_independent_activation_action(
+                state, before, true, &action,
+            );
+            disposition = super::engine_casting::refund_activation(state, Some(leaver))?;
+            if let Some(published) = published {
+                *events = published;
+            }
+            return Ok(state.waiting_for.clone());
+        }
         super::engine_casting::preserve_independent_cast_action(
-            state,
-            before,
-            leaver,
-            leaver,
-            crate::types::actions::GameAction::Concede { player_id: leaver },
+            state, before, leaver, leaver, action,
         )?;
         super::engine_casting::prefer_whole_cast_inverse(state);
         super::engine_casting::reverse_pending_cast(state, caster, pending_cast, events)
     })
     .unwrap_or_else(|error| {
-        // The payment stays paused, with its choice still open.
-        tracing::debug!(%error, "an unpayable cast could not be reversed after a concession");
+        tracing::debug!(%error, "could not restore an unpayable announcement after a concession");
         DepartureResume::Settled
-    })
+    });
+    if pending_cast.activation_ability_index.is_none() {
+        return resume;
+    }
+    if disposition.is_applied() {
+        state.activation_reversal = None;
+    } else {
+        super::play_trace::casting_procedure_reversed(state);
+    }
+    abandon_reversed_activation(state, pending_cast, disposition);
+    // CR 117.5 + CR 704.3 + CR 603.3b: the departure already collected every
+    // event, but state-based actions are still owed before the next priority.
+    if state.game_end.is_none() && matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+        DepartureResume::AnnouncementTail {
+            events_from: events.len(),
+        }
+    } else {
+        DepartureResume::Settled
+    }
 }
 
 /// CR 601.2c + CR 601.2e + CR 734.1: reverse an announcement whose required

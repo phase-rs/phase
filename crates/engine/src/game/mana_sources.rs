@@ -237,12 +237,8 @@ pub(in crate::game) fn priority_untap_land_announcements(
     state: &GameState,
     principal: &PriorityPrincipal,
 ) -> Vec<PriorityUntapLandAnnouncement> {
-    state
-        .lands_tapped_for_mana
-        .get(&principal.semantic_holder())
+    undoable_mana_taps(state, principal.semantic_holder())
         .into_iter()
-        .flatten()
-        .copied()
         .map(PriorityUntapLandAnnouncement::new)
         .collect()
 }
@@ -466,6 +462,9 @@ pub(crate) fn mana_actions_where(
     purpose: ManaActivationPurpose,
     admits: impl Fn(&GameObject) -> bool,
 ) -> Vec<GameAction> {
+    if super::engine::mana_choice_before_loss(state, player) {
+        return Vec::new();
+    }
     let aura_sources = taps_for_mana_trigger_sources(state);
     let mana_activation_gates = mana_abilities::ManaActivationGates::compute_for(state, purpose);
     let mut sources: Vec<ObjectId> = state.battlefield.iter().copied().collect();
@@ -1564,6 +1563,15 @@ pub(crate) fn check_mana_tap_undoable(
     player: PlayerId,
     object_id: ObjectId,
 ) -> Result<(), EngineError> {
+    if let Some(h) = super::engine_casting::offer(state)
+        .filter(|h| h.abilities.iter().any(|a| a.object_id == object_id))
+    {
+        return (h.owner == player
+            && matches!(state.waiting_for, WaitingFor::Priority { .. })
+            && h.newest(object_id).is_some())
+        .then_some(())
+        .ok_or_else(|| EngineError::InvalidAction("Mana ability cannot be reversed".into()));
+    }
     let tracked = state
         .lands_tapped_for_mana
         .get(&player)
@@ -1612,7 +1620,7 @@ fn prompt_accepts_mana_tap_undo(state: &GameState) -> bool {
 /// be undone at the live prompt, in tap order. The engine-published undo
 /// affordance (`DerivedViews::undoable_mana_taps`) gives each seat's list to
 /// that seat's authorized submitter
-/// (`interaction::undoable_mana_taps_for_submitter`, CR 724.5). Each passes
+/// (`interaction::mana_undos_for_submitter`, CR 724.5). Each passes
 /// [`check_mana_tap_undoable`], the reducer's own check, so a tap whose mana
 /// already paid for something (a Plains whose {W} paid Orzhov Signet's {1})
 /// is not offered.
@@ -1627,6 +1635,11 @@ pub(crate) fn undoable_mana_taps(state: &GameState, player: PlayerId) -> Vec<Obj
         .into_iter()
         .flatten()
         .copied()
+        .chain(
+            super::engine_casting::offer(state)
+                .into_iter()
+                .flat_map(|h| h.abilities.iter().map(|a| a.object_id)),
+        )
         .filter(|object_id| seen.insert(*object_id))
         .filter(|object_id| check_mana_tap_undoable(state, player, *object_id).is_ok())
         .collect()

@@ -1,7 +1,7 @@
 import { cloneElement, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactElement, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
+import type { AttackTarget, GameAction, ObjectId, WaitingFor } from "../../adapter/types.ts";
 import { resolveDeclareAttackersOwner, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { dispatchAction, dispatchResolveAll } from "../../game/dispatch.ts";
 import {
@@ -338,6 +338,7 @@ export function ActionButton() {
   const canCompanionToHand = useGameStore((s) =>
     s.legalActions.some((a) => a.type === "CompanionToHand"),
   );
+  const reversibleManaAbilities = useGameStore((s) => s.gameState?.derived?.reversible_mana_abilities);
 
   // CR 116.2c: this ordered offer list is projected by the engine. Each action
   // already carries its engine-authored display name and cost, so the frontend
@@ -753,21 +754,25 @@ export function ActionButton() {
   ) : null;
   const autoPassControl = showCancelButton ? cancelAutoPassButton : showAutoPassNote ? passingNote : null;
   const companionLabel = t("actionButton.companionToHand");
+  const plainOffer = (id: string, label: string, action: GameAction) => (
+    <button
+      key={id}
+      {...corner(`offer-${id}`, id, label, actionBlocked ? "dim" : "amber")}
+      disabled={actionBlocked}
+      onClick={() => dispatchAction(action)}
+      className={cornerButtonClass("amber", "secondary", actionBlocked, "corner-action-offer")}
+      title={label}
+    >
+      <span data-corner-label="" className="corner-action-offer-label corner-action-offer-plain inline-flex min-w-0 items-center gap-0.5">
+        <span className="corner-action-offer-text min-w-0">{label}</span>
+      </span>
+    </button>
+  );
   const engineOffers = !showPriorityPanel || idle || isResolvingStack ? [] : [
-    ...(canCompanionToHand ? [
-      <button
-        key="companion"
-        {...corner("offer-companion", "companion", companionLabel, actionBlocked ? "dim" : "amber")}
-        disabled={actionBlocked}
-        onClick={() => dispatchAction({ type: "CompanionToHand" })}
-        className={cornerButtonClass("amber", "secondary", actionBlocked, "corner-action-offer")}
-        title={companionLabel}
-      >
-        <span data-corner-label="" className="corner-action-offer-label corner-action-offer-plain inline-flex min-w-0 items-center gap-0.5">
-          <span className="corner-action-offer-text min-w-0">{companionLabel}</span>
-        </span>
-      </button>,
-    ] : []),
+    ...(canCompanionToHand ? [plainOffer("companion", companionLabel, { type: "CompanionToHand" })] : []),
+    // CR 734.1: a source the board can't undo, such as a sacrificed Treasure, is named here.
+    ...(reversibleManaAbilities ?? []).map(({ object_id, name }) =>
+      plainOffer(`undo-${object_id}`, t("actionButton.undoManaAbility", { name }), { type: "UntapLandForMana", data: { object_id } })),
     // CR 116.2c: pay a continuous effect's printed termination cost.
     // The engine offers this at any priority window while the effect lives and the cost is payable.
     ...endContinuousEffectOffers.map((offer) => {
@@ -941,7 +946,7 @@ export function ActionButton() {
   const standing = showPriorityPanel && !idle ? [
     ...(turnControl === passTurnButton && !autoPassRefused ? [otherTurn ? "passAll" : "endTurn"] : []),
     ...(resolveAllButton ? ["resolveAll"] : []),
-    ...(isResolvingStack ? [] : [...(canCompanionToHand ? ["companion"] : []), ...endContinuousEffectOffers.map((each) => `offer-${each.data.group}`)]),
+    ...(isResolvingStack ? [] : [...(canCompanionToHand ? ["companion"] : []), ...(reversibleManaAbilities ?? []).map((each) => `undo-${each.object_id}`), ...endContinuousEffectOffers.map((each) => `offer-${each.data.group}`)]),
   ] : [];
   // From the player's own pass press until a decision of theirs is drawn (the game's own passes are none), only what
   // stops something still acts.

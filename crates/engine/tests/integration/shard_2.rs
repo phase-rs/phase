@@ -210,6 +210,7 @@ mod black_cat_exile_two_face_down;
 mod black_panther_counters_moved_this_way;
 mod blessed_orator_other_anthem;
 mod blight_cost_payloads;
+mod blight_costs_are_offered;
 mod blinkmoth_nexus_subtype_lexicon;
 mod block_capacities_blocker_prompt;
 mod block_declaration_wide_attack;

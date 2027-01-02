@@ -3506,6 +3506,15 @@ fn a_reversed_activation_returns_its_journal_to_the_proposal_start() {
             )),
         "reach guard: the proposal journaled its prompt"
     );
+    // Released saves carried only the inverse already recorded at target selection.
+    let mut save = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
+    let root = save["state"]["activation_reversal"]
+        .as_object_mut()
+        .unwrap();
+    root.remove("history");
+    assert_eq!(root.len(), 1);
+    assert!(!root["undo"].as_array().unwrap().is_empty());
+    r = restore_json(&save.to_string());
     let result = r
         .act(GameAction::SelectTargets {
             targets: vec![object(merfolk)],

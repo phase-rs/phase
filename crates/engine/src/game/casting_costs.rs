@@ -14502,13 +14502,15 @@ pub(crate) fn target_first_activation_defers_interactive_costs_to_payment_bounda
 
     (matches!(handoff, TargetFirstPaymentHandoff::BeforeManaPayment)
         && extract_mana_leg(cost).is_some_and(|(mana_cost, _)| !mana_cost.is_without_paying_mana())
-        // CR 601.2g-h: This established class keeps non-self battlefield
-        // removal after the mana window. Other interactive residuals (such as
+        // CR 601.2g + CR 602.2b + CR 701.68b: defer non-self battlefield
+        // removal and blight until after the mana window. A creature sacrificed
+        // for mana can no longer take the counters. Other interactive costs (such as
         // exile from hand and unattach) retain their dispatcher order — except
         // for a manually paid activation, whose mana window precedes every
         // non-mana component (CR 601.2g: mana abilities are activated before
         // costs are paid).
         && (super::casting::find_non_self_battlefield_removal_cost(cost).is_some()
+            || activation_blight_cost(cost).is_some()
             || super::casting::activation_pays_mana_manually(pending)
             || super::casting::has_untap_direction_tap_creatures_cost(cost)))
         || (matches!(pending.activation_residual, ActivationResidual::XMana)
@@ -15443,11 +15445,7 @@ fn surface_next_interactive_activation_cost_leg(
         return Ok(Some(state.waiting_for.clone()));
     }
 
-    if let Some(AbilityCost::Blight { count }) =
-        first_activation_cost_component_matching(cost, |cost| {
-            matches!(cost, AbilityCost::Blight { .. })
-        })
-    {
+    if let Some(AbilityCost::Blight { count }) = activation_blight_cost(cost) {
         let crate::types::ability::BlightCount::Fixed(count) = *count else {
             return Err(EngineError::ActionNotAllowed(
                 "An activation cannot announce a bounded Blight cost".to_string(),
@@ -15467,6 +15465,13 @@ fn surface_next_interactive_activation_cost_leg(
                 .expect("checked activation cost is present"),
             |cost| matches!(cost, AbilityCost::Blight { .. }),
         );
+        // CR 601.2g + CR 601.2h: the source may have been tapped or sacrificed
+        // for mana, leaving a later leg unpayable once blight is committed.
+        if !activation_remainder_is_payable(state, player, &pending) {
+            return Err(EngineError::ActionNotAllowed(
+                "The activation's remaining costs can't be paid".to_string(),
+            ));
+        }
         return Ok(Some(WaitingFor::BlightChoice {
             player,
             counters: count,
@@ -15643,6 +15648,48 @@ fn surface_next_interactive_activation_cost_leg(
     }
 
     Ok(None)
+}
+
+/// CR 701.68a + CR 616.1: whether an activation's counter cost waits for the
+/// order of its replacements. A blight and a cost that puts counters on a
+/// chosen permanent share this placement.
+pub(super) fn activation_counters_in_flight(pending: &PendingCast) -> bool {
+    pending.activation_ability_index.is_some() && pending.blight_in_flight.is_some()
+}
+
+/// Whether `cost` still owes a blight, or counters on a chosen permanent.
+pub(super) fn owes_counter_placement(cost: &AbilityCost) -> bool {
+    first_activation_cost_component_matching(cost, |leg| {
+        matches!(leg, AbilityCost::Blight { .. })
+            || leg.counters_on_chosen_permanent_cost().is_some()
+    })
+    .is_some()
+}
+
+/// CR 118.3 + CR 601.2h + CR 602.2b: whether `player` can still pay every leg
+/// an activation's blight leaves owed, such as its source's {T}.
+pub(super) fn activation_remainder_is_payable(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+) -> bool {
+    pending.activation_cost.as_ref().is_none_or(|remainder| {
+        super::costs::can_pay(
+            state,
+            player,
+            pending.object_id,
+            remainder,
+            &super::costs::PaymentScope::Activation {
+                excluded_sources: &HashSet::new(),
+                ability_index: pending.activation_ability_index,
+                grant_payment: None,
+            },
+        )
+    })
+}
+
+pub(super) fn activation_blight_cost(cost: &AbilityCost) -> Option<&AbilityCost> {
+    first_activation_cost_component_matching(cost, |leg| matches!(leg, AbilityCost::Blight { .. }))
 }
 
 fn first_activation_cost_component_matching(

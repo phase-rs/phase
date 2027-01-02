@@ -2051,21 +2051,19 @@ impl AbilityCostLegPayability for AbilityCost {
                     current as i32 >= -*amount
                 }
             }
-            // CR 601.2b: Sacrifice requires a choice of permanent; self-sacrifice
-            // is always payable so long as the source exists on the battlefield.
+            // CR 601.2b: Sacrifice requires a choice of permanent. CR 701.21a: a
+            // self-sacrifice needs the source on the battlefield under `player`'s control.
             AbilityCost::Sacrifice(cost) => match &cost.requirement {
                 SacrificeRequirement::ObjectCount {
                     bounds: CostObjectCount::Exactly { .. },
                 }
                 | SacrificeRequirement::Variable => {
                     if matches!(cost.target, TargetFilter::SelfRef) {
-                        return state
-                            .objects
-                            .get(&source)
-                            .is_some_and(|o| o.zone == Zone::Battlefield)
-                            && !super::static_abilities::player_cant_sacrifice_as_cost(
-                                state, player, source,
-                            );
+                        return state.objects.get(&source).is_some_and(|o| {
+                            o.zone == Zone::Battlefield && o.controller == player
+                        }) && !super::static_abilities::player_cant_sacrifice_as_cost(
+                            state, player, source,
+                        );
                     }
                     let eligible = super::casting::find_eligible_sacrifice_targets(
                         state,

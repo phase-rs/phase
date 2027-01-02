@@ -27,10 +27,11 @@ use crate::types::game_state::{
     LandPlayRecord, ManaAbilityResume, MayTriggerAutoChoiceKey, PassTurnShortcut, PayCostKind,
     PendingCostMoveCompletion, PendingCostMoveResume, PendingCounterPostAction,
     PendingEffectResolved, PendingManaAbility, PersistedRestoreError, PriorityPassingMode,
-    ResolveAllConsentParticipant, ResolveAllConsentRun, ResolveAllPrioritySnapshot, RetargetScope,
-    RetargetSlotAddress, SettleWitness, StackEntry, StackEntryKind, StackResolutionAutoPassOverlay,
-    StackResolutionBudget, StackResolutionEntryFence, StackResolutionPolicy,
-    StackResolutionSession, TouchReceipt, TurnBoundary, UntapStepProgress, WaitingFor,
+    ResolutionPaymentTranscriptEntry, ResolveAllConsentParticipant, ResolveAllConsentRun,
+    ResolveAllPrioritySnapshot, RetargetScope, RetargetSlotAddress, SettleWitness, StackEntry,
+    StackEntryKind, StackResolutionAutoPassOverlay, StackResolutionBudget,
+    StackResolutionEntryFence, StackResolutionPolicy, StackResolutionSession, TouchReceipt,
+    TurnBoundary, UntapStepProgress, WaitingFor,
 };
 use crate::types::identifiers::{CardId, DelayedTriggerOrigin, ObjectId, ObjectIncarnationRef};
 use crate::types::match_config::MatchType;
@@ -119,12 +120,9 @@ pub enum EngineError {
     StaleAction,
     #[error("Action not allowed: {0}")]
     ActionNotAllowed(String),
-    /// CR 601.2h + CR 734.1: the in-progress activation of `player` can't be
-    /// completed legally (its locked total is unpayable), so the whole
-    /// activation is reversed. Not a rejection: the action boundary turns it
-    /// into `ActionResult::reversed`, restoring the state before the action
-    /// and returning priority. An activation is accepted where its cost locks,
-    /// so there is no earlier acceptance to undo.
+    /// CR 601.2h + CR 734.1: the locked total is unpayable. The boundary
+    /// reverses the recorded actions, retires the activation and returns
+    /// priority through `ActionResult::reversed`.
     #[error("Activation reversed: its locked cost can't be paid")]
     ActivationReversed { player: PlayerId },
     /// CR 601.2 + CR 734.1: failure of the announced casting procedure, whose
@@ -1493,6 +1491,7 @@ struct RawActionApplication {
     journal_start: usize,
     cast_undo_action: Option<super::engine_casting::CastUndoAction>,
     independent_cast_action: Option<(PlayerId, PlayerId, GameAction)>,
+    activation_mana_action: Option<Box<ResolutionPaymentTranscriptEntry>>,
     is_actor_scoped_preference: bool,
     /// A private standing-preference write whose only public effect is the pass it causes
     /// (`SetAutoPass`): its boundary publishes a new priority window only when the decision moved.
@@ -1697,6 +1696,30 @@ fn apply_action_boundary_core(
         && !matches!(&action, GameAction::Debug(_))
         && !action.is_submitter_scoped())
     .then(|| super::engine_casting::CastUndoAction::of(&action));
+    let activation_mana_action = state.activation_reversal.as_deref().and_then(|root| {
+        let h = root.history.as_ref()?;
+        let recording = match &h.phase {
+            crate::types::game_state::ManaHistoryPhase::InProgress { open } => {
+                !open.is_empty()
+                    || engine_casting::independent_of_decision(&action)
+                    || (matches!(state.waiting_for, WaitingFor::ManaPayment { .. })
+                        && (action.is_mana_ability()
+                            || matches!(action, GameAction::ActivateAbility { .. })))
+            }
+            crate::types::game_state::ManaHistoryPhase::Offered { .. } => {
+                engine_casting::independent_of_decision(&action)
+                    || matches!(action, GameAction::UntapLandForMana { .. })
+            }
+            crate::types::game_state::ManaHistoryPhase::Replaying { .. } => false,
+        };
+        recording.then(|| {
+            Box::new(ResolutionPaymentTranscriptEntry {
+                authenticated_actor,
+                semantic_owner,
+                action: action.clone(),
+            })
+        })
+    });
     let is_actor_scoped_preference = action.is_actor_scoped_preference();
     let publishes_window_on_progress_only = matches!(&action, GameAction::SetAutoPass { .. });
     let carries_answer_receipts = carries_answer_receipts(&action);
@@ -1742,6 +1765,14 @@ fn apply_action_boundary_core(
             return Err(err);
         }
     }
+    // CR 734.1: only after authorization, which reads whose window this is.
+    if engine_casting::offer(state).is_some()
+        && matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && activation_mana_action.is_none()
+        && !action.is_actor_scoped_preference()
+    {
+        engine_casting::end_mana_reversal(state);
+    }
     // Cached attacker-target support only survives staged share handoffs,
     // reopens, and standing auto-pass preferences; any other action clears it
     // so changed legality inputs always recompute.
@@ -1757,6 +1788,7 @@ fn apply_action_boundary_core(
             journal_start,
             cast_undo_action,
             independent_cast_action,
+            activation_mana_action,
             is_actor_scoped_preference,
             publishes_window_on_progress_only,
             carries_answer_receipts,
@@ -1870,13 +1902,32 @@ fn apply_action_boundary_core(
         } else {
             semantic_owner
         };
-        apply_action(
-            state,
-            reducer_actor,
-            action,
-            stack_resolution_limit,
-            Some(boundary_snapshot.as_ref()),
-        )
+        let before = boundary_snapshot.as_ref();
+        // CR 704.3: a pass closes the offer for terminal settlement without passing priority.
+        if activation_mana_action.is_none()
+            && !is_actor_scoped_preference
+            && engine_casting::offer(before)
+                .is_some_and(|h| mana_choice_before_loss(before, h.owner))
+        {
+            if matches!(
+                action,
+                GameAction::PassPriority
+                    | GameAction::SetAutoPass { .. }
+                    | GameAction::BeginResolveAll { .. }
+            ) {
+                Ok(ActionResult::applied(vec![], state.waiting_for.clone()))
+            } else {
+                Err(EngineError::InvalidAction("Reverse mana or pass".into()))
+            }
+        } else {
+            apply_action(
+                state,
+                reducer_actor,
+                action,
+                stack_resolution_limit,
+                Some(before),
+            )
+        }
     } {
         Ok(result) => result,
         // CR 601.2h + CR 734.1: a typed reversal, restored below like any other.
@@ -1960,11 +2011,8 @@ fn apply_action_boundary_core(
             );
         }
     };
-    // CR 602.2b + CR 601.2h: an activation whose elected total cannot be paid is
-    // reversed to the state before it began. The handler only CLASSIFIED the
-    // outcome; the reversal happens here, where the pre-action snapshot lives:
-    // restore everything the failed attempt did (pending state, mana-undo
-    // tracking, stack, interaction), then apply only the reversal itself.
+    // CR 602.2b + CR 601.2h + CR 734.1: discard the failed attempt, then
+    // reverse the recorded part of the activation and retire any remainder.
     // `finish_action_boundary` then runs no auto-pass, resolves no log entries
     // and discards the lifecycle frame for a reversed result.
     if !result.disposition.is_applied() {
@@ -1973,27 +2021,41 @@ fn apply_action_boundary_core(
             cast_undo_boundary.restore(state, boundary_snapshot);
             return Err(EngineError::LifeChangeUnrepresentable { player });
         }
-        let reversal = result.waiting_for.clone();
         *state = super::precast_copy_shortcut::clone_action_boundary(&boundary_snapshot);
-        // CR 734.1: an activation spanning earlier actions returns to its proposal start.
-        match state.activation_reversal.take() {
-            Some(open) => {
-                if let Err(error) =
-                    super::engine_casting::restore_sparse_cast_fields(state, &open.undo, None)
-                {
-                    lifecycle.discard();
-                    cast_undo_boundary.restore(state, boundary_snapshot);
-                    return Err(error);
-                }
+        let activation = boundary_snapshot
+            .active_cast_announcement()
+            .filter(|pending| pending.activation_ability_index.is_some());
+        let spans_earlier_actions = state.activation_reversal.is_some() || activation.is_some();
+        let refunded = match super::engine_casting::refund_activation(state, None) {
+            Ok(value) => value,
+            Err(error) => {
+                lifecycle.discard();
+                cast_undo_boundary.restore(state, boundary_snapshot);
+                return Err(error);
             }
-            None => state.set_waiting_for(reversal),
+        };
+        if let Some(pending) = activation {
+            super::elimination::abandon_reversed_activation(state, pending, refunded);
+        } else if refunded.is_applied() {
+            state.set_waiting_for(result.waiting_for.clone());
         }
+        // CR 734.2 + CR 117.5: a player can have left during an earlier action
+        // of the activation. Its state-based actions and triggers come before
+        // the activator regains priority.
+        if spans_earlier_actions && matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+            // The restored snapshot predates apply_action's per-action reset.
+            state.trigger_construction_finisher_ran_this_action = false;
+            let owed = result.waiting_for.acting_player();
+            settle_owed_boundary_after_departure(state, &mut result.events, 0, owed);
+        }
+        result.waiting_for = state.waiting_for.clone();
         super::visibility::finish_foreign_library_look_boundary(state, &result);
         return Ok(RawActionApplication {
             result,
             journal_start,
             cast_undo_action,
             independent_cast_action,
+            activation_mana_action,
             is_actor_scoped_preference,
             publishes_window_on_progress_only,
             carries_answer_receipts,
@@ -2010,6 +2072,15 @@ fn apply_action_boundary_core(
             interruption_settle: None,
             touch_submission,
         });
+    }
+    if sba::check_waits_for_reversal(&boundary_snapshot) && !sba::check_waits_for_reversal(state) {
+        let owner = boundary_snapshot
+            .activation_reversal
+            .as_ref()
+            .and_then(|root| Some(root.history.as_ref()?.owner));
+        if let Some(waiting_for) = settle_check_after_reversal(state, &mut result.events, owner) {
+            result.waiting_for = waiting_for;
+        }
     }
     if let Some((mirror_action, mirror_actor)) = mirror_source {
         payment_transaction::mirror_outside_action(state, mirror_actor, &mirror_action);
@@ -2222,6 +2293,7 @@ fn apply_action_boundary_core(
         journal_start,
         cast_undo_action,
         independent_cast_action,
+        activation_mana_action,
         is_actor_scoped_preference,
         publishes_window_on_progress_only,
         carries_answer_receipts,
@@ -3364,19 +3436,21 @@ fn reject_or_publish_departure(
     // CR 734.1: the departure is recorded over a live cast's or open activation's
     // undo descriptor, as on the ordinary path; one that cannot be rebased is
     // retired rather than left able to restore pre-departure values.
-    let activation_open = activation_cost_still_open(state, &state.waiting_for);
-    if super::engine_casting::preserve_independent_activation_action(
+    let retain_activation = activation_needs_inverse(state);
+    super::engine_casting::preserve_independent_activation_action(
         state,
         &snapshot,
-        activation_open,
-        actor,
-        owner,
-        action.clone(),
-    )
-    .is_err()
-    {
-        state.activation_reversal = None;
-    }
+        retain_activation,
+        &action,
+    );
+    let entry = snapshot.activation_reversal.as_ref().map(|_| {
+        Box::new(ResolutionPaymentTranscriptEntry {
+            authenticated_actor: actor,
+            semantic_owner: owner,
+            action: action.clone(),
+        })
+    });
+    super::engine_casting::finish_mana_history(state, &snapshot, entry);
     if super::engine_casting::preserve_independent_cast_action(
         state, &snapshot, actor, owner, action,
     )
@@ -3669,6 +3743,7 @@ fn finish_action_boundary_with_lifecycle(
         journal_start,
         cast_undo_action,
         independent_cast_action,
+        activation_mana_action,
         is_actor_scoped_preference,
         publishes_window_on_progress_only,
         carries_answer_receipts,
@@ -3709,6 +3784,39 @@ fn finish_action_boundary_with_lifecycle(
     // closed its window before handing the raw application over.
     let mut prior_window = state.ingress_life_window.take();
     state.ingress_life_window = Some(crate::types::game_state::IngressLifeWindow::default());
+    // CR 734.1: both loss settlement and automatic passes need eligibility
+    // after this action. The final history still includes late journal entries.
+    let choice = mana_reversal_owner(state).filter(|_| !is_actor_scoped_preference);
+    if let Some(owner) = choice.filter(|_| priority_window_holder(state).is_some()) {
+        let mut probe = state.clone();
+        let entry = activation_mana_action.clone();
+        engine_casting::finish_mana_history(&mut probe, &boundary_snapshot, entry);
+        let ids = engine_casting::offer(&probe)
+            .and_then(|h| h.eligible())
+            .unwrap_or_default();
+        if ids.is_empty() && mana_choice_before_loss(state, owner) {
+            engine_casting::end_mana_reversal(state);
+            let settled = settle_check_after_reversal(state, &mut result.events, Some(owner));
+            if let Some(waiting_for) = settled {
+                result.waiting_for = waiting_for;
+            }
+        } else if let Some(crate::types::game_state::ManaHistoryPhase::Offered {
+            eligible, ..
+        }) = state
+            .activation_reversal
+            .as_mut()
+            .and_then(|root| std::sync::Arc::make_mut(root).history.as_mut())
+            .map(|h| &mut h.phase)
+        {
+            eligible.clear();
+            eligible.extend_from_slice(ids);
+            // CR 734.1: after another player's triggers or departure, the choice still comes first.
+            if !ids.is_empty() && priority_window_holder(state) != Some(owner) {
+                result.waiting_for = WaitingFor::Priority { player: owner };
+                sync_waiting_for(state, &result.waiting_for);
+            }
+        }
+    }
     if let Err(err) = reconcile_terminal_result_completing_resolution(
         state,
         &mut result,
@@ -3729,9 +3837,8 @@ fn finish_action_boundary_with_lifecycle(
     }
     bump_state_revision(state);
     sync_waiting_for(state, &result.waiting_for);
-    // A reversed activation (CR 602.2b + CR 601.2h) already had its pre-action
-    // state restored by `apply_action_boundary_core`: nothing happened, so it
-    // must not let a standing auto-pass consume the restored priority, resolve
+    // CR 602.2b + CR 601.2h: `apply_action_boundary_core` already reversed
+    // the activation. Do not let auto-pass consume the restored priority, resolve
     // log entries, or commit the attempt's lifecycle facts. The one revision bump
     // above is still owed — the public view changed (the prompt is gone), and
     // the revision is the clients' staleness key.
@@ -3890,16 +3997,14 @@ fn finish_action_boundary_with_lifecycle(
     // CR 734.1: capture after information/interaction settlement too, so a
     // library reveal cannot evade its exception merely by journaling late.
     let recording = (|| {
-        let activation_open = activation_cost_still_open(state, &state.waiting_for);
+        let retain_activation = activation_needs_inverse(state);
         if let Some((actor, owner, action)) = independent_cast_action {
             super::engine_casting::preserve_independent_activation_action(
                 state,
                 &boundary_snapshot,
-                activation_open,
-                actor,
-                owner,
-                action.clone(),
-            )?;
+                retain_activation,
+                &action,
+            );
             super::engine_casting::preserve_independent_cast_action(
                 state,
                 &boundary_snapshot,
@@ -3924,8 +4029,19 @@ fn finish_action_boundary_with_lifecycle(
             super::engine_casting::settle_activation_reversal(
                 state,
                 &boundary_snapshot,
-                activation_open,
-            )?;
+                retain_activation,
+                activation_mana_action.as_deref(),
+            );
+        }
+        let replayed = activation_mana_action
+            .as_ref()
+            .is_some_and(|entry| matches!(entry.action, GameAction::UnAction { .. }));
+        if !is_actor_scoped_preference || replayed {
+            super::engine_casting::finish_mana_history(
+                state,
+                &boundary_snapshot,
+                activation_mana_action,
+            );
         }
         super::engine_casting::note_cast_undo_start(state);
         Ok::<_, EngineError>(())
@@ -4106,8 +4222,9 @@ fn settle_finished_game(state: &mut GameState, result: &mut ActionResult) {
     }
 }
 
-/// CR 117.2e + CR 608.2c + CR 117.5: settle the boundary a departure left
-/// owed — a resolution it left unsettled
+/// CR 117.5 + CR 734.2: settle the boundary owed after a departure or
+/// an activation reversal with retained triggers. This can be a resolution
+/// left unsettled (CR 117.2e + CR 608.2c)
 /// (`elimination::DepartureResume::ResolutionTail`), or the `Priority` a
 /// completed (or reversed) announcement produced
 /// (`elimination::DepartureResume::AnnouncementTail`). Either way the action is
@@ -4121,7 +4238,7 @@ fn settle_finished_game(state: &mut GameState, result: &mut ActionResult) {
 /// because a drain that stops on another prompt takes the buffer it is handed
 /// into its parked carrier. A departure is never undone, so a failure is
 /// reported rather than returned.
-fn settle_owed_boundary_after_departure(
+pub(super) fn settle_owed_boundary_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     scan_from: usize,
@@ -4177,6 +4294,23 @@ fn settle_owed_boundary_after_departure(
     }
 }
 
+/// CR 117.5 + CR 704.3 + CR 734.2: the state-based actions and triggered abilities
+/// that waited for a mana reversal, before its `owner` has priority again. Returns
+/// the prompt the action now ends on, if anything was settled.
+fn settle_check_after_reversal(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    owner: Option<PlayerId>,
+) -> Option<WaitingFor> {
+    if state.game_end.is_some() || !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+        return None;
+    }
+    state.trigger_construction_finisher_ran_this_action = false;
+    let scan_from = events.len();
+    settle_owed_boundary_after_departure(state, events, scan_from, owner);
+    Some(state.waiting_for.clone())
+}
+
 /// CR 704.3 + CR 104.3b: whether a player's due loss waits because the game is
 /// inside a process during which no player receives priority. A player at 0 or
 /// less life (or who drew from an empty library, CR 121.4) loses "the next time
@@ -4190,6 +4324,38 @@ fn settle_owed_boundary_after_departure(
 /// names the others.
 fn player_loss_waits_for_priority(state: &GameState) -> bool {
     resolution_waits_on_a_choice(state) || loss_waits_outside_resolution_choice(state)
+}
+
+/// CR 734.1 + CR 704.3: who can still reverse a mana ability of their reversed
+/// activation. Every due loss waits for that choice.
+pub(super) fn mana_reversal_owner(state: &GameState) -> Option<PlayerId> {
+    engine_casting::offer(state)
+        .filter(|h| !h.abilities.is_empty())
+        .map(|h| h.owner)
+}
+
+/// CR 734.1 + CR 704.5: whether a player would lose now, but `player` can still
+/// reverse a mana ability of their reversed activation first.
+pub fn mana_choice_before_loss(state: &GameState, player: PlayerId) -> bool {
+    matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && mana_reversal_owner(state) == Some(player)
+        && sba::has_pending_player_loss_sba(state, None)
+}
+
+/// CR 734.1: whether the holder of this priority window can still reverse a mana
+/// ability of their reversed activation. No automatic pass answers for them.
+fn mana_choice_open(state: &GameState) -> bool {
+    engine_casting::offer(state).is_some_and(|h| {
+        priority_window_holder(state) == Some(h.owner)
+            && h.eligible().is_some_and(|ids| !ids.is_empty())
+    })
+}
+
+/// CR 805.5a: whether every member of `holder`'s team may act in this window.
+/// CR 734.1: a mana choice belongs to the reversal of `holder`'s activation, so
+/// until it is made the window is theirs alone.
+pub(crate) fn team_shares_window(state: &GameState, holder: PlayerId) -> bool {
+    super::topology::side_takes_shared_turn(state, holder) && !mana_choice_open(state)
 }
 
 /// CR 608.2d + CR 117.2e: whether a resolution's carrier is installed outside a
@@ -4262,7 +4428,7 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
     // The predicate lives in `sba` so it shares the same CR 101.2 "can't lose"
     // exception as the real player-loss SBA checks, and stays narrower than the
     // full SBA loop to avoid unrelated SBA prompts.
-    if sba::has_pending_player_loss_sba(state, None) && !player_loss_waits_for_priority(state) {
+    if sba::player_loss_ready(state) && !player_loss_waits_for_priority(state) {
         // CR 800.4a: the departure may cancel parked work that is still under way;
         // that work is then finished before any player receives priority. The
         // departure collected its own triggers and claimed
@@ -7673,7 +7839,7 @@ fn restore_non_mana_activation(
 /// not been accepted, so reversing it — by the player's cancel or because the
 /// locked total proves unpayable (CR 601.2h -> CR 734.1) — has no acceptance
 /// bookkeeping to undo.
-fn activation_cost_still_open(state: &GameState, waiting_for: &WaitingFor) -> bool {
+pub(super) fn activation_cost_still_open(state: &GameState, waiting_for: &WaitingFor) -> bool {
     let carrier = match waiting_for {
         // CR 602.2b + CR 601.2c + CR 601.2h: these keyword selections
         // precede cost payment and do not carry a PendingCast cost snapshot.
@@ -7701,6 +7867,41 @@ fn activation_cost_still_open(state: &GameState, waiting_for: &WaitingFor) -> bo
             crate::types::casting_costs::ActivationCostLock::Open { .. }
         )
     })
+}
+
+/// CR 602.2b + CR 601.2h: locking accepts the activation, but a departure
+/// can still make a remaining payment impossible. Keep the reversible suffix
+/// through mana payment, the inline choice and the replacement pause.
+fn activation_needs_inverse(state: &GameState) -> bool {
+    use crate::types::game_state::PendingCastOwner;
+
+    if activation_cost_still_open(state, &state.waiting_for) {
+        return true;
+    }
+    if matches!(
+        state.waiting_for,
+        WaitingFor::Priority { .. } | WaitingFor::GameOver { .. }
+    ) {
+        return false;
+    }
+    PendingCastOwner::ALL
+        .into_iter()
+        .filter_map(|owner| state.pending_cast_at(owner))
+        .any(|pending| {
+            pending.activation_ability_index.is_some()
+                && (matches!(
+                    state.waiting_for,
+                    WaitingFor::BlightChoice { .. }
+                        | WaitingFor::PayCost {
+                            kind: PayCostKind::PutCounters { .. },
+                            ..
+                        }
+                ) || pending
+                    .activation_cost
+                    .as_ref()
+                    .is_some_and(super::casting_costs::owes_counter_placement)
+                    || super::casting_costs::activation_counters_in_flight(pending))
+        })
 }
 
 /// CR 601.2d: whether the prompt asks to divide an effect among the targets of a spell that is
@@ -12459,6 +12660,7 @@ pub(crate) fn pass_authorization(state: &GameState, owner: PlayerId) -> PassAuth
     };
     if priority::pass_priority_legality(state, owner).is_err()
         || state.priority_passes.contains(&owner)
+        || mana_choice_open(state)
     {
         return decided(Some(false));
     }
@@ -12961,6 +13163,9 @@ fn run_held_seats(state: &GameState, holder: PlayerId) -> Vec<PlayerId> {
 /// Skips count: a scan that skipped anyone and drove nobody stops without
 /// the all-Exit sweep, so a latched seat is never passed over.
 fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDrive {
+    if mana_choice_open(state) || engine_casting::replay_undecided(state).is_some() {
+        return AutoPassDrive::Stop;
+    }
     // Individual seat: the holder is its own whole team, including the Exit
     // fallthrough.
     if !super::topology::side_takes_shared_turn(state, holder) {
@@ -15102,7 +15307,7 @@ fn resolve_team_priority_owner(
     submitter: PlayerId,
     action: &GameAction,
 ) -> PlayerId {
-    if submitter == holder || !super::topology::side_takes_shared_turn(state, holder) {
+    if submitter == holder || !team_shares_window(state, holder) {
         return holder;
     }
     let members = super::topology::team_members(state, holder);
@@ -15142,9 +15347,14 @@ fn team_priority_action_owner(
         | GameAction::CastSpellForFree { object_id, .. }
         | GameAction::PlayFaceDown { object_id, .. }
         | GameAction::TurnFaceUp { object_id, .. }
-        | GameAction::UntapLandForMana { object_id }
         | GameAction::UnlockRoomDoor { object_id, .. }
         | GameAction::Transform { object_id } => member_for_object(state, members, *object_id),
+        GameAction::UntapLandForMana { object_id } => super::engine_casting::offer(state)
+            .filter(|h| {
+                members.contains(&h.owner) && h.abilities.iter().any(|a| a.object_id == *object_id)
+            })
+            .map(|h| h.owner)
+            .or_else(|| member_for_object(state, members, *object_id)),
         GameAction::ActivateAbility { source_id, .. }
         | GameAction::Equip {
             equipment_id: source_id,
@@ -15230,20 +15440,31 @@ fn apply_concession(
     // departure's new prohibitions (`settle_after_outside_action`).
     let pre_action = state.payment_transaction.as_ref().map(|_| state.clone());
     let mut events = Vec::new();
-    let mut departure = super::elimination::concede(state, player_id, &mut events);
+    // CR 117.5 + CR 734.1: a check that waited is owed before its queue is placed.
+    let drain = if sba::check_waits_for_reversal(state) {
+        triggers::DeferredTriggerDrainPolicy::Skip
+    } else {
+        triggers::DeferredTriggerDrainPolicy::AdmitsAnnouncedCasts
+    };
+    let mut departure =
+        super::elimination::concede_with_drain(state, player_id, drain, &mut events);
     if let (Some((caster, pending)), Some(before)) =
         (departure.unpayable_cast.take(), action_boundary)
     {
-        departure.resume = departure
-            .resume
-            .merge(super::elimination::reverse_unpayable_cast(
-                state,
-                before,
-                player_id,
-                caster,
-                &pending,
-                &mut events,
-            ));
+        let reversal = super::elimination::reverse_unpayable_cast(
+            state,
+            before,
+            player_id,
+            caster,
+            &pending,
+            &mut events,
+        );
+        departure.resume = if pending.activation_ability_index.is_some() {
+            // The replayed departure's events and boundary replace the original's.
+            reversal
+        } else {
+            departure.resume.merge(reversal)
+        };
     }
     // CR 117.2e + CR 608.2c + CR 117.5: the concession left a resolution
     // still under way unsettled (`DepartureResume::ResolutionTail`), or it
@@ -16611,6 +16832,12 @@ fn dispatch_remaining_action(
             let acting = team_priority_acting;
             // CR 724.5a: the tap booked to the seat, so the undo must look it up
             // there rather than under its authorized submitter.
+            if super::engine_casting::reverse_offered_mana(state, acting, object_id)? {
+                return Ok(ControlFlow::Break(ActionResult::applied(
+                    events,
+                    state.waiting_for.clone(),
+                )));
+            }
             handle_untap_land_for_mana(state, acting, object_id, &mut events)?;
             WaitingFor::Priority { player: *player }
         }
@@ -17404,9 +17631,8 @@ fn dispatch_remaining_action(
                 &mut events,
             )? {
                 casting::ActivationElectionResume::Continued(wf) => *wf,
-                // CR 601.2h: the elected total cannot be paid, so the activation
-                // is reversed. The action boundary restores its pre-action
-                // snapshot and applies only this `Priority`; nothing below runs.
+                // CR 601.2h: the elected total cannot be paid. The action
+                // boundary reverses the activation and returns priority.
                 casting::ActivationElectionResume::Reversed => {
                     return Ok(ControlFlow::Break(ActionResult::reversed(
                         WaitingFor::Priority { player },
