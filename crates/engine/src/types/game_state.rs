@@ -1385,6 +1385,11 @@ pub struct LKISnapshot {
     /// (fail closed, the pre-change behavior).
     #[serde(default)]
     pub was_prepared: bool,
+    /// CR 903.3 + CR 903.3b + CR 903.3c + CR 608.2h: whether the object was a
+    /// commander, through its own card or one merged or melded into it. The cards
+    /// are separate objects once it leaves, so the card at its id can't answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_commander: bool,
     /// CR 701.54b + CR 608.2h: the player whose Ring-bearer the object was as
     /// it last existed on the battlefield, if any. The designation lives in
     /// `GameState::ring_bearer` and is cleared when the permanent leaves
@@ -1465,11 +1470,6 @@ pub struct TriggerSourceContext {
     pub printing: DisplayOnly<Option<SharedPrinting>>,
     #[serde(default)]
     pub is_token: bool,
-    /// CR 903.3 + CR 903.3b + CR 903.3c + CR 603.10a: whether the observed object was a
-    /// commander, through its own card or one merged or melded into it. The cards are
-    /// separate objects once it leaves, so a look-back can't ask the card at its id.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub is_commander: bool,
     /// CR 603.7e + CR 400.7e/f/j: on a delayed triggered ability whose creator moved its
     /// own source, the exact object that is the delayed ability's source. `identity`
     /// then names the new object that source became, which the ability's instructions
@@ -1646,7 +1646,6 @@ impl PartialEq for TriggerSourceContext {
             printed_ref,
             printing,
             is_token,
-            is_commander,
             moved_ability_source,
             created_outside_game,
             face_down,
@@ -1697,7 +1696,6 @@ impl PartialEq for TriggerSourceContext {
             && card_id == &other.card_id
             && printed_ref == &other.printed_ref
             && is_token == &other.is_token
-            && is_commander == &other.is_commander
             && moved_ability_source == &other.moved_ability_source
             && created_outside_game == &other.created_outside_game
             && face_down == &other.face_down
@@ -1755,7 +1753,6 @@ impl std::fmt::Debug for TriggerSourceContext {
             printed_ref,
             printing: _,
             is_token,
-            is_commander,
             moved_ability_source,
             created_outside_game,
             face_down,
@@ -1815,9 +1812,6 @@ impl std::fmt::Debug for TriggerSourceContext {
             .field("is_saddled", is_saddled);
         if *transformed_permanent {
             debug.field("transformed_permanent", transformed_permanent);
-        }
-        if *is_commander {
-            debug.field("is_commander", is_commander);
         }
         if moved_ability_source.is_some() {
             debug.field("moved_ability_source", moved_ability_source);
@@ -27565,8 +27559,14 @@ impl GameState {
     pub(crate) fn settle_marks_of_an_older_save(&mut self) {
         let ids: Vec<ObjectId> = self.battlefield.iter().copied().collect();
         for id in ids {
+            // CR 903.3b + CR 903.3c: an older save doesn't say that a melded or
+            // merged permanent is a commander; its cards do.
+            let commander_component = self.objects.get(&id).is_some_and(|object| {
+                crate::game::merge::any_is_commander(self, &object.merged_components)
+            });
             if let Some(object) = self.objects.get_mut(&id) {
                 object.settle_marks_of_an_older_save();
+                object.commander_component |= commander_component;
             }
         }
     }
@@ -52273,7 +52273,7 @@ impl GameState {
                 counters: (lki.counters.read(Reader::Bookkeeping).clone()).into(),
                 is_token: context.is_some_and(|context| context.is_token),
                 // CR 903.3 + CR 903.3c: the departed permanent's own designation.
-                is_commander: context.is_some_and(|context| context.is_commander),
+                is_commander: lki.is_commander,
                 tapped: lki.tapped,
                 face_down: context.is_some_and(|context| context.face_down),
                 // CR 701.27h + CR 400.7: the departed incarnation's latched answer.
@@ -58247,7 +58247,6 @@ impl GameState {
                 printed_ref: _,
                 printing: _,
                 is_token: _,
-                is_commander: _,
                 moved_ability_source,
                 created_outside_game: _,
                 face_down: _,
@@ -58762,6 +58761,7 @@ impl GameState {
                 tapped: _,
                 is_suspected: _,
                 was_prepared: _,
+                is_commander: _,
                 ring_bearer_of: _,
                 attachments,
                 produceable_mana_types: _,
@@ -75973,6 +75973,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -76098,6 +76099,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -76559,6 +76561,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 tapped: true,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -81210,6 +81213,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 tapped: true,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -81545,6 +81549,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             tapped: true,
             is_suspected: false,
             was_prepared: false,
+            is_commander: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),

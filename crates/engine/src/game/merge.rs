@@ -245,7 +245,7 @@ pub fn merge_object_onto(
 
 /// CR 903.3b + CR 903.3c: whether one of the cards that represent a melded or
 /// merged permanent is a commander.
-pub(super) fn any_is_commander(state: &GameState, components: &[ObjectId]) -> bool {
+pub(crate) fn any_is_commander(state: &GameState, components: &[ObjectId]) -> bool {
     components.iter().any(|id| {
         state
             .objects

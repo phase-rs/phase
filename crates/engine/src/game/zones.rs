@@ -318,6 +318,7 @@ pub(super) fn capture_exit_lki(
         is_suspected: obj.is_suspected,
         // CR 723.3a + CR 400.7: keep the old object's prepared designation.
         was_prepared: obj.prepared.is_some(),
+        is_commander: obj.is_commander_object(),
         // CR 701.54b: captured before the zone pipeline clears the designation.
         ring_bearer_of: (crate::game::effects::ring::ring_bearer_for(state, obj.controller)
             == Some(object_id))

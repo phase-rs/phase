@@ -4097,7 +4097,6 @@ impl GameObject {
                 printed_ref: self.printed_ref.clone(),
                 printing: self.printing.clone(),
                 is_token: self.is_token,
-                is_commander: self.is_commander_object(),
                 moved_ability_source: None,
                 created_outside_game: self.created_outside_game,
                 face_down: self.face_down,
@@ -4563,6 +4562,7 @@ impl GameObject {
             // object is still in its public zone, so `self.prepared` is
             // authoritative.
             was_prepared: self.prepared.is_some(),
+            is_commander: self.is_commander_object(),
             // CR 701.54b: the designation lives in game state, which this
             // object-only snapshot cannot read; the protection matcher reads a
             // departed source's exit snapshot (`zones::capture_exit_lki`), not this.

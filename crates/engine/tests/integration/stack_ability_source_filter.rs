@@ -25,7 +25,9 @@ use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastPaymentMode, CastingVariant, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, CastingVariant, PersistedGameState, PersistedRestoreFinalization, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -86,6 +88,7 @@ const ENCHANTED_EVENING: &str = "All permanents are enchantments in addition to 
 const LEYLINE_OF_THE_GUILDPACT: &str = "If this card is in your opening hand, you may begin the game with it on the battlefield.\nEach nonland permanent you control is all colors.\nLands you control are every basic land type in addition to their other types.";
 const CALIM: &str = "Flying, Ward {2}\nCalim's Breath — {1}{U}, Discard this card: Tap up to one target nonland permanent. Draw a card. Then you may exile two other cards named Calim, Djinn Emperor from your graveyard. When you do, return this card from your graveyard to the battlefield tapped.\nWhen you discard this card, conjure a card named Calim, Djinn Emperor into your library seventh from the top.";
 const OBZEDAT: &str = "When Obzedat enters, target opponent loses 2 life and you gain 2 life.\nAt the beginning of your end step, you may exile Obzedat. If you do, return it to the battlefield under its owner's control at the beginning of your next upkeep. It gains haste.";
+const ABUELO: &str = "Flying, ward {2}\n{1}{W}{U}: Exile another target creature or artifact you control. Return it to the battlefield under its owner's control at the beginning of the next end step.";
 const TIDEBINDER: &str = "Flash\nWhen this creature enters, counter up to one target activated or triggered ability. If an ability of an artifact, creature, or planeswalker is countered this way, that permanent loses all abilities for as long as this creature remains on the battlefield. (Mana abilities can't be targeted.)";
 
 // ---- Boards ---------------------------------------------------------------
@@ -1724,6 +1727,71 @@ fn a_merged_permanent_with_a_commander_is_a_commander() {
         assert!(!is_commander(reveka));
         assert_eq!(is_commander(brokkos), commander);
         assert!(!controls_any_commander(r.state(), P0));
+    }
+}
+
+/// CR 731.2c + CR 903.3c + CR 113.7a: the source became a commander after its
+/// delayed trigger was made, and is read as it last existed.
+#[test]
+fn a_source_that_became_a_commander_before_it_died_was_one() {
+    for commander in [true, false] {
+        let mut s = commander_board(Phase::PostCombatMain);
+        let dynamo = dynamo(&mut s);
+        let echo = echo(&mut s);
+        let abuelo = s
+            .add_creature(P0, "Abuelo, Ancestral Echo", 2, 2)
+            .from_oracle_text_with_keywords(&["Flying", "Ward"], ABUELO)
+            .as_legendary()
+            .with_subtypes(vec!["Spirit"])
+            .with_color(vec![ManaColor::White, ManaColor::Blue])
+            .id();
+        let blinked = s.add_creature(P0, "Fugitive Wizard", 1, 1).id();
+        let brokkos = brokkos_in_hand(&mut s, commander);
+        let murder = instant(&mut s, P0, "Murder", MURDER);
+        let mut r = start(s, P0);
+
+        let exile = activate(&mut r, abuelo, 0, &[object(blinked)]);
+        resolve(&mut r, exile);
+        assert_eq!(zone(&r, blinked), Zone::Exile, "reach: blinked");
+        mutate(&mut r, brokkos, abuelo, MergeSide::Bottom);
+        let destroy = cast(&mut r, murder, &[object(abuelo)]);
+        resolve(&mut r, destroy);
+        assert_eq!(zone(&r, abuelo), Zone::Graveyard, "reach: it died");
+
+        r.advance_to_phase(Phase::End);
+        let returning = top(&r);
+        assert_eq!(r.state().stack.back().unwrap().source_id, abuelo);
+        assert_eq!(offers(&r, echo), set(&[returning]));
+        let expected = if commander {
+            set(&[])
+        } else {
+            set(&[returning])
+        };
+        assert_eq!(offers(&r, dynamo), expected, "commander={commander}");
+    }
+}
+
+/// CR 903.3c: a game saved before merged permanents carried the designation.
+#[test]
+fn an_older_save_keeps_its_merged_commander() {
+    for commander in [true, false] {
+        let mut s = commander_board(Phase::PreCombatMain);
+        let reveka = reveka(&mut s);
+        let brokkos = brokkos_in_hand(&mut s, commander);
+        let mut r = start(s, P0);
+        mutate(&mut r, brokkos, reveka, MergeSide::Bottom);
+
+        let merged = r.state_mut().objects.get_mut(&reveka).unwrap();
+        merged.commander_component = false;
+        let json = serde_json::to_string(&PersistedGameState::capture(r.state().clone())).unwrap();
+        assert!(!json.contains("commander_component"), "reach: older shape");
+        let restored = serde_json::from_str::<PersistedGameState>(&json)
+            .unwrap()
+            .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+            .unwrap()
+            .finalize_after_rehydration(|_| Ok(()))
+            .unwrap();
+        assert_eq!(controls_any_commander(&restored, P0), commander);
     }
 }
 

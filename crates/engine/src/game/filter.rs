@@ -8711,7 +8711,7 @@ pub fn matches_target_filter_on_lki_snapshot(
     ctx: &FilterContext<'_>,
 ) -> bool {
     matches_target_filter_on_lki_snapshot_with_incarnation(
-        state, object_id, lki, filter, ctx, None, None, None,
+        state, object_id, lki, filter, ctx, None, None,
     )
 }
 
@@ -8754,7 +8754,6 @@ pub fn matches_target_filter_on_departed_battlefield_lki(
         ctx,
         None,
         Some(Zone::Battlefield),
-        None,
     )
 }
 
@@ -8989,7 +8988,6 @@ pub(crate) fn matches_target_filter_on_lki_snapshot_for_incarnation(
         ctx,
         Some(incarnation),
         None,
-        None,
     )
 }
 
@@ -8998,9 +8996,7 @@ pub(crate) fn matches_target_filter_on_lki_snapshot_for_incarnation(
 /// record-side identity predicates such as `OtherThanTriggerObject` do not
 /// collapse a later object at the same storage id into the original object.
 /// `departed_from` is the zone the snapshot was taken leaving, when the caller
-/// knows it; `None` keeps the historical record shape. `departed` is the
-/// capture of that same incarnation, when a trigger latched one: it holds what
-/// the snapshot does not, such as the commander designation.
+/// knows it; `None` keeps the historical record shape.
 fn matches_target_filter_on_lki_snapshot_with_incarnation(
     state: &GameState,
     object_id: ObjectId,
@@ -9009,7 +9005,6 @@ fn matches_target_filter_on_lki_snapshot_with_incarnation(
     ctx: &FilterContext<'_>,
     entered_incarnation: Option<u64>,
     departed_from: Option<Zone>,
-    departed: Option<TriggerSourceContext>,
 ) -> bool {
     if !record_threshold_binding_is_supported(filter, ctx) {
         return false;
@@ -9023,7 +9018,7 @@ fn matches_target_filter_on_lki_snapshot_with_incarnation(
         supertypes: lki.supertypes.clone(),
         keywords: lki.keywords.clone(),
         trigger_definitions: Vec::new(),
-        trigger_source_context: departed,
+        trigger_source_context: None,
         departure_copy: None,
         pile_hand_controller: None,
         power: (lki.power.read(Reader::Bookkeeping)).into(),
@@ -9347,7 +9342,6 @@ pub fn matches_zone_change_event_object_filter(
                 ctx,
                 record.entered_incarnation,
                 origin,
-                None,
             )
         } else {
             // No exit LKI cached (defensive — a battlefield exit always caches
@@ -12577,6 +12571,7 @@ impl<'a> SourceContext<'a> {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -12788,12 +12783,13 @@ fn record_describes_source(
 /// that made it one by being merged or melded into it is a separate object now. The
 /// designation of the card itself survives zone changes.
 fn record_subject_is_commander(state: &GameState, record: &ZoneChangeRecord) -> bool {
-    let departed = record.trigger_source_context().or_else(|| {
-        let identity = ObjectIncarnationRef::of(record.object_id, record.entered_incarnation?);
-        crate::types::game_state::exact_battlefield_departure_row(state, identity)?
-            .trigger_source_context()
-    });
-    departed.is_some_and(|context| context.is_commander)
+    let departed = match record.trigger_source_context() {
+        Some(context) => Some(&context.lki),
+        None => record
+            .entered_incarnation
+            .and_then(|entered| exit_lki_for_incarnation(state, record.object_id, entered)),
+    };
+    departed.is_some_and(|lki| lki.is_commander)
         || state
             .objects
             .get(&record.object_id)
@@ -12920,6 +12916,7 @@ fn source_context_from_filter<'a>(
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -13241,26 +13238,14 @@ pub(crate) fn stack_ability_source_matches(
     let Some(source) = stack_ability_source(state, entry) else {
         return false;
     };
-    let latched = entry
-        .ability()
-        .and_then(|ability| ability.trigger_source.as_ref());
     let matches_lki = |lki: &LKISnapshot| {
-        // CR 603.10a: what the trigger latched about its source, as that source.
-        let departed = latched.map(|context| {
-            let mut context = context.clone();
-            context.identity.reference = source;
-            context.moved_ability_source = None;
-            context
-        });
-        matches_target_filter_on_lki_snapshot_with_incarnation(
+        matches_target_filter_on_lki_snapshot_for_incarnation(
             state,
             source.object_id,
             lki,
             filter,
             context,
-            Some(source.incarnation),
-            None,
-            departed,
+            source.incarnation,
         )
     };
     // CR 608.2h: the exact incarnation while it exists, else its exit record.
@@ -13275,7 +13260,7 @@ pub(crate) fn stack_ability_source_matches(
     }
     exit_lki_for_incarnation(state, source.object_id, source.incarnation)
         // CR 113.7a: no exit record survives; the trigger latched its own.
-        .or_else(|| latched.map(|context| &context.lki))
+        .or_else(|| Some(&entry.ability()?.trigger_source.as_ref()?.lki))
         .is_some_and(matches_lki)
 }
 
@@ -16721,6 +16706,7 @@ fn source_context_from_spell_filter(context: SpellFilterContext<'_>) -> SourceCo
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            is_commander: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
@@ -21658,6 +21644,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -26647,6 +26634,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -30811,6 +30799,7 @@ mod tests {
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            is_commander: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
@@ -30863,6 +30852,7 @@ mod tests {
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            is_commander: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
@@ -30884,7 +30874,6 @@ mod tests {
                 &ctx,
                 Some(3),
                 None,
-                None,
             ),
             "the original triggering incarnation is not another object"
         );
@@ -30896,7 +30885,6 @@ mod tests {
                 &filter,
                 &ctx,
                 Some(4),
-                None,
                 None,
             ),
             "a later incarnation at the same storage id is another object"
@@ -31008,6 +30996,7 @@ mod tests {
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            is_commander: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
@@ -31162,6 +31151,7 @@ mod tests {
             tapped,
             is_suspected: false,
             was_prepared: false,
+            is_commander: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
@@ -32295,6 +32285,7 @@ mod tests {
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            is_commander: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
@@ -32320,6 +32311,7 @@ mod tests {
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            is_commander: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
@@ -32571,6 +32563,7 @@ mod tests {
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            is_commander: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
@@ -32724,6 +32717,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -32799,6 +32793,7 @@ mod tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
@@ -36971,6 +36966,7 @@ mod attached_set_host_filter_tests {
             tapped: false,
             is_suspected: false,
             was_prepared: false,
+            is_commander: false,
             ring_bearer_of: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
@@ -37176,6 +37172,7 @@ mod attached_set_host_filter_tests {
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
+                is_commander: false,
                 ring_bearer_of: None,
                 attachments: vec![crate::types::game_state::AttachmentSnapshot {
                     object_id: att,
