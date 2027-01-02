@@ -19241,10 +19241,10 @@ fn is_free_exile_cast_permission(permission: &CastingPermission) -> bool {
 /// the answer where that trial stops early.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolutionManaCheck {
-    /// Offering a spell to cast for an alternative cost, or without paying its mana cost:
-    /// the total must be payable. Everyone sees whether the offer is made, and mana for a
-    /// Spree or Tiered mode can come from the caster's hidden hand (Metalworker), so the
-    /// cost of a mode doesn't decide it (CR 400.2).
+    /// Public offer for an alternative-cost or free cast. A mode cost alone skips
+    /// the payment trial here because its mana can depend on the caster's hidden
+    /// hand (Metalworker, CR 400.2). When the cast has another reason to check
+    /// payment, such as a tax, that trial can still include the selected mode cost.
     Total,
     /// What the chooser of an open offer is told: `Total`, and a mode must be payable.
     TotalWithModes,
