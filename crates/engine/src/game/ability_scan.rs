@@ -7201,7 +7201,10 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
             defender.as_ref().map_or(Axes::NONE, scan_controller_ref)
         }
         FilterProp::ProtectorMatches { controller } => scan_controller_ref(controller),
-        FilterProp::CastThisTurn { caster } => scan_controller_ref(caster),
+        FilterProp::CastThisTurn { caster: Some(caster) } => scan_controller_ref(caster),
+        // CR 400.7: the caster-less form reads `state.zone_changes_this_turn`,
+        // like `ZoneChangedThisTurn` below; fail closed.
+        FilterProp::CastThisTurn { caster: None } => Axes::CONSERVATIVE,
         FilterProp::Owned { controller } => scan_controller_ref(controller),
         FilterProp::CastFromZone { owner, .. } => owner.as_ref().map_or(Axes::NONE, scan_controller_ref),
         FilterProp::AttachedTo { to: AttachmentReferent::Player { player } } => scan_controller_ref(player),
@@ -12767,6 +12770,20 @@ mod tests {
     use crate::types::statics::StaticMode;
     use crate::types::triggers::TriggerMode;
     use crate::types::zones::Zone;
+
+    /// CR 400.7: the caster-less "cast this turn" reads the turn's zone-change
+    /// journal, so it is classified conservatively.
+    #[test]
+    fn caster_less_cast_this_turn_is_conservative() {
+        let axes = scan_filter_prop(
+            &FilterProp::CastThisTurn { caster: None },
+            ScanMode::Conservative,
+        );
+        assert!(axes.event && axes.projected && axes.source_counters);
+        assert_eq!(axes.sibling, SiblingReads::Any);
+        assert_eq!(axes.history, HistoryReads::ALL);
+        assert!(!axes.that_player);
+    }
 
     #[test]
     fn current_phase_does_not_read_projected_turn_history() {

@@ -3037,6 +3037,8 @@
     "protectionYouControl": "{{quality}} pod twoją kontrolą",
     "protectionOpponentsControl": "{{quality}} pod kontrolą twoich przeciwników",
     "protectionFrom": "przed {{quality}}",
+    "protectionSpells": "czarami {{quality}}",
+    "protectionCastThisTurn": "{{quality}}, które zostały rzucone w tej turze",
     "selfManaCost": "jego koszt many",
     "selfManaValue": "jego wartość many",
     "manaCostReduced": "jego koszt many zmniejszony o {{reduction}}",

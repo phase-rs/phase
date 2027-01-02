@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use crate::game::casting_costs::cost_has_x;
 use crate::game::combat::AttackTarget;
-use crate::game::game_object::GameObject;
+use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use crate::game::zone_pipeline::{self, ZoneMoveRequest};
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, CastVariantPaid, Effect, NinjutsuVariant, RuntimeHandler,
@@ -10,7 +10,7 @@ use crate::types::ability::{
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{CastingVariant, GameState, WaitingFor};
-use crate::types::identifiers::{CardId, ObjectId};
+use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{
     BestowCost, BlitzCost, EmbalmCost, EmergeCost, EternalizeCost, EvokeCost, FlashbackCost,
     GiftKind, Keyword, KeywordGrantPolicy, KeywordKind, MatchedProtectionQuality,
@@ -82,6 +82,27 @@ pub(crate) fn protection_qualities(
         Keyword::Protection(quality) => Some(quality),
         _ => None,
     })
+}
+
+/// CR 702.16b: whether any permanent has protection whose answer depends on the
+/// source being a spell. No printed card grants a player such protection.
+pub(crate) fn protection_reads_spell_scope(state: &GameState) -> bool {
+    use crate::types::ability::FilterProp;
+
+    state
+        .battlefield
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .flat_map(protection_qualities)
+        .any(|quality| {
+            matches!(
+                quality,
+                crate::types::keywords::ProtectionTarget::Filter(TargetFilter::Typed(filter))
+                    if filter
+                        .properties
+                        .contains(&FilterProp::InZone { zone: Zone::Stack })
+            )
+        })
 }
 
 /// Object-scoped keyword-kind query — same battlefield-only caveat as
@@ -1144,7 +1165,12 @@ pub enum ProtectionBearer<'a> {
 #[derive(Clone, Copy)]
 pub enum ProtectionSourceRef<'a> {
     Live(&'a GameObject),
-    Lki(&'a crate::types::game_state::LKISnapshot),
+    /// The snapshot, and the incarnation it was looked up by (`None` when the
+    /// source was identified by `ObjectId` alone).
+    Lki(
+        &'a crate::types::game_state::LKISnapshot,
+        Option<ObjectIncarnationRef>,
+    ),
     NameOnly,
 }
 
@@ -1152,7 +1178,7 @@ impl ProtectionSourceRef<'_> {
     pub(crate) fn core_types(&self) -> &[crate::types::card_type::CoreType] {
         match self {
             Self::Live(object) => &object.card_types.core_types,
-            Self::Lki(lki) => &lki.card_types,
+            Self::Lki(lki, _) => &lki.card_types,
             Self::NameOnly => &[],
         }
     }
@@ -1160,7 +1186,7 @@ impl ProtectionSourceRef<'_> {
     pub(crate) fn subtypes(&self) -> &[String] {
         match self {
             Self::Live(object) => &object.card_types.subtypes,
-            Self::Lki(lki) => &lki.subtypes,
+            Self::Lki(lki, _) => &lki.subtypes,
             Self::NameOnly => &[],
         }
     }
@@ -1174,7 +1200,7 @@ impl ProtectionSourceRef<'_> {
             }
             // CR 709.4b: split-aware combined colors for a live source.
             Self::Live(object) => object.with_effective_colors(read),
-            Self::Lki(lki) => read(&lki.colors),
+            Self::Lki(lki, _) => read(&lki.colors),
             Self::NameOnly => read(&[]),
         }
     }
@@ -1183,7 +1209,7 @@ impl ProtectionSourceRef<'_> {
     pub(crate) fn supertypes(&self) -> &[crate::types::card_type::Supertype] {
         match self {
             Self::Live(object) => &object.card_types.supertypes,
-            Self::Lki(lki) => &lki.supertypes,
+            Self::Lki(lki, _) => &lki.supertypes,
             Self::NameOnly => &[],
         }
     }
@@ -1193,7 +1219,7 @@ impl ProtectionSourceRef<'_> {
     pub(crate) fn keywords(&self) -> &[Keyword] {
         match self {
             Self::Live(object) => &object.keywords,
-            Self::Lki(lki) => &lki.keywords,
+            Self::Lki(lki, _) => &lki.keywords,
             Self::NameOnly => &[],
         }
     }
@@ -1208,8 +1234,18 @@ impl ProtectionSourceRef<'_> {
                 Some(object.spell_mana_value())
             }
             Self::Live(object) => Some(object.effective_mana_value()),
-            Self::Lki(lki) => Some(lki.mana_value),
+            Self::Lki(lki, _) => Some(lki.mana_value),
             Self::NameOnly => None,
+        }
+    }
+
+    /// CR 112.1: whether the source is a spell. A departed source is one if it
+    /// last existed on the stack.
+    pub(crate) fn is_spell(&self) -> bool {
+        match self {
+            Self::Live(object) => object.is_spell_object(),
+            Self::Lki(lki, _) => lki.zone == Some(Zone::Stack),
+            Self::NameOnly => false,
         }
     }
 
@@ -1222,7 +1258,7 @@ impl ProtectionSourceRef<'_> {
                 crate::game::effects::ring::ring_bearer_for(state, object.controller)
                     == Some(object.id)
             }
-            Self::Lki(lki) => lki.ring_bearer_of.is_some(),
+            Self::Lki(lki, _) => lki.ring_bearer_of.is_some(),
             Self::NameOnly => false,
         }
     }
@@ -1231,7 +1267,16 @@ impl ProtectionSourceRef<'_> {
     pub(crate) fn controller(&self) -> Option<PlayerId> {
         match self {
             Self::Live(object) => Some(object.controller_or_owner()),
-            Self::Lki(lki) => Some(lki.controller),
+            Self::Lki(lki, _) => Some(lki.controller),
+            Self::NameOnly => None,
+        }
+    }
+
+    /// CR 400.7: the permanent incarnation this source is, or last was.
+    fn permanent_pin(&self) -> Option<ObjectIncarnationRef> {
+        match self {
+            Self::Live(object) => Some(ObjectIncarnationRef::from_object(object)),
+            Self::Lki(_, pin) => *pin,
             Self::NameOnly => None,
         }
     }
@@ -1239,7 +1284,7 @@ impl ProtectionSourceRef<'_> {
     pub(crate) fn live(&self) -> Option<&GameObject> {
         match self {
             Self::Live(object) => Some(object),
-            Self::Lki(_) | Self::NameOnly => None,
+            Self::Lki(..) | Self::NameOnly => None,
         }
     }
 }
@@ -1265,7 +1310,12 @@ pub fn protection_source(
         (None, _) => None,
     };
     match lki {
-        Some(lki) => ProtectionSourceRef::Lki(lki),
+        Some(lki) => ProtectionSourceRef::Lki(
+            lki,
+            source
+                .zip(incarnation)
+                .map(|(id, n)| ObjectIncarnationRef::of(id, n)),
+        ),
         None => ProtectionSourceRef::NameOnly,
     }
 }
@@ -1346,7 +1396,7 @@ pub(crate) fn protection_quality_matches(
     stack_ability_controller: Option<PlayerId>,
 ) -> bool {
     let name = match source {
-        ProtectionSourceRef::Lki(lki) => Some(lki.name.as_str()),
+        ProtectionSourceRef::Lki(lki, _) => Some(lki.name.as_str()),
         _ => source_name,
     };
     let controller = stack_ability_controller.or_else(|| source.controller());
@@ -1487,7 +1537,7 @@ pub(crate) fn matching_protection_quality_with_controller<'a>(
             let TargetFilter::Typed(typed) = filter else {
                 return None;
             };
-            return protection_filter_matches(&bearer, &source?, typed)
+            return protection_filter_matches(state, &bearer, &source?, typed)
                 .then_some(ProtectionMatch::Filter(typed));
         }
         // CR 702.16k: "Protection from [a player]" — the source matches if it is
@@ -1571,7 +1621,7 @@ pub(crate) fn source_ref_matches_hexproof_filter(
         crate::types::keywords::HexproofFilter::ChosenColor => {
             let chosen = match source {
                 ProtectionSourceRef::Live(object) => object.chosen_color(),
-                ProtectionSourceRef::Lki(lki) => {
+                ProtectionSourceRef::Lki(lki, _) => {
                     lki.chosen_attributes
                         .iter()
                         .find_map(|choice| match choice {
@@ -1807,6 +1857,7 @@ pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
 /// CR 702.16a + CR 608.2h: A typed quality is a conjunction of parts read
 /// from the source, not the ability controller or other objects.
 fn protection_filter_matches(
+    state: &GameState,
     bearer: &ProtectionBearer<'_>,
     source: &ProtectionSourceRef<'_>,
     filter: &crate::types::ability::TypedFilter,
@@ -1836,7 +1887,7 @@ fn protection_filter_matches(
             } => source
                 .mana_value()
                 .is_some_and(|value| comparator.evaluate(value as i32, *threshold)),
-            _ => protection_prop_matches(prop, source),
+            _ => protection_prop_matches(state, prop, source),
         })
 }
 
@@ -1922,12 +1973,15 @@ fn protection_type_filter_matches(
         TypeFilter::Kindred => core_types.contains(&CoreType::Kindred),
         // CR 110.1: a permanent is a card or token on the battlefield, and
         // CR 110.4c: it stays one after it loses every permanent type
-        // (CR 110.4 names the six). A last-known snapshot records no zone, so
-        // it counts when it had a permanent type; a name-only source has no
+        // (CR 110.4 names the six). A last-known snapshot that records no zone
+        // counts when it had a permanent type; a name-only source has no
         // characteristics and fails closed.
         TypeFilter::Permanent => match source {
             ProtectionSourceRef::Live(object) => object.zone == Zone::Battlefield,
-            ProtectionSourceRef::Lki(_) => core_types.iter().any(|core| core.is_permanent_type()),
+            ProtectionSourceRef::Lki(lki, _) => lki.zone.map_or_else(
+                || core_types.iter().any(|core| core.is_permanent_type()),
+                |zone| zone == Zone::Battlefield,
+            ),
             ProtectionSourceRef::NameOnly => false,
         },
         TypeFilter::Non(inner) => !protection_type_filter_matches(inner, source),
@@ -1975,6 +2029,7 @@ fn protection_type_filter_matches(
 /// fails closed here; the list is exhaustive so a new `FilterProp` must be
 /// classified in both places.
 fn protection_prop_matches(
+    state: &GameState,
     prop: &crate::types::ability::FilterProp,
     source: &ProtectionSourceRef<'_>,
 ) -> bool {
@@ -1990,8 +2045,15 @@ fn protection_prop_matches(
         }
         FilterProp::AnyOf { props } => props
             .iter()
-            .any(|inner| protection_prop_matches(inner, source)),
-        FilterProp::Not { prop } => !protection_prop_matches(prop, source),
+            .any(|inner| protection_prop_matches(state, inner, source)),
+        FilterProp::Not { prop } => !protection_prop_matches(state, prop, source),
+        // CR 112.1: "spell".
+        FilterProp::InZone { zone: Zone::Stack } => source.is_spell(),
+        // CR 400.7: this turn's battlefield entry of the source's incarnation.
+        // CR 110.1: a spell is not a permanent and has no such entry.
+        FilterProp::CastThisTurn { caster: None } => source
+            .permanent_pin()
+            .is_some_and(|pin| crate::game::filter::permanent_was_cast_this_turn(state, pin)),
         FilterProp::Cmc { .. }
         | FilterProp::CardTypeCount { .. }
         | FilterProp::Token
@@ -2783,7 +2845,7 @@ mod tests {
             "reach guard: leaving the battlefield ends the designation"
         );
         let departed = protection_source(&state, Some(bearer), Some(incarnation));
-        assert!(matches!(departed, ProtectionSourceRef::Lki(_)));
+        assert!(matches!(departed, ProtectionSourceRef::Lki(..)));
         assert_eq!(
             matching_protection_quality(
                 &state,
@@ -4879,6 +4941,7 @@ mod typed_protection_quality_tests {
             controller,
             owner: controller,
             ring_bearer_of: None,
+            zone: None,
             card_types: types.to_vec(),
             subtypes: subtypes.iter().map(|s| s.to_string()).collect(),
             supertypes: vec![],
@@ -4908,6 +4971,73 @@ mod typed_protection_quality_tests {
             source,
             None,
         )
+    }
+
+    /// CR 112.1 + CR 601.2a: a spell is a source on the stack, or one announced
+    /// there; a departed source is one if it last existed on the stack.
+    #[test]
+    fn spell_quality_matches_only_a_spell_source() {
+        let bearer = object(1, OWNER, &[CoreType::Creature], &[]);
+        let protection = quality(
+            TypedFilter::default().properties(vec![FilterProp::InZone { zone: Zone::Stack }]),
+        );
+        let mut spell = object(2, OPPONENT, &[CoreType::Instant], &[]);
+        spell.zone = Zone::Stack;
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&spell)).is_some());
+        let mut card = object(3, OPPONENT, &[CoreType::Instant], &[]);
+        card.zone = Zone::Hand;
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&card)).is_none());
+        card.spell_announcement = Some(crate::types::game_state::SpellAnnouncement(1));
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&card)).is_some());
+        let mut permanent = object(4, OPPONENT, &[CoreType::Creature], &[]);
+        permanent.spell_announcement = Some(crate::types::game_state::SpellAnnouncement(2));
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&permanent)).is_none());
+
+        for (zone, expected) in [
+            (Some(Zone::Stack), true),
+            (Some(Zone::Battlefield), false),
+            (None, false),
+        ] {
+            let mut departed = lki(OPPONENT, &[CoreType::Creature], &[]);
+            departed.zone = zone;
+            assert_eq!(
+                matches(
+                    &protection,
+                    &bearer,
+                    ProtectionSourceRef::Lki(&departed, None)
+                )
+                .is_some(),
+                expected,
+                "{zone:?}"
+            );
+        }
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::NameOnly).is_none());
+    }
+
+    /// CR 110.1: a source that last existed on the stack was not a permanent,
+    /// whatever its types; an unknown zone falls back to them.
+    #[test]
+    fn permanent_quality_reads_a_departed_sources_zone() {
+        let bearer = object(1, OWNER, &[CoreType::Creature], &[]);
+        let protection = quality(TypedFilter::new(TypeFilter::Permanent));
+        for (zone, expected) in [
+            (Some(Zone::Stack), false),
+            (Some(Zone::Battlefield), true),
+            (None, true),
+        ] {
+            let mut departed = lki(OPPONENT, &[CoreType::Creature], &[]);
+            departed.zone = zone;
+            assert_eq!(
+                matches(
+                    &protection,
+                    &bearer,
+                    ProtectionSourceRef::Lki(&departed, None)
+                )
+                .is_some(),
+                expected,
+                "{zone:?}"
+            );
+        }
     }
 
     #[test]
@@ -5028,11 +5158,21 @@ mod typed_protection_quality_tests {
         let other = object(3, OPPONENT, &[CoreType::Creature], &[]);
         assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&other)).is_none());
         let departed = lki(OWNER, &[CoreType::Creature], &["Goblin"]);
-        assert!(matches(&protection, &bearer, ProtectionSourceRef::Lki(&departed)).is_some());
+        assert!(matches(
+            &protection,
+            &bearer,
+            ProtectionSourceRef::Lki(&departed, None)
+        )
+        .is_some());
         // Control change of the bearer: the same source is no longer its controller's.
         bearer.controller = OPPONENT;
         assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&own)).is_none());
-        assert!(matches(&protection, &bearer, ProtectionSourceRef::Lki(&departed)).is_none());
+        assert!(matches(
+            &protection,
+            &bearer,
+            ProtectionSourceRef::Lki(&departed, None)
+        )
+        .is_none());
         // A card with no controller (in a graveyard) is controlled by its owner.
         let mut card = object(4, OWNER, &[CoreType::Creature], &[]);
         card.zone = Zone::Graveyard;
@@ -5060,8 +5200,18 @@ mod typed_protection_quality_tests {
         let protection = quality(non_spirit_creatures());
         let goblin = lki(OPPONENT, &[CoreType::Creature], &["Goblin"]);
         let spirit = lki(OPPONENT, &[CoreType::Creature], &["Spirit"]);
-        assert!(matches(&protection, &bearer, ProtectionSourceRef::Lki(&goblin)).is_some());
-        assert!(matches(&protection, &bearer, ProtectionSourceRef::Lki(&spirit)).is_none());
+        assert!(matches(
+            &protection,
+            &bearer,
+            ProtectionSourceRef::Lki(&goblin, None)
+        )
+        .is_some());
+        assert!(matches(
+            &protection,
+            &bearer,
+            ProtectionSourceRef::Lki(&spirit, None)
+        )
+        .is_none());
         assert!(
             matches(&protection, &bearer, ProtectionSourceRef::NameOnly).is_none(),
             "with no characteristics known a negated quality must not match"
@@ -5250,7 +5400,7 @@ mod typed_protection_quality_tests {
         departed.supertypes = vec![Supertype::Legendary];
         departed.keywords = vec![Keyword::Changeling];
         departed.mana_value = 3;
-        let last_known = ProtectionSourceRef::Lki(&departed);
+        let last_known = ProtectionSourceRef::Lki(&departed, None);
         assert!(matches(&legendary_creatures, &bearer, last_known).is_some());
         assert!(
             matches(&non_spirit, &bearer, last_known).is_some(),
@@ -5261,7 +5411,7 @@ mod typed_protection_quality_tests {
 
         // Control: the same source with none of those characteristics (mana value 2).
         let plain = lki(OPPONENT, &[CoreType::Creature], &[]);
-        let plain = ProtectionSourceRef::Lki(&plain);
+        let plain = ProtectionSourceRef::Lki(&plain, None);
         assert!(matches(&legendary_creatures, &bearer, plain).is_none());
         assert!(matches(&non_spirit, &bearer, plain).is_some());
         assert!(matches(&mana_value_at_least_3, &bearer, plain).is_none());

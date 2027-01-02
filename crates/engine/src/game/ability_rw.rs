@@ -2724,7 +2724,7 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         FilterProp::Cmc { value, .. } | FilterProp::PtComparison { value, .. } => {
             legacy_quantity_expr(value)
         }
-        FilterProp::CastThisTurn { caster: controller }
+        FilterProp::CastThisTurn { caster: Some(controller) }
         | FilterProp::ProtectorMatches { controller }
         | FilterProp::Owned { controller }
         // CR 303.4 + CR 301.5: the attachment referent is a `ControllerRef`, so
@@ -2831,6 +2831,7 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::DealtDamageThisTurn { .. }
         | FilterProp::EnteredThisTurn
         | FilterProp::ControlledContinuouslySinceTurnBegan
+        | FilterProp::CastThisTurn { caster: None }
         | FilterProp::ZoneChangedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
@@ -3048,7 +3049,7 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         FilterProp::Cmc { value, .. } | FilterProp::PtComparison { value, .. } => {
             rw_quantity_expr(value).reads_member_bound()
         }
-        FilterProp::CastThisTurn { caster: controller }
+        FilterProp::CastThisTurn { caster: Some(controller) }
         | FilterProp::ProtectorMatches { controller }
         | FilterProp::Owned { controller }
         // CR 303.4 + CR 301.5: the attachment referent is a `ControllerRef`
@@ -3184,6 +3185,7 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::DealtDamageThisTurn { .. }
         | FilterProp::EnteredThisTurn
         | FilterProp::ControlledContinuouslySinceTurnBegan
+        | FilterProp::CastThisTurn { caster: None }
         | FilterProp::ZoneChangedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn

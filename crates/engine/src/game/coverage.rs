@@ -988,7 +988,10 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                 });
             }
             FilterProp::CastThisTurn { caster } => {
-                parts.push(format!("cast this turn ({})", fmt_controller(caster)))
+                let caster = caster
+                    .as_ref()
+                    .map_or_else(|| "any player".to_string(), fmt_controller);
+                parts.push(format!("cast this turn ({caster})"))
             }
             FilterProp::Attacking { defender, scope } => {
                 let attacker = match defender {
@@ -33121,19 +33124,72 @@ mod typed_protection_fence_tests {
             .contains_key(TAG),
             "an opponent-controller quality is not team-aware and must stay flagged"
         );
-        // Reach guard: a quality that stays raw text is still flagged.
-        let features = features_of(&parsed_face(
-            // Printed text of Devoted Caretaker.
-            "Fenced Spell-Scoped Grant",
-            "{W}, {T}: Target permanent you control gains protection from instant spells and from sorcery spells until end of turn.",
-            &[],
+        // CR 702.16g: both of Emrakul's qualities are typed.
+        let emrakul = parsed_face(
+            // Printed keyword line of Emrakul, the World Anew.
+            "Cast-This-Turn Quality Face",
+            "Flying, protection from spells and from permanents that were cast this turn",
+            &["Flying", "Protection"],
             &["Creature"],
-            &["Human", "Cleric"],
-        ));
-        assert!(
-            features.contains_key(TAG),
-            "a spell-scoped quality is not read by the matcher and must stay flagged"
+            &["Eldrazi"],
         );
+        for protection in [
+            filter_keyword(
+                TypedFilter::default().properties(vec![FilterProp::InZone { zone: Zone::Stack }]),
+            ),
+            filter_keyword(
+                TypedFilter::new(TypeFilter::Permanent)
+                    .properties(vec![FilterProp::CastThisTurn { caster: None }]),
+            ),
+        ] {
+            assert!(
+                emrakul.keywords.contains(&protection), // allow-raw-authority: test reads the parsed face's keyword list, not a live object
+                "production parse must retain {protection:?}"
+            );
+        }
+        assert!(
+            !features_of(&emrakul).contains_key(TAG),
+            "a cast-this-turn quality is read by the matcher and must not be flagged"
+        );
+        // CR 112.1: spell-scoped qualities are read from the source's zone.
+        for (name, oracle, keywords, subtypes) in [
+            (
+                // Printed text of Devoted Caretaker.
+                "Spell-Scoped Grant Face",
+                "{W}, {T}: Target permanent you control gains protection from instant spells and from sorcery spells until end of turn.",
+                &[][..],
+                &["Human", "Cleric"][..],
+            ),
+            (
+                // Printed keyword line of Emrakul, the Aeons Torn.
+                "Colored-Spell Protection Face",
+                "Flying, protection from spells that are one or more colors, annihilator 6",
+                &["Annihilator", "Flying", "Protection"][..],
+                &["Eldrazi"][..],
+            ),
+        ] {
+            let face = parsed_face(name, oracle, keywords, &["Creature"], subtypes);
+            let typed = |keyword: &Keyword| {
+                matches!(keyword, Keyword::Protection(ProtectionTarget::Filter(_)))
+            };
+            let granted = face.abilities.iter().any(|ability| {
+                matches!(
+                    ability.effect.as_ref(),
+                    Effect::GenericEffect { static_abilities, .. }
+                        if static_abilities.iter().flat_map(|d| &d.modifications).any(
+                            |m| matches!(m, ContinuousModification::AddKeyword { keyword } if typed(keyword))
+                        )
+                )
+            });
+            assert!(
+                granted || face.keywords.iter().any(typed), // allow-raw-authority: test reads the parsed face's keyword list, not a live object
+                "{name}: the spell quality must be a typed filter"
+            );
+            assert!(
+                !features_of(&face).contains_key(TAG),
+                "{name}: a spell-scoped quality is read and must not be flagged"
+            );
+        }
     }
 
     /// CR 702.16a + CR 400.7 + CR 608.2h: the printed qualities below stay the

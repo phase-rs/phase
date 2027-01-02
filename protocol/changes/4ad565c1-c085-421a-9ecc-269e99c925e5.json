@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "CastThisTurn.caster is optional; LKI snapshots record the zone"
+}

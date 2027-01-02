@@ -4247,7 +4247,7 @@ impl DeclaredGroupBinder<'_> {
 /// new `ControllerRef`-bearing property must be classified here.
 fn declared_group_controller(prop: &mut FilterProp) -> Option<&mut ControllerRef> {
     match prop {
-        FilterProp::CastThisTurn { caster: controller }
+        FilterProp::CastThisTurn { caster: Some(controller) }
         | FilterProp::Owned { controller }
         | FilterProp::AttachedTo {
             to: AttachmentReferent::Player { player: controller },
@@ -4351,6 +4351,7 @@ fn declared_group_controller(prop: &mut FilterProp) -> Option<&mut ControllerRef
         | FilterProp::DealtDamageThisTurn { .. }
         | FilterProp::EnteredThisTurn
         | FilterProp::ControlledContinuouslySinceTurnBegan
+        | FilterProp::CastThisTurn { caster: None }
         | FilterProp::ZoneChangedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
@@ -8805,6 +8806,19 @@ pub(crate) fn source_subject_matches_filter(
     }
 }
 
+/// CR 400.7 + CR 601.2i: was this permanent incarnation put onto the
+/// battlefield by a spell cast this turn? The zone-change journal is cleared at
+/// turn start, so no turn comparison is needed.
+pub(crate) fn permanent_was_cast_this_turn(state: &GameState, pin: ObjectIncarnationRef) -> bool {
+    state.zone_changes_this_turn.iter().any(|record| {
+        record.object_id == pin.object_id
+            && record.entered_incarnation == Some(pin.incarnation)
+            && record.from_zone == Some(Zone::Stack)
+            && record.to_zone == Zone::Battlefield
+            && record.cast_from_zone.is_some()
+    })
+}
+
 /// CR 400.7 + CR 608.2h: The exit last-known information recorded for one exact
 /// object incarnation, if any survives. `lki_by_incarnation` is written as an
 /// object leaves the battlefield, exile, or the stack, and rolls at step
@@ -12557,6 +12571,7 @@ impl<'a> SourceContext<'a> {
                 is_suspected: false,
                 was_prepared: false,
                 ring_bearer_of: None,
+                zone: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -12815,6 +12830,7 @@ fn source_context_from_filter<'a>(
                 is_suspected: false,
                 was_prepared: false,
                 ring_bearer_of: None,
+                zone: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -13955,10 +13971,20 @@ fn matches_filter_prop(
         // CR 601.2i + CR 707.10: cast provenance, not current control or origin
         // zone, identifies a cast; copies have no occurrence. The current-turn
         // journal lookup also rejects coordinates left over from earlier turns.
-        FilterProp::CastThisTurn { caster } => obj.cast_occurrence.is_some_and(|occurrence| {
+        FilterProp::CastThisTurn {
+            caster: Some(caster),
+        } => obj.cast_occurrence.is_some_and(|occurrence| {
             owned_axis_admits(state, source, caster, occurrence.caster)
                 && crate::game::ledger::cast_occurrence_is_current(state, occurrence, object_id)
         }),
+        // By any player: a spell answers from its cast occurrence, a permanent
+        // from this turn's battlefield entry.
+        FilterProp::CastThisTurn { caster: None } => {
+            obj.cast_occurrence.is_some_and(|occurrence| {
+                crate::game::ledger::cast_occurrence_is_current(state, occurrence, object_id)
+            }) || (obj.zone == Zone::Battlefield
+                && permanent_was_cast_this_turn(state, ObjectIncarnationRef::from_object(obj)))
+        }
         // CR 508.1b: Attacking creatures may be scoped by defending player
         // relation ("attacking", "attacking you", "attacking your opponents").
         FilterProp::Attacking { defender, scope } => state.combat.as_ref().is_some_and(|combat| {
@@ -16542,6 +16568,7 @@ fn source_context_from_spell_filter(context: SpellFilterContext<'_>) -> SourceCo
             is_suspected: false,
             was_prepared: false,
             ring_bearer_of: None,
+            zone: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
@@ -21479,6 +21506,7 @@ mod tests {
                 is_suspected: false,
                 was_prepared: false,
                 ring_bearer_of: None,
+                zone: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -26468,6 +26496,7 @@ mod tests {
                 is_suspected: false,
                 was_prepared: false,
                 ring_bearer_of: None,
+                zone: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -30632,6 +30661,7 @@ mod tests {
             is_suspected: false,
             was_prepared: false,
             ring_bearer_of: None,
+            zone: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
@@ -30684,6 +30714,7 @@ mod tests {
             is_suspected: false,
             was_prepared: false,
             ring_bearer_of: None,
+            zone: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
@@ -30827,6 +30858,7 @@ mod tests {
             is_suspected: false,
             was_prepared: false,
             ring_bearer_of: None,
+            zone: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
@@ -30981,6 +31013,7 @@ mod tests {
             is_suspected: false,
             was_prepared: false,
             ring_bearer_of: None,
+            zone: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
@@ -32114,6 +32147,7 @@ mod tests {
             is_suspected: false,
             was_prepared: false,
             ring_bearer_of: None,
+            zone: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
@@ -32139,6 +32173,7 @@ mod tests {
             is_suspected: false,
             was_prepared: false,
             ring_bearer_of: None,
+            zone: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
@@ -32390,6 +32425,7 @@ mod tests {
             is_suspected: false,
             was_prepared: false,
             ring_bearer_of: None,
+            zone: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
@@ -32543,6 +32579,7 @@ mod tests {
                 is_suspected: false,
                 was_prepared: false,
                 ring_bearer_of: None,
+                zone: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -32618,6 +32655,7 @@ mod tests {
                 is_suspected: false,
                 was_prepared: false,
                 ring_bearer_of: None,
+                zone: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -33891,7 +33929,7 @@ mod characteristic_read_classification_tests {
     fn every_controller_ref_carrying_prop_reads_the_controller_kind() {
         let props = [
             FilterProp::CastThisTurn {
-                caster: ControllerRef::You,
+                caster: Some(ControllerRef::You),
             },
             FilterProp::CastFromZone {
                 zone: Zone::Graveyard,
@@ -34258,7 +34296,7 @@ mod declared_group_binder_tests {
                 defender: Some(with.clone()),
             },
             FilterProp::CastThisTurn {
-                caster: with.clone(),
+                caster: Some(with.clone()),
             },
             FilterProp::NameMatchesAnyPermanent {
                 controller: Some(with.clone()),
@@ -36789,6 +36827,7 @@ mod attached_set_host_filter_tests {
             is_suspected: false,
             was_prepared: false,
             ring_bearer_of: None,
+            zone: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,
@@ -36994,6 +37033,7 @@ mod attached_set_host_filter_tests {
                 is_suspected: false,
                 was_prepared: false,
                 ring_bearer_of: None,
+                zone: None,
                 attachments: vec![crate::types::game_state::AttachmentSnapshot {
                     object_id: att,
                     identity: Some(
@@ -37432,7 +37472,7 @@ mod cast_this_turn_face_tests {
         let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
         let opponent_cast = TargetFilter::Typed(TypedFilter {
             properties: vec![FilterProp::CastThisTurn {
-                caster: ControllerRef::Opponent,
+                caster: Some(ControllerRef::Opponent),
             }],
             ..Default::default()
         });
@@ -37461,11 +37501,58 @@ mod cast_this_turn_face_tests {
         }
     }
 
+    /// CR 400.7 + CR 601.2i: "cast this turn", by anyone, is this turn's
+    /// Stack-to-battlefield entry of the current incarnation.
+    #[test]
+    fn caster_less_cast_this_turn_reads_the_permanents_own_entry() {
+        use crate::types::identifiers::CardId;
+
+        let mut state = GameState::new_two_player(42);
+        let id = crate::game::zones::create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Recorded permanent".to_owned(),
+            Zone::Battlefield,
+        );
+        state.objects.get_mut(&id).unwrap().cast_from_zone = Some(Zone::Hand);
+        let incarnation = state.objects[&id].incarnation;
+        let filter = TargetFilter::Typed(TypedFilter {
+            properties: vec![FilterProp::CastThisTurn { caster: None }],
+            ..Default::default()
+        });
+        let ctx = FilterContext::from_source_with_controller(ObjectId(0), PlayerId(0));
+        let mut entry =
+            state.objects[&id].snapshot_for_zone_change(id, Some(Zone::Stack), Zone::Battlefield);
+        entry.entered_incarnation = Some(incarnation);
+        let mut matches_after = |record: crate::types::game_state::ZoneChangeRecord| {
+            state.zone_changes_this_turn.clear();
+            let mut record = record;
+            crate::game::restrictions::record_zone_change(&mut state, &mut record);
+            matches_target_filter(&state, id, &filter, &ctx)
+        };
+
+        assert!(matches_after(entry.clone()));
+        let mut other_incarnation = entry.clone();
+        other_incarnation.entered_incarnation = Some(incarnation + 1);
+        assert!(!matches_after(other_incarnation));
+        let mut not_from_stack = entry.clone();
+        not_from_stack.from_zone = Some(Zone::Exile);
+        assert!(!matches_after(not_from_stack));
+        let mut not_cast = entry.clone();
+        not_cast.cast_from_zone = None;
+        assert!(!matches_after(not_cast));
+        assert!(matches_after(entry));
+
+        state.zone_changes_this_turn.clear();
+        assert!(!matches_target_filter(&state, id, &filter, &ctx));
+    }
+
     #[test]
     fn cast_provenance_is_unknown_for_bare_faces_even_under_negation() {
         let face = CardFace::default();
         let prop = FilterProp::CastThisTurn {
-            caster: ControllerRef::You,
+            caster: Some(ControllerRef::You),
         };
         assert_eq!(context_free_prop_matches_face(&face, &prop), None);
         assert_eq!(

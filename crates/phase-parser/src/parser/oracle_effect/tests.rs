@@ -123726,7 +123726,7 @@ fn counter_prohibition_spell_subject_grammar() {
                 }
                 if cast {
                     properties.push(FilterProp::CastThisTurn {
-                        caster: ControllerRef::You,
+                        caster: Some(ControllerRef::You),
                     });
                 }
                 let expected = TargetFilter::And {

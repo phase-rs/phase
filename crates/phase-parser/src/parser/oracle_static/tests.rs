@@ -50149,7 +50149,7 @@ fn spell_cost_and_cant_be_countered_line_yields_both_statics() {
                     spell_filter.clone(),
                     TargetFilter::Typed(TypedFilter::card().properties(vec![
                         FilterProp::CastThisTurn {
-                            caster: ControllerRef::You,
+                            caster: Some(ControllerRef::You),
                         },
                     ])),
                 ],

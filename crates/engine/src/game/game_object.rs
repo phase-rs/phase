@@ -3933,6 +3933,14 @@ impl GameObject {
         self.spell_mana_value_for(self.fused_split_spell)
     }
 
+    /// Whether this object is a spell.
+    pub(crate) fn is_spell_object(&self) -> bool {
+        // CR 112.1 + CR 601.2a: on the stack, or announced and still stored in
+        // its origin zone. A permanent is never a spell.
+        self.zone == Zone::Stack
+            || (self.zone != Zone::Battlefield && self.spell_announcement.is_some())
+    }
+
     /// Variant-aware sibling of [`spell_mana_value`](Self::spell_mana_value).
     /// `fused` lets a pre-payment caller (option enumeration / cast preparation on
     /// an immutable `&GameState`, where the `fused_split_spell` marker is not yet
@@ -4546,6 +4554,8 @@ impl GameObject {
             // object-only snapshot cannot read; the protection matcher reads a
             // departed source's exit snapshot (`zones::capture_exit_lki`), not this.
             ring_bearer_of: None,
+            // CR 400.7: the public zone the object is in as it is read.
+            zone: Some(self.zone),
             // Empty by construction, NOT by choice: classifying an attachment as
             // Aura/Equipment requires looking each attached object up in `GameState`
             // (see `zones::capture_attachment_snapshot`), and this method has only

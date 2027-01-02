@@ -7736,6 +7736,7 @@ fn redact_lki_snapshot(snapshot: &mut crate::types::game_state::LKISnapshot) {
         is_suspected: _,
         was_prepared: _,
         ring_bearer_of: _,
+        zone: _,
         attachments,
         produceable_mana_types,
         intensity,

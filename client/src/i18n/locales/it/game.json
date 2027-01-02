@@ -3037,6 +3037,8 @@
     "protectionYouControl": "{{quality}} che controlli",
     "protectionOpponentsControl": "{{quality}} che i tuoi avversari controllano",
     "protectionFrom": "da {{quality}}",
+    "protectionSpells": "magie {{quality}}",
+    "protectionCastThisTurn": "{{quality}} che sono stati lanciati in questo turno",
     "selfManaCost": "il suo costo di mana",
     "selfManaValue": "il suo valore di mana",
     "manaCostReduced": "il suo costo di mana ridotto di {{reduction}}",

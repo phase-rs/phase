@@ -33022,16 +33022,11 @@ mod protection_quality_tests {
             "modified creatures",
             "permanents with corruption counters on them",
             // spell scope: folding drops the word "spells"
-            "instant spells",
-            "sorcery spells",
-            "spells",
             "noncreature spells",
-            "spells that are one or more colors",
             // a landwalk swallowed into the quality
             "snow-covered plainswalk",
             // text left over / timing words
             "creatures your",
-            "permanents that were cast this turn",
         ] {
             assert_eq!(
                 routed(text),

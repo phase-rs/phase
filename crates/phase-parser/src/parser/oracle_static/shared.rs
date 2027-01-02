@@ -3145,7 +3145,9 @@ fn cant_be_countered_for_cost_subject(cost: &StaticDefinition) -> Option<StaticD
     filters.extend(spell_filter.clone());
     filters.extend(caster.map(|caster| {
         TargetFilter::Typed(
-            TypedFilter::card().properties(vec![FilterProp::CastThisTurn { caster }]),
+            TypedFilter::card().properties(vec![FilterProp::CastThisTurn {
+                caster: Some(caster),
+            }]),
         )
     }));
     Some(StaticDefinition::new(StaticMode::CantBeCountered).affected(TargetFilter::And { filters }))

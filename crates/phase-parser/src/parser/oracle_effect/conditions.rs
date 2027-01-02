@@ -6398,9 +6398,7 @@ fn declared_roles_for_node(
 ) -> Vec<TargetFilter> {
     // The fanout branch is not reached here (`fanout_player` false): every
     // per-opponent fanout shape requires `multi_target`, and the caller
-    // declines that outright. A triggered GainControlAll that the engine
-    // excludes from the companion slot records a spurious Player here and is
-    // declined, a conservative false-decline.
+    // declines that outright.
     let companion_player = effect_references_target_player(effect)
         || unless_pay.is_some_and(|modifier| payer_is_declared_target(&modifier.payer));
     let roles = std::cell::RefCell::new(Vec::new());

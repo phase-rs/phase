@@ -3081,6 +3081,8 @@
     "protectionYouControl": "あなたがコントロールする{{quality}}",
     "protectionOpponentsControl": "対戦相手がコントロールする{{quality}}",
     "protectionFrom": "{{quality}}からの",
+    "protectionSpells": "{{quality}}呪文",
+    "protectionCastThisTurn": "このターンに唱えられた{{quality}}",
     "selfManaCost": "そのマナ・コスト",
     "selfManaValue": "そのマナ総量",
     "manaCostReduced": "そのマナ・コストから{{reduction}}少ないコスト",

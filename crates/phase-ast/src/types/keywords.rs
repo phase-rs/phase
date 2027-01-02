@@ -25,6 +25,7 @@ use super::player::PlayerId;
 use super::text_grammar::{
     parse_companion_creature_restriction, parse_dash_separator, parse_number, OracleError,
 };
+use super::zones::Zone;
 
 pub use super::text_grammar::craft_materials_default;
 
@@ -4004,6 +4005,16 @@ pub fn parse_protection_target(s: &str) -> ProtectionTarget {
             if let Some(filter) = parse_protection_mana_value_filter(&lower) {
                 return ProtectionTarget::Filter(TargetFilter::Typed(filter));
             }
+            // CR 702.16a + CR 112.1: protection from spells, optionally of one
+            // card type or with at least one color.
+            if let Some(filter) = parse_protection_spell_filter(&lower) {
+                return ProtectionTarget::Filter(TargetFilter::Typed(filter));
+            }
+            // CR 702.16a + CR 400.7: protection from permanents that were cast
+            // this turn.
+            if let Some(filter) = parse_protection_cast_permanent_filter(&lower) {
+                return ProtectionTarget::Filter(TargetFilter::Typed(filter));
+            }
             ProtectionTarget::CardType(lower)
         }
     }
@@ -4094,6 +4105,60 @@ fn parse_protection_mana_value_filter(s: &str) -> Option<TypedFilter> {
         comparator,
         value: QuantityExpr::Fixed { value: n as i32 },
     }]))
+}
+
+/// CR 702.16a + CR 110.1: Parse "permanents that were cast this turn" into a
+/// `TypedFilter`. All-consuming: any other noun or qualifier stays unsupported.
+fn parse_protection_cast_permanent_filter(s: &str) -> Option<TypedFilter> {
+    type E<'a> = nom::error::Error<&'a str>;
+
+    all_consuming((
+        tag::<_, _, E<'_>>("permanents "),
+        tag("that were cast this turn"),
+        opt(tag(".")),
+    ))
+    .parse(s)
+    .ok()?;
+
+    Some(TypedFilter {
+        type_filters: vec![TypeFilter::Permanent],
+        controller: None,
+        properties: vec![FilterProp::CastThisTurn { caster: None }],
+    })
+}
+
+/// CR 702.16a + CR 112.1: Parse "spells", "instant spells", "sorcery spells"
+/// and "spells that are one or more colors" into a `TypedFilter`. A spell is an
+/// object on the stack, so the noun becomes `InZone { Stack }`. All-consuming:
+/// a quality with any other qualifier stays unsupported.
+fn parse_protection_spell_filter(s: &str) -> Option<TypedFilter> {
+    type E<'a> = nom::error::Error<&'a str>;
+
+    let (_, (card_type, colored)) = all_consuming(terminated(
+        (
+            opt(alt((
+                value(TypeFilter::Instant, tag::<_, _, E<'_>>("instant ")),
+                value(TypeFilter::Sorcery, tag("sorcery ")),
+            ))),
+            preceded(tag("spells"), opt(tag(" that are one or more colors"))),
+        ),
+        opt(tag(".")),
+    ))
+    .parse(s)
+    .ok()?;
+
+    let mut properties = vec![FilterProp::InZone { zone: Zone::Stack }];
+    if colored.is_some() {
+        properties.push(FilterProp::ColorCount {
+            comparator: Comparator::GE,
+            count: 1,
+        });
+    }
+    Some(TypedFilter {
+        type_filters: card_type.into_iter().collect(),
+        controller: None,
+        properties,
+    })
 }
 
 /// Custom Deserialize: accepts both the typed externally-tagged format (new)
@@ -5868,6 +5933,74 @@ mod tests {
             Keyword::from_str("Protection:chosen color").unwrap(),
             Keyword::Protection(ProtectionTarget::ChosenColor)
         );
+    }
+
+    /// CR 702.16a + CR 112.1: the printed spell-scoped qualities (Emrakul, the
+    /// World Anew; Devoted Caretaker; Emrakul, the Aeons Torn) lower to a typed
+    /// filter on the stack; a quality with any other qualifier stays raw.
+    #[test]
+    fn parse_protection_target_spell_scoped_qualities() {
+        let on_stack = FilterProp::InZone { zone: Zone::Stack };
+        let colored = FilterProp::ColorCount {
+            comparator: Comparator::GE,
+            count: 1,
+        };
+        for (text, type_filters, properties) in [
+            ("spells", vec![], vec![on_stack.clone()]),
+            (
+                "instant spells",
+                vec![TypeFilter::Instant],
+                vec![on_stack.clone()],
+            ),
+            (
+                "sorcery spells",
+                vec![TypeFilter::Sorcery],
+                vec![on_stack.clone()],
+            ),
+            (
+                "spells that are one or more colors",
+                vec![],
+                vec![on_stack.clone(), colored],
+            ),
+        ] {
+            assert_eq!(
+                parse_protection_target(text),
+                ProtectionTarget::Filter(TargetFilter::Typed(TypedFilter {
+                    type_filters,
+                    controller: None,
+                    properties,
+                })),
+                "{text:?}"
+            );
+        }
+        for text in ["noncreature spells", "spells you control"] {
+            assert_eq!(
+                parse_protection_target(text),
+                ProtectionTarget::CardType(text.to_string()),
+                "{text:?} is not fully understood and must stay raw"
+            );
+        }
+    }
+
+    /// CR 702.16a: "permanents that were cast this turn" (Emrakul, the World
+    /// Anew); another noun stays raw.
+    #[test]
+    fn parse_protection_target_cast_this_turn_permanents() {
+        assert_eq!(
+            parse_protection_target("permanents that were cast this turn"),
+            ProtectionTarget::Filter(TargetFilter::Typed(TypedFilter {
+                type_filters: vec![TypeFilter::Permanent],
+                controller: None,
+                properties: vec![FilterProp::CastThisTurn { caster: None }],
+            }))
+        );
+        for text in ["permanents", "creatures that were cast this turn"] {
+            assert_eq!(
+                parse_protection_target(text),
+                ProtectionTarget::CardType(text.to_string()),
+                "{text:?}"
+            );
+        }
     }
 
     /// CR 702.16a + CR 105.2a: "protection from monocolored" (Guardian of the

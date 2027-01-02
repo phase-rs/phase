@@ -37,6 +37,7 @@ use engine::types::keywords::{
     WardCost,
 };
 use engine::types::mana::{ManaColor, ManaCost};
+use engine::types::zones::Zone;
 
 use super::text::{mana_cost_text, one_line};
 
@@ -598,14 +599,23 @@ fn protection_property_text(prop: &FilterProp) -> Option<String> {
 /// it: the properties' words, then the type line (plural), then the controller
 /// phrase (`non-Spirit creatures`, `legendary creatures`, `white creatures`,
 /// `multicolored creatures`, `snow`, `creatures your opponents control`).
+/// A spell quality (CR 112.1) prints the type line in the singular before
+/// "spells" (`instant spells`, `colored spells`).
 /// `None` for a filter with a property that has no printed word here (a
 /// mana-value comparison) or a controller other than you or an opponent.
 fn protection_filter_text(filter: &TargetFilter) -> Option<String> {
     let TargetFilter::Typed(typed) = filter else {
         return None;
     };
+    let on_stack = FilterProp::InZone { zone: Zone::Stack };
+    let spells = typed.properties.contains(&on_stack);
+    let cast_this_turn = FilterProp::CastThisTurn { caster: None };
     let mut words = Vec::new();
-    for prop in &typed.properties {
+    for prop in typed
+        .properties
+        .iter()
+        .filter(|prop| **prop != on_stack && **prop != cast_this_turn)
+    {
         words.push(protection_property_text(prop)?);
     }
     let type_line = TypedFilter {
@@ -616,7 +626,18 @@ fn protection_filter_text(filter: &TargetFilter) -> Option<String> {
     // would print a phrase naming a wider set than the quality, so it prints
     // no phrase at all.
     if !typed.type_filters.is_empty() {
-        words.push(plural_word(&type_line_words(&type_line)?));
+        let line = type_line_words(&type_line)?;
+        words.push(if spells { line } else { plural_word(&line) });
+    }
+    if spells {
+        words.push("spells".to_string());
+    }
+    // The relative clause follows the noun it restricts.
+    if typed.properties.contains(&cast_this_turn) {
+        if words.is_empty() {
+            return None;
+        }
+        words.push("that were cast this turn".to_string());
     }
     match &typed.controller {
         None => {}
@@ -1081,6 +1102,52 @@ mod protection_quality_text_tests {
                     }],
                 },
                 "Protection from colorless",
+            ),
+            (
+                TypedFilter {
+                    type_filters: vec![],
+                    controller: None,
+                    properties: vec![FilterProp::InZone { zone: Zone::Stack }],
+                },
+                "Protection from spells",
+            ),
+            (
+                TypedFilter {
+                    type_filters: vec![TypeFilter::Instant],
+                    controller: None,
+                    properties: vec![FilterProp::InZone { zone: Zone::Stack }],
+                },
+                "Protection from instant spells",
+            ),
+            (
+                TypedFilter {
+                    type_filters: vec![TypeFilter::Sorcery],
+                    controller: None,
+                    properties: vec![FilterProp::InZone { zone: Zone::Stack }],
+                },
+                "Protection from sorcery spells",
+            ),
+            (
+                TypedFilter {
+                    type_filters: vec![TypeFilter::Permanent],
+                    controller: None,
+                    properties: vec![FilterProp::CastThisTurn { caster: None }],
+                },
+                "Protection from permanents that were cast this turn",
+            ),
+            (
+                TypedFilter {
+                    type_filters: vec![],
+                    controller: None,
+                    properties: vec![
+                        FilterProp::InZone { zone: Zone::Stack },
+                        FilterProp::ColorCount {
+                            comparator: Comparator::GE,
+                            count: 1,
+                        },
+                    ],
+                },
+                "Protection from colored spells",
             ),
             (
                 TypedFilter {

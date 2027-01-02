@@ -2473,7 +2473,7 @@ fn player_protection_from_source(
         return true;
     }
     let source_name = match source {
-        ProtectionSourceRef::Lki(lki) => Some(lki.name.as_str()),
+        ProtectionSourceRef::Lki(lki, _) => Some(lki.name.as_str()),
         _ => source_name,
     };
     if matches!(source, ProtectionSourceRef::NameOnly)
@@ -2810,7 +2810,7 @@ fn all_matching_player_protections(
                     // fails closed.
                     let controller = match source_ref {
                         ProtectionSourceRef::Live(object) => Some(object.controller),
-                        ProtectionSourceRef::Lki(lki) => Some(lki.controller),
+                        ProtectionSourceRef::Lki(lki, _) => Some(lki.controller),
                         ProtectionSourceRef::NameOnly => hidden_zone_owner,
                     };
                     controller.and_then(|controller| match scope {
