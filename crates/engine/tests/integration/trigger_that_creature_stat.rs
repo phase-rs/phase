@@ -18,7 +18,7 @@ use engine::types::game_state::{
     CastOfferKind, CastPaymentMode, CastingVariant, PayCostKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::{EmergeCost, Keyword};
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
@@ -212,7 +212,7 @@ fn choose_optional(runner: &mut GameRunner, accept: bool) {
 }
 
 #[test]
-fn kresh_cast_by_sacrificing_a_creature_via_injected_emerge_counts_the_creature_that_died() {
+fn kresh_cast_by_sacrificing_a_creature_to_emerge_counts_the_creature_that_died() {
     let mut scenario = main_phase();
     scenario.with_mana_pool(P0, pool([ManaType::Black, ManaType::Red, ManaType::Green]));
     let fodder = scenario
@@ -231,14 +231,16 @@ fn kresh_cast_by_sacrificing_a_creature_via_injected_emerge_counts_the_creature_
             ManaCostShard::Green,
         ],
     };
-    // The printed grant is Herigast, Erupting Nullkite: "Each creature spell you cast has emerge. The emerge
-    // cost is equal to its mana cost." The engine does not yet offer that grant, so
-    // install the keyword directly. The cast, sacrifice payment and trigger
-    // resolution use the production path.
+    scenario.add_creature_from_oracle(
+        P0,
+        "Herigast, Erupting Nullkite",
+        6,
+        6,
+        "Each creature spell you cast has emerge. The emerge cost is equal to its mana cost.",
+    );
     let kresh = scenario
         .add_creature_to_hand_from_oracle(P0, "Kresh the Bloodbraided", 3, 3, KRESH)
-        .with_mana_cost(mana_cost.clone())
-        .with_keyword(Keyword::Emerge(EmergeCost::creature(mana_cost)))
+        .with_mana_cost(mana_cost)
         .id();
     let spell = murder(&mut scenario);
     let mut runner = scenario.build();

@@ -9551,6 +9551,7 @@ mod tests {
                     hand_object: ObjectId(9),
                     card_id: CardId(1),
                     creature_to_return: ObjectId(10),
+                    web_slinging_cost: None,
                     payment_mode: Default::default(),
                 },
                 serde_json::json!({ "type": "alternative", "cost": "webSlinging" }),

@@ -385,25 +385,28 @@ pub fn effective_sneak_cost(state: &GameState, object_id: ObjectId) -> Option<Ma
     }
 }
 
-/// CR 702.188a + CR 604.1: honor web-slinging GRANTED by a CastWithKeyword static
-/// (Amazing Spider-Man), not only printed keywords. effective_spell_keywords merges
-/// printed obj.keywords with statically-granted keywords for `caster`.
+/// CR 113.2c + CR 702.188a: every distinct web-slinging cost `caster` may pay for
+/// `object_id`, printed first, then granted (Spiders-Man, Heroic Horde's own
+/// {4}{G}{G}, then Amazing Spider-Man's {G}{W}{U}).
 ///
 /// CR 702.102b: CORRECTNESS-NEUTRAL — web-slinging (CR 702.188a) functions only on
 /// creature spells and is never carried by or value-key-granted to an
 /// instant/sorcery split card, so a fused split cast's combined-vs-front projection
 /// can never change this read. Left on the non-fuse-aware collector deliberately.
-pub fn effective_web_slinging_cost(
+pub fn effective_web_slinging_costs(
     state: &GameState,
     caster: PlayerId,
     object_id: ObjectId,
-) -> Option<ManaCost> {
-    super::casting::effective_spell_keywords(state, caster, object_id)
-        .into_iter()
-        .find_map(|k| match k {
-            Keyword::WebSlinging(cost) => Some(resolve_keyword_mana_cost(state, object_id, &cost)),
-            _ => None,
-        })
+) -> Vec<ManaCost> {
+    cast_time_keyword_instances(state, caster, object_id, |keyword| {
+        matches!(keyword, Keyword::WebSlinging(_))
+    })
+    .into_iter()
+    .filter_map(|keyword| match keyword {
+        Keyword::WebSlinging(cost) => Some(cost),
+        _ => None,
+    })
+    .collect()
 }
 
 /// CR 702.62a: Effective Suspend `[cost]` for an object, honoring off-zone reads
@@ -480,8 +483,11 @@ fn effective_keyword_for_object(
 /// (Deep Analysis' printed flashback and Lier's granted one; Mechanozoa's
 /// printed warp and Tannuk's granted one), each its own alternative cost, and
 /// the caster announces which one they pay. `Some` of
-/// the keyword kind for those methods; `None` for every other method, which
-/// keeps its single-instance read.
+/// the keyword kind for those methods; `None` for every other method.
+/// These are the methods an unannounced cast is prepared for. The ones a cast must
+/// opt into (evoke, blitz, ...) elect an instance too, through
+/// [`electable_keyword_instances`], which pricing and offers read; the methods in
+/// neither keep their single-instance read.
 pub fn instance_elected_kind(variant: CastingVariant) -> Option<KeywordKind> {
     match variant {
         CastingVariant::Flashback | CastingVariant::Escape | CastingVariant::Warp => {
@@ -542,16 +548,13 @@ pub(crate) fn default_keyword_instance(
     if alternative_cost_instance_is_payable(state, object_id, &latest) {
         return Some(latest);
     }
-    effective_keyword_instances(state, object_id, kind)
-        .into_iter()
-        .rev()
-        .find(|keyword| alternative_cost_instance_is_payable(state, object_id, keyword))
-        .or(Some(latest))
+    let instances = effective_keyword_instances(state, object_id, kind);
+    latest_payable_instance(state, object_id, &instances).or(Some(latest))
 }
 
 /// CR 118.6 + CR 601.2h: whether the alternative cost `keyword` names on
-/// `object_id` can be paid at all: a flashback or escape cost equal to a mana
-/// cost the card doesn't have can't. An escape cost that can't be read isn't
+/// `object_id` can be paid at all: a flashback, escape or emerge cost equal to a
+/// mana cost the card doesn't have can't. An escape cost that can't be read isn't
 /// payable either. Every other keyword answers `true`.
 pub(crate) fn alternative_cost_instance_is_payable(
     state: &GameState,
@@ -561,6 +564,10 @@ pub(crate) fn alternative_cost_instance_is_payable(
     match keyword {
         Keyword::Flashback(_) => flashback_cost_of(state, object_id, keyword).is_some(),
         Keyword::Escape(_) => escape_data_of(state, object_id, keyword).is_some(),
+        Keyword::Emerge(cost) => !matches!(
+            resolve_keyword_mana_cost(state, object_id, &cost.mana_cost),
+            ManaCost::NoCost
+        ),
         _ => true,
     }
 }
@@ -602,19 +609,163 @@ pub fn effective_keyword_instances(
         .collect()
 }
 
-/// CR 601.2b + CR 118.9a: the keyword instance a cast pays for `kind`, as the
-/// cast announces it. A named instance must still be one of the card's
-/// instances; with none named, the sole instance with a payable cost is the
-/// answer and several are refused as ambiguous rather than priced off whichever
-/// comes last. When no instance is payable (CR 118.6) one is still returned, for
-/// preparation to refuse. `Ok(None)` when the card has no instance of `kind`.
+/// CR 113.2c: the distinct instances of a keyword that `object_id` has as `caster`
+/// casts it, printed first, then granted. Unlike [`effective_keyword_instances`] this
+/// includes grants to "spells you cast" (Amazing Spider-Man), which the card does not
+/// have while it is only in a hand. Costs that refer to the card's own mana cost are
+/// resolved, so equal costs are one instance.
+fn cast_time_keyword_instances(
+    state: &GameState,
+    caster: PlayerId,
+    object_id: ObjectId,
+    is_keyword: impl Fn(&Keyword) -> bool,
+) -> Vec<Keyword> {
+    let Some(obj) = state.objects.get(&object_id) else {
+        return Vec::new();
+    };
+    let keywords = if super::casting::spell_keyword_can_be_granted(state, caster) {
+        super::casting::effective_spell_keyword_instances(state, caster, object_id)
+    } else {
+        obj.keywords.clone()
+    };
+    let mut instances = Vec::new();
+    for keyword in keywords {
+        if is_keyword(&keyword) {
+            let keyword = resolve_self_cost_spell_keyword(state, object_id, &keyword);
+            if !instances.contains(&keyword) {
+                instances.push(keyword);
+            }
+        }
+    }
+    instances
+}
+
+/// CR 113.2c + CR 601.2b: the keyword instances a cast of `object_id` by `variant`
+/// chooses between, each its own alternative cost. `None` for a method that elects no
+/// instance. The single list of the methods that do: one that joins it is priced,
+/// offered and announced per instance.
+pub(crate) fn electable_keyword_instances(
+    state: &GameState,
+    caster: PlayerId,
+    object_id: ObjectId,
+    variant: CastingVariant,
+) -> Option<Vec<Keyword>> {
+    if let Some(kind) = instance_elected_kind(variant) {
+        return Some(effective_keyword_instances(state, object_id, kind));
+    }
+    let method = OptInMethod::of_variant(variant)?;
+    Some(cast_time_keyword_instances(
+        state,
+        caster,
+        object_id,
+        |keyword| OptInMethod::of_keyword(keyword) == Some(method),
+    ))
+}
+
+/// The casting methods a cast must opt into that elect one keyword instance: an effect
+/// can give the keyword to a spell that already has it (Ashling, the Limitless and a
+/// printed evoke; Henzie "Toolbox" Torre and a printed blitz, CR 702.152b: "only one may
+/// be used to cast that spell").
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OptInMethod {
+    WebSlinging,
+    Evoke,
+    Blitz,
+    Emerge,
+    Freerunning,
+    Prowl,
+    Spectacle,
+}
+
+impl OptInMethod {
+    fn of_variant(variant: CastingVariant) -> Option<Self> {
+        match variant {
+            CastingVariant::WebSlinging { .. } => Some(Self::WebSlinging),
+            CastingVariant::Evoke => Some(Self::Evoke),
+            CastingVariant::Blitz => Some(Self::Blitz),
+            CastingVariant::Emerge => Some(Self::Emerge),
+            CastingVariant::Freerunning => Some(Self::Freerunning),
+            CastingVariant::Prowl => Some(Self::Prowl),
+            CastingVariant::Spectacle => Some(Self::Spectacle),
+            _ => None,
+        }
+    }
+
+    fn of_keyword(keyword: &Keyword) -> Option<Self> {
+        match keyword {
+            Keyword::WebSlinging(_) => Some(Self::WebSlinging),
+            Keyword::Evoke(_) => Some(Self::Evoke),
+            Keyword::Blitz(_) => Some(Self::Blitz),
+            Keyword::Emerge(_) => Some(Self::Emerge),
+            Keyword::Freerunning(_) => Some(Self::Freerunning),
+            Keyword::Prowl(_) => Some(Self::Prowl),
+            Keyword::Spectacle(_) => Some(Self::Spectacle),
+            _ => None,
+        }
+    }
+}
+
+/// CR 113.2c + CR 118.9a: whether a spell keeps every instance of `keyword` it is given,
+/// for the caster to choose between. See [`electable_keyword_instances`].
+pub(crate) fn is_opt_in_elected_keyword(keyword: &Keyword) -> bool {
+    OptInMethod::of_keyword(keyword).is_some()
+}
+
+/// CR 113.2c: whether a cast of `object_id` from a hand, or from a graveyard for its
+/// blitz cost (Muldrotha, the Gravetide), chooses between two or more instances of one
+/// method's keyword, so an answer that only says "the alternative cost" doesn't name what
+/// is paid. Web-slinging is not one: it has a cast action of its own, which names the
+/// cost.
+pub(crate) fn cast_elects_among_instances(
+    state: &GameState,
+    caster: PlayerId,
+    object_id: ObjectId,
+) -> bool {
+    let Some(zone) = state.objects.get(&object_id).map(|obj| obj.zone) else {
+        return false;
+    };
+    let offered = |method: OptInMethod| match zone {
+        Zone::Hand => method != OptInMethod::WebSlinging,
+        Zone::Graveyard => method == OptInMethod::Blitz,
+        _ => false,
+    };
+    let instances = cast_time_keyword_instances(state, caster, object_id, |keyword| {
+        OptInMethod::of_keyword(keyword).is_some_and(offered)
+    });
+    instances.iter().enumerate().any(|(index, keyword)| {
+        instances[..index]
+            .iter()
+            .any(|earlier| OptInMethod::of_keyword(earlier) == OptInMethod::of_keyword(keyword))
+    })
+}
+
+/// The latest of `instances` with a payable cost (CR 118.6), or the latest when none
+/// has one: the instance a single-instance reader uses (see
+/// [`default_keyword_instance`]).
+pub(crate) fn latest_payable_instance(
+    state: &GameState,
+    object_id: ObjectId,
+    instances: &[Keyword],
+) -> Option<Keyword> {
+    instances
+        .iter()
+        .rev()
+        .find(|keyword| alternative_cost_instance_is_payable(state, object_id, keyword))
+        .or(instances.last())
+        .cloned()
+}
+
+/// CR 601.2b + CR 118.9a: which of `instances` a cast of `object_id` pays, as the cast
+/// announces it. A named instance must still be one of them; with none named, the sole
+/// instance with a payable cost is the answer and several are refused as ambiguous
+/// rather than priced off whichever comes last. When no instance is payable (CR 118.6)
+/// one is still returned, for preparation to refuse. `Ok(None)` when there is none.
 pub(crate) fn elect_alternative_cost_keyword(
     state: &GameState,
     object_id: ObjectId,
-    kind: KeywordKind,
+    instances: &[Keyword],
     named: Option<&Keyword>,
 ) -> Result<Option<Keyword>, EngineError> {
-    let instances = effective_keyword_instances(state, object_id, kind);
     match named {
         Some(keyword) if instances.contains(keyword) => Ok(Some(keyword.clone())),
         Some(_) => Err(EngineError::ActionNotAllowed(
@@ -652,7 +803,12 @@ pub(crate) fn bound_alternative_cost_keyword(
         Some(_) => Err(EngineError::InvalidAction(
             "Announced alternative cost does not match the casting method".to_string(),
         )),
-        None => elect_alternative_cost_keyword(state, object_id, kind, None),
+        None => elect_alternative_cost_keyword(
+            state,
+            object_id,
+            &effective_keyword_instances(state, object_id, kind),
+            None,
+        ),
     }
 }
 

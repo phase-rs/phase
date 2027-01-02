@@ -9,7 +9,9 @@
 //! (Leonardo's finality counter), or where the card goes afterwards. This
 //! policy compares the options of one casting method (the printed cost, Blitz
 //! or Bestow, on one face) by those commitments only; which METHOD to use is
-//! left to the rest of the scoring.
+//! left to the rest of the scoring. So is a choice between two Blitz costs whose
+//! non-mana parts differ (Sabin, Master Monk's discard, and the mana-only cost
+//! Henzie "Toolbox" Torre gives it).
 //!
 //! An option that another option of its method matches or beats on every
 //! commitment, and beats on one, is rejected. The rest are scored by what
@@ -19,6 +21,7 @@
 //! graveyard card it could still admit this turn (capped; a small idle cost when
 //! it would admit none), a destination rider.
 
+use engine::types::ability::AbilityCost;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{
@@ -42,10 +45,12 @@ enum Method {
 }
 
 /// What casting under one announced permission commits the cast to.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Commitment {
     method: Method,
     face: CastingVariantFace,
+    /// The non-mana part of the method's own cost.
+    residual: Option<AbilityCost>,
     mana: u32,
     extra: f64,
     counter: f64,
@@ -65,7 +70,7 @@ impl Commitment {
     }
 
     fn same_group(&self, other: &Commitment) -> bool {
-        self.method == other.method && self.face == other.face
+        self.method == other.method && self.face == other.face && self.residual == other.residual
     }
 
     /// No worse on every axis and strictly better on one.
@@ -177,6 +182,7 @@ fn commitment(
     Some(Commitment {
         method,
         face: option.face,
+        residual: option.additional_cost.clone(),
         mana: option.mana_cost.mana_value() + extra_mana,
         extra,
         counter,
@@ -355,6 +361,7 @@ mod tests {
         Some(Commitment {
             method,
             face: CastingVariantFace::Current,
+            residual: None,
             mana: 4,
             extra,
             counter,
@@ -374,6 +381,22 @@ mod tests {
         assert!(dominated(&all, 1));
         assert!(!dominated(&all, 0));
         assert_eq!(best_in_group(&all, 1), Some(0));
+    }
+
+    /// Sabin's own blitz {2}{R}{R} with a discard isn't better than the {4}{R} Henzie gives
+    /// it only because it costs less mana.
+    #[test]
+    fn a_discard_is_not_ignored_for_cheaper_mana() {
+        let mut printed = c(Method::Blitz, 0.0, 0.0, 0.0).unwrap();
+        printed.residual = Some(AbilityCost::Discard {
+            count: engine::types::ability::QuantityExpr::Fixed { value: 1 },
+            filter: None,
+            selection: engine::types::ability::CardSelectionMode::Chosen,
+            self_scope: engine::types::ability::DiscardSelfScope::FromHand,
+        });
+        let mut granted = c(Method::Blitz, 0.0, 0.0, 0.0).unwrap();
+        granted.mana = 5;
+        assert!(!dominated(&[Some(printed), Some(granted)], 1));
     }
 
     /// Leonardo (finality counter) against Muldrotha: with no other graveyard

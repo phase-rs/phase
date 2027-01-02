@@ -105,9 +105,18 @@ pub fn evoke_prompt_facts(state: &GameState) -> Option<EvokePromptFacts> {
             if object.card_id != *card_id || *options != fresh_options {
                 return None;
             }
-            let evoke_index = options
+            // CR 113.2c: of several evoke costs (Ashling, the Limitless gives Solitude
+            // evoke {4}) the one that gives up least: mana only, then less mana.
+            let (evoke_index, _) = options
                 .iter()
-                .position(|option| option.variant == CastingVariant::Evoke)?;
+                .enumerate()
+                .filter(|(_, option)| option.variant == CastingVariant::Evoke)
+                .min_by_key(|(_, option)| {
+                    (
+                        option.additional_cost.is_some(),
+                        option.mana_cost.mana_value(),
+                    )
+                })?;
             let normal_action = options
                 .iter()
                 .position(|option| option.variant == CastingVariant::Normal);

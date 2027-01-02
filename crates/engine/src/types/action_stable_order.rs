@@ -653,13 +653,15 @@ fn cmp_payload(a: &GameAction, b: &GameAction) -> Ordering {
             hand_object: a0,
             card_id: a1,
             creature_to_return: a2,
-            payment_mode: a3,
+            web_slinging_cost: a3,
+            payment_mode: a4,
         } => {
             let GameAction::CastSpellAsWebSlinging {
                 hand_object: b0,
                 card_id: b1,
                 creature_to_return: b2,
-                payment_mode: b3,
+                web_slinging_cost: b3,
+                payment_mode: b4,
             } = b
             else {
                 unreachable!("cmp_payload: same-variant invariant");
@@ -668,6 +670,7 @@ fn cmp_payload(a: &GameAction, b: &GameAction) -> Ordering {
                 .then_with(|| cmp_val(a1, b1))
                 .then_with(|| cmp_val(a2, b2))
                 .then_with(|| cmp_val(a3, b3))
+                .then_with(|| cmp_val(a4, b4))
         }
         GameAction::CastSpellForFree {
             object_id: a0,

@@ -1878,6 +1878,7 @@ mod tests {
                 hand_object: spell_id,
                 card_id,
                 creature_to_return: ObjectId(999),
+                web_slinging_cost: None,
                 payment_mode: CastPaymentMode::Auto,
             },
             metadata: ActionMetadata::for_actor(Some(PlayerId(0)), TacticalClass::Spell),

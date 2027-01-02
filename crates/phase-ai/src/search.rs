@@ -16160,6 +16160,66 @@ mod tests {
         );
     }
 
+    /// Ashling, the Limitless gives Solitude a second evoke cost, {4}, beside its printed
+    /// "exile a white card from your hand". With four mana, short of its mana cost, the AI
+    /// pays the evoke cost that gives up no card.
+    #[test]
+    fn the_ai_pays_the_evoke_cost_that_gives_up_no_card() {
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::identifiers::ObjectId;
+        use engine::types::mana::{ManaType, ManaUnit};
+
+        let db = engine::database::card_db::CardDatabase::from_integration_fixture()
+            .expect("integration fixture should load");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(P0, "Ashling, the Limitless", Zone::Battlefield, &db);
+        let solitude = scenario.add_real_card(P0, "Solitude", Zone::Hand, &db);
+        scenario.add_real_card(P0, "Solitude", Zone::Hand, &db);
+        scenario.add_creature(P1, "Bear", 2, 2);
+        let mut runner = scenario.build();
+        for _ in 0..4 {
+            runner.state_mut().players[0].mana_pool.add(ManaUnit::new(
+                ManaType::White,
+                ObjectId(0),
+                false,
+                vec![],
+            ));
+        }
+        let card_id = runner.state().objects[&solitude].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: solitude,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("the cast starts");
+        let WaitingFor::CastingVariantChoice { options, .. } = &runner.state().waiting_for else {
+            panic!(
+                "two evoke costs ask which: {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(options.len(), 2, "both evoke costs: {options:?}");
+        let mana_only = options
+            .iter()
+            .position(|option| option.additional_cost.is_none())
+            .expect("the granted evoke is offered");
+
+        for difficulty in [AiDifficulty::VeryEasy, AiDifficulty::Medium] {
+            let config = create_config(difficulty, Platform::Native);
+            for seed in 0..4 {
+                let mut rng = SmallRng::seed_from_u64(seed);
+                assert_eq!(
+                    choose_action(runner.state(), P0, &config, &mut rng),
+                    Some(GameAction::ChooseCastingVariant { index: mana_only }),
+                    "{difficulty:?}, seed {seed}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn evoke_uses_engine_target_facts_and_preserves_non_target_etb_value() {
         let config = create_config(AiDifficulty::Medium, Platform::Native);

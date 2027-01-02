@@ -3162,15 +3162,6 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub auras_attached_to_player: BTreeMap<PlayerId, Vec<ObjectId>>,
 
-    /// CR 702.188a + 604.1: web-slinging alt-cost the VIEWING player may pay for each
-    /// qualifying card in their OWN hand. Keyed by hand ObjectId. Populated ONLY for
-    /// the `viewer` passed to derive_views and ONLY from that viewer's hand — never
-    /// another player's — so it cannot leak which opponent/AI cards qualify, even
-    /// when derive_views is handed an unfiltered state. Empty when no viewer, no
-    /// granting static, or no qualifying card.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub web_slinging_costs: HashMap<ObjectId, ManaCost>,
-
     /// CR 709.3 + CR 712.8b: for each card the VIEWER may cast whose player
     /// chooses a spell face at cast time (a split card such as a Room, or a
     /// spell//spell MDFC), the live cost of the OTHER face — the one the
@@ -5311,28 +5302,6 @@ fn derive_views_with_authority(
                     let copy_count =
                         *copy_count.get_or_insert_with(|| spells_cast_this_turn(state));
                     views.prospective_storm_counts.insert(hand_id, copy_count);
-                }
-            }
-        }
-
-        // CR 702.188a + 604.1: viewer-scoped web-slinging costs (own hand only → leak-proof).
-        let has_web_slinging_static =
-            crate::game::functioning_abilities::game_active_statics(state).any(|(_, def)| {
-                matches!(
-                    def.mode,
-                    StaticMode::CastWithKeyword {
-                        keyword: Keyword::WebSlinging(_)
-                    }
-                )
-            });
-        if has_web_slinging_static {
-            if let Some(player) = state.players.iter().find(|p| p.id == viewer) {
-                for &hand_id in player.hand.iter() {
-                    if let Some(cost) =
-                        crate::game::keywords::effective_web_slinging_cost(state, viewer, hand_id)
-                    {
-                        views.web_slinging_costs.insert(hand_id, cost);
-                    }
                 }
             }
         }
@@ -12028,91 +11997,6 @@ mod tests {
         assert!(
             !views.room_half_identities.contains_key(&bear),
             "a non-Room permanent has no halves"
-        );
-    }
-
-    /// CR 702.188a + CR 604.1: web-slinging costs are VIEWER-scoped. P0 controls
-    /// the grantor; both P0 and P1 hold a qualifying spell. `derive_views` for P0
-    /// must surface ONLY P0's card (never P1's) so `derive_views` over an
-    /// unfiltered state can't leak opponent hand contents.
-    /// `derive_views(_, None)` must surface nothing.
-    #[test]
-    fn web_slinging_costs_are_viewer_scoped_and_leak_proof() {
-        use crate::types::ability::{
-            Comparator, ControllerRef, FilterProp, StaticDefinition, TargetFilter, TypedFilter,
-        };
-        use crate::types::card_type::{CoreType, Supertype};
-        use crate::types::keywords::Keyword;
-        use crate::types::mana::{ManaColor, ManaCost, ManaCostShard};
-        use crate::types::statics::StaticMode;
-
-        let mut state = GameState::new(FormatConfig::standard(), 2, 7);
-
-        // P0 controls the Amazing Spider-Man grantor static.
-        let grantor = create_object(
-            &mut state,
-            CardId(8000),
-            PlayerId(0),
-            "Amazing Spider-Man".to_string(),
-            Zone::Battlefield,
-        );
-        {
-            let affected = TargetFilter::Typed(TypedFilter {
-                type_filters: vec![],
-                controller: Some(ControllerRef::You),
-                properties: vec![
-                    FilterProp::HasSupertype {
-                        value: Supertype::Legendary,
-                    },
-                    FilterProp::ColorCount {
-                        comparator: Comparator::GE,
-                        count: 1,
-                    },
-                ],
-            });
-            let cost = ManaCost::Cost {
-                shards: vec![
-                    ManaCostShard::Green,
-                    ManaCostShard::White,
-                    ManaCostShard::Blue,
-                ],
-                generic: 0,
-            };
-            let def = StaticDefinition::new(StaticMode::CastWithKeyword {
-                keyword: Keyword::WebSlinging(cost),
-            })
-            .affected(affected);
-            state.objects.get_mut(&grantor).unwrap().static_definitions = vec![def].into();
-        }
-
-        // A qualifying legendary multicolored card in each player's hand.
-        let add_qualifying = |state: &mut GameState, card: CardId, owner: PlayerId| -> ObjectId {
-            let id = create_object(state, card, owner, "Legend".to_string(), Zone::Hand);
-            let obj = state.objects.get_mut(&id).unwrap();
-            obj.card_types.core_types.push(CoreType::Creature);
-            obj.card_types.supertypes.push(Supertype::Legendary);
-            obj.color = vec![ManaColor::Green, ManaColor::Blue];
-            id
-        };
-        let p0_card = add_qualifying(&mut state, CardId(8001), PlayerId(0));
-        let p1_card = add_qualifying(&mut state, CardId(8002), PlayerId(1));
-
-        // Viewer = P0: only P0's card is surfaced.
-        let p0_views = derive_views(&state, Some(PlayerId(0)));
-        assert!(
-            p0_views.web_slinging_costs.contains_key(&p0_card),
-            "P0's own qualifying card must be surfaced for viewer P0"
-        );
-        assert!(
-            !p0_views.web_slinging_costs.contains_key(&p1_card),
-            "P1's card must NOT leak into P0's viewer-scoped web-slinging costs"
-        );
-
-        // No viewer: nothing surfaced.
-        let none_views = derive_views(&state, None);
-        assert!(
-            none_views.web_slinging_costs.is_empty(),
-            "derive_views(_, None) must not populate web-slinging costs"
         );
     }
 

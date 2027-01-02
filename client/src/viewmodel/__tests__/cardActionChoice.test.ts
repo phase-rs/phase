@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { GameAction, GameObject, WaitingFor } from "../../adapter/types.ts";
+import type { GameAction, GameObject, ManaCost, WaitingFor } from "../../adapter/types.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import type { ActivationAffordances, ObjectActivation } from "../cardActionChoice.ts";
 import {
@@ -428,6 +428,31 @@ describe("abilityChoiceLabel", () => {
     ).toBe("Tap for {1}");
   });
 
+  // CR 601.2b: Spiders-Man, Heroic Horde has its own web-slinging {4}{G}{G}, and Amazing
+  // Spider-Man gives it {G}{W}{U}. The two offers return the same creature, so only the
+  // cost the action names tells them apart.
+  it("labels each web-slinging offer with the cost that action pays", () => {
+    const printed: ManaCost = { type: "Cost", shards: ["Green", "Green"], generic: 4 };
+    const granted: ManaCost = { type: "Cost", shards: ["Green", "White", "Blue"], generic: 0 };
+    const object = makeGameObject({
+      name: "Spiders-Man, Heroic Horde",
+      keywords: [{ WebSlinging: printed }],
+    });
+    const objects = { 9: makeGameObject({ id: 9, name: "Spider" }) };
+    const labelFor = (web_slinging_cost: ManaCost) =>
+      abilityChoiceLabel(
+        {
+          type: "CastSpellAsWebSlinging",
+          data: { hand_object: 1, card_id: 100, creature_to_return: 9, web_slinging_cost },
+        },
+        object,
+        objects,
+      ).label;
+
+    expect(labelFor(printed)).toBe("Web-Slinging — return Spider ({4}{G}{G})");
+    expect(labelFor(granted)).toBe("Web-Slinging — return Spider ({G}{W}{U})");
+  });
+
   // CR 709.5e + CR 709.5b: the unlock special action pays the mana cost of a
   // LOCKED half, so the offer must name that half and show its cost. For a
   // permanent that is a COPY of a Room both come from the COPIED halves the
@@ -459,7 +484,6 @@ describe("abilityChoiceLabel", () => {
         { type: "UnlockRoomDoor", data: { object_id: 7, door: "Left" } },
         copy,
         undefined,
-        undefined,
         halves as never,
       ).label,
     ).toBe("Unlock Greenhouse ({2}{G})");
@@ -468,7 +492,6 @@ describe("abilityChoiceLabel", () => {
       abilityChoiceLabel(
         { type: "UnlockRoomDoor", data: { object_id: 7, door: "Right" } },
         copy,
-        undefined,
         undefined,
         halves as never,
       ).label,

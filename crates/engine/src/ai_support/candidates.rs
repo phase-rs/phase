@@ -5986,47 +5986,49 @@ fn priority_actions_with_probe_inner(
                 .map(|p| p.hand.iter().copied().collect::<Vec<_>>())
                 .unwrap_or_default();
             for hand_id in hand_ids {
-                if keywords::effective_web_slinging_cost(state, player, hand_id).is_none() {
-                    continue;
-                }
                 let Some(card_id) = state.objects.get(&hand_id).map(|o| o.card_id) else {
                     continue;
                 };
-                for &creature_id in &tapped_creatures {
-                    let Some(prepared_cost) = casting::effective_spell_cost_for_variant(
-                        state,
-                        player,
-                        hand_id,
-                        crate::types::game_state::CastingVariant::WebSlinging {
-                            returned_creature: creature_id,
-                        },
-                    ) else {
-                        continue;
-                    };
-                    let selections = mana_source_selections.get_or_init(|| {
-                        mana_sources::activatable_mana_source_selections(state, player)
-                    });
-                    let Some(payment_mode) = casting::prepared_spell_payment_verdict_with_probe(
-                        state,
-                        player,
-                        hand_id,
-                        &prepared_cost,
-                        selections,
-                        probe,
-                    ) else {
-                        continue;
-                    };
-                    actions.push(candidate(
-                        GameAction::CastSpellAsWebSlinging {
-                            hand_object: hand_id,
-                            card_id,
-                            creature_to_return: creature_id,
-
-                            payment_mode,
-                        },
-                        TacticalClass::Spell,
-                        Some(player),
-                    ));
+                // CR 113.2c + CR 601.2b: a spell with several web-slinging costs
+                // (its own and a granted one) is offered for each.
+                for web_slinging_cost in
+                    keywords::effective_web_slinging_costs(state, player, hand_id)
+                {
+                    for &creature_id in &tapped_creatures {
+                        let Some(prepared_cost) = casting::web_slinging_total_cost(
+                            state,
+                            player,
+                            hand_id,
+                            creature_id,
+                            Some(&web_slinging_cost),
+                        ) else {
+                            continue;
+                        };
+                        let selections = mana_source_selections.get_or_init(|| {
+                            mana_sources::activatable_mana_source_selections(state, player)
+                        });
+                        let Some(payment_mode) = casting::prepared_spell_payment_verdict_with_probe(
+                            state,
+                            player,
+                            hand_id,
+                            &prepared_cost,
+                            selections,
+                            probe,
+                        ) else {
+                            continue;
+                        };
+                        actions.push(candidate(
+                            GameAction::CastSpellAsWebSlinging {
+                                hand_object: hand_id,
+                                card_id,
+                                creature_to_return: creature_id,
+                                web_slinging_cost: Some(web_slinging_cost.clone()),
+                                payment_mode,
+                            },
+                            TacticalClass::Spell,
+                            Some(player),
+                        ));
+                    }
                 }
             }
         }
@@ -12756,8 +12758,9 @@ mod tests {
                     hand_object,
                     card_id,
                     creature_to_return,
-
-                    payment_mode: CastPaymentMode::Auto,} if *hand_object == web_spell
+                    payment_mode: CastPaymentMode::Auto,
+                    ..
+                } if *hand_object == web_spell
                     && *card_id == CardId(2)
                     && *creature_to_return == tapped_creature
             )),

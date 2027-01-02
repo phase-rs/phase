@@ -12,7 +12,7 @@ use super::game_state::{
 };
 use super::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use super::keywords::Keyword;
-use super::mana::{ManaPipId, ManaSourceSelection, ManaType, TapsForManaSelection};
+use super::mana::{ManaCost, ManaPipId, ManaSourceSelection, ManaType, TapsForManaSelection};
 use super::match_config::DeckCardCount;
 use super::phase::Phase;
 use super::player::{PlayerCounterKind, PlayerId};
@@ -612,10 +612,18 @@ pub enum GameAction {
     },
     /// CR 702.188a: Cast a spell from HAND via the Web-slinging alternative cost.
     /// The returned creature must be a tapped creature controlled by the caster.
+    ///
+    /// CR 113.2c + CR 601.2b: `web_slinging_cost` is the web-slinging cost being
+    /// paid, for a spell that has several (Spiders-Man, Heroic Horde's own
+    /// {4}{G}{G} beside Amazing Spider-Man's {G}{W}{U}). It is the cost the keyword
+    /// states, before increases and reductions. Every offered action names it;
+    /// `None` means the spell's only one and is refused when it has several.
     CastSpellAsWebSlinging {
         hand_object: ObjectId,
         card_id: CardId,
         creature_to_return: ObjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        web_slinging_cost: Option<ManaCost>,
         #[serde(default)]
         payment_mode: CastPaymentMode,
     },
@@ -2220,6 +2228,7 @@ impl ObjectRefs for GameAction {
                 hand_object,
                 card_id: _,
                 creature_to_return,
+                web_slinging_cost: _,
                 payment_mode: _,
             } => {
                 hand_object.for_each_object_ref_mut(f);
@@ -3541,7 +3550,7 @@ mod tests {
                     hand_object: oid,
                     card_id: cid,
                     creature_to_return: ObjectId(99),
-
+                    web_slinging_cost: None,
                     payment_mode: crate::types::game_state::CastPaymentMode::Auto,
                 },
                 Some(oid),

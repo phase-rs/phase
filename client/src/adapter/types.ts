@@ -4325,7 +4325,9 @@ export type GameAction =
   // Applies to any card type; CR 702.190b enter-attacking-alongside is
   // handled engine-side for permanent spells only.
   | { type: "CastSpellAsSneak"; data: { hand_object: ObjectId; card_id: CardId; creature_to_return: ObjectId; payment_mode?: CastPaymentMode } }
-  | { type: "CastSpellAsWebSlinging"; data: { hand_object: ObjectId; card_id: CardId; creature_to_return: ObjectId; payment_mode?: CastPaymentMode } }
+  // CR 601.2b: `web_slinging_cost` is the web-slinging cost this cast pays; a card can have
+  // its own and a granted one, each offered as its own action.
+  | { type: "CastSpellAsWebSlinging"; data: { hand_object: ObjectId; card_id: CardId; creature_to_return: ObjectId; web_slinging_cost?: ManaCost; payment_mode?: CastPaymentMode } }
   | { type: "ActivateNinjutsu"; data: { ninjutsu_object_id: ObjectId; creature_to_return: ObjectId } }
   | { type: "DecideOptionalEffect"; data: { accept: boolean } }
   | { type: "ChooseResolutionOptionalPaymentBranch"; data: { choice: ResolutionOptionalPaymentChoice } }
@@ -5619,10 +5621,6 @@ export interface DerivedViews {
    * `engine::game::derived_views::DerivedViews::auras_attached_to_player`.
    */
   auras_attached_to_player?: Record<string, ObjectId[]>;
-  /** CR 702.188a: web-slinging alt-cost for each qualifying card in the viewing player's
-   *  own hand (incl. granted). Keyed by hand ObjectId (string). Mirrors
-   *  engine::game::derived_views::DerivedViews::web_slinging_costs. */
-  web_slinging_costs?: Record<string, ManaCost>;
   /** CR 709.3 + CR 712.8b: for each card the viewing player may cast whose
    *  player chooses a spell face at cast time (a split card such as a Room, a
    *  spell//spell MDFC), the live cost of the OTHER face — `spellCosts` reports

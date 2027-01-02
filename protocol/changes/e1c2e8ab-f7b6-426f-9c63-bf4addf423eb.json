@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "GameAction::CastSpellAsWebSlinging gains web_slinging_cost, the web-slinging cost the cast pays (CR 601.2b), for a spell with its own and a granted one. DerivedViews.web_slinging_costs is removed: each offered action names its cost. An older full-game or P2P peer drops the field, so it pays the wrong cost or refuses the cast, and cannot label a granted cost."
+}

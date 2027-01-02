@@ -20991,7 +20991,7 @@ pub struct CastingVariantChoiceOption {
     /// alternative cost this option pays, for a card with more than one
     /// distinct instance of the same alternative-cast keyword (Deep Analysis'
     /// printed flashback and Lier's granted one). `Some` exactly when
-    /// `keywords::instance_elected_kind(variant)` names the instance's kind;
+    /// `keywords::electable_keyword_instances` elects among instances for `variant`;
     /// `None` for every other option.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alternative_cost_keyword: Option<Keyword>,

@@ -552,7 +552,6 @@ export function abilityChoiceLabel(
   action: GameAction,
   object: GameObject,
   objects?: Record<ObjectId, GameObject>,
-  webSlingingCosts?: Record<string, ManaCost>,
   roomHalfIdentities?: Record<string, RoomHalvesView>,
 ): { label: string; description?: string } {
   // CR 702.190a: Sneak — label identifies which unblocked attacker is
@@ -591,14 +590,9 @@ export function abilityChoiceLabel(
   if (action.type === "CastSpellAsWebSlinging") {
     const returnedId = action.data.creature_to_return;
     const returnedName = objects?.[returnedId]?.name ?? `creature #${returnedId}`;
-    // Prefer the engine-derived cost (covers statically-GRANTED web-slinging,
-    // e.g. Amazing Spider-Man); fall back to the printed keyword. The engine
-    // decides which cards qualify — the frontend only formats the ManaCost.
-    const derivedCost = webSlingingCosts?.[String(object.id)];
-    const webSlingingKeyword = object.keywords.find(
-      (k): k is { WebSlinging: ManaCost } => typeof k === "object" && "WebSlinging" in k,
-    );
-    const cost = derivedCost ?? webSlingingKeyword?.WebSlinging;
+    // The action names the cost it pays: a card can have its own web-slinging
+    // cost and a granted one (Amazing Spider-Man), each offered separately.
+    const cost = action.data.web_slinging_cost;
     const costSymbols = cost
       ? manaCostToShards(cost).map((s) => `{${s}}`).join("")
       : "";
