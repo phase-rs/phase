@@ -3598,16 +3598,15 @@ fn exile_owned_objects_on_player_left_game(
         Zone::Command,
         Zone::Stack,
     ];
-    // CR 608.2n: an instant or sorcery paused mid-resolution is still an
-    // object on the stack until its deferred final part moves it — and so is
-    // one whose final part already ran and parked a question of its own (a
-    // CR 616.1 ordering of its own move) — but the engine popped it from
-    // `state.stack` as it began resolving, so `zone_object_ids(Zone::Stack)`
-    // does not list it. Exiling it here leaves its controller's remaining
-    // instructions to finish (CR 608.2m) with nothing left to put into a
-    // graveyard.
-    let resolving_spell =
-        super::stack::resolving_instant_or_sorcery_on_stack(state).map(|entry| entry.id);
+    // CR 608.2n + CR 608.3: a spell paused mid-resolution is still an
+    // object on the stack until its deferred final part moves it or its
+    // permanent enters — and so is one whose final part already ran and
+    // parked a question of its own (a CR 616.1 ordering of its own move) —
+    // but the engine popped it from `state.stack` as it began resolving, so
+    // `zone_object_ids(Zone::Stack)` does not list it. Exiling it here
+    // leaves its controller's remaining instructions to finish (CR 608.2m)
+    // with nothing left to put into a graveyard.
+    let resolving_spell = super::stack::resolving_spell_on_stack(state).map(|entry| entry.id);
     // CR 800.4a + CR 702.140c: a permanent spell waiting for its merge side is
     // physically on the stack, but its entry, too, has already been popped.
     let merging_spell = state
@@ -4127,11 +4126,11 @@ fn remove_stack_objects_controlled_by_leaving_players(
             }
         }
 
-        // CR 800.4a fourth step + CR 608.2n: the instant or sorcery paused
+        // CR 800.4a fourth step + CR 608.2n + CR 608.3: the spell paused
         // mid-resolution is a card-represented object on the stack too (popped
         // from `state.stack`, so the sweep above cannot reach it). If the
         // leaver still controls it, it is exiled.
-        if let Some(resolving_spell) = super::stack::resolving_instant_or_sorcery_on_stack(state)
+        if let Some(resolving_spell) = super::stack::resolving_spell_on_stack(state)
             .filter(|entry| super::stack::stack_object_controller(state, entry) == player)
             .map(|entry| entry.id)
         {

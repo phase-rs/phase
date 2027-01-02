@@ -19,6 +19,7 @@ use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::{
     CastPaymentMode, PayCostKind, PersistedGameState, PersistedRestoreFinalization, WaitingFor,
+    ZoneDeparture,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -787,8 +788,51 @@ fn a_manifested_painters_servant_gets_curator_beasties_counters() {
     assert_eq!(counters(&runner, servant), plus_one(2));
 }
 
-/// CR 800.4a: P0 leaves a three-player game at the order, at the color or at Picard's search. The
-/// entering card leaves too, and the other two play on.
+const P2: PlayerId = PlayerId(2);
+
+/// `leaver` concedes. Returns whether `card` left the game as its owner's (CR 800.4a) rather than
+/// being exiled, or `None` if it stayed where it was.
+fn concede_mid_entry(runner: &mut GameRunner, leaver: PlayerId, card: ObjectId) -> Option<bool> {
+    let events = runner
+        .act(GameAction::Concede { player_id: leaver })
+        .expect("concede")
+        .events;
+    let state = runner.state();
+    assert!(state.players[usize::from(leaver.0)].is_eliminated);
+    let departures: Vec<bool> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id,
+                to: Zone::Exile,
+                record,
+                ..
+            } if *object_id == card => Some(record.departure == ZoneDeparture::LeftGame),
+            _ => None,
+        })
+        .collect();
+    assert!(departures.len() <= 1, "one departure: {departures:?}");
+    departures.first().copied()
+}
+
+/// The entry is over, and the players who stay pass priority among themselves into later steps.
+fn assert_survivors_play_on(runner: &mut GameRunner, gone: PlayerId) {
+    let state = runner.state();
+    assert!(state.stack.is_empty());
+    assert!(state.pending_replacement.is_none());
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.resolution_stack.is_empty());
+    for _ in 0..4 {
+        let WaitingFor::Priority { player } = runner.state().waiting_for else {
+            panic!("expected priority: {:?}", runner.state().waiting_for);
+        };
+        assert_ne!(player, gone);
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+}
+
+/// CR 800.4a: P0 leaves a three-player game at the order, at the color or at Picard's search, also
+/// after a save and restore. The entering card leaves the game too, and the other two play on.
 #[test]
 fn a_player_may_concede_at_the_order_the_color_or_the_search() {
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -797,7 +841,13 @@ fn a_player_may_concede_at_the_order_the_color_or_the_search() {
         Color,
         Search,
     }
-    for at in [At::Order, At::Color, At::Search] {
+    for (at, saved) in [
+        (At::Order, false),
+        (At::Color, false),
+        (At::Search, false),
+        (At::Order, true),
+        (At::Color, true),
+    ] {
         let mut scenario = GameScenario::new_n_player(3, 7);
         scenario.at_phase(Phase::PreCombatMain);
         let picard = add_picard(&mut scenario);
@@ -807,14 +857,14 @@ fn a_player_may_concede_at_the_order_the_color_or_the_search() {
         let servant = card(&mut scenario, "Painter's Servant", Zone::Hand);
         let seedship = card(&mut scenario, "Sledge-Class Seedship", Zone::Library);
         let mut runner = scenario.build();
-        let entrant = if at == At::Search {
+        let (entrant, waits_in) = if at == At::Search {
             runner.activate(picard, 0).pay_with(&officers).resolve();
             pass_until_prompt(&mut runner);
             assert!(matches!(
                 runner.state().waiting_for,
                 WaitingFor::SearchChoice { player: P0, .. }
             ));
-            seedship
+            (seedship, Zone::Library)
         } else {
             cast_servant_to_the_order(&mut runner, servant);
             if at == At::Color {
@@ -824,24 +874,196 @@ fn a_player_may_concede_at_the_order_the_color_or_the_search() {
                     WaitingFor::NamedChoice { player: P0, .. }
                 ));
             }
-            servant
+            (servant, Zone::Stack)
         };
+        if saved {
+            runner = save_and_restore(&runner);
+        }
+        assert_eq!(zone(&runner, entrant), waits_in, "{at:?}");
+        assert_eq!(
+            concede_mid_entry(&mut runner, P0, entrant),
+            Some(true),
+            "{at:?}"
+        );
+        assert_eq!(zone(&runner, entrant), Zone::Exile, "{at:?}");
+        assert_survivors_play_on(&mut runner, P0);
+    }
+}
+
+/// CR 800.4a: P0 casts P1's Painter's Servant, which Hostage Taker exiled. At the order the card
+/// goes with its owner P1, and with P0, who controls the spell, but not with P2.
+#[test]
+fn another_players_servant_leaves_with_its_owner_or_its_caster() {
+    for leaver in [P0, P1, P2] {
+        let mut scenario = GameScenario::new_n_player(3, 7);
+        let db = shared_card_db().expect("printed fixture");
+        let servant = scenario.add_real_card(P1, "Painter's Servant", Zone::Battlefield, db);
+        scenario.at_phase(Phase::PreCombatMain);
+        let beastie = card(&mut scenario, "Curator Beastie", Zone::Battlefield);
+        let taker = card(&mut scenario, "Hostage Taker", Zone::Hand);
+        let mut runner = scenario.build();
+        fund(
+            &mut runner,
+            &[
+                ManaType::Blue,
+                ManaType::Blue,
+                ManaType::Blue,
+                ManaType::Black,
+            ],
+        );
+        runner.cast(taker).target_object(servant).resolve();
+        runner.advance_until_stack_empty();
+        assert_eq!(zone(&runner, servant), Zone::Exile);
+        cast_servant_to_the_order(&mut runner, servant);
+        let departure = concede_mid_entry(&mut runner, leaver, servant);
+        if leaver == P2 {
+            assert_eq!(departure, None);
+            choose_first(&mut runner, beastie);
+            choose_blue(&mut runner);
+            assert_eq!(zone(&runner, servant), Zone::Battlefield);
+            assert_eq!(counters(&runner, servant), plus_one(2));
+            assert_eq!(runner.state().objects[&servant].controller, P0);
+        } else {
+            assert_eq!(departure, Some(leaver == P1), "{leaver:?}");
+            assert_eq!(zone(&runner, servant), Zone::Exile, "{leaver:?}");
+        }
+        assert_survivors_play_on(&mut runner, leaver);
+    }
+}
+
+/// CR 800.4a: P1 takes P0's Painter's Servant with Aethersnatch. If P1 leaves at the color, the
+/// effect that gave P1 the spell ends, and P0 finishes the entry. If P0 leaves, so does the card.
+#[test]
+fn a_taken_servant_returns_to_its_caster_when_the_taker_leaves() {
+    for leaver in [P0, P1, P2] {
+        let mut scenario = GameScenario::new_n_player(3, 7);
+        scenario.at_phase(Phase::PreCombatMain);
+        let db = shared_card_db().expect("printed fixture");
+        let servant = card(&mut scenario, "Painter's Servant", Zone::Hand);
+        let snatch = scenario.add_real_card(P1, "Aethersnatch", Zone::Hand, db);
+        scenario.with_mana_pool(
+            P1,
+            vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 6],
+        );
+        let mut runner = scenario.build();
+        fund(&mut runner, &[ManaType::Blue; 2]);
+        runner.cast(servant).commit();
+        runner.act(GameAction::PassPriority).expect("P0 passes");
+        runner.cast(snatch).target_object(servant).commit();
+        runner.resolve_top();
         runner
-            .act(GameAction::Concede { player_id: P0 })
-            .expect("concede");
-        let state = runner.state();
-        assert!(state.players[0].is_eliminated, "{at:?}");
-        assert!(!state.battlefield.contains(&entrant), "{at:?}");
-        assert!(state.stack.is_empty(), "{at:?}");
-        for _ in 0..4 {
-            let WaitingFor::Priority { player } = runner.state().waiting_for else {
-                panic!(
-                    "{at:?}: expected priority: {:?}",
-                    runner.state().waiting_for
-                );
-            };
-            assert_ne!(player, P0, "{at:?}");
-            runner.act(GameAction::PassPriority).expect("pass priority");
+            .act(GameAction::DecideOptionalEffect { accept: false })
+            .expect("P1 chooses no new targets");
+        assert_eq!(runner.state().objects[&servant].controller, P1);
+        pass_until_prompt(&mut runner);
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::NamedChoice { .. }),
+            "{:?}",
+            runner.state().waiting_for
+        );
+        assert_eq!(runner.state().objects[&servant].controller, P1);
+        let departure = concede_mid_entry(&mut runner, leaver, servant);
+        if leaver == P0 {
+            assert_eq!(departure, Some(true));
+            assert_eq!(zone(&runner, servant), Zone::Exile);
+        } else {
+            assert_eq!(departure, None, "{leaver:?}");
+            let keeps = if leaver == P1 { P0 } else { P1 };
+            assert_eq!(runner.state().objects[&servant].controller, keeps);
+            runner
+                .act(GameAction::ChooseOption {
+                    choice: "Blue".to_string(),
+                })
+                .expect("choose the color");
+            assert_eq!(zone(&runner, servant), Zone::Battlefield, "{leaver:?}");
+            assert_eq!(runner.state().objects[&servant].controller, keeps);
+        }
+        assert_survivors_play_on(&mut runner, leaver);
+    }
+}
+
+/// CR 608.3f + CR 800.4a: Double Major's copy of Painter's Servant waits at its color while the
+/// card is still on the stack below it. Both leave with P0.
+#[test]
+fn a_copied_servant_leaves_with_the_card_it_copies() {
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let servant = card(&mut scenario, "Painter's Servant", Zone::Hand);
+    let major = card(&mut scenario, "Double Major", Zone::Hand);
+    let mut runner = scenario.build();
+    fund(
+        &mut runner,
+        &[
+            ManaType::Blue,
+            ManaType::Blue,
+            ManaType::Green,
+            ManaType::Blue,
+        ],
+    );
+    runner.cast(servant).commit();
+    runner.cast(major).target_object(servant).commit();
+    runner.resolve_top();
+    pass_until_prompt(&mut runner);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::NamedChoice { player: P0, .. }
+    ));
+    assert_eq!(runner.state().stack.len(), 1, "the card waits below");
+    let copy = runner
+        .state()
+        .resolving_stack_entry
+        .as_ref()
+        .expect("the copy is resolving")
+        .id;
+    assert_ne!(copy, servant);
+    assert_eq!(concede_mid_entry(&mut runner, P0, servant), Some(true));
+    assert_eq!(zone(&runner, servant), Zone::Exile);
+    let state = runner.state();
+    assert!(state
+        .objects
+        .values()
+        .all(|object| !matches!(object.zone, Zone::Stack)));
+    assert!(!state.battlefield.contains(&copy));
+    assert_survivors_play_on(&mut runner, P0);
+}
+
+/// CR 800.4a: the same holds at three other questions: whether and what Clone copies, and the
+/// creature type of Metallic Mimic.
+#[test]
+fn a_permanent_spell_leaves_with_its_owner_at_other_entry_questions() {
+    for (name, mana, questions) in [("Clone", 4, 2), ("Metallic Mimic", 2, 1)] {
+        for at in 0..questions {
+            let mut scenario = GameScenario::new_n_player(3, 7);
+            scenario.at_phase(Phase::PreCombatMain);
+            let db = shared_card_db().expect("printed fixture");
+            scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+            scenario.add_real_card(P2, "Curator Beastie", Zone::Battlefield, db);
+            let spell = card(&mut scenario, name, Zone::Hand);
+            let mut runner = scenario.build();
+            fund(&mut runner, &vec![ManaType::Blue; mana]);
+            runner.cast(spell).commit();
+            pass_until_prompt(&mut runner);
+            if at == 1 {
+                runner
+                    .act(GameAction::ChooseReplacement { index: 0 })
+                    .expect("copy a creature");
+                assert!(matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::CopyTargetChoice { player: P0, .. }
+                ));
+            }
+            assert!(!matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+            assert_eq!(zone(&runner, spell), Zone::Stack, "{name} {at}");
+            assert_eq!(
+                concede_mid_entry(&mut runner, P0, spell),
+                Some(true),
+                "{name} {at}"
+            );
+            assert_eq!(zone(&runner, spell), Zone::Exile, "{name} {at}");
+            assert_survivors_play_on(&mut runner, P0);
         }
     }
 }
