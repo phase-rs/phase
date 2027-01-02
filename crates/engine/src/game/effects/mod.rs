@@ -20002,25 +20002,29 @@ pub(crate) fn rebind_departed_controllers_instructions(state: &mut GameState) ->
 
 /// CR 109.5 + CR 800.4a: an open "you may cast" of a resolving spell whose recorded
 /// controller has left the game is made to the player who controls the spell now.
-/// Rebinds the parked offer and returns that player. `None` in the cases
-/// [`rebind_departed_controllers_instructions`] leaves alone, and for any other "you
-/// may" (its options were gathered for the departed player).
-pub(crate) fn rebind_departed_controllers_cast_offer(state: &mut GameState) -> Option<PlayerId> {
+/// Returns that player. `None` in the cases [`rebind_departed_controllers_instructions`]
+/// leaves alone, and for any other "you may" (its options were gathered for the departed
+/// player).
+fn departed_controllers_cast_offer_recipient(state: &GameState) -> Option<PlayerId> {
     let entry = state
         .resolving_stack_entry
         .as_ref()
         .filter(|entry| matches!(entry.kind, StackEntryKind::Spell { .. }))?;
     let live = crate::game::stack::resolving_object_controller(state, entry);
     let frame = state.active_optional_effect_frame()?;
-    if frame.ability.source_id != entry.source_id
-        || !matches!(frame.ability.effect, Effect::CastFromZone { .. })
-        || frame.ability.scoped_player.is_some()
-        || frame.parked_poll.is_some()
-        || crate::game::players::is_alive(state, frame.ability.controller)
-        || !crate::game::players::is_alive(state, live)
-    {
-        return None;
-    }
+    (frame.ability.source_id == entry.source_id
+        && matches!(frame.ability.effect, Effect::CastFromZone { .. })
+        && frame.ability.scoped_player.is_none()
+        && frame.parked_poll.is_none()
+        && !crate::game::players::is_alive(state, frame.ability.controller)
+        && crate::game::players::is_alive(state, live))
+    .then_some(live)
+}
+
+/// Rebinds the parked offer of [`departed_controllers_cast_offer_recipient`] to that
+/// player and returns them.
+pub(crate) fn rebind_departed_controllers_cast_offer(state: &mut GameState) -> Option<PlayerId> {
+    departed_controllers_cast_offer_recipient(state)?;
     rebind_parked_ability_to_live_controller(state, |state| {
         Some(state.active_optional_effect_frame_mut()?.ability.as_mut())
     })
@@ -26259,16 +26263,16 @@ pub(crate) fn upfront_optional_gate(
     if feasibility.optional_effect_is_infeasible(state, ability) {
         return None;
     }
-    // CR 102.1 + CR 800.4a: a "may" whose prompt player is the ability's bound
-    // `scoped_player` — a seat leg of an "each player/opponent" instruction, or a
-    // single bound player (the upkeep player of Braids, Conjurer Adept; a damaged or
-    // lone target player) — is offered to no one once that player has left the game,
-    // since they are no longer a player; it resolves as declined (the resolver's
-    // `None` arm). Judged when the offer is reached, as `next_offerable_seat` judges
-    // an any-player offer.
-    let prompt_player = optional_prompt_player(state, ability).filter(|&player| {
-        ability.scoped_player != Some(player) || crate::game::players::is_alive(state, player)
-    });
+    // CR 102.1 + CR 800.4a: a "may" is offered to no one once its prompt player has
+    // left the game, since they are no longer a player; it resolves as declined (the
+    // resolver's `None` arm). That player is a seat leg of an "each player/opponent"
+    // instruction, a single bound player (the upkeep player of Braids, Conjurer Adept;
+    // a damaged or lone target player), or a controller who left while the ability was
+    // resolving, for whom the resolver may have another player choose (CR 800.4g,
+    // `departed_controller_owes_optional_choice`). Judged when the offer is reached, as
+    // `next_offerable_seat` judges an any-player offer.
+    let prompt_player = optional_prompt_player(state, ability)
+        .filter(|&player| crate::game::players::is_alive(state, player));
     Some(UpfrontOptionalGate {
         prompt_player,
         key: ability
@@ -26281,6 +26285,304 @@ pub(crate) fn upfront_optional_gate(
                 origin,
             }),
     })
+}
+
+/// CR 101.4: whether `ability`'s acting player takes it as a seat leg of an "each player"
+/// instruction. A trigger's own binding (the attacking or the damaged player) is none.
+fn acts_as_seat_leg(ability: &ResolvedAbility) -> bool {
+    ability.scoped_player == Some(ability.controller)
+        && bound_to_a_player_by_an_instruction(ability)
+}
+
+/// CR 800.4g + CR 608.2d: whether the "may" of `ability`'s controller, who has left the
+/// game, still needs an answer, which another player gives. It does where the option can
+/// still be taken without the player who left. Otherwise it resolves as declined, as does a
+/// seat leg of an "each player" instruction.
+fn departed_controller_owes_optional_choice(state: &GameState, ability: &ResolvedAbility) -> bool {
+    !acts_as_seat_leg(ability)
+        && !crate::game::players::is_alive(state, ability.controller)
+        && optional_prompt_player(state, ability) == Some(ability.controller)
+        && another_player_can_choose(ability)
+        && acts_on_what_is_left(state, ability)
+}
+
+/// CR 800.4g: whether `ability`'s option, and what follows from it, can be carried out
+/// without its controller, so that only the choice is theirs.
+fn another_player_can_choose(ability: &ResolvedAbility) -> bool {
+    acts_without_its_controller(ability)
+        && ability
+            .child_links()
+            .all(|(_, child)| follows_without_its_controller(child))
+}
+
+/// CR 608.2d + CR 800.4a: whether an object or player that `ability`'s instruction names is
+/// still in the game. What a player owned left with them.
+fn acts_on_what_is_left(state: &GameState, ability: &ResolvedAbility) -> bool {
+    let object_left = |id: ObjectId| {
+        state
+            .objects
+            .get(&id)
+            .is_none_or(|object| !crate::game::players::is_alive(state, object.owner))
+    };
+    let target_remains = || {
+        ability.targets.iter().any(|target| match target {
+            TargetRef::Object(id) => !object_left(*id),
+            TargetRef::Player(player) => crate::game::players::is_alive(state, *player),
+        })
+    };
+    match ability.effect.target_filter() {
+        // A mass instruction finds its objects as it is performed.
+        None => true,
+        Some(TargetFilter::SelfRef) => !object_left(ability.source_id),
+        Some(filter) => {
+            let names_a_player = ability
+                .targets
+                .iter()
+                .any(|target| matches!(target, TargetRef::Player(_)));
+            target_remains()
+                || (filter.is_context_ref() && !names_a_player && !object_left(ability.source_id))
+        }
+    }
+}
+
+/// Whether `ability`'s instruction acts on settled objects or on other players, so that a
+/// controller who left has no further choice to make and nothing to do themself. Any other
+/// instruction is theirs alone (to search, cast, sacrifice, pay, or draw, lose or control
+/// something) or might ask them something as it resolves.
+fn acts_without_its_controller(ability: &ResolvedAbility) -> bool {
+    let target = match &ability.effect {
+        Effect::BounceAll { count, .. } => return count.is_none(),
+        // CR 608.2d: "up to" that many is a further choice.
+        Effect::RemoveCounter { count, .. } if count.peel_up_to().1 => return false,
+        Effect::CounterAll { .. }
+        | Effect::DamageAll { .. }
+        | Effect::DamageEachPlayer { .. }
+        | Effect::DestroyAll { .. }
+        | Effect::GoadAll { .. }
+        | Effect::PumpAll { .. }
+        | Effect::PutCounterAll { .. } => return true,
+        // CR 800.4b: nothing enters under the control of a player who left.
+        Effect::ChangeZone {
+            destination: Zone::Battlefield,
+            ..
+        } => return false,
+        Effect::GenericEffect { target, .. } | Effect::LoseLife { target, .. } => target.as_ref(),
+        Effect::GainLife { player: target, .. }
+        | Effect::Animate { target, .. }
+        | Effect::Bounce { target, .. }
+        | Effect::ChangeZone { target, .. }
+        | Effect::Counter { target, .. }
+        | Effect::DealDamage { target, .. }
+        | Effect::Destroy { target, .. }
+        | Effect::Detain { target, .. }
+        | Effect::Discard { target, .. }
+        | Effect::DiscardCard { target, .. }
+        | Effect::DoublePT { target, .. }
+        | Effect::Draw { target, .. }
+        | Effect::Fight { target, .. }
+        | Effect::ForceAttack { target, .. }
+        | Effect::ForceBlock { target, .. }
+        | Effect::Goad { target, .. }
+        | Effect::Mill { target, .. }
+        | Effect::PhaseOut { target, .. }
+        | Effect::Pump { target, .. }
+        | Effect::PutAtLibraryPosition { target, .. }
+        | Effect::PutCounter { target, .. }
+        | Effect::Regenerate { target, .. }
+        | Effect::RemoveCounter {
+            counter_type: Some(_),
+            target,
+            ..
+        }
+        | Effect::RemoveFromCombat { target, .. }
+        | Effect::SetTapState { target, .. }
+        | Effect::Suspect { target, .. }
+        | Effect::SwitchPT { target, .. }
+        | Effect::Transform { target, .. }
+        | Effect::TurnFaceDown { target, .. }
+        | Effect::Unsuspect { target, .. } => Some(target),
+        _ => None,
+    };
+    target.is_some_and(|target| {
+        !matches!(target, TargetFilter::Controller)
+            && (target.is_context_ref() || !ability.targets.is_empty())
+    })
+}
+
+/// Whether `ability` and every instruction after it resolve without asking a controller who
+/// left anything. What such a player would draw, gain or lose is nothing.
+fn follows_without_its_controller(ability: &ResolvedAbility) -> bool {
+    (acts_without_its_controller(ability)
+        || matches!(
+            ability.effect,
+            Effect::Draw { .. } | Effect::GainLife { .. } | Effect::LoseLife { .. }
+        ))
+        && ability
+            .child_links()
+            .all(|(_, child)| follows_without_its_controller(child))
+}
+
+/// CR 608.2d: the prompt that offers `ability`'s "may" to `player`. CR 800.4g + CR 800.4h:
+/// when they have left, the resolving object's controller, or the next player in turn
+/// order after a departed one, chooses another player to answer; with one player left
+/// there is nothing to elect.
+fn optional_offer_prompt(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    mut player: PlayerId,
+    may_trigger_key: Option<MayTriggerAutoChoiceKey>,
+    same_card_may_trigger_choice_available: bool,
+) -> WaitingFor {
+    if !crate::game::players::is_alive(state, player) {
+        let election = crate::game::players::substitute_chooser_election_for_controller(
+            state,
+            ability.controller,
+            crate::game::players::SubstituteChooserPreference::Unrestricted,
+            crate::game::players::is_alive,
+        );
+        if election.candidates.len() > 1 {
+            return WaitingFor::ChooseFromZoneOpponentChooser {
+                prior_choices: Default::default(),
+                player: election.elector,
+                candidates: election.candidates,
+                ability: Box::new(ability.clone()),
+                purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
+                outside_game_subset: None,
+                suspended_vote: None,
+                suspended_auction: None,
+            };
+        }
+        player = election.elector;
+    }
+    // Un-card: a "you may say ..." prompt names the phrase it asks for.
+    let description = ability
+        .description
+        .clone()
+        .or_else(|| crate::game::un_actions::say_phrase_prompt(&ability.effect));
+    WaitingFor::OptionalEffectChoice {
+        player,
+        decision_subject_id: resolved_optional_decision_subject_id(state, ability),
+        source_id: ability.source_id,
+        source_display_name: DisplayOnly::new(crate::game::triggers::prompt_source_display_name(
+            state,
+            ability.source_id,
+            ability,
+            description.as_deref(),
+        )),
+        description,
+        may_trigger_key,
+        same_card_may_trigger_choice_available,
+    }
+}
+
+/// CR 800.4g: the elected player answers the "may" of the controller who left.
+pub(crate) fn seat_elected_optional_offer_chooser(state: &mut GameState, elected: PlayerId) {
+    if let Some(frame) = state.active_optional_effect_frame() {
+        let prompt = optional_offer_prompt(state, &frame.ability, elected, None, false);
+        state.set_waiting_for(prompt);
+        state.priority_player = elected;
+    }
+}
+
+/// What becomes of an open "may" when a player leaves.
+pub(crate) enum OfferAfterDeparture {
+    /// It asks someone still in the game, or its settlement is another authority's.
+    Stands,
+    /// CR 800.4g: it is put to players still in the game.
+    AskAgain(Box<WaitingFor>),
+    /// Nobody can take the option now.
+    Declined,
+}
+
+/// CR 800.4a + CR 800.4g + CR 800.4h: judge the open "may", or the election of who answers
+/// it, after a player has left.
+pub(crate) fn optional_offer_after_departure(state: &mut GameState) -> OfferAfterDeparture {
+    let asked: Vec<PlayerId> = match &state.waiting_for {
+        WaitingFor::OptionalEffectChoice { player, .. } => vec![*player],
+        WaitingFor::ChooseFromZoneOpponentChooser {
+            player,
+            candidates,
+            purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
+            ..
+        } => std::iter::once(player).chain(candidates).copied().collect(),
+        _ => return OfferAfterDeparture::Stands,
+    };
+    let all_remain = asked
+        .iter()
+        .all(|&player| crate::game::players::is_alive(state, player));
+    let Some(frame) = state
+        .active_optional_effect_frame()
+        .filter(|frame| frame.parked_poll.is_none() && frame.prompt_owner.is_frame())
+    else {
+        return OfferAfterDeparture::Stands;
+    };
+    if crate::game::players::is_alive(state, frame.ability.controller) {
+        return if all_remain {
+            OfferAfterDeparture::Stands
+        } else {
+            OfferAfterDeparture::Declined
+        };
+    }
+    // CR 101.4: the seat walk settles a departed seat's own leg.
+    if acts_as_seat_leg(&frame.ability) {
+        return OfferAfterDeparture::Stands;
+    }
+    // CR 109.5: a resolving spell's "you may cast" passes to its controller with the card
+    // it offers (`settle_departed_seat_optional_offer_after_departure`).
+    if matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { .. })
+        && departed_controllers_cast_offer_recipient(state).is_some()
+    {
+        return OfferAfterDeparture::Stands;
+    }
+    let source_id = frame.ability.source_id;
+    // CR 608.2: the offer is judged in the event context it was made in.
+    let event = frame.trigger_event.clone();
+    let previous_event = std::mem::replace(&mut state.current_trigger_event, event);
+    // CR 109.5 + CR 800.4a: a spell the departed player had only taken control of is its
+    // controller's again.
+    if state.resolving_stack_entry.as_ref().is_some_and(|entry| {
+        entry.source_id == source_id
+            && matches!(entry.kind, StackEntryKind::Spell { .. })
+            && crate::game::players::is_alive(
+                state,
+                crate::game::stack::resolving_object_controller(state, entry),
+            )
+    }) {
+        rebind_parked_ability_to_live_controller(state, |state| {
+            Some(state.active_optional_effect_frame_mut()?.ability.as_mut())
+        });
+    }
+    let outcome = match state.active_optional_effect_frame() {
+        None => OfferAfterDeparture::Stands,
+        Some(frame) => {
+            let ability = frame.ability.as_ref();
+            let addressee = optional_prompt_player(state, ability)
+                .filter(|&player| crate::game::players::is_alive(state, player));
+            let ask = |player| {
+                if optional_effect_infeasibility(state, ability, None).is_some() {
+                    return OfferAfterDeparture::Declined;
+                }
+                let prompt = optional_offer_prompt(state, ability, player, None, false);
+                OfferAfterDeparture::AskAgain(Box::new(prompt))
+            };
+            match addressee {
+                // No substitute is ever asked this one, so it is with the player the
+                // instruction itself addresses, who keeps it.
+                _ if all_remain && !another_player_can_choose(ability) => {
+                    OfferAfterDeparture::Stands
+                }
+                Some(_) if all_remain => OfferAfterDeparture::Stands,
+                Some(player) => ask(player),
+                None if !departed_controller_owes_optional_choice(state, ability) => {
+                    OfferAfterDeparture::Declined
+                }
+                None if all_remain => OfferAfterDeparture::Stands,
+                None => ask(ability.controller),
+            }
+        }
+    };
+    state.current_trigger_event = previous_event;
+    outcome
 }
 
 /// CR 603.12a + CR 608.2c: True when this ability is a "you may pay {cost} up to
@@ -36343,7 +36645,12 @@ fn resolve_chain_body(
         // instruction. CR 102.1 + CR 800.4a: a seat that left the game is no longer a
         // player, so its untargeted "may" is offered to no one. Either way the
         // instruction is not performed, which is how a declined "may" resolves.
-        let Some(prompt_player) = prompt_player else {
+        // CR 800.4g + CR 800.4h: a controller who left still has the choice made for them
+        // where the option can still be taken.
+        let Some(prompt_player) = prompt_player.or_else(|| {
+            let offered = ability_with_event_context_targets(state, ability);
+            departed_controller_owes_optional_choice(state, &offered).then_some(ability.controller)
+        }) else {
             progress = resolve_optional_effect_decision_step(
                 state,
                 ability.clone(),
@@ -36413,11 +36720,6 @@ fn resolve_chain_body(
             return Ok(ResolutionProgress::Waiting);
         }
 
-        // Un-card: a "you may say ..." prompt names the phrase it asks for.
-        let description = ability
-            .description
-            .clone()
-            .or_else(|| crate::game::un_actions::say_phrase_prompt(&ability.effect));
         // Deliberately the DIRECT store read, and this is not a duplicated authority: the
         // KEY is what has to be built in one place, and it was — by `upfront_optional_gate`,
         // above.
@@ -36451,14 +36753,12 @@ fn resolve_chain_body(
         }
         let mut hydrated_ability = ability_with_event_context_targets(state, ability);
         pay::fix_counted_payment_cost(state, &mut hydrated_ability);
-        let decision_subject_id = resolved_optional_decision_subject_id(state, &hydrated_ability);
-        let source_display_name = crate::types::display_only::DisplayOnly::new(
-            crate::game::triggers::prompt_source_display_name(
-                state,
-                ability.source_id,
-                ability,
-                description.as_deref(),
-            ),
+        let prompt = optional_offer_prompt(
+            state,
+            &hydrated_ability,
+            prompt_player,
+            may_trigger_key,
+            same_card_may_trigger_choice_available,
         );
         // CR 614.6 + CR 615.5: a "may" reached inside a replacement's own action is offered with
         // that action's amount (`OptionalEffectFrame::replacement_action`).
@@ -36469,18 +36769,7 @@ fn resolve_chain_body(
             offer.completed_look = DisplayOnly::new(predecessor_look);
         }
         state
-            .install_direct_choice_frame(
-                ResolutionFrame::OptionalEffect(offer),
-                WaitingFor::OptionalEffectChoice {
-                    player: prompt_player,
-                    decision_subject_id,
-                    source_id: ability.source_id,
-                    source_display_name,
-                    description,
-                    may_trigger_key,
-                    same_card_may_trigger_choice_available,
-                },
-            )
+            .install_direct_choice_frame(ResolutionFrame::OptionalEffect(offer), prompt)
             .map_err(|error| EffectError::InvalidParam(error.to_string()))?;
         return Ok(ResolutionProgress::Waiting);
     }

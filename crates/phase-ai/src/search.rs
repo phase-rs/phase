@@ -7425,6 +7425,23 @@ fn best_search_selection(
     })
 }
 
+/// CR 401.4: the bottom pile as offered (`fallback_action` submits it too), a
+/// permutation the engine issues, so that a look-ahead can finish an effect that ends
+/// in this order. `None` at any other prompt. Not part of [`deterministic_choice`],
+/// because a player's own order is scored: a later instruction can read it (Recross
+/// the Paths' clash).
+pub(crate) fn bottom_order_answer(state: &GameState) -> Option<GameAction> {
+    let (WaitingFor::RippleBottomOrder { cards, .. }
+    | WaitingFor::RevealUntilBottomOrder { cards, .. }
+    | WaitingFor::DigBottomOrder { cards, .. }) = &state.waiting_for
+    else {
+        return None;
+    };
+    Some(GameAction::SelectCards {
+        cards: cards.clone(),
+    })
+}
+
 /// The settle loop's answer to a split search's second question (CR 701.23a +
 /// CR 608.2c): the best issued selection takes the primary destination, or
 /// `None` at any other prompt. Not part of [`deterministic_choice`], because the

@@ -2086,23 +2086,17 @@ Put one of them into your hand and the rest on the bottom of your library in any
             cards: vec![looked_at[0]],
         })
         .expect("keeping one looked-at card must be accepted");
-    // CR 401.4: "in any order" lets the owner arrange the bottom pile, so an
-    // arrangement prompt MAY be parked. The control is the POSITION, not the
-    // absence of a prompt: a bottom remainder has no card to place on top, so
-    // any split prompt it parks must carry `top_count == 0`, and answering it
-    // with the pile as listed must still leave everything below the suffix.
-    if let WaitingFor::DigRestSplitChoice {
-        cards, top_count, ..
-    } = runner.state().waiting_for.clone()
-    {
-        assert_eq!(
-            top_count, 0,
-            "a bottom remainder never places a card on top of the library"
-        );
-        runner
-            .act(GameAction::SelectCards { cards })
-            .expect("a bottom-pile arrangement must be accepted");
-    }
+    // CR 401.4: "in any order" asks the owner for the bottom order, not for a split.
+    let WaitingFor::DigBottomOrder { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!("the rest must be ordered: {:?}", runner.state().waiting_for);
+    };
+    assert_eq!(cards, looked_at[1..]);
+    let order: Vec<ObjectId> = cards.into_iter().rev().collect();
+    runner
+        .act(GameAction::SelectCards {
+            cards: order.clone(),
+        })
+        .expect("a bottom-pile arrangement must be accepted");
     runner.advance_until_stack_empty();
 
     let library: Vec<ObjectId> = runner.state().players[0].library.iter().copied().collect();
@@ -2111,6 +2105,7 @@ Put one of them into your hand and the rest on the bottom of your library in any
         library[0], suffix,
         "the untouched suffix stays on top; the remainder went to the bottom"
     );
+    assert_eq!(library[1..], order[..], "in the chosen order");
 }
 
 // ---------------------------------------------------------------------------

@@ -333,6 +333,15 @@ fn ancient_stirrings_private_look_ends_when_the_unkept_cards_are_bottomed() {
         .runner
         .act(GameAction::SelectCards { cards: vec![kept] })
         .expect("keep the top looked-at card");
+    assert!(
+        matches!(&fixture.runner.state().waiting_for, WaitingFor::DigBottomOrder { player: P0, cards, .. } if *cards == unkept)
+    );
+    fixture
+        .runner
+        .act(GameAction::SelectCards {
+            cards: unkept.clone(),
+        })
+        .expect("bottom the rest in the offered order");
     finish_resolution(&mut fixture.runner);
 
     assert_eq!(

@@ -90,6 +90,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "doran, the siege tower",
     "drana, kalastria bloodchief",
     "efreet flamepainter",
+    "experimental augury",
     "face yourself",
     "flourishing grapple",
     "hog-monkey rampage",

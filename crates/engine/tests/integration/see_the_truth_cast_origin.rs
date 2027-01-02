@@ -128,9 +128,9 @@ fn assert_priority_empty(runner: &GameRunner) {
 }
 
 /// CR 608.2c + CR 401.4: a hand cast takes the base branch — keep-1 prompt,
-/// select 1, no bottom-order prompt (keep > 0 routes rest without asking), 2
-/// bottomed, Priority-empty. THE REGRESSION ASSERTION is the halt: pre-fix a
-/// phantom keep-all second prompt followed the keep-1 prompt.
+/// select 1, order the other 2 on the bottom, Priority-empty. THE REGRESSION
+/// ASSERTION is the halt: pre-fix a phantom keep-all second prompt followed
+/// the keep-1 prompt.
 #[test]
 fn see_the_truth_hand_cast_keeps_one_and_bottoms_two() {
     let mut scenario = GameScenario::new();
@@ -180,6 +180,15 @@ fn see_the_truth_hand_cast_keeps_one_and_bottoms_two() {
     runner
         .act(GameAction::SelectCards { cards: vec![kept] })
         .expect("keeping one of three must be accepted");
+    let order = vec![looked_at[2], looked_at[1]];
+    assert!(
+        matches!(&runner.state().waiting_for, WaitingFor::DigBottomOrder { player: P0, cards, .. } if *cards == looked_at[1..])
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: order.clone(),
+        })
+        .expect("the other two go to the bottom in this order");
 
     assert_priority_empty(&runner);
     runner.advance_until_stack_empty();
@@ -199,15 +208,13 @@ fn see_the_truth_hand_cast_keeps_one_and_bottoms_two() {
             "unkept card {id:?} is back in the library"
         );
     }
-    // The two unkept cards are the bottom two of the library, as a set.
+    // The two unkept cards are the bottom two of the library, in the chosen order.
     let library: Vec<ObjectId> = st.players[0].library.iter().copied().collect();
     assert_eq!(library.len(), 3, "two bottomed plus the sentinel");
-    let bottom: std::collections::HashSet<ObjectId> =
-        library[library.len() - 2..].iter().copied().collect();
     assert_eq!(
-        bottom,
-        unkept.iter().copied().collect(),
-        "the bottom two are exactly the unkept cards"
+        library[1..],
+        order[..],
+        "the bottom two are the unkept cards in the chosen order"
     );
     assert_eq!(
         st.objects[&sentinel].zone,
@@ -550,6 +557,11 @@ fn see_the_truth_copy_resolves_base_keep_per_resolution() {
                     .expect("answering the keep must be accepted");
                 dig_prompts += 1;
                 hand_sizes.push(runner.state().players[0].hand.len());
+            }
+            WaitingFor::DigBottomOrder { cards, .. } => {
+                runner
+                    .act(GameAction::SelectCards { cards })
+                    .expect("order the other two on the bottom");
             }
             other => panic!("unexpected prompt while resolving the copy: {other:?}"),
         }

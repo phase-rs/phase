@@ -84,6 +84,25 @@ fn accept_look(runner: &mut GameRunner) -> WaitingFor {
     runner.state().waiting_for.clone()
 }
 
+/// CR 401.4: P1 orders the rest of the looked-at cards; submits them reversed.
+fn reverse_the_rest(runner: &mut GameRunner) -> Vec<ObjectId> {
+    let WaitingFor::DigBottomOrder {
+        player: P1,
+        mut cards,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!("P1 orders the rest, got {:?}", runner.state().waiting_for);
+    };
+    cards.reverse();
+    runner
+        .act(GameAction::SelectCards {
+            cards: cards.clone(),
+        })
+        .expect("order the rest");
+    cards
+}
+
 fn assert_resolved(runner: &GameRunner) {
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
@@ -137,14 +156,15 @@ fn accepted_look_puts_one_sharing_creature_and_bottoms_the_rest() {
             cards: vec![llanowar],
         })
         .expect("put Llanowar Elves");
+    let rest = reverse_the_rest(&mut runner);
+    assert_eq!(rest, [island, forest, mystic, goblin]);
 
     assert_resolved(&runner);
     assert_eq!(runner.state().objects[&llanowar].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&mystic].zone, Zone::Library);
     let after = library_of(&runner, P1);
     assert_eq!(after[..3], lib[5..]);
-    // CR 401.4: the rest are arranged by their owner; only the set is pinned.
-    assert_eq!(set(&after[3..]), set(&[goblin, mystic, forest, island]));
+    assert_eq!(after[3..], rest[..]);
 }
 
 /// CR 118.12 + CR 608.2c: putting no creature still moves all five looked-at
@@ -166,11 +186,13 @@ fn accepted_look_with_no_creature_put_bottoms_all_five() {
     runner
         .act(GameAction::SelectCards { cards: vec![] })
         .expect("put nothing");
+    let rest = reverse_the_rest(&mut runner);
+    assert!(rest.iter().rev().eq(&lib[..5]));
 
     assert_resolved(&runner);
     let after = library_of(&runner, P1);
     assert_eq!(after[..3], lib[5..]);
-    assert_eq!(set(&after[3..]), set(&lib[..5]));
+    assert_eq!(after[3..], rest[..]);
 }
 
 /// With no looked-at card sharing a creature type, the choice is empty and all
@@ -203,11 +225,13 @@ fn accepted_look_with_no_sharing_creature_bottoms_all_five() {
     runner
         .act(GameAction::SelectCards { cards: vec![] })
         .expect("put nothing");
+    let rest = reverse_the_rest(&mut runner);
+    assert!(rest.iter().rev().eq(&lib[..5]));
 
     assert_resolved(&runner);
     let after = library_of(&runner, P1);
     assert_eq!(after[..2], lib[5..]);
-    assert_eq!(set(&after[2..]), set(&lib[..5]));
+    assert_eq!(after[2..], rest[..]);
 }
 
 /// CR 118.12: declining the look skips the whole "If you do" body.
