@@ -36710,6 +36710,133 @@ fn typed_trigger_source_counter_rider_binds_self_ref_not_triggering_source() {
     );
 }
 
+/// CR 608.2c + CR 608.2k: after a clause that put a counter on the trigger event's
+/// object, a leading "if it has N counters on it" counts that object's counters
+/// (the Ordeals). After a clause that put one on the source, it counts the source's
+/// (Waterbender Ascension).
+#[test]
+fn counter_gate_after_an_event_object_clause_reads_that_object() {
+    fn has_unimpl(def: &AbilityDefinition) -> bool {
+        matches!(def.effect.as_ref(), Effect::Unimplemented { .. })
+            || def.sub_ability.as_deref().is_some_and(has_unimpl)
+    }
+
+    struct Row {
+        name: &'static str,
+        text: &'static str,
+        keyword: &'static str,
+        subtypes: &'static [&'static str],
+        triggers: usize,
+        counter_on: TargetFilter,
+        scope: ObjectScope,
+        counter: CounterType,
+        threshold: i32,
+    }
+    let ordeal = |name, text| Row {
+        name,
+        text,
+        keyword: "Enchant",
+        subtypes: &["Aura"],
+        triggers: 2,
+        counter_on: TargetFilter::TriggeringSource,
+        scope: ObjectScope::EventSource,
+        counter: CounterType::Plus1Plus1,
+        threshold: 3,
+    };
+    let rows = [
+        ordeal(
+            "Ordeal of Erebos",
+            "Enchant creature\nWhenever enchanted creature attacks, put a +1/+1 counter on it. Then if it has three or more +1/+1 counters on it, sacrifice this Aura.\nWhen you sacrifice this Aura, target player discards two cards.",
+        ),
+        ordeal(
+            "Ordeal of Heliod",
+            "Enchant creature\nWhenever enchanted creature attacks, put a +1/+1 counter on it. Then if it has three or more +1/+1 counters on it, sacrifice this Aura.\nWhen you sacrifice this Aura, you gain 10 life.",
+        ),
+        ordeal(
+            "Ordeal of Nylea",
+            "Enchant creature\nWhenever enchanted creature attacks, put a +1/+1 counter on it. Then if it has three or more +1/+1 counters on it, sacrifice this Aura.\nWhen you sacrifice this Aura, search your library for up to two basic land cards, put them onto the battlefield tapped, then shuffle.",
+        ),
+        ordeal(
+            "Ordeal of Purphoros",
+            "Enchant creature\nWhenever enchanted creature attacks, put a +1/+1 counter on it. Then if it has three or more +1/+1 counters on it, sacrifice this Aura.\nWhen you sacrifice this Aura, it deals 3 damage to any target.",
+        ),
+        ordeal(
+            "Ordeal of Thassa",
+            "Enchant creature\nWhenever enchanted creature attacks, put a +1/+1 counter on it. Then if it has three or more +1/+1 counters on it, sacrifice this Aura.\nWhen you sacrifice this Aura, draw two cards.",
+        ),
+        Row {
+            name: "Waterbender Ascension",
+            text: "Whenever a creature you control deals combat damage to a player, put a quest counter on this enchantment. Then if it has four or more quest counters on it, draw a card.\nWaterbend {4}: Target creature can't be blocked this turn. (While paying a waterbend cost, you can tap your artifacts and creatures to help. Each one pays for {1}.)",
+            keyword: "Waterbend",
+            subtypes: &[],
+            triggers: 1,
+            counter_on: TargetFilter::SelfRef,
+            scope: ObjectScope::Source,
+            counter: crate::types::counter::parse_counter_type("quest"),
+            threshold: 4,
+        },
+    ];
+
+    for row in rows {
+        let name = row.name;
+        let subtypes: Vec<String> = row.subtypes.iter().map(|s| s.to_string()).collect();
+        let parsed = parse_oracle_text(
+            row.text,
+            name,
+            &[row.keyword.to_string()],
+            &["Enchantment".to_string()],
+            &subtypes,
+        );
+
+        assert_eq!(parsed.triggers.len(), row.triggers, "{name}");
+        for trigger in &parsed.triggers {
+            let body = trigger.execute.as_deref().expect("a trigger body");
+            assert!(!has_unimpl(body), "{name}: {body:#?}");
+        }
+
+        let head = parsed.triggers[0].execute.as_deref().expect("a head");
+        let Effect::PutCounter { target, .. } = head.effect.as_ref() else {
+            panic!("{name}: {:?}", head.effect);
+        };
+        assert_eq!(*target, row.counter_on, "{name}");
+        let gated = head.sub_ability.as_deref().expect("a gated clause");
+        match row.scope {
+            ObjectScope::EventSource => assert!(
+                matches!(
+                    gated.effect.as_ref(),
+                    Effect::Sacrifice {
+                        target: TargetFilter::SelfRef,
+                        ..
+                    }
+                ),
+                "{name}: {:?}",
+                gated.effect
+            ),
+            _ => assert!(
+                matches!(gated.effect.as_ref(), Effect::Draw { .. }),
+                "{name}: {:?}",
+                gated.effect
+            ),
+        }
+        assert_eq!(
+            gated.condition,
+            Some(AbilityCondition::QuantityCheck {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::CountersOn {
+                        scope: row.scope,
+                        counter_type: Some(row.counter),
+                    },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed {
+                    value: row.threshold
+                },
+            }),
+            "{name}"
+        );
+    }
+}
+
 /// Issue #6559 review regression guard: the source-counter arm must NOT fire
 /// when an EARLIER clause already chose a typed target. Revelation of Power
 /// (Instant): "Target creature gets +2/+2 until end of turn. If it has a counter

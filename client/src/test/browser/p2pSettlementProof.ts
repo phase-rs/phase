@@ -1,10 +1,11 @@
-import { createElement } from "react";
+import { createElement, type ComponentType } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { BrowserRouter, Route, Routes, useNavigate } from "react-router";
 import "../../i18n";
 import "../../index.css";
 import { P2PGuestAdapter, P2PHostAdapter } from "../../adapter/p2p-adapter";
-import { persistedGameStateView, type GameAction, type GameEvent, type PhaseStop, type SubmitResult } from "../../adapter/types";
-import { getSharedAdapter, WasmAdapter } from "../../adapter/wasm-adapter";
+import { persistedGameStateView, type GameAction, type GameEvent, type PersistedGameState, type PhaseStop, type SubmitResult } from "../../adapter/types";
+import { createHostSessionOwner, getHostAdapter, getSharedAdapter, WasmAdapter } from "../../adapter/wasm-adapter";
 import type { AcceptedLimitedRegistrations } from "../../adapter/engine-worker-client";
 import type { GameState } from "../../adapter/types";
 import { formatMetadata } from "../../data/formatRegistry";
@@ -19,10 +20,21 @@ import { TURN_CREDENTIALS_URL } from "../../network/connection";
 import { getPlayerId } from "../../hooks/usePlayerId";
 import { dispatchActionWithOutcome } from "../../game/dispatch";
 import { PlayerHand } from "../../components/hand/PlayerHand";
+import { CardFoilClockProvider } from "../../components/animation/cardVfx/CardFoilOverlay";
+import { AppShell } from "../../components/chrome/AppShell";
+import {
+  ACTIVE_DECK_KEY, GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX, STORAGE_KEY_PREFIX,
+  loadActiveDeck, loadSavedDeckFormat,
+} from "../../constants/storage";
+import { GamePage } from "../../pages/GamePage";
+import { GameSetupPage } from "../../pages/GameSetupPage";
+import { MenuPage } from "../../pages/MenuPage";
 import { loadP2PTerminalResult, p2pFinalStateCommitment, type P2PTerminalResult } from "../../services/p2pTerminalResult";
 import { GameProvider } from "../../providers/GameProvider";
-import { loadCheckpoints, loadGame, saveCheckpoints, saveResumableGameStrict } from "../../services/gamePersistence";
-import { useGameStore } from "../../stores/gameStore";
+import {
+  loadCheckpoints, loadGame, loadGameStrict, saveCheckpoints, saveResumableGameStrict,
+} from "../../services/gamePersistence";
+import { loadActiveGame, useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 
 interface Gate {
@@ -207,11 +219,384 @@ type GuestPreferencePoint = "guest-queued-preference" | "guest-queued-preference
 type HostExitPoint = "completion-ack-host-exit" | "completion-ack-host-exit-before-ack" | "completion-ack-host-terminate" | "completion-ack-host-exit-timeout"
   | "completion-ack-host-terminate-timeout" | "completion-ack-host-exit-local-restore" | "completion-ack-host-exit-local-busy";
 
-/** A valid, distinct local game saved by the real worker before it hosts P2P.
- * Mount the production provider at that game's existing URL, not a replacement
- * restore/clear implementation. Full control prevents automatic local passes. */
-async function prepareLocalSave(wasm: WasmAdapter) {
-  requirePremise(wasm === getSharedAdapter(), "the memory-constrained host uses the local singleton");
+const localSaveGameId = "settlement-local-save";
+const localResumeProofDeckName = "Local Resume Proof Deck";
+const localResumeProofFormat = "Standard";
+
+interface LocalResumeProofState {
+  gameId: string | null;
+  life: number | undefined;
+  newGames: number;
+  boardPublished: boolean;
+  historyLength: number;
+  turnCheckpoints: number;
+}
+
+let localResumeProofRoot: Root | null = null;
+let localResumeTargetUrl: string | null = null;
+function unmountLocalResumeProof(): void {
+  localResumeProofRoot?.unmount();
+  localResumeProofRoot = null;
+}
+
+/** Home stand-in. A refused local save is retried by reopening its URL, or by
+ *  Home once it offers Resume. */
+function ResumeHome() {
+  const navigate = useNavigate();
+  return createElement("div", null,
+    createElement("h1", null, "Home"),
+    createElement("button", {
+      type: "button",
+      onClick: () => {
+        if (localResumeTargetUrl) navigate(localResumeTargetUrl);
+      },
+    }, "Resume saved game"),
+  );
+}
+
+function installLaunchableLocalDeck(): void {
+  localStorage.setItem(STORAGE_KEY_PREFIX + localResumeProofDeckName, JSON.stringify({
+    main: [{ name: "Mountain", count: 60 }], sideboard: [], format: localResumeProofFormat,
+  }));
+  localStorage.setItem(ACTIVE_DECK_KEY, localResumeProofDeckName);
+  const deck = loadActiveDeck();
+  requirePremise(deck?.main.length === 1 && deck.main[0]?.name === "Mountain" && deck.main[0]?.count === 60,
+    "the active local deck loads through product storage");
+  requirePremise(loadSavedDeckFormat(localResumeProofDeckName) === localResumeProofFormat,
+    "the active local deck carries the direct setup format");
+}
+
+const newGameCounters = new WeakMap<WasmAdapter, { count: number }>();
+function newGameCounter(wasm: WasmAdapter) {
+  const existing = newGameCounters.get(wasm);
+  if (existing) return existing;
+  const counter = { count: 0 };
+  newGameCounters.set(wasm, counter);
+  const initialize = wasm.initializeGame.bind(wasm);
+  wasm.initializeGame = (...args) => {
+    counter.count += 1;
+    return initialize(...args);
+  };
+  return counter;
+}
+
+function mountLocalResumeProof(wasm: WasmAdapter, home: ComponentType = ResumeHome) {
+  const counter = newGameCounter(wasm);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  localResumeProofRoot = root;
+  root.render(createElement(BrowserRouter, { useTransitions: false },
+    createElement(CardFoilClockProvider, null,
+      createElement(Routes, null,
+        createElement(Route, { element: createElement(AppShell) },
+          createElement(Route, { path: "/setup", element: createElement(GameSetupPage) }),
+          createElement(Route, { path: "/", element: createElement(home) }),
+        ),
+        createElement(Route, { path: "/game/:id", element: createElement(GamePage) }),
+      ),
+    ),
+  ));
+
+  const inspect = (): LocalResumeProofState => {
+    const state = useGameStore.getState();
+    return {
+      gameId: state.gameId,
+      life: state.gameState?.players[0].life,
+      newGames: counter.count,
+      boardPublished: state.gameState !== null,
+      historyLength: state.stateHistory.length,
+      turnCheckpoints: state.turnCheckpoints.length,
+    };
+  };
+  Reflect.set(globalThis, "inspectLocalResumeProof", inspect);
+  return inspect;
+}
+
+Reflect.set(globalThis, "openLocalResumeProof", async (
+  failure: "engine" | "storage" | "card-data" | "continuation",
+  invalidAbilityKey: string,
+) => {
+  let wasm = getSharedAdapter();
+  const gameId = localSaveGameId;
+  const { saved, checkpoints } = failure === "continuation"
+    ? await seedContinuationRefusalSave(wasm, gameId)
+    : await seedLocalSave(wasm);
+  if (failure === "card-data") {
+    wasm.dispose();
+    wasm = getSharedAdapter();
+    usePreferencesStore.getState().setLanguage("ja");
+  }
+  if (failure === "storage" || failure === "continuation") installLaunchableLocalDeck();
+  const otherGameId = "other-local-save";
+  await saveResumableGameStrict(otherGameId, checkpoints[0]);
+  usePreferencesStore.setState(failure === "continuation"
+    ? { priorityPassingMode: "Standard", phaseStops: [] }
+    : { priorityPassingMode: "FullControl" });
+
+  let expectedSave = saved;
+  const read = IDBObjectStore.prototype.get;
+  Reflect.set(globalThis, "restoreLocalResumeReads", () => { IDBObjectStore.prototype.get = read; });
+  const failReads = () => {
+    IDBObjectStore.prototype.get = function (this: IDBObjectStore, key) {
+      if (key === GAME_KEY_PREFIX + gameId) throw new Error("Saved game temporarily unavailable");
+      return read.call(this, key);
+    };
+  };
+  Reflect.set(globalThis, "failLocalResumeReads", failReads);
+  if (failure === "engine") {
+    expectedSave = structuredClone(saved);
+    Reflect.set(persistedGameStateView(expectedSave), "activated_abilities_this_turn", { [invalidAbilityKey]: 1 });
+    await saveResumableGameStrict(gameId, expectedSave);
+  } else if (failure === "storage") {
+    failReads();
+  }
+
+  const gameUrl = failure === "continuation"
+    ? `/game/${gameId}?mode=local&format=${localResumeProofFormat}`
+    : `/game/${gameId}?mode=local`;
+  localResumeTargetUrl = gameUrl;
+  history.replaceState(null, "", "/");
+  const inspect = mountLocalResumeProof(wasm);
+  Reflect.set(globalThis, "retainedLocalResumeProof", async () => {
+    const failedRead = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = read;
+    try {
+      return {
+        save: JSON.stringify(await loadGameStrict(gameId)) === JSON.stringify(expectedSave),
+        checkpoints: JSON.stringify(await loadCheckpoints(gameId)) === JSON.stringify(checkpoints),
+        otherSave: JSON.stringify(await loadGameStrict(otherGameId)) === JSON.stringify(checkpoints[0]),
+        ...inspect(),
+      };
+    } finally {
+      IDBObjectStore.prototype.get = failedRead;
+    }
+  });
+});
+
+Reflect.set(globalThis, "openHomeImportProof", async () => {
+  const wasm = getSharedAdapter();
+  const { saved } = await seedLocalSave(wasm);
+  await wasm.resetGameState();
+  installLaunchableLocalDeck();
+  const read = IDBObjectStore.prototype.get;
+  // The write succeeds on Home; only the game route's read of it fails.
+  IDBObjectStore.prototype.get = function (this: IDBObjectStore, key) {
+    if (typeof key === "string" && key.startsWith(GAME_KEY_PREFIX) && location.pathname !== "/") {
+      throw new Error("Saved game temporarily unavailable");
+    }
+    return read.call(this, key);
+  };
+  history.replaceState(null, "", "/");
+  mountLocalResumeProof(wasm, MenuPage);
+  Reflect.set(globalThis, "importedSaveSurvives", async () => {
+    IDBObjectStore.prototype.get = read;
+    const id = loadActiveGame()?.id;
+    return id !== undefined && JSON.stringify(await loadGameStrict(id)) === JSON.stringify(saved);
+  });
+  return JSON.stringify(saved);
+});
+
+function hostFormatConfig() {
+  return { ...formatMetadata("Limited")!.default_config, allow_debug_actions: true };
+}
+
+async function cleanHostPersistence(): Promise<PersistedGameState> {
+  const seed = new WasmAdapter();
+  try {
+    await seed.initialize();
+    await seed.initializeMultiplayerHostGame(
+      { player: deck.player, opponent: deck.player }, hostFormatConfig(), 2, undefined, 0,
+    );
+    return JSON.parse(await seed.exportPersistenceState()) as PersistedGameState;
+  } finally {
+    seed.dispose();
+  }
+}
+
+interface ContinuationHostReport {
+  kind: "start" | "resume";
+  sharedAdapter: boolean;
+  sharedWorker: boolean;
+  installed: boolean;
+  waitingFor: string;
+  error: string;
+}
+
+/** Start or resume a P2P host through the shared worker the refused local
+ *  resume left installed. Failures are returned for the spec to assert on. */
+async function hostAfterContinuationRefusal(kind: "start" | "resume"): Promise<ContinuationHostReport> {
+  const hostAdapter = getHostAdapter();
+  const shared = getSharedAdapter();
+  const report: ContinuationHostReport = {
+    kind,
+    sharedAdapter: hostAdapter === shared,
+    sharedWorker: shared.getEngineClient() !== null,
+    installed: false,
+    waitingFor: "",
+    error: "",
+  };
+  const owner = createHostSessionOwner();
+  let claimed = false;
+  try {
+    if (kind === "start") {
+      await hostAdapter.initializeMultiplayerHostGame(
+        { player: deck.player, opponent: deck.player }, hostFormatConfig(), 2, undefined, 0, owner,
+      );
+    } else {
+      const saved = await cleanHostPersistence();
+      await hostAdapter.resumeMultiplayerHostState(saved, owner);
+    }
+    claimed = true;
+    report.installed = true;
+    report.waitingFor = (await hostAdapter.getState()).waiting_for.type;
+  } catch (error) {
+    report.error = error instanceof Error ? error.message : String(error);
+  } finally {
+    if (claimed) {
+      try {
+        await hostAdapter.releaseHostSession(true, owner);
+      } catch {
+        // Teardown is not the subject; the install assertion above is.
+      }
+    }
+  }
+  return report;
+}
+
+Reflect.set(globalThis, "startHostAfterContinuationRefusal", () => hostAfterContinuationRefusal("start"));
+Reflect.set(globalThis, "resumeHostAfterContinuationRefusal", () => hostAfterContinuationRefusal("resume"));
+
+Reflect.set(globalThis, "openLocalRematchReadProof", async () => {
+  unmountLocalResumeProof();
+  await nextTurn();
+  const wasm = getSharedAdapter();
+  installLaunchableLocalDeck();
+  usePreferencesStore.setState({ priorityPassingMode: "FullControl" });
+  const sourceId = "local-rematch-source";
+  const search = `?format=${localResumeProofFormat}&difficulty=Medium&first=play`;
+  requirePremise(!new URLSearchParams(search).has("mode"), "the rematch source is inferred local without a raw mode");
+  history.replaceState(null, "", `/game/${sourceId}${search}`);
+  mountLocalResumeProof(wasm);
+  await until(() => useGameStore.getState().gameId === sourceId && useGameStore.getState().gameState !== null);
+
+  const conceded = await dispatchActionWithOutcome({ type: "Concede", data: { player_id: 1 } }, 1);
+  requirePremise(conceded.status === "applied", `the rematch source ends normally (${conceded.status})`);
+  const rematchButton = () => Array.from(document.querySelectorAll("button"))
+    .find((button) => button.textContent?.trim() === "Rematch");
+  await until(() => Boolean(rematchButton()));
+  const button = rematchButton();
+  requirePremise(button, "the local game-over screen offers Rematch");
+
+  const read = IDBObjectStore.prototype.get;
+  let gameReads = 0;
+  let checkpointReads = 0;
+  const faultingRead = function (this: IDBObjectStore, key: IDBValidKey | IDBKeyRange) {
+    if (typeof key === "string") {
+      if (key.startsWith(GAME_KEY_PREFIX)) {
+        gameReads += 1;
+        throw new Error("Saved game temporarily unavailable");
+      }
+      if (key.startsWith(GAME_CHECKPOINTS_PREFIX)) {
+        checkpointReads += 1;
+        throw new Error("Checkpoint history temporarily unavailable");
+      }
+    }
+    return read.call(this, key);
+  };
+  IDBObjectStore.prototype.get = faultingRead;
+  const gamesBeforeRematch = newGameCounters.get(wasm)?.count ?? 0;
+  button.click();
+  await until(() => {
+    const state = useGameStore.getState();
+    return (state.gameId !== null && state.gameId !== sourceId && state.gameState !== null) ||
+      location.pathname === "/setup";
+  });
+  const rematchState = useGameStore.getState();
+  const rematchId = location.pathname === "/setup" ? null : rematchState.gameId;
+  const historyState = history.state as { usr?: { freshAiGameId?: string } } | null;
+  const report = {
+    rematchId,
+    rematchUrl: location.pathname + location.search,
+    rematchNewGames: (newGameCounters.get(wasm)?.count ?? 0) - gamesBeforeRematch,
+    rematchGameReads: gameReads,
+    rematchCheckpointReads: checkpointReads,
+    rematchRefused: location.pathname === "/setup",
+    rematchMarker: historyState?.usr?.freshAiGameId ?? null,
+    rematchSearchHasMode: new URLSearchParams(location.search).has("mode"),
+    rematchLife: rematchId ? rematchState.gameState?.players[0].life ?? null : null,
+  };
+  if (!rematchId || report.rematchRefused) return report;
+
+  Reflect.set(globalThis, "revisitLocalRematchProof", async () => {
+    IDBObjectStore.prototype.get = read;
+    await nextTurn();
+    const saved = JSON.parse(await wasm.exportPersistenceState());
+    await saveResumableGameStrict(rematchId, saved);
+    await saveCheckpoints(rematchId, [JSON.parse(JSON.stringify(saved))]);
+    const markerBeforeUnmount = (history.state as { usr?: { freshAiGameId?: string } } | null)?.usr?.freshAiGameId;
+    const urlBeforeUnmount = location.pathname + location.search;
+    unmountLocalResumeProof();
+    await nextTurn();
+    requirePremise(location.pathname + location.search === urlBeforeUnmount,
+      "unmount leaves the rematch URL untouched");
+    const expectedSaveJson = JSON.stringify(await loadGameStrict(rematchId));
+    const expectedCheckpointsJson = JSON.stringify(await loadCheckpoints(rematchId));
+    requirePremise(expectedSaveJson !== "null" && expectedCheckpointsJson !== "[]",
+      "the rematch save and checkpoint are stored before the revisit");
+    const markerAtRevisit = (history.state as { usr?: { freshAiGameId?: string } } | null)?.usr?.freshAiGameId;
+    let revisitGameReads = 0;
+    let revisitCheckpointReads = 0;
+    const revisitFault = function (this: IDBObjectStore, key: IDBValidKey | IDBKeyRange) {
+      if (typeof key === "string") {
+        if (key.startsWith(GAME_KEY_PREFIX)) {
+          revisitGameReads += 1;
+          throw new Error("Saved game temporarily unavailable");
+        }
+        if (key.startsWith(GAME_CHECKPOINTS_PREFIX)) {
+          revisitCheckpointReads += 1;
+          throw new Error("Checkpoint history temporarily unavailable");
+        }
+      }
+      return read.call(this, key);
+    };
+    IDBObjectStore.prototype.get = revisitFault;
+    const gamesBeforeRevisit = newGameCounters.get(wasm)?.count ?? 0;
+    mountLocalResumeProof(wasm);
+    await until(() => location.pathname === "/setup" ||
+      (useGameStore.getState().gameId === rematchId && useGameStore.getState().gameState !== null));
+    const revisitState = useGameStore.getState();
+    const revisitHistoryState = history.state as { usr?: { setupError?: string } } | null;
+    const revisitReport = {
+      revisitMarker: markerAtRevisit,
+      markerBeforeUnmount,
+      revisitGameReads,
+      revisitCheckpointReads,
+      revisitRefused: location.pathname === "/setup",
+      revisitNewGames: (newGameCounters.get(wasm)?.count ?? 0) - gamesBeforeRevisit,
+      revisitGameId: revisitState.gameId,
+      revisitLife: revisitState.gameState?.players[0].life ?? null,
+      revisitBoardPublished: revisitState.gameState !== null,
+      revisitTurnCheckpoints: revisitState.turnCheckpoints.length,
+      revisitHistoryLength: revisitState.stateHistory.length,
+      revisitSetupPath: location.pathname,
+      revisitSetupError: revisitHistoryState?.usr?.setupError ?? null,
+      revisitSaveUnchanged: false,
+      revisitCheckpointsUnchanged: false,
+    };
+    IDBObjectStore.prototype.get = read;
+    try {
+      revisitReport.revisitSaveUnchanged = JSON.stringify(await loadGameStrict(rematchId)) === expectedSaveJson;
+      revisitReport.revisitCheckpointsUnchanged = JSON.stringify(await loadCheckpoints(rematchId)) === expectedCheckpointsJson;
+    } finally {
+      IDBObjectStore.prototype.get = revisitFault;
+    }
+    return revisitReport;
+  });
+  return report;
+});
+
+async function initializeLocalDebugGame(wasm: WasmAdapter) {
   await wasm.initialize();
   const worker = wasm.getEngineClient();
   requirePremise(worker, "the shared-worker path is active, not main-thread fallback");
@@ -230,21 +615,77 @@ async function prepareLocalSave(wasm: WasmAdapter) {
     } else throw new Error(`Unexpected local opening decision: ${waiting.type}`);
   }
   requirePremise((await wasm.getState()).waiting_for.type === "Priority", "the local save is a live priority decision");
+  return worker;
+}
+
+async function seedLocalSave(wasm: WasmAdapter) {
+  const gameId = localSaveGameId;
+  const worker = await initializeLocalDebugGame(wasm);
   const checkpoint = JSON.parse(await wasm.exportPersistenceState());
   await wasm.submitAction({ type: "Debug", data: { type: "SetLife", data: { player_id: 0, life: 17 } } }, 0);
   const saved = JSON.parse(await wasm.exportPersistenceState());
-  const gameId = "settlement-local-save";
   await saveResumableGameStrict(gameId, saved);
   await saveCheckpoints(gameId, [checkpoint]);
   const checkpoints = await loadCheckpoints(gameId);
   requirePremise(checkpoints.length === 1 && await loadGame(gameId), "save and undo checkpoint exist in IndexedDB before hosting");
   await wasm.resetGameState();
+  return { saved, checkpoints, worker };
+}
+
+async function seedContinuationRefusalSave(wasm: WasmAdapter, gameId: string) {
+  const worker = await initializeLocalDebugGame(wasm);
+  await wasm.submitAction({ type: "SetPriorityPassingMode", data: { mode: "FullControl" } }, 0);
+  await wasm.submitAction({ type: "Debug", data: { type: "CreateCard", data: {
+    card_name: "Tune the Narrative", owner: 0, zone: "Hand", run_etb: false, nonlegendary: false, creation_kind: "Card", count: 1,
+  } } }, 0);
+  const created = await wasm.getState();
+  const spell = Object.values(created.objects).find((object) =>
+    object.owner === 0 && object.zone === "Hand" && object.name === "Tune the Narrative");
+  requirePremise(spell, "Tune the Narrative is in player 0's hand");
+  await wasm.submitAction({ type: "Debug", data: { type: "AddMana", data: { player_id: 0, mana: ["Blue"] } } }, 0);
+  await wasm.submitAction({ type: "CastSpell", data: { object_id: spell.id, card_id: spell.card_id, targets: [] } }, 0);
+  const cast = await wasm.getState();
+  requirePremise(cast.waiting_for.type === "Priority" && cast.stack.length === 1,
+    `the full-control cast holds one spell on the stack (${cast.waiting_for.type}, ${cast.stack.length})`);
+  await wasm.submitAction({ type: "BeginResolveAll", data: { max_resolutions: 0, scope: { type: "Shared" } } }, 0);
+  const consent = await wasm.getState();
+  const consentWaiting = consent.waiting_for;
+  if (consentWaiting.type !== "ResolveAllConsent") {
+    throw new Error(`Expected shared Resolve All consent, got ${consentWaiting.type}`);
+  }
+  await wasm.submitAction({
+    type: "RespondResolveAllConsent",
+    data: { epoch: consentWaiting.data.epoch, decision: { type: "Grant" } },
+  }, 1);
+  const granted = await wasm.getState();
+  requirePremise(granted.waiting_for.type === "Priority" && granted.stack.length === 1,
+    `the granted shared session stays paused on its stack entry (${granted.waiting_for.type}, ${granted.stack.length})`);
+  const persisted = JSON.parse(await wasm.exportPersistenceState());
+  const checkpoint = JSON.parse(JSON.stringify(persisted));
+  const view = persistedGameStateView(persisted);
+  // Seed the storage boundary directly; the recovery UX must preserve even
+  // a save whose pending printed spell would overflow on continuation.
+  view.players[0].energy = 0xffffffff;
+  Reflect.set(view, "priority_passing_modes", {});
+  await saveResumableGameStrict(gameId, persisted);
+  await saveCheckpoints(gameId, [checkpoint]);
+  const checkpoints = await loadCheckpoints(gameId);
+  requirePremise(checkpoints.length === 1 && await loadGame(gameId),
+    "continuation save and checkpoint exist in IndexedDB");
+  await wasm.resetGameState();
+  return { saved: persisted, checkpoints, worker };
+}
+
+/** A valid, distinct local game saved by the shared worker before it hosts P2P. */
+async function prepareLocalSave(wasm: WasmAdapter) {
+  requirePremise(wasm === getSharedAdapter(), "the memory-constrained host uses the local singleton");
+  const gameId = localSaveGameId;
+  const { checkpoints, worker } = await seedLocalSave(wasm);
   let root: Root | null = null;
   const report = {
     sharedWorker: true,
     status: "pending",
     error: "",
-    resetNotified: false,
     drainOpenAtRestore: false,
     completionAckHeldAtRestore: false,
     resumedLife: null as number | null,
@@ -265,17 +706,19 @@ async function prepareLocalSave(wasm: WasmAdapter) {
         gameId: location.pathname.split("/")[2],
         mode: "local",
         children: createElement("p", null, "Saved local game"),
-        onResumeReset: () => { report.resetNotified = true; },
         onNoDeck: (reason) => {
           report.error = reason ?? "";
-          report.status = report.resetNotified ? "reset" : "refused";
+          report.status = "refused";
+        },
+        onResumeFailed: (reason) => {
+          report.error = reason;
+          report.status = "refused";
         },
       }));
       await until(() => report.status !== "pending" || useGameStore.getState().gameId === gameId);
       if (report.status === "pending") report.status = "resumed";
       const state = useGameStore.getState();
       report.resumedLife = state.gameId === gameId ? state.gameState?.players[0].life ?? null : null;
-      // Let the provider's failure branch enqueue its real clear before reading.
       await nextTurn();
       const retained = await loadGame(gameId);
       report.savedLife = retained ? persistedGameStateView(retained).players[0].life : null;

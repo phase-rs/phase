@@ -4646,6 +4646,9 @@ export type GameEvent =
   // CR 701.42a: a meld pair entered the battlefield as one melded permanent.
   // `object_id` is the melded permanent; `partner_id` is the pair's other card.
   | { type: "Melded"; data: { object_id: ObjectId; partner_id: ObjectId; controller: PlayerId } }
+  // CR 702.140c + CR 731.2: a mutating creature merged into the survivor.
+  // `merged_id` keeps its ObjectId; `merging_id` became a component of it.
+  | { type: "Mutated"; data: { merged_id: ObjectId; merging_id: ObjectId; controller: PlayerId } }
   // CR 701.3a: an Aura, Equipment or Fortification became attached.
   | { type: "Attached"; data: { attachment_id: ObjectId; target: TargetRef } }
   // CR 701.3d: it came off; a move to another host reports both.
@@ -6081,7 +6084,25 @@ export interface TrustedGameStateEnvelope {
 /** A legacy raw save or the trusted envelope emitted by the engine worker. */
 export type PersistedGameState = GameState | TrustedGameStateEnvelope;
 
-export type GameRestoreSource = "external";
+/** "admission" asks whether the engine takes a save from outside and holds no
+ * game afterwards. As on main, the import replaces a local game; a hosted one
+ * refuses it. */
+export type GameRestoreSource = "external" | "admission";
+
+/** Keep admission and its successful cleanup in the same queued engine operation. */
+export function restoreGameStateInline(
+  source: GameRestoreSource | undefined,
+  restore: () => void,
+  importExternal: () => void,
+  clear: () => void,
+): void {
+  if (source === "admission" || source === "external") {
+    importExternal();
+    if (source === "admission") clear();
+  } else {
+    restore();
+  }
+}
 
 export interface LocalGamePosition {
   installation: string;
@@ -6358,13 +6379,23 @@ function installLocalResumePreferences(
   return false;
 }
 
-/** Run a queued local resume without yielding between install, readback and capture. */
+/**
+ * Run a queued local resume without yielding between install, readback and capture.
+ *
+ * A resume that fails must leave no ownerless game in the engine: one would
+ * block a P2P host that shares the worker until reload. A `restore()` that
+ * returned has installed the game, so any later throw clears it. A refused
+ * `restore()` installs nothing, but without `recovery` this is a new
+ * installation that has already retired any older local game, so that one is
+ * cleared too. `clear` must leave a hosted game alone.
+ */
 export function resumeLocalGameInline(
   restore: () => void,
   resume: () => RestoredStackAutomationPresentation,
   snapshotAfterResume: (position?: LocalGamePosition) => LocalSnapshotPair,
   eligibleCheckpoints: () => number[],
   capture: (expectedPosition: string) => LocalCaptureWire,
+  clear: () => void,
   recovery?: {
     intent: LocalRecoveryIntent;
     hasTrustedState: boolean;
@@ -6389,33 +6420,50 @@ export function resumeLocalGameInline(
     if (live) return { kind: "current", snapshot: snapshotAfterResume(live) };
     if (!recovery.hasTrustedState) return { kind: "failed" };
   }
-  restore();
-  const restored = recovery?.position();
-  const preferencesUnchanged = !gameplay || installLocalResumePreferences(
-    snapshotAfterResume(restored ?? undefined), gameplay.viewerId, gameplay.preferences, gameplay.action,
-  );
-  const presentation = resume();
-  const after = recovery?.position();
-  const snapshot = snapshotAfterResume(after ?? undefined);
-  const position = snapshot.localPosition;
-  if (!position) throw new Error("Local engine did not publish its installed position");
-  const eligible = eligibleCheckpoints();
-  const positionUnchanged = recovery
-    ? preferencesUnchanged && !!restored && !!after
-      && restored.installation === after.installation && restored.position === after.position
-    : undefined;
-  if (!position.resumable) return { snapshot, presentation, eligible, positionUnchanged, persistence: { kind: "skipped" } };
+  const discard = () => {
+    try {
+      clear();
+    } catch {
+      // The failure being reported owns the throw; a failed clear must not mask it.
+    }
+  };
   try {
-    const captured = capture(position.position);
-    if (captured.kind !== "captured") throw new Error("Installed save capture has no matching position");
-    return { snapshot, presentation, eligible, positionUnchanged, persistence: { kind: "captured", captured } };
+    restore();
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (isStateLostMessage(message) || error instanceof WebAssembly.RuntimeError) throw error;
-    return {
-      snapshot, presentation, eligible, positionUnchanged,
-      persistence: { kind: "failed", message },
-    };
+    if (!recovery) discard();
+    throw error;
+  }
+  try {
+    const restored = recovery?.position();
+    const preferencesUnchanged = !gameplay || installLocalResumePreferences(
+      snapshotAfterResume(restored ?? undefined), gameplay.viewerId, gameplay.preferences, gameplay.action,
+    );
+    const presentation = resume();
+    const after = recovery?.position();
+    const snapshot = snapshotAfterResume(after ?? undefined);
+    const position = snapshot.localPosition;
+    if (!position) throw new Error("Local engine did not publish its installed position");
+    const eligible = eligibleCheckpoints();
+    const positionUnchanged = recovery
+      ? preferencesUnchanged && !!restored && !!after
+        && restored.installation === after.installation && restored.position === after.position
+      : undefined;
+    if (!position.resumable) return { snapshot, presentation, eligible, positionUnchanged, persistence: { kind: "skipped" } };
+    try {
+      const captured = capture(position.position);
+      if (captured.kind !== "captured") throw new Error("Installed save capture has no matching position");
+      return { snapshot, presentation, eligible, positionUnchanged, persistence: { kind: "captured", captured } };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (isStateLostMessage(message) || error instanceof WebAssembly.RuntimeError) throw error;
+      return {
+        snapshot, presentation, eligible, positionUnchanged,
+        persistence: { kind: "failed", message },
+      };
+    }
+  } catch (error) {
+    discard();
+    throw error;
   }
 }
 
